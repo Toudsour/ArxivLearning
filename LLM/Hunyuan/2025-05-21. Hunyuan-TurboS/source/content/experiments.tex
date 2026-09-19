@@ -1,0 +1,232 @@
+
+
+\section{Hunyuan-TurboS Evaluation}
+\label{sec:experiment}
+
+
+\subsection{LMSYS Chatbot Arena}
+    
+In this section, we report the performance of our model Hunyuan-TurboS-20250416 on LMSYS Chatbot Arena~\citep{chiang2024chatbot}. LMSYS Chatbot Arena uses blind side-by-side evaluations by human raters with less biases and more objective evaluation of the chatbots' capabilities. We report the overall rank in Table \ref{tab:hunyuan_TurboS_LMSYS} and Appendix \ref{sec:appendix}, and the detailed results are as following:
+
+
+\begin{enumerate}[label=(\arabic*)]
+    \item Hunyuan-TurboS-20250416 obtains an overall score of \textbf{1356}, is among the \textbf{top 7} best models in total 239 models, and outperforming leading reasoning models like o4-mini-2025-04-16.
+
+
+    \item Hunyuan-TurboS-20250416 achieves \textbf{top 1} in \textbf{Chinese}, \textbf{French}, \textbf{Spanish}, and \textbf{top 2} in \textbf{Korean} languages. This shows the comprehensiveness and advancement of our model in terms of multilingualism and internationalization.
+
+    \item Hunyuan-TurboS-20250416 achieves \textbf{top 5} in various main Arena tasks, such as \textbf{Hard Prompts}, \textbf{Creative Writing}, \textbf{Multi-Turn}, and \textbf{Longer Queries}.
+
+
+
+    
+\end{enumerate}
+
+\begin{table}[htbp]
+\centering
+% \scriptsize
+\small
+
+\begin{adjustbox}{max width=0.98\textwidth}
+\renewcommand{\arraystretch}{1.2} % 
+
+\begin{tabular}{clcccccc}
+\hline
+Rank & Model & Arena Score & 95\% CI & Votes & Organization  \\
+\hline
+1 & Gemini-2.5-Pro-Preview-05-06 & 1446 & +8/-7 & 5696 & Google  \\
+2 & o3-2025-04-16 & 1409 & +5/-8 & 7621 & OpenAI  \\
+2 & ChatGPT-4o-latest (2025-03-26) & 1405 & +6/-6 & 10284 & OpenAI \\
+2 & Grok-3-Preview-02-24 & 1399 & +4/-5 & 14845 & xAI \\
+4 & GPT-4.5-Preview & 1395 & +3/-5 & 15275 & OpenAI \\
+4 & Gemini-2.5-Flash-Preview-04-17 & 1389 & +8/-6 & 6622 & Google  \\
+7 & DeepSeek-V3-0324 & 1369 & +5/-6 & 9404 & DeepSeek \\
+7 & GPT-4.1-2025-04-14 & 1365 & +7/-7 & 5778 & OpenAI \\
+7 & \textcolor{blue}{Hunyuan-TurboS-20250416} & \textcolor{blue}{1356} & \textcolor{blue}{+7/-7} & \textcolor{blue}{4863} & \textcolor{blue}{Tencent} \\
+8 & DeepSeek-R1 & 1355 & +3/-4 & 19066 & DeepSeek \\
+9 & Gemini-2.0-Flash-001 & 1352 & +5/-4 & 24922 & Google \\
+9 & o4-mini-2025-04-16 & 1345 & +7/-9 & 5763 & OpenAI  \\
+10 & o1-2024-12-17 & 1347 & +3/-3 & 29038 & OpenAI \\
+11 & Mistral Medium 3 & 1339 & +10/-12 & 2838 & Mistral \\
+12 & Qwen3-235B-A22B & 1339 & +9/-8 & 4457 & Alibaba \\
+13 & Gemma-3-27B-it & 1338 & +5/-5 & 12721 & Google \\
+13 & Qwen2.5-Max & 1338 & +3/-4 & 23176 & Alibaba \\
+14 & o1-preview & 1332 & +3/-3 & 33173 & OpenAI \\
+16 & Qwen3-32B & 1325 & +8/-6 & 3662 & Alibaba \\
+18 & GPT-4.1-mini-2025-04-14 & 1320 & +7/-8 & 5616 & OpenAI \\
+18 & Gemma-3-12B-it & 1318 & +9/-9 & 3593 & Google \\
+19 & o3-mini-high & 1321 & +4/-5 & 19405 & OpenAI \\
+19 & DeepSeek-V3 & 1315 & +4/-3 & 22834 & DeepSeek \\
+21 & QwQ-32B & 1310 & +5/-4 & 9941 & Alibaba \\
+21 & Gemini-2.0-Flash-Lite & 1310 & +3/-4 & 25654 & Google \\
+21 & GLM-4-Plus-0111 & 1308 & +8/-5 & 6025 & Zhipu \\
+21 & Qwen-Plus-0125 & 1307 & +7/-7 & 6058 & Alibaba \\
+
+
+
+\hline
+\end{tabular}
+\end{adjustbox}
+\caption{Leaderboard of LMSYS Chatbot Arena by May 18, 2025. More details are in \textbf{Appendix \ref{sec:appendix}.}}
+\label{tab:hunyuan_TurboS_LMSYS}
+
+
+\end{table}
+
+
+\subsection{Auto Evaluation Results}
+
+\begin{table*}
+\label{tab:hunyuan_TurboS_benchmarks}
+\scriptsize
+
+\renewcommand\tabcolsep{5pt}
+
+\renewcommand{\arraystretch}{1.2} % 
+
+\centering
+\begin{tabular}{clccccccc cccc}
+\hline
+
+&  &\textbf{GPT4.5} &\textbf{Claude3.7} &\textbf{DeepSeekV3}  
+&\textbf{DeepseekV3} &\textbf{Qwen2.5} &\textbf{Doubao1.5} &\textbf{Hunyuan-TurboS} \\
+
+&  &&\textbf{Sonnet} & \textbf{0324} & &\textbf{max} & \textbf{Pro-32k}
+&\textbf{-20250416} & \\
+
+\hline
+
+
+\hline
+& GSM8k  & 91.9 & 86.6 & 93.3 & 91.6 & 92.3 & \textbf{95.6} & \underline{94.4}\\
+ & MATH  & 86.2 & 56.8 & \underline{89.1} & 83.2 & 78.9 & {88.6} & \textbf{90.0}\\
+${Math}$ & AIME2024  & 36.7 & 23.3 & \textbf{59.4} & 39.2 & 27.6 & {33.3} & \underline{56.7}\\
+ & AIME2025  & 30.0 & 10.0 & \textbf{50.0} & 16.7 & 26.7 & {20.0} & \underline{40.0}\\
+& OlympiadBench  & 67.6 & 54.6 & \textbf{79.5} & 55.9 & 53.4 & {59.8} & \underline{76.1}\\
+\hline
+& BBH  & 76.3 & {84.6} & \underline{90.9} & 90.4 & 89.6 & \textbf{91.6} & {90.8}\\
+${Reasoning}$ & DROP & 83.3 & {85.9} & 91.5 & \underline{91.6} & 88.2 & \textbf{93.0} & 89.8\\
+  & Zebra-logic & 53.7 & 47.4 & \textbf{84.7} & 40.6 & 27.7 & 36.0 & \underline{81.7}\\
+\hline
+$Code$  & HumanEval  & \underline{93.0} & \textbf{95.0} & \textbf{95.0} & 90.0 & \underline{93.0} & 91.0 & 89.0\\
+$Tasks$ & LiveCodeBench  & 43.4 & {44.1} & 49.2 & 37.6 & 38.7 & 28.9 & 43.0\\
+\hline
+& MMLU  & 87.6 & 85.2 & 86.7 & \underline{88.5} & 86.4 & \textbf{88.6} & 85.8\\
+$Knowledge$ & MMLU-pro & \underline{81.0} & 57.0 & \textbf{81.2} & 75.9 & 76.1 & 80.1 & 78.0\\
+$Tasks$  & GPQA-diamond  & \underline{68.2} & {68.0} & \textbf{68.4} & 59.1 & 60.1 & 61.5 & 62.1\\
+& Chinese-SimpleQA & \underline{72.5} & {59.0} & \textbf{73.6} & 64.8 & 69.0 & 63.6 & 69.6\\
+\hline
+$Chinese$  & C-Eval & 78.4 & 55.4 & 88.2 & 86.5 & \underline{89.4} & \textbf{91.8} & 88.1\\
+$Tasks$ & CMMLU  & {82.7} & 77.9 & 88.6 & 85.5 & \underline{90.2} & \textbf{90.9} & 89.4\\
+\hline
+& LiveBench  & \textbf{70.0} & 62.0 & \textbf{70.0} & 61.0 & 62.2 & 60.3 & \underline{67.0}\\
+& Arena-Hard  & \underline{92.1} & 91.5 & \textbf{94.6} & 86.2 & 91.4 & 81.2 & 91.9\\
+$Alignment$ & AlignmentBench & \textbf{8.8} & 8.4 & \underline{8.7} & 8.4 & 8.4 & 8.5 &\textbf{8.8}\\
+& MTBench  & \underline{9.2} & \underline{9.2} & 9.1 & 9.0 & 9.0 & 8.8 & \textbf{9.3}\\
+& AlpacaEval  & 64.2 & 57.4 & \textbf{82.9} & 64.9 & 56.2 & 39.5 & \underline{76.0}\\
+\hline
+$Instruction$ & IF-Eval & {88.9} & \textbf{90.8} & 82.6 & 84.5 & 85.8 & \underline{89.5} & 87.6\\
+$Following$  & SysBench & \textbf{82.9} & {80.4} & \underline{82.7} & 79.2 & 80.6 & 67.6 & 81.8\\
+
+\hline
+& AVG.  & 75.0 & 69.4 & \textbf{80.2} & 71.8 & 71.6 & 70.7 & \underline{77.9}\\
+\hline
+
+\end{tabular}
+\caption{Comparison among Hunyuan-TurboS-20250416 and other AI models. The highest and second-best scores are shown in bold and underlined, respectively.}
+\label{tab:model_comparison}
+\end{table*}
+
+
+
+
+
+\subsubsection{Evaluation Benchmarks}
+In Table \ref{tab:model_comparison}, we show the performance of our model in key benchmarks, compared against several industry-leading models including open-source and closed-source. For closed-source models, evaluations are performed through their respective APIs. We conduct comprehensive evaluations of our model and focus on performance in knowledge, reasoning, mathematics, coding, Alignment Task, and instruction following. Hunyuan-TurboS achieves state-of-the-art performance on these dimensions and is comparable to leading models in the industry. 
+\begin{itemize}
+    \item \textbf{Mathematics}: For mathematics skill, we utilize math benchmarks including MATH(5-shot), GSM8k(4-shot), and high-level competitions including AIME(2024, 2025), and OlympiadBench.
+    \item \textbf{Reasoning}: For logical reasoning skills, we employ high-level benchmarks including BBH(3-shot), DROP(3-shot), and ZebraLogic.
+    \item \textbf{Coding}: To test the model's ability in coding tasks, we use livecodeBench (2408-2411)  and HumanEval. 
+    \item \textbf{Knowledge \& Chinese Tasks}: We utilize benchmarks including MMLU(5-shot), MMLU-Pro(5-shot), GPQA-Diamond, C-Eval(5-shot), Chinese SimpleQA, and CMMLU(5-shot). 
+    \item \textbf{Alignment Tasks}: To assess alignment with human preferences on
+general topics, we utilize AlignBench v1.1, MTBench, Arena-Hard, and AlpacaEval. The full score of both AlimentBench and MTBench is 10 points. When calculating the average scores for alignment tasks, we converted the scores to a 100-point scale through linear mapping. 
+    \item \textbf{Instruction following}: For instruction-following performance, we report accuracy of IFEval and score of SysBench, a benchmark that systematically analyzes system message following ability.
+\end{itemize}
+
+
+\subsubsection{Benchmark Results}
+The Hunyuan-TurboS model demonstrates significant performance improvements through innovative methodologies including hybrid long-short chain-of-thought integration and multi-phase reinforcement learning. Our comprehensive evaluation  reveals the following key findings:
+
+\textbf{Mathematical Reasoning}
+ Hunyuan-TurboS achieves state-of-the-art performance among no-reasoning models, ranking second only to DeepSeek-v3-0324. The performance gap manifests primarily in AIME2024 and AIME2025 benchmarks (1-3 sample difference), while showing substantial advantages over other no-reasoning models across multiple datasets including GSM8k (hunyuan 94.4\% vs  gpt4.5 91.9\%), MATH (hunyuan 90\% vs gpt4.5 86.2\%), and OlympiadBench (hunyuan 76.1\% vs gpt4.5 67.6\%). 
+ 
+\textbf{Logical Reasoning}
+On complex benchmark suites (BBH, DROP, Zebra-Logic), Hunyuan-TurboS and DeepSeek-V3-0324 establish new performance plateaus, demonstrating substantial advantages over conventional no-reasoning models. 
+
+\textbf{Coding}
+Code generation capabilities are competitive with Qwen2.5-Max, showing equivalent performance to industry-leading models. The model shows significant advantages over  Doubao1.5-Pro-32k (+6.0) and  DeepSeek V3(+2.2) in programming tasks.
+
+\textbf{Knowledge \& Chinese Tasks}
+In terms of knowledge retention and factual accuracy, Hunyuan-TurboS achieves state-of-the-art (SOTA) performance comparable to leading foundation models. Benchmark evaluations reveal its robust capabilities in knowledge-intensive tasks, with particularly strong performance on Chinese-oriented knowledge assessments including C-Eval,  CMMLU, and C-SimpleQA. 
+
+\begin{table*}\small  %\scriptsize  \small  \normalsize
+\renewcommand\arraystretch{1.3}
+\renewcommand\tabcolsep{1.6pt}
+\centering
+\begin{tabular}{l | c }
+\hline
+
+
+
+{Models} &  Average Output Tokens
+ \\
+
+\hline
+
+DeepseekR1  
+ &2283.5
+ \\
+Qwen3-235B-A22B   
+ &2979.2
+ \\
+ \hline
+Hunyuan-TurboS   
+ &\textbf{1207.8}
+ \\
+\hline
+
+
+\end{tabular}%}
+\caption{\label{font-table}  The Results of token output from various API responses to STEM and general tasks. Hunyuan-TurboS achieves more cost-efficient output generation.
+}
+\label{result:table_5}
+    \vspace{-1em}  
+\end{table*}
+
+\paragraph{Alignment Tasks}
+Our evaluation demonstrates that Hunyuan-TurboS achieves significant performance improvements in alignment tasks, surpassing GPT-4.5 across multiple benchmarks. Specifically, Hunyuan-TurboS attains an average score 11.8 points higher than GPT-4.5 on AlpacaEval, while achieving state-of-the-art results with first-place rankings in both AlignmentBench and MTBench evaluations. 
+
+\textbf{Instruction Following}
+The model achieves state-of-the-art alignment performance, outperforming DeepSeek-V3-0324 by 5.0 points on IF-Eval. Its performance profile parallels Claude3.7 and GPT-4.5, with particularly strong results in multi-turn dialogue and constraint-based task execution.
+
+
+
+\subsubsection{Inference efficiency of Adaptive CoT.} 
+
+Efficient Inference is paramount for the practical application of LLMs, particularly in interactive scenarios that demand rapid responses and cost-effective operation. To assess the serving efficiency of Hunyuan-TurboS in comparison to other leading reasoning models, we conducted inference cost evaluations across a diverse set of tasks. The 6k evaluation dataset comprised 30\% STEM data and 70\% general domain data. To ensure statistical robustness and mitigate measurement bias, each inference request was executed five times, and the average values were subsequently reported for analysis.
+
+As detailed in Table \ref{result:table_5} and Table \ref{tab:hunyuan_TurboS_LMSYS}, the results demonstrate that Hunyuan-TurboS achieves the most cost-efficient output generation among all evaluated models. Notably, our model delivers performance comparable to that of Deepseek-R1 in the LMSYS Chatbot Arena while utilizing only 52.8\% of the tokens, highlighting significant improvements in token efficiency which directly translate to reduced generation costs. Furthermore, Hunyuan-TurboS requires merely 40.5\% of Qwen3-235B-A22B's generation cost. These findings demonstrate the effectiveness of our proposed Adaptive Long-short Chain-of-Thought Fusion approach, also underscore Hunyuan-TurboS's strong capabilities in providing high-performance LLM inference with superior cost-effectiveness.
+
+
+
+
+
+\begin{figure}[hbp]
+    \centering
+    \includegraphics[width=0.9\textwidth, trim=20 464 30 274,clip]{figures/infra_mamba_cp_v2.pdf}
+    
+    \caption{A diagram illustrating the Context Parallelism of Hunyuan-TurboS infrastructures.}
+    \label{fig:Infra_fig_1}
+\end{figure}
+
+

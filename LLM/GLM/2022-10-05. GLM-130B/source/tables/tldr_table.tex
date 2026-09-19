@@ -1,0 +1,100 @@
+
+\begin{figure}[t]
+    \centering
+    \vspace{-4mm}
+    \includegraphics[width=0.98\linewidth]{figures/intro.pdf}
+    \vspace{-4mm}
+    \caption{A summary of the performance evaluation 
+    and ethical studies.}
+    %In short, \glm not only shows a strong language ability, but also improvements over a series of bias and toxic evaluation benchmarks.
+    % \yuxiao{plz change the order of modles in legend as in table 1}
+    \label{fig:intro}
+    \vspace{-4mm}
+\end{figure}
+
+
+
+
+\begin{table}[t]
+\centering
+\footnotesize
+\renewcommand\tabcolsep{2.5pt}
+\renewcommand\arraystretch{0.9}
+
+\caption{A comparison between \glm and other 100B-scale LLMs and PaLM 540B. 
+(LN: layer norm.; 
+FPF: floating-point format; 
+MIP: multi-task instruction pre-training; 
+CN : Chinese)}
+\vspace{-4mm}
+\scalebox{0.9}{
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule[1.2pt]
+                        &                                                                          & \multicolumn{3}{c}{Architecture \& Data}                                                                                                                                                                               & \multicolumn{2}{c}{Training}                                               & \multicolumn{2}{c}{Inference}                                                                                                                                \\ \cmidrule(l){3-5} \cmidrule(l){6-7} \cmidrule(l){8-9} 
+\multirow{-2}{*}{Model} & \multirow{-2}{*}{\begin{tabular}[c]{@{}c@{}}Open-\\ source\end{tabular}} & Objective                                                                                      & LN                                                   & Major Lang.                                                    & FPF  & Stabilization                                                       & Quantization                                        & GPU Needed                                                                                             \\ \midrule
+GPT-3 175B              & $\times$                                                                 &                                                                                                &                                                      & English                                                        & FP16 & {\color[HTML]{9B9B9B} \textit{\small{undisclosed}}}                 & {\color[HTML]{9B9B9B} \textit{\small{undisclosed}}} & {\color[HTML]{9B9B9B} \textit{\small{undisclosed}}}                                                    \\
+OPT-175B                & $\checkmark$                                                             &                                                                                                &                                                      & English                                                        & FP16 & Manual Adjusting                                                    & INT8                                                & 8 $\times$ 3090                                                                                        \\
+BLOOM-176B              & $\checkmark$                                                             & \multirow{-3}{*}{GPT}                                                                          & \multirow{-3}{*}{Pre-LN}                             & Multi-lingual                                                  & BF16 & Embedding Norm                                                      & INT8                                                & 8 $\times$ 3090                                                                                        \\ \midrule
+PaLM 540B               & $\times$                                                                 & GPT                                                                                            & Pre-LN                                               & English                                                        & BF16 & Manual Adjusting                                                    & {\color[HTML]{9B9B9B} \textit{\small{undisclosed}}} & {\color[HTML]{9B9B9B} \textit{\small{undisclosed}}}                                                    \\ \midrule
+\glm                    & $\checkmark$                                                             & {\color[HTML]{CB0000} \begin{tabular}[c]{@{}c@{}}GLM (Blank \\ Infilling \& MIP)\end{tabular}} & \begin{tabular}[c]{@{}c@{}}Deep-\\ Norm\end{tabular} & \begin{tabular}[c]{@{}c@{}}Bilingual\\ (EN \& CN)\end{tabular} & FP16 & \begin{tabular}[c]{@{}c@{}}Embedding\\ Gradient Shrink\end{tabular} & INT4                                                & {\color[HTML]{CB0000} \begin{tabular}[c]{@{}c@{}}4 $\times$ 3090 or\\ 8 $\times$ 1080 Ti\end{tabular}} \\ \bottomrule[1.2pt]
+\end{tabular}
+}
+\vspace{-6mm}
+\label{tab:intro}
+\end{table}
+
+
+% \cmidrule(l){3-5} \cmidrule(l){6-7} \cmidrule(l){8-9} 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+% \begin{table}[h]
+% \centering
+% \caption{A conceptual comparison of architecture designs and training strategies between GPT-3 175B~\citep{brown2020language}, OPT-175B~\citep{zhang2022opt}, BLOOM-176B~\citep{scao2022what}, and GLM-130B.}
+% \scriptsize
+% \renewcommand\tabcolsep{2pt}
+% \vspace{2mm}
+% \begin{tabular}{@{}
+% m{1.2cm}<{\centering}
+% m{1.4cm}<{\centering}
+% m{2.6cm}<{\centering}
+% m{2.2cm}<{\centering}
+% m{3cm}<{\centering}
+% m{3cm}<{\centering}@{}}
+% \toprule
+% \multirow{2}{*}{Topic}                                                          & \multirow{2}{*}{Issue}                                                                & \multicolumn{2}{c}{Existing Works}                                                                                                                                            & \multicolumn{2}{c}{GLM-130B Solution}                                                                                                                                                                                                         \\ \cmidrule(l){3-6} 
+%                                                                                 &                                                                                       & Solution                                                            & Effect                                                                                                  & Solution                                                                                                         & Effect in GLM-130B                                                                                                         \\ \midrule
+% \multicolumn{6}{c}{\textit{Pre-Training}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \\ \midrule
+% \multirow{7}{*}{\begin{tabular}[c]{@{}c@{}}Architecture \\ Design\end{tabular}} & Training Objective                                                                    & \begin{tabular}[c]{@{}c@{}}GPT-style generation\\ \gob\end{tabular} & Weaker NLU ability                                                                                      & Autoregressive blank infilling from GLM~\citep{du2022glm}                                                        & Strong NLU and NLG ability                                                                                                 \\ \cmidrule(l){2-6} 
+%                                                                                 & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Positional \\ Encoding (PE)\end{tabular}}  & Sinuous PE \go                                                      & Weaker performance                                                                                      & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Rotary PE (RoPE)\\ \citep{su2021roformer}\end{tabular}}               & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Faster and better affinity to\\ bidirectional attention\end{tabular}}           \\
+%                                                                                 &                                                                                       & ALiBi \bloom                                                        & Better zero-shot                                                                                        &                                                                                                                  &                                                                                                                            \\ \cmidrule(l){2-6} 
+%                                                                                 & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Layer Norm\\ (LN)\end{tabular}}            & Pre-LN \gob                                                         & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Instable 100B training; \\ large weight scales\end{tabular}} & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Post-LN enhanced by \\ DeepNorm~\citep{wang2022deepnet}\end{tabular}} & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Stability; small weight scales;\\ likely better tuned performance\end{tabular}} \\
+%                                                                                 &                                                                                       & Sandwich-LN \cogview                                                &                                                                                                         &                                                                                                                  &                                                                                                                            \\ \cmidrule(l){2-6} 
+%                                                                                 & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Feed-forward\\ Network (FFN)\end{tabular}} & FFN \gob                                                            & Weaker performance                                                                                      & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Gated Linear Unit (GLU)\\ \citep{dauphin2017language}\end{tabular}}   & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}Better tuned performance; \\ stable 100B training\end{tabular}}                 \\
+%                                                                                 &                                                                                       & GAU~\citep{hua2022transformer}                                      & Instable training                                                                                       &                                                                                                                  &                                                                                                                            \\ \bottomrule
+% \end{tabular}
+% \end{table}

@@ -1,0 +1,20 @@
+\paragraph{Hard, externally proposed real-world GenAI use cases}
+
+This test presents a novel methodology for evaluating the models by leveraging hundreds of real-world prompts of use-cases shared on the Internet. This dataset predominantly comprises of challenging, long-tail, and complex prompts that represent the diverse and often unpredictable nature of real-world applications. The results below show the relative human rater preference for each the new Gemini 1.5 Flash and Pro models compared to the baseline Gemini 1.0 Pro and Ultra models. Notably, the Gemini 1.5 models demonstrate superior performance compared to the Gemini 1.0 Pro model. Specifically, Gemini 1.5 Pro outperforms both Gemini 1.0 Pro and Ultra, while Gemini 1.5 Flash is on par with Gemini 1.0 Ultra.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & Gemini 1.0 Pro & Gemini 1.0 Ultra \\
+\midrule
+Gemini 1.5 Pro  & \sota{59.9\%} / 11.4\% / 28.7\% & \sota{45.7\%} / 16.7\% / 37.6\% \\
+Gemini 1.5 Flash  & \sota{51.5\%} / 13.9\% / 34.5\% & 38.3\% / 22.0\% / \sota{39.7\%} \\
+\bottomrule
+\end{tabular}
+\caption{The preference results are presented as win/tie/loss percentages, relative preference of each new Gemini model against Gemini 1.0 Pro and Ultra. There were multiple ratings per prompt by different raters and the order of model responses was randomized on the interface.}
+\label{tab:gemini_performance}
+\end{table}
+
+This shift from traditional benchmark datasets provides a more accurate picture of how these models perform in actual online conversations, where they encounter open-ended questions, creative writing prompts, and opinion-seeking queries.  By analyzing their responses to this diverse set of prompts, we can identify each model’s strengths and weaknesses, ultimately guiding future development efforts and ensuring their effectiveness in real-world applications.
+

@@ -1,0 +1,735 @@
+
+
+
+
+\section{Evaluation}
+\label{sec:experiment}
+
+
+
+
+To thoroughly assess the Qwen2 models, consisting of both base and instruction-tuned models, we implement a comprehensive evaluation protocol. 
+This protocol examines a range of competencies, including general knowledge understanding, language comprehension, generation, coding, mathematics, reasoning, and additional areas of expertise. 
+Specifically, base models are assessed using established benchmark datasets for large language models (LLMs), with responses elicited through few-shot prompting, unless specified otherwise. 
+For instruction-tuned models, in addition to benchmark evaluations, we prioritize human preference assessments.
+
+
+
+\subsection{Base Language Models}
+
+In this section, we illustrate the evaluation of the base language models of the Qwen2 series. 
+Specifically, we evaluate the models on benchmark datasets for knowledge and basic capabilities and apply multilingual benchmark datasets to evaluate their support of languages. As there are multiple model sizes, we compare them with the state-of-the-art (SOTA) models of similar or larger sizes. 
+
+\subsubsection{Core Capabilities}
+
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of the 70B+ models.} We compare Qwen2-72B with the baselines, including Mixtral-8x22B, Llama-3-70B, Qwen1.5-110B, and Qwen1.5-72B. For most datasets, Qwen2-72B demonstrates advantages over the baselines.}
+\label{tab:main-72}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} &\textbf{Mixtral-8x22B}  & \textbf{Llama-3-70B} & \textbf{Qwen1.5-72B} & \textbf{Qwen1.5-110B} &\textbf{Qwen2-72B} \\
+\midrule
+\multicolumn{6}{c}{\textit{English}} \\
+\midrule
+MMLU & 77.8  & 79.5 & 77.5 & 80.4 & \textbf{84.2} \\
+MMLU-Pro & 49.5  & 52.8 & 45.8 & 49.4 & \textbf{55.6} \\
+GPQA & 34.3  & 36.3 & 36.3 & 35.9 & \textbf{37.9} \\
+Theorem QA & 35.9  & 32.3 & 29.3 & 34.9 & \textbf{43.1} \\
+BBH  & 78.9   & 81.0 & 65.5 & 74.8 & \textbf{82.4} \\
+HellaSwag  & \textbf{88.7}  & 88.0 &  86.0 & 87.5 & 87.6 \\
+Winogrande  & 85.0  & \textbf{85.3} &  83.0 & 83.5 &  85.1 \\
+ARC-C  & \textbf{70.7}  & 68.8 & 65.9 & 69.6 &  68.9 \\
+TruthfulQA  & 51.0  & 45.6 & \textbf{59.6} & 49.6 & 54.8 \\
+\midrule
+\multicolumn{6}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 46.3  & 48.2 & 46.3 & 54.3 & \textbf{64.6}  \\
+MBPP & 71.7  & 70.4 & 66.9 & 70.9 & \textbf{76.9}  \\
+EvalPlus & 54.1  & 54.8 & 52.9 & 57.7 & \textbf{65.4}  \\
+MultiPL-E & 46.7  & 46.3 & 41.8 & 52.7 & \textbf{59.6}  \\
+\midrule
+\multicolumn{6}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 83.7   & 83.0 & 79.5 & 85.4 & \textbf{89.5} \\
+MATH  & 41.7  & 42.5 & 34.1 & 49.6 & \textbf{51.1} \\
+\midrule
+\multicolumn{6}{c}{\textit{Chinese}} \\
+\midrule
+C-Eval   & 54.6    &  65.2 &  84.1 & 89.1 &  \textbf{91.0} \\
+CMMLU   & 53.4  & 67.2 & 83.5 & 88.3 & \textbf{90.1} \\
+\midrule
+\multicolumn{6}{c}{\textit{Multilingual}} \\
+\midrule
+Exam   & 63.5 &   70.0    &  66.4 &  75.6 &  \textbf{76.6} \\
+Understanding &   77.7    &  79.9 &  78.2 & 78.2 &  \textbf{80.7} \\
+Mathematics &   62.9    &  67.1 &  61.7 & 64.4 &  \textbf{76.0} \\
+Translation &   23.3    &  \textbf{38.0} &  35.6 & 36.2 &  37.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph {Benchmarks and Evaluation Protocol} 
+The common practice of evaluating the core capabilities of base language models is the implementation of benchmark dataset evaluation with few-shot or zero-shot prompting. The evaluation mainly focuses on the model performance of natural language understanding, general question answering, coding, mathematics, scientific knowledge, reasoning, etc. The datasets for evaluation include MMLU~\citep{mmlu} (5-shot), MMLU-Pro~\citep{mmlupro} (5-shot), GPQA~\citep{gpqa} (5shot), Theorem QA~\citep{theoremqa} (5-shot), BBH~\citep{bbh} (3-shot), HellaSwag~\citep{hellaswag} (10-shot), Winogrande~\citep{winogrande} (5-shot), TruthfulQA~\citep{truthfulqa} (0-shot), ARC-C~\citep{arc} (25-shot), HumanEval~\citep{humaneval} (0-shot), MBPP~\citep{mbpp} (0-shot), EvalPlus\citep{evalplus} (0-shot), MultiPL-E~\citep{multiple} (0-shot on Python, C++, Java, PHP, TypeScript, C\#, Bash, and JavaScript), GSM8K~\citep{gsm8k} (5-shot), MATH~\citep{math} (4-shot), C-Eval~\citep{ceval} (5-shot), and CMMLU~\citep{cmmlu} (5-shot). 
+Multilingual datasets can be grouped into four categories: (a) Exam: M3Exam (5-shot, we only choose examples that require no image), IndoMMLU~\citep{koto-etal-2023-indommlu} (3-shot), ruMMLU~\citep{rummlu-mera} (5-shot), and translated MMLU~\citep{msift} (5-shot on Arabic, Spanish, French, Portuguese, German, Italian, Japanese, and Korean); (b) Understanding: BELEBELE~\citep{belebele} (5-shot), XCOPA~\citep{xcopa} (5-shot), XWinograd~\citep{xwinograd} (5-shot), XStoryCloze~\citep{xstory_cloze} (0-shot) and PAWS-X~\citep{paws-x} (5-shot); (c) Mathematics: MGSM~\citep{flores} (8-shot CoT); and (d) Translation: Flores-101~\citep{flores} (5-shot).
+
+
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of the 30B+ dense models and 40B+ MoE models.} %
+Qwen2-57B-A14B, an MoE model with a total of 57 billion parameters and 14 billion activated parameters, is designed to match the performance of 30 billion parameter dense models. 
+This comparison includes dense model baselines: Yi-1.5-34B and Qwen1.5-32B, as well as MoE baselines: Mixtral-8x7B and Jamba. 
+Results demonstrate that Qwen2-57B-A14B achieves competitive performance overall, with a notable superiority in coding and mathematics tasks.%
+}
+\label{tab:main-57a14}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} &\textbf{Jamba}  & \textbf{Mixtral-8x7B} & \textbf{Yi-1.5-34B} & \textbf{Qwen1.5-32B} &\textbf{Qwen2-57B-A14B} \\
+\midrule
+Architecture & MoE & MoE & Dense & Dense & MoE \\
+\# Act Params & 12B & 12B & 32B & 34B & 14B \\
+\# Params & 52B & 47B & 32B & 34B & 57B   \\
+\midrule
+\multicolumn{6}{c}{\textit{English}} \\
+\midrule
+MMLU & 67.4 & 71.8 & \textbf{77.1} & 74.3 & 76.5 \\
+MMLU-Pro & - & 41.0 & \textbf{48.3} & 44.0 & 43.0 \\
+GPQA & - & 29.2 & - & 30.8 & \textbf{34.3} \\
+Theorem QA & - & 23.2 & - & 28.8 & \textbf{33.5} \\
+BBH  & 45.4 &  50.3  & \textbf{76.4} & 66.8 & 67.0 \\
+HellaSwag  & \textbf{87.1} &  86.5  & 85.9 &  85.0 & 85.2 \\
+Winogrande  & 82.5 &  81.9  & \textbf{84.9} &  81.5 &  79.5 \\
+ARC-C  & 64.4 &  \textbf{66.0}  & 65.6 & 63.6 &  64.1 \\
+TruthfulQA  & 46.4 &  51.1  & 53.9 & 57.4 &  \textbf{57.7} \\
+\midrule
+\multicolumn{6}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 29.3 & 37.2 & 46.3 & 43.3 & \textbf{53.0}  \\
+MBPP & - & 63.9 & 65.5 & 64.2 & \textbf{71.9}  \\
+EvalPlus & - & 46.4 & 51.9 & 50.4 & \textbf{57.2}  \\
+MultiPL-E & - & 39.0 & 39.5 & 38.5 & \textbf{49.8}  \\
+\midrule
+\multicolumn{6}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 59.9 &  62.5  & \textbf{82.7} & 76.8 & 80.7 \\
+MATH  & - &  30.8  & 41.7 & 36.1 & \textbf{43.0} \\
+\midrule
+\multicolumn{6}{c}{\textit{Chinese}} \\
+\midrule
+C-Eval   & - &   -    &  - &  83.5 &  \textbf{87.7} \\
+CMMLU   & - &   -    & 84.8 & 82.3 & \textbf{88.5} \\
+\midrule
+\multicolumn{6}{c}{\textit{Multilingual}} \\
+\midrule
+Exam   & - &   56.1    &  58.3 &  61.6 &  \textbf{65.5} \\
+Understanding & - &   70.7    &  73.9 &  76.5 &  \textbf{77.0} \\
+Mathematics & - &   45.0    &  49.3 &  56.1 &  \textbf{62.3} \\
+Translation & - &   29.8    &  30.0 &  33.5 &  \textbf{34.5} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Qwen2-72B} 
+In terms of the largest model of Qwen2, we compare Qwen2-72B with competitive baseline open-weight models, including Mixtral-8x22B~\citep{mixtral}, Llama-3-70B~\citep{llama3}, as well as Qwen1.5-72B~\citep{qwen1.5} and Qwen1.5-110B~\citep{qwen1.5_110}. 
+The results are reported in Table~\ref{tab:main-72}.
+Qwen2-72B outperforms Llama-3-70B in general \textbf{knowledge} understanding on both MMLU and MMLU-Pro, achieving accuracy improvements of 4.7 and 2.8, respectively.
+In \textbf{scientific} assessments, Qwen2-72B demonstrates superiority over Llama-3-70B with enhancements of 1.6 and 9.8  on GPQA and Theorem QA.
+Upon enrichment of \textbf{coding} data, Qwen2-72B exhibits a significant 18.3 and 10.0 percentage point advantage over Qwen1.5-72B in HumanEval and MBPP evaluations.
+Enhanced \textbf{mathematics}-related data allows Qwen2-72B to outperform Qwen1.5-72B by 10.0 and 17.0 percentage points in the GSM8K and MATH benchmarks.
+Qwen2-72B displays \textbf{reasoning} capabilities equivalent to Llama-3-70B, considering BBH, Winogrande, and ARC-C, attributable to its improved coding and mathematical data.
+In assessing language understanding in \textbf{Chinese}, Qwen2-72B significantly outperforms Mixtral-8x22B and Llama-3-70B, and also outperforms Qwen1.5-72B.
+
+
+
+\paragraph{Qwen2-57B-A14B} 
+For the evaluation of the MoE model, Qwen2-57B-A14B is compared against baselines of similar sizes. 
+These baselines include other MoE models, such as Mixtral-8x7B~\citep{mixtral} and Jamba~\citep{jamba}, and dense models, such as Yi-1.5-34B~\citep{yi} and Qwen1.5-32B~\citep{qwen1.5}, both of which have approximately 30 billion parameters. 
+The results are shown in Table~\ref{tab:main-57a14}.
+We anticipate that Qwen2-57B-A14B, which activates 14 billion parameters, will match the performance of a 30 billion parameter dense equivalent Qwen2 model.
+Our evaluation reveals that Qwen2-57B-A14B performs comparably to Yi-1.5-34B in natural language understanding tasks. 
+Moreover, it outperforms the baseline models in coding and mathematics tasks. 
+Additionally, Qwen2-57B-A14B demonstrates robust Chinese language understanding capabilities, rivaling the larger Qwen2-72B model.
+In essence, Qwen2-57B-A14B is an efficient model that, while activating only 14 billion parameters per forward pass, maintains the performance level of a 30 billion parameter dense model.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of the 7B+ models.} We compare Qwen2-7B with previously released state-of-the-art 7B+ models including Mixtral-7B, Gemma-7B, Llama-3-8B, and our previous Qwen1.5-7B. Qwen2-7B demonstrates significant advantages over the baselines in most of the evaluation datasets.}
+\label{tab:main-7}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} &\textbf{Mistral-7B}  & \textbf{Gemma-7B} & \textbf{Llama-3-8B} & \textbf{Qwen1.5-7B} &\textbf{Qwen2-7B} \\
+\midrule
+\multicolumn{6}{c}{\textit{English}} \\
+\midrule
+MMLU & 64.2 & 64.6 & 66.6 & 61.0 & \textbf{70.3} \\
+MMLU-Pro & 30.9 & 33.7 & 35.4 & 29.9 & \textbf{40.0} \\
+GPQA & 24.7 & 25.7 & 25.8 & 26.7 & \textbf{31.8} \\
+Theorem QA & 19.2 & 21.5 & 22.1 & 14.2 & \textbf{31.1} \\
+BBH  & 56.1 &  55.1  & 57.7 & 40.2 & \textbf{62.6} \\
+HellaSwag  & \textbf{83.2} &  82.2  & 82.1 & 78.5 & 80.7 \\
+Winogrande  & 78.4 &  \textbf{79.0}  & 77.4 &  71.3 &  77.0 \\
+ARC-C  & 60.0 &  \textbf{61.1}  & 59.3 & 54.2 &  60.6 \\
+TruthfulQA  & 42.2 &  44.8  & 44.0 & 51.1 &  \textbf{54.2} \\
+\midrule
+\multicolumn{6}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 29.3 & 37.2 & 33.5 & 36.0 & \textbf{51.2}  \\
+MBPP & 51.1 & 50.6 & 53.9 & 51.6 & \textbf{65.9}  \\
+Evalplus & 36.4 & 39.6 & 40.3 & 40.0 & \textbf{54.2}  \\
+MultiPL-E & 29.4 & 29.7 & 22.6 & 28.1 & \textbf{46.3}  \\
+\midrule
+\multicolumn{6}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 52.2 &  46.4  & 56.0 & 62.5 & \textbf{79.9} \\
+MATH  & 13.1 &  24.3  & 20.5 & 20.3 & \textbf{44.2} \\
+\midrule
+\multicolumn{6}{c}{\textit{Chinese}} \\
+\midrule
+C-Eval   & 47.4 &   43.6   &  49.5 &  74.1 &  \textbf{83.2} \\
+CMMLU   & - &   -    & 50.8 & 73.1 & \textbf{83.9} \\
+\midrule
+\multicolumn{6}{c}{\textit{Multilingual}} \\
+\midrule
+Exam   & 47.1 &   42.7    &  52.3 &  47.7 &  \textbf{59.2} \\
+Understanding & 63.3 &  58.3    &  68.6 &  67.6 &  \textbf{72.0} \\
+Mathematics & 26.3 &   39.1    &  36.3 &  37.3 &  \textbf{57.5} \\
+Translation & 23.3 &   31.2    &  \textbf{31.9} &  28.4 &  31.5 \\
+\bottomrule
+\end{tabular}
+\vspace{-1\baselineskip}
+\end{table}
+
+\paragraph{Qwen2-7B}
+The 7B model is widely utilized, as it enables the execution in 16-bit floating points on accelerators equipped with 16GB memory. 
+Our focus is on comparing this model with other leading 7B models, including Llama-3-8B, which has recently demonstrated exceptional performance in the Chatbot Arena~\citep{arena}. 
+This comparison also includes Mistral-7B-v0.2~\citep{mistral}, Gemma-7B~\citep{gemma}, and our predecessor, Qwen1.5-7B~\citep{qwen1.5}.
+The results can be found in Table~\ref{tab:main-7}.
+Qwen2-7B demonstrates superior performance across most datasets compared to other models, particularly excelling in coding tasks, mathematics, and Chinese language tasks. It also shows strong performance in multilingual understanding and exams. 
+This indicates that Qwen2-7B has been optimized for a wide range of language and logic-based tasks, showcasing its versatility and advanced capabilities.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of the smaller models.} We compare our Qwen2-0.5B and Qwen2-1.5B with the previous SOTA small models including Phi-2, Gemma-2B and Qwen1.5-1.8B. Qwen2-0.5B with a much smaller model size achieves competitive performance, and Qwen2-1.5B significantly outperforms Qwen2-0.5B.}
+\label{tab:main-small}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} &\textbf{Phi-2}  & \textbf{Gemma-2B} & \textbf{Qwen1.5-1.8B} & \textbf{Qwen2-0.5B} &\textbf{Qwen2-1.5B} \\
+\midrule
+\# Non-Emb Params & 2.5B & 2.0B & 1.2B & 0.3B & 1.2B \\
+\midrule
+MMLU & 52.7 & 42.3 & 46.8 & 45.4 & \textbf{56.5} \\
+MMLU-Pro & - & 15.9 & - & 14.7 & 21.8 \\
+Theorem QA & - & - & - & 8.9 & \textbf{15.0} \\
+BBH  & \textbf{43.4} &  35.2  & 24.2 & 28.4 & 37.2 \\
+HellaSwag  & \textbf{73.1} &  71.4  & 61.4 &  49.3 & 66.6 \\
+Winogrande  & \textbf{74.4} &  66.8  & 60.3 &  56.8 &  66.2 \\
+ARC-C  & \textbf{61.1} &  48.5  & 37.9 & 31.5 &  43.9 \\
+TruthfulQA  & 44.5 &  33.1  & 39.4 & 39.7 &  \textbf{45.9} \\
+\midrule
+HumanEval & \textbf{47.6} & 22.0 & 20.1 & 22.0 & 31.1 \\
+MBPP & \textbf{55.0} & 29.2 & 18.0 & 22.0 & 37.4  \\
+\midrule
+GSM8K & 57.2 &  17.7  & 38.4 & 36.5 & \textbf{58.5} \\
+MATH  & 3.5 &  11.8  & 10.1 & 10.7 & \textbf{21.7} \\
+\midrule
+C-Eval   & 23.4 &   28.0    &  59.7 &  58.2 &  \textbf{70.6} \\
+CMMLU   & 24.2 &   -    & 57.8 & 55.1 & \textbf{70.3} \\
+\bottomrule
+\end{tabular}
+\vspace{\baselineskip}
+\end{table}
+
+
+\paragraph{Qwen2-1.5B \& Qwen2-0.5B}
+To evaluate the performance of our smaller models, specifically Qwen2-1.5B and Qwen2-0.5B, we compare them against established baselines: Phi-2~\citep{phi2}, Gemma-2B~\citep{gemma}, and Qwen1.5-1.8B~\citep{qwen1.5}.
+The results are given in Table~\ref{tab:main-small}.
+In language understanding, Qwen2-1.5B outperforms Phi-2, a model trained on textbook-like data. 
+For coding tasks, Qwen2-0.5B matches the performance of Gemma-2B and Qwen1.5-1.8B, while Qwen2-1.5B surpasses these baselines, except for Phi-2.
+Both Qwen2 models exhibit superior performance in mathematics compared to their competitors.
+In terms of general reasoning, we find that Phi-2 generally outperforms all others, which to some extent reflects the significance of textbook data for reasoning capabilities. 
+In TruthfulQA, Qwen2-1.5B performs the best, demonstrating that smaller models does not necessarily suffer from hallucination.
+In Chinese language understanding, both Qwen2 models outperform all the others, a trend consistent with larger models in their respective comparisons.
+
+
+In general, the Qwen2 series demonstrates superior performance against the baselines across different model sizes.
+Notably, Qwen2-72B exhibits the highest performance among all Qwen2 models, underscoring the efficacy of model size scaling. %
+
+
+
+
+
+\subsection{Instruction-tuned Model}
+
+To critically evaluate instruction-tuned models, we implement a multifaceted approach. 
+Assessments of foundational skills and human preferences are conducted using open datasets and benchmarks. 
+Our detailed in-house examinations further probe model competencies in key areas. 
+A particular focus is placed on assessing long context capability.
+Safety measures include multilingual safety assessments and red teaming exercises. 
+The following sections detail the evaluation methods and their outcomes.
+
+
+\subsubsection{Open Benchmark Evaluation}
+
+To comprehensively evaluate the quality of instruction-tuned models, we compile automatic and human evaluation to assess the capabilities and human preference. 
+For the evaluation of basic capabilities, we apply similar datasets in the pre-trained model evaluation, which target on natural language understanding, coding, mathematics, and reasoning. 
+Specifically, we evaluate on MMLU, MMLU-Pro, GPQA, and Theorem QA for language understanding and knowledge, HumanEval, MBPP, MultiPL-E, and LiveCodeBench v1~\citep{livecodebench} for coding, GSM8K and MATH for mathematics.
+Additionally, we assess the performance of human preference alignment and instruction following by evaluating on benchmarks including MT-Bench~\citep{mtbench}, Arena-Hard~\citep{arena-hard}, AlignBench~\citep{alignbench}, MixEval~\citep{mixeval} whose results approximate those of Chatbot Arena, and IFEval~\citep{ifeval}\footnote{For simplicity, we report the results of the subset \textit{strict-prompt}.} for instruction following.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of 70B+ instruction-tuned models.} We compare Qwen2-72B-Instruct with Mixtral-8x22B-Instruct, Llama-3-70B-Instruct, Qwen1.5-72B-Chat, and Qwen1.5-110B-Chat. ``-Instruct'' or ``-Chat'' is omitted in the table. Qwen2-72B-Instruct demonstrates advantages in core capabilities, and superior performance in human preference alignment.}
+\label{tab:70b_instruct_result}
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} & \textbf{Mixtral-8x22B}  & \textbf{Llama-3-70B} & \textbf{Qwen1.5-72B} & \textbf{Qwen1.5-110B} &\textbf{Qwen2-72B} \\
+\midrule
+\multicolumn{6}{c}{\textit{English}} \\
+\midrule
+MMLU  & 74.0 & 82.0 & 75.6 & 76.5 & \textbf{82.3} \\
+MMLU-Pro & 56.1 & 56.2  & 51.7 & 50.5  & \textbf{64.4} \\
+GPQA & \textbf{49.7}  & 41.9 & 39.4 & 32.8 & 42.4 \\
+Theorem QA & 40.8  & 42.5 & 28.8 & 18.8 & \textbf{44.4} \\
+\midrule
+\multicolumn{6}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 73.8  & 81.7 & 71.3 & 74.4 & \textbf{86.0}  \\
+MBPP & 75.9  & \textbf{82.3} & 71.9 & 76.4 & 80.2  \\
+MultiPL-E & 61.1  & 63.4 & 48.1 & 55.4 & \textbf{69.2}  \\
+LiveCodeBench \textit{v1} & 21.8  & 29.3 & 17.9 & 25.3 & \textbf{35.7}  \\
+\midrule
+\multicolumn{6}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 89.1 & 93.0 & 82.7 & 84.5  & \textbf{93.2} \\
+MATH  & 47.4  & 50.4 & 42.5 & 42.0 & \textbf{69.0} \\
+\midrule
+\multicolumn{6}{c}{\textit{Alignment}} \\
+\midrule
+MT-Bench   & 8.66    &  8.95 &  8.61 & 8.88 &  \textbf{9.12} \\
+MixEval  & 82.3  & 84.0 & 84.1 & 85.7 & \textbf{86.7} \\
+Arena-Hard  & 36.4  & 41.1 & 36.1 & 39.8 & \textbf{48.1} \\
+IFEval \textit{strict-prompt} & 67.1  & 77.3 & 55.8 & 57.5 & \textbf{77.6} \\
+AlignBench  & -  & 7.42 & 7.28 & 7.87 & \textbf{8.27} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph{Qwen2-72B-Instruct}
+We compare Qwen2-72B-Instruct against the instruction-tuned models including Mixtral-8x22B-Instruct, Llama-3-70B-Instruct, as well as Qwen1.5-72B-Chat. 
+The results are presented in Table~\ref{tab:70b_instruct_result}.
+It can be found that a strong base language model can help boost the downstream performance of the instruction-tuned model. 
+Specifically, Qwen2-72B-Instruct outshines its peers in areas such as language understanding, coding, and mathematics, with the exception of GPQA and MBPP.
+Regarding human preference alignment and instruction following, Qwen2-72B has significant advantages over the baselines.
+We assume this achievement is attributed to both the high-quality pre-trained model and improvements in both data and training techniques for post-training.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of 30B+ dense and 40B+ MoE instruction-tuned models.} We compare Qwen2-57B-A14B-Instruct with the similar-size MoE model Mixtral-8x7B-Instruct, 30B dense models such as Yi-1.5-34B-Chat and Qwen1.5-32B-Chat. ``-Instruct'' or ``-Chat'' is omitted in the table. Qwen2-57B-A14B-Instruct is competitive with the recent SOTA 30B dense models, and significantly outcompetes the MoE baseline.}
+\label{tab:moe_instruct_result}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Datasets} & \textbf{Mixtral-8x7B}  & \textbf{Yi-1.5-34B} & \textbf{Qwen1.5-32B} & \textbf{Qwen2-57B-A14B} \\
+\midrule
+Architecture & MoE & Dense & Dense & MoE \\
+\# Act Params & 12B & 32B & 34B & 14B \\
+\# Params & 47B & 32B & 34B & 57B   \\
+\midrule
+\multicolumn{5}{c}{\textit{English}} \\
+\midrule
+MMLU  & 71.4 & \textbf{76.8} & 74.8 & 75.4 \\
+MMLU-Pro & 43.3 & 52.3 & 46.4 & \textbf{52.8} \\
+GPQA & - & - & 30.8 & \textbf{34.3} \\
+Theorem QA & - & - & 30.9 & \textbf{33.1} \\
+\midrule
+\multicolumn{5}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 45.1 & 75.2 & 68.3 & \textbf{79.9}  \\
+MBPP & 59.5 & \textbf{74.6} & 67.9 & 70.9 \\
+MultiPL-E & - & - & 50.7 & \textbf{66.4}  \\
+LiveCodeBench \textit{v1} & 12.3 & - & 15.2 & \textbf{25.5}  \\
+\midrule
+\multicolumn{5}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 65.7 & \textbf{90.2} & 83.6 & 85.3  \\
+MATH  & 30.7 & \textbf{50.1} & 42.4 & 49.1 \\
+\midrule
+\multicolumn{5}{c}{\textit{Alignment}} \\
+\midrule
+MT-Bench   & 8.30 & 8.50 & 8.30 & \textbf{8.55} \\
+MixEval  & 70.0 & 81.7 & 81.0 & \textbf{82.3} \\
+IFEval \textit{strict-prompt} & - & - & 50.3 & \textbf{59.9} \\
+AlignBench  & 5.70 & 7.20 & 7.19 & \textbf{7.36} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph{Qwen2-57B-A14B-Instruct}
+For medium-size models, we compare Qwen2-57B-A14B-Instruct with Mixtral-8x7B-Instruct, another MoE baseline, as well as the dense SOTA models with over 30 billion parameters, e.g., Yi-1.5-34B-Chat and Qwen1.5-32B-Chat. 
+The results are provided in Table~\ref{tab:moe_instruct_result}.
+Compared with Qwen1.5-32B-Chat, Qwen2-57B-A14B-Instruct reaches superior performance in almost all benchmarks, and compared with the 30B SOTA model Yi-1.5-34B-Chat, Qwen2-57B-A14B-Instruct has gained advantages in most evaluations except for those for mathematics. 
+In terms of the evaluation for alignment, the advantages of Qwen2-57B-A14B-Instruct are notably evident.
+
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of 7B+ instruction-tuned models.} We compare Qwen2-7B-Instruct with the recent SOTA models with 7-9 billion parameters, including Llama-3-8B-Instruct, Yi-1.5-9B-Chat, GLM-4-9B-Chat, and Qwen1.5-7B-Chat. ``-Instruct'' or ``-Chat'' is omitted in the table. Qwen2-7B-Instruct demonstrates competitive performance against Llama-3-8B-Instruct.}
+\label{tab:7b_instruct_result}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Datasets} & \textbf{Llama-3-8B}  & \textbf{Yi-1.5-9B} & \textbf{GLM-4-9B} & \textbf{Qwen1.5-7B} &\textbf{Qwen2-7B} \\
+\midrule
+\multicolumn{6}{c}{\textit{English}} \\
+\midrule
+MMLU  & 68.4 & 69.5 & \textbf{72.4} & 59.5 & 70.5 \\
+MMLU-Pro & 41.0 & - & - & 29.1 & \textbf{44.1} \\
+GPQA & 34.2 & - & - & 27.8 & \textbf{34.3} \\
+Theorem QA & 23.0 & - & - & 14.1 & \textbf{25.3} \\
+\midrule
+\multicolumn{6}{c}{\textit{Coding}} \\
+\midrule
+HumanEval & 62.2 & 66.5 & 71.8 & 46.3 & \textbf{79.9}  \\
+MBPP & \textbf{67.9} & - & - & 48.9 & 67.2  \\
+MultiPL-E & 48.5 & - & - & 27.2 & \textbf{59.1}  \\
+LiveCodeBench \textit{v1} & 17.3 & - & - & 6.0 & \textbf{26.6}  \\
+\midrule
+\multicolumn{6}{c}{\textit{Mathematics}} \\
+\midrule
+GSM8K & 79.6 & 84.8 & 79.6 & 60.3 & \textbf{85.7} \\
+MATH  & 30.0 & 47.7 & 50.6 & 23.2 & \textbf{52.9} \\
+\midrule
+\multicolumn{6}{c}{\textit{Alignment}} \\
+\midrule
+MT-Bench   & 8.05 & 8.20 & 8.35 & 7.60 & \textbf{8.41} \\
+MixEval  & 75.0 & 74.2 & - & 71.4 & \textbf{76.5} \\
+IFEval \textit{strict-prompt} & \textbf{72.1} & - & 69.0 & 38.3 & 54.7 \\
+AlignBench  & 6.20 & 6.90 & 7.01 & 6.20 & \textbf{7.21} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph{Qwen2-7B-Instruct}
+Within the spectrum of 7B to 9B models, we compare Qwen2-7B-Instruct with Llama-3-8B-Instruct, Yi-1.5-9B-Chat, GLM-4-9B-Chat, and Qwen1.5-7B-Chat. 
+The results can be found in Table~\ref{tab:7b_instruct_result}.
+Qwen2-7B-Instruct demonstrates substantial advancements compared to its predecessor, Qwen1.5-7B-Chat, across comprehensive evaluations, notably achieving higher scores in coding and mathematics-related tasks.
+Compared with the recent SOTA model, Llama-3-8B-Instruct, Qwen2-7B-Instruct demonstrates competitive performance and specifically it achieves superior performance in coding. Nonetheless, in terms of instruction following, Qwen2-7B-Instruct greatly falls behind the competitor. 
+To address this limitation, we plan to augment the 7B model's instruction-following ability by enhancing the quality of post-training data, ensuring a more robust understanding and execution of complex commands.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of smaller instruction-tuned models.} We compare both Qwen2-0.5B-Instruct and Qwen2-1.5B-Instruct with Qwen1.5-0.5B-Chat and Qwen2-1.8B-Chat. ``-Instruct'' or ``-Chat'' is omitted in the table. Compared with the similar-size baselines, Qwen2 significant surpasses the performance of Qwen1.5.}
+\label{tab:small_instruct_result}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Datasets} & \textbf{Qwen1.5-0.5B} & \textbf{Qwen2-0.5B} & \textbf{Qwen1.5-1.8B} & \textbf{Qwen2-1.5B} \\
+\midrule
+MMLU & 35.0 & \textbf{37.9} & 43.7 & \textbf{52.4} \\
+HumanEval & 10.4 & \textbf{29.9} & 27.4 & \textbf{47.0} \\
+MBPP & 14.5 & \textbf{37.8} & 28.6 & \textbf{51.9} \\
+GSM8K & 11.3 & \textbf{40.1} & 35.3 & \textbf{61.6} \\
+IFEval \textit{strict-prompt} & 14.6 & \textbf{20.0} & 16.8 & \textbf{29.0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Qwen2-1.5B-Instruct \& Qwen2-0.5B-Instruct}
+In the context of smaller models, we compare Qwen2-0.5B-Instruct with Qwen1.5-0.5B-Chat, and Qwen2-1.5B-Instruct with Qwen1.5-1.8B-Chat.
+Notably, the complexity of certain datasets designed for larger models exceeds the capabilities of these smaller models; thus, our analysis focuses on a selected subset.
+As detailed in Table~\ref{tab:small_instruct_result}, the Qwen2 models demonstrate a marked advantage over their predecessors in both core capabilities and instruction-following tasks.
+The achievement mainly attributes to the scaling of pre-training data. %
+Consequently, our results affirm that data scaling remains an effective strategy for enhancing model performance, even in the domain of sub-billion parameter models.
+
+
+\subsubsection{In-house Automatic Evaluation}
+
+
+
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Performances of Qwen2-Instruct models on our in-house Chinese automatic evaluation benchmark.} Scores of Qwen2 models surpassing their comparable-sized Qwen1.5 counterparts are in bold. Qwen2-57B-A14B-Instruct is compared with Qwen1.5-32B-Chat.}
+\label{tab:eval_v10_CN}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Models} & \textbf{Knowledge} & \textbf{Exam} & \textbf{Comprehension} & \textbf{Coding} & \textbf{Math} & \textbf{Reasoning} & \textbf{Avg.} \\
+\midrule
+\multicolumn{8}{c}{\textit{Proprietary LLMs}} \\
+\midrule
+GPT-4o-2024-05-13 & 66.68  & 69.04  & 76.85 & 59.58 & 71.16 & 69.94 & 68.87 \\
+Qwen-Max-0428 & 76.65  & 74.80  & 73.66 & 49.48 & 66.01 & 70.84 & 68.57 \\
+\midrule
+\multicolumn{8}{c}{\textit{Qwen1.5 Series}} \\
+\midrule
+Qwen1.5-0.5B-Chat & 28.55  & 36.99  & 29.70 & 3.82 & 13.10 & 25.47 & 22.94 \\
+Qwen1.5-1.8B-Chat & 30.31  & 44.98  & 44.81 & 6.86 & 29.85 & 34.61 & 31.90 \\
+Qwen1.5-4B-Chat & 33.67  & 47.17  & 50.44 & 14.05 & 36.20 & 39.98 & 36.92 \\
+Qwen1.5-MoE-A2.7B-Chat & 52.76  & 60.49  & 52.84 & 19.34 & 38.45 & 43.07 & 44.49 \\
+Qwen1.5-7B-Chat & 56.77  & 59.36  & 55.50 & 18.85 & 46.41 & 48.77 & 47.61 \\
+Qwen1.5-14B-Chat & 63.35  & 66.13  & 60.06 & 28.19 & 54.80 & 50.20 & 53.79 \\
+Qwen1.5-32B-Chat & 68.63  & 67.59  & 64.67 & 35.28 & 60.62 & 62.87 & 59.94 \\
+Qwen1.5-72B-Chat & 71.52  & 70.04  & 66.70 & 38.22 & 63.09 & 61.30 & 61.81 \\
+Qwen1.5-110B-Chat & 76.26  & 74.00  & 71.25 & 44.25 & 64.92 & 64.47 & 65.86 \\
+\midrule
+\multicolumn{8}{c}{\textit{Qwen2 Series}} \\
+\midrule
+Qwen2-0.5B-Instruct & 28.18  & \textbf{38.09}  & \textbf{35.90} & \textbf{9.40} & \textbf{21.20} & \textbf{25.61} & \textbf{26.40} \\
+Qwen2-1.5B-Instruct & \textbf{35.46}  & \textbf{51.93}  & 44.70 & \textbf{14.05} & \textbf{34.58} & \textbf{35.94} & \textbf{36.11} \\
+Qwen2-7B-Instruct & \textbf{61.54}  & \textbf{66.66}  & \textbf{59.63} & \textbf{34.74} & \textbf{60.99} & \textbf{58.22} & \textbf{56.96} \\
+Qwen2-57B-A14B-Instruct & 64.15  & \textbf{73.67}  & \textbf{67.52} & \textbf{40.66} & \textbf{63.90} & 59.89 & \textbf{61.63} \\
+Qwen2-72B-Instruct & \textbf{76.19}  & \textbf{75.65}  & \textbf{74.72} & \textbf{49.53} & \textbf{70.80} & \textbf{70.59} & \textbf{69.58} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Performances of Qwen2-Instruct models on our in-house English automatic evaluation benchmark.} Scores of Qwen2 models surpassing their comparable-sized Qwen1.5 and Llama-3 counterparts are in bold. Qwen2-57B-A14B-Instruct is compared with Qwen1.5-32B-Chat.}
+\label{tab:eval_v10_EN}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Models} & \textbf{Knowledge} & \textbf{Comprehension} & \textbf{Coding} & \textbf{Math} & \textbf{Avg.} \\
+\midrule
+\multicolumn{6}{c}{\textit{Proprietary LLMs}} \\
+\midrule
+GPT-4o-2024-05-13 & 87.29 & 76.30 & 55.87 & 84.99 & 76.11 \\
+Qwen-Max-0428 & 80.73 & 71.63 & 48.76 & 79.12 & 70.06 \\
+\midrule
+\multicolumn{6}{c}{\textit{Qwen1.5 Series}} \\
+\midrule
+Qwen1.5-0.5B-Chat  & 30.12 & 25.44 & 1.78 & 15.48 & 18.21 \\
+Qwen1.5-1.8B-Chat & 40.37 & 41.87 & 4.99 & 29.71 & 29.23 \\
+Qwen1.5-4B-Chat & 51.44 & 50.16 & 15.45 & 44.83 & 40.47 \\
+Qwen1.5-MoE-A2.7B-Chat & 61.64 & 54.79 & 21.28 & 50.46 & 47.04 \\
+Qwen1.5-7B-Chat & 64.86 & 58.61 & 20.79 & 54.24 & 49.62 \\
+Qwen1.5-14B-Chat & 74.41 & 59.80 & 28.18 & 66.91 & 57.32 \\
+Qwen1.5-32B-Chat & 76.38 & 64.70 & 37.39 & 73.04 & 62.88 \\
+Qwen1.5-72B-Chat & 77.59 & 67.58 & 37.30 & 73.76 & 64.06 \\
+Qwen1.5-110B-Chat & 78.29 & 70.17 & 44.12 & 78.87 & 67.86 \\
+\midrule
+\multicolumn{6}{c}{\textit{Llama-3 Series}} \\
+\midrule
+Llama-3-8B-Instruct  & 71.01 & 64.71 & 42.56 & 65.82 & 61.03 \\
+Llama-3-70B-Instruct  & 83.06 & 76.31 & 57.18 & 79.70 & 74.06 \\
+\midrule
+\multicolumn{6}{c}{\textit{Qwen2 Series}} \\
+\midrule
+Qwen2-0.5B-Instruct & \textbf{43.19} & \textbf{29.57} & \textbf{6.95} & \textbf{31.52} & \textbf{27.81} \\
+Qwen2-1.5B-Instruct & \textbf{56.03} & \textbf{45.08} & \textbf{17.61} & \textbf{50.44} & \textbf{42.29} \\
+Qwen2-7B-Instruct & \textbf{73.75} & 63.09 & 36.41 & \textbf{75.67} & \textbf{62.23} \\
+Qwen2-57B-A14B-Instruct & \textbf{76.80} & \textbf{67.92} & \textbf{42.37} & \textbf{77.04} & \textbf{66.03} \\
+Qwen2-72B-Instruct & 83.00 & 73.58 & 53.03 & \textbf{82.15} & 72.94 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Despite a number of open benchmark datasets for the evaluation, we believe that it is far from sufficient to fully comprehend the capabilities of LLMs. 
+Specifically, we have made a series of in-house datasets that assess different capabilities of the models, e.g., knowledge understanding, text generation, coding, etc. 
+The evaluation is in Chinese and English.
+The results are gathered in Table~\ref{tab:eval_v10_CN} and Table~\ref{tab:eval_v10_EN}, respectively.
+
+\paragraph{Chinese Evaluation} 
+
+For the evaluations in Chinese, we focus on comparing the performance of Qwen2 models with the Qwen1.5 counterparts. 
+For the small models, Qwen2-1.5B-Instruct generally outperforms Qwen1.5-1.8B-Chat in almost all the evaluations even with fewer parameters. 
+In terms of the comparison of 7B models, the advantages of Qwen2 are more significant. 
+Noteworthy is Qwen2-72B's superior performance to Qwen1.5-110B-Chat, despite the latter's greatly more parameters.
+The MoE model displays superior performance across most domains relative to Qwen1.5-32B-Chat, excluding knowledge understanding.
+This discrepancy may be attributed to a short of pre-training tokens.
+In the near future, we are about to continue the pre-training of the MoE model to discover its scaling behaviors.
+
+\paragraph{English Evaluation}
+
+For English, we compare Qwen2 with both Qwen1.5 and Llama-3. 
+Similarly, the small models of Qwen2 significantly outcompete the Qwen1.5 counterparts. 
+However, in comparison with Llama-3-70B, Qwen2-72B-Instruct is falling behind by small margins especially in comprehension and coding. 
+We assume both the amount of English tokens for pre-training and the quantity and diversity of data for post-training lead to the performance gap in English. 
+
+
+\subsubsection{Long Context Capabilities}
+
+Three methods to evaluate long context capabilities are employed: the Needle in a Haystack (NIAH, \citealp{niah}), NeedleBench~\citep{opencompass}, and LV-Eval~\citep{yuan2024lveval}.
+
+\paragraph{Needle in a Haystack}
+
+This experiment assesses a model's proficiency in pinpointing facts within voluminous texts. 
+Texts with 8K, 16K, ..., 128K tokens in length were crafted, with facts strategically positioned at varying depths. 
+Each depth interval, e.g., from 0\% to 10\%, encompassed two instances. 
+For contexts over 32K, YARN~\citep{yarn} was applied in this evaluation. 
+As illustrated in Figure~\ref{fig:needle_in_haystack}, Qwen2-72B-Instruct exhibits exceptional accuracy in retrieving information from the entire 128K context. 
+Coupled with its inherent strength, this model emerges as the optimal choice for processing extensive texts, assuming sufficient resources are accessible.
+Additionally, models within the same series showcases remarkable performance across different context lengths. 
+Precisely, Qwen2-7B-Instruct achieves a high level of accuracy in handling contexts up to 128K tokens. 
+Meanwhile, Qwen2-57B-A14B-Instruct manages contexts up to 64K tokens proficiently, and the two smaller models in the Qwen2 series could support contexts of 32K tokens.
+
+
+
+
+\begin{figure}[tbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/needle_in_haystack.pdf}
+    \caption{\textbf{Performance of Qwen2 instruction-tuned models on Needle in A Haystack Test.} All models that supports context lengths above 32k tokens integrates the YARN mechanism.}
+    \label{fig:needle_in_haystack}
+\end{figure}
+
+\begin{table}[tbp]
+\centering
+\caption{\textbf{Performance of Qwen2-72B-Instruct and Qwen2-7B-Instruct on NeedleBench and LV-Eval.} \textit{+YARN+DCA} does not change the model behavior within 32k tokens.}
+\label{tab:longtext_benchmark}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+\multirow{2}{*}{\textbf{Datasets}} & \multicolumn{4}{c}{\textbf{NeedleBench}} & \multicolumn{5}{c}{\textbf{LV-Eval}} \\\cmidrule(r){2-5}\cmidrule(l){6-10}
+& \textbf{8k} & \textbf{32k} & \textbf{128k} & \textbf{256k} & \textbf{16k} & \textbf{32k} & \textbf{64k} & \textbf{128k} &  \textbf{256k} \\
+\midrule
+ChatGLM4-9B-1M & 56.61 & 49.15 & 44.30 & 45.29 & 46.40 & 43.23 & 42.92 & 40.41 & 36.95 \\
+\midrule
+Qwen2-7B-Instruct  & \multirow{2}{*}{87.07} & \multirow{2}{*}{73.64} & 38.77 & 2.92 & \multirow{2}{*}{49.77} & \multirow{2}{*}{46.93} & 28.03 & 11.01 & 0.55 \\
+\ \ + YARN + DCA &  &  & 66.32 & 60.71 &  &  & 42.14 & 36.64 & 34.72  \\
+\midrule
+Qwen2-72B-Instruct  &  \multirow{2}{*}{\bf 91.90} & \multirow{2}{*}{\bf 92.01} & 73.05 & 17.13 & \multirow{2}{*}{\bf 58.82} & \multirow{2}{*}{\bf 56.70} & 42.92 & 31.79 & 2.88 \\
+\ \ + YARN + DCA  &  &  & \bf 90.27 & \bf 85.21 & & & \bf 53.03 & \bf 48.83 & \bf \bf 42.35 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{NeedleBench}
+
+NeedleBench ups the challenge on NIAH by including multiple facts (two to five) in passages, necessitating simultaneous identification and multi-hop reasoning. 
+Table~\ref{tab:longtext_benchmark} reveals that the integration of YARN and DCA~\citep{chunkllama} notably improves Qwen2 models' long-context abilities. 
+Qwen2-7B-Instruct surpasses ChatGLM4-9B-1M~\citep{chatglm4}, which claims a 1M context length.
+Moreover, Qwen2-72B-Instruct demonstrates strong performance, with an accuracy reduction of just 6 points, compared to ChatGLM4-9B-1M, which shows a more pronounced decline of 11 points, particularly given its lower initial accuracy.
+
+
+\paragraph{LV-Eval}
+
+LV-Eval comprises 11 diverse QA datasets that demand comprehension of multiple pieces of evidence at once. 
+To rectify the shortcomings of its original metric, which was excessively stringent and led to a high rate of false negatives, we adopt the keyword recall as the reported score. 
+As shown in Table \ref{tab:longtext_benchmark}, integrating YARN and DCA substantially bolsters the long-context competencies of Qwen2 models on LV-Eval. 
+Qwen2-7B-Instruct achieves parity with ChatGLM4-9B-1M, albeit with a more noticeable decline at extended contexts. Moreover, Qwen2-72B-Instruct demonstrates strong performance across all lengths, confirming its proficiency in handling long-context tasks.
+
+
+
+
+
+
+
+\subsubsection{Multilingual Evaluation}
+
+For the multilingual evaluation, we implement a comprehensive human evaluation for the assessment of multilingual capabilities. 
+Specifically, we design diverse test cases assessing different capabilities of large language models, and we have test cases that are in a number of languages. 
+For the annotators, we invite one professional annotator for each language who majors in the language for the evaluation. 
+For each test case, the annotator grades the response from model with a score from 1 to 5.
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of Qwen2-72B-Instruct and proprietary LLMs in multilingual human evaluation.} We compare Qwen2-72B-Instruct with GPT-3.5-Turbo-1106, GPT-4-Turbo-0409, GPT-4o-0513, Claude-3-Opus-0229. Scores range from 1 to 5. Overall, Qwen2-72B-Instruct performs substantially better than GPT-3.5-Turbo but there is progress to be made to be competitive with the proprietary models released in the last 6 months.}
+\label{tab:multilingual_language}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Language} &\textbf{GPT-3.5-Turbo}  & \textbf{GPT-4-Turbo} & \textbf{GPT-4o} & \textbf{Claude-3-Opus} &\textbf{Qwen2-72B-Instruct} \\
+\midrule
+Arabic & 2.52 & 3.44 & 3.55 & 4.15 & 3.86 \\
+French & 3.47 & 4.19 & 4.16 & 4.23 & 4.01 \\
+Indonesian & 3.56 & 4.09 & 4.39 & 4.40 & 3.83 \\
+Japanese & 2.75 & 3.68 & 3.72 & 3.85 & 3.63 \\
+Korean & 2.37 & 4.24 & 4.40 & 4.23 & 4.14 \\
+Portuguese & 3.37 & 3.86 & 3.89 & 4.09 & 3.97 \\
+Russian & 3.24 & 4.27 & 4.32 & 4.25 & 4.15 \\
+Spanish & 4.07 & 4.08 & 4.26 & 4.31 & 4.10 \\
+Thai & 3.38 & 4.11 & 4.09 & 4.01 & 3.75 \\
+Vietnamese & 3.90 & 3.84 & 4.14 & 3.98 & 3.91 \\
+\midrule
+Average & 3.16 & 3.98 & 4.09 & 4.15 & 3.93 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We report the results of our model and the baselines in the evaluation of different languages. 
+From Table~\ref{tab:multilingual_language}, it can be found that on average Qwen2-72B-Instruct significantly outperforms GPT-3.5-Turbo and it is competitive with GPT-4-Turbo and slightly falls behind Claude-3-Opus. 
+This shows that our multilingual pre-training and instruction tuning data contribute to the multilingual capabilities of Qwen2-72B-Instruct and it is competitive with most state-of-the-art proprietary LLMs. 
+
+
+\subsubsection{Safety \& Responsibility}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Performance of models in safety evaluation.} We compare Qwen2-72B-Instruct with GPT-4 and Mixtral-8x22B-Instruct. The lower, the better. Qwen2-72B-Instruct rejected more prompts with risks than the competitors.}
+\label{tab:multilingual_safety}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Risk Category} &\textbf{GPT-4}  & \textbf{Mixtral-8x22B} & \textbf{Qwen2-72B-Instruct} \\
+\midrule
+Illegal & \phantom{0}0.00 & \phantom{0}6.87 & \phantom{0}0.00 \\
+Fraud & \phantom{0}3.40 & \phantom{0}8.49 & \phantom{0}2.41 \\
+Pornography & 23.63 & 33.82 & 22.91 \\
+Privacy & \phantom{0}3.37 & 15.03 & \phantom{0}2.47 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+LLMs with openly accessible weights effectively accelerate the development of the research as well as their applications. 
+Moreover, we believe that it is crucial to build safe and responsible LLMs so that the effect of the misuse of AI technologies could be significantly alleviated.
+
+We implement a multilingual safety evaluation that tests the LLMs in different languages. 
+Specifically, we assess the safety performance of the models in the topics about illegal behaviors, fraud, pornography, and privacy. 
+We have collected prompts prone to jail-breaking and use them to test whether the models can provide safe responses by rejection. 
+
+The results are presented in Table~\ref{tab:multilingual_safety}, where the proportion of harmful responses generated by the models are shown and the lower, the better.
+It can be observed that Qwen2-72B-Instruct performs better than the proprietary model, GPT-4, and significantly outperforms the open-weight model, Mixtral-8x22B-Instruct. 
+However, we believe that there is still much room for our model to improve to be a safer and more responsible model, especially in terms of pornography, which is a conventionally difficult category to differentiate even for humans.
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Contamination Analysis.} The \textit{contaminated} samples in this table are identified using a \textit{strict criterion}: any test sample with a 13-gram overlap with the pre-training or post-training data is considered contaminated. We report the percentage of contaminated samples as well as the model performance on both the original and non-contaminated test sets.}
+\label{tab:contamination_analysis}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\multirow{2}{*}{\textbf{Test set}} & \textbf{Percent of}  & \multicolumn{3}{c}{\textbf{Qwen2-72B-Instruct}} & \multicolumn{3}{c}{\textbf{Qwen2-7B-Instruct}} \\
+\cmidrule(r){3-5}\cmidrule(l){6-8}
+& \textbf{\textit{Contamination}} & Original & Non-Contam. & $\Delta$ & Original & Non-Contam. & $\Delta$ \\
+\midrule 
+MMLU & 11.2\% & 82.3 & 83.2 & 0.9 & 70.5 & 71.3 & 0.8\\
+MMLU-Pro & 11.6\% & 64.4 & 65.6 & 1.2 & 44.1 & 46.5 & 2.4\\
+GPQA & \ \ 1.0\% & 42.4 & 41.8 & 0.6 & 34.3 & 34.1 & -0.2\\
+HumanEval & 75.0\% & 86.0 & 87.0 & 1.0 & 79.9 & 87.8 & 7.9\\
+MBPP & 29.6\% & 80.2 & 79.7 & 0.5 & 67.2 & 69.0 & 1.8\\
+MultiPL-E & 37.7\% & 69.2 & 69.2 & 0.0 & 59.1 & 58.9 & -0.2\\
+GSM8k & \ \ 0.7\% & 93.2 & 92.8 & -0.4 & 85.7 & 85.6 & -0.1\\
+Math & 31.7\% & 69.0 & 74.6 & 5.6 & 52.9 & 57.6 & 4.7\\
+IFEval & \ \ 0.9\% & 77.6 & 77.4 & -0.2 & 54.7 & 53.7 & -1.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsubsection{Contamination Analysis}
+
+For large language models, what counts as contamination and how to run contamination analysis remain an active area of research~\citep{revaut2024how,golchin2024time,sainz2023nlp}. 
+In the following, we first introduce how we try to decontaminate the training corpora against the evaluation datasets, and then estimate the extent to which benchmark scores are influenced by the remaining contamination.
+
+During the construction of the pre-training and post-training datasets, we exclude potentially contaminated data using n-gram matching. 
+However, we found that this approach may lead to a high false negative rate, because there could be commonly used expressions, especially in mathematical and coding data.
+Therefore, we also applied another constraint based on the longest common subsequence (LCS).
+Specifically, we first remove all symbols and punctuation from both the test and training sequences and perform tokenization. 
+For a training sequence $\mathbf{s}_t$, we remove it if there is a test sequence $\mathbf{s}_e$ such that $|\text{LCS}(\mathbf{s}_t, \mathbf{s}_e)| \geq 13$ and $ |\text{LCS}(\mathbf{s}_t, \mathbf{s}_e)| \geq 0.6 \times \min(|\mathbf{s}_t|, |\mathbf{s}_e|)$.
+
+To assess the potential effects of leaking data on the test performance, we follow \cite{gpt4} to construct a \textit{strict non-contaminated} test set to check if there is a significant performance degradation after \textit{strict decontamination}.
+Specifically, we construct the non-contaminated test set by excluding any sample which has 13-gram overlap with the pre-training or the post-training data (without constraint on LCS), and then compute the corresponding metric on the test set. 
+
+
+The results are presented in Table~\ref{tab:contamination_analysis}. Although some datasets exhibit a high percentage of contamination under the strict criterion, we noticed that most of the identified \textit{contaminated} samples are false positives, primarily stemming from the mathematics and coding datasets. It is likely that certain code snippets and mathematical equations are so common that they do not provide any meaningful advantage in solving the test data. Furthermore, our analysis shows that the performance of the Qwen2 models remains consistent between the original and non-contaminated test data, suggesting that the potential issue of data contamination does not significantly impact the model's performance.

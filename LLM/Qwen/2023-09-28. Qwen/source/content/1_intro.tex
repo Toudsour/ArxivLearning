@@ -1,0 +1,49 @@
+\section{Introduction}
+\label{sec:intro}
+
+Large language models (LLMs)~\citep{gpt, bert, t5, gpt3, gpt4, palm, palm2, LaMDA, llama, llama2} have revolutionized the field of artificial intelligence (AI) by providing a powerful foundation for complex reasoning and problem-solving tasks. These models have the ability to compress vast knowledge into neural networks, making them incredibly versatile agents. With a chat interface, LLMs can perform tasks that were previously thought to be the exclusive domain of humans, especially those involving creativity and expertise~\citep{chatgpt,instructgpt,palm2,bard,claude,claude2}. They can engage in natural language conversations with humans, answering questions, providing information, and even generating creative content such as stories, poems, and music. This has led to the development of a wide range of applications, from chatbots and virtual assistants to language translation and summarization tools.
+
+
+LLMs are not just limited to language tasks. They can also function as a generalist agent~\citep{generalist,ofasys, voyager, autogpt, metagpt}, collaborating with external systems, tools, and models to achieve the objectives set by humans. For example, LLMs can understand multimodal instructions~\citep{gpt4, qwenvl, llava, mplug-owl, instructblip, kosmos2}, execute code~\citep{codex, CodeGeeX, starcoder}, use tools~\citep{toolformer, langchain, autogpt}, and more. 
+This opens up a whole new world of possibilities for AI applications, from autonomous vehicles and robotics to healthcare and finance.
+As these models continue to evolve and improve, we can expect to see even more innovative and exciting applications in the years to come. Whether it's helping us solve complex problems, creating new forms of entertainment, or transforming the way we live and work, LLMs are poised to play a central role in shaping the future of AI.
+
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/qwen-lineage-2.pdf}
+\caption{\textbf{Model Lineage of the Qwen Series.} We have pretrained the language models, namely \qwen{}, on massive datasets containing trillions of tokens. We then use SFT and RLHF to align \qwen{} to human preference and thus we have \qwenchat{} and specifically its improved version \qwenchat{}-\textsc{RLHF}. Additionally, we also develop specialized models for coding and mathematics, such as \qwencoder{}, \qwencoderchat{}, and \mathqwenchat{} based on \qwen{} with similar techniques. Note that we previously released the multimodal LLM, \textsc{Qwen-VL} and \textsc{Qwen-VL-Chat}~\citep{qwenvl}, which are also based on our \qwen{} base models.}
+\label{fig:overview}
+\end{figure}
+
+Despite their impressive capabilities, LLMs are often criticized for their lack of reproducibility, steerability, and accessibility to service providers. 
+In this work, we are pleased to present and release the initial version of our LLM series, \qwen{}. 
+\qwen{} is a moniker that derives from the Chinese phrase Qianwen, which translates to ``thousands of prompts'' and conveys the notion of embracing a wide range of inquiries. 
+\qwen{} is a comprehensive language model series that encompasses distinct models with varying parameter counts. The model series include the base pretrained language models, chat models finetuned with human alignment techniques, i.e., supervised finetuning (SFT), reinforcement learning with human feedback (RLHF), etc., as well as specialized models in coding and math. The details are outlined below:
+
+\begin{enumerate}
+\item 
+The base language models, namely \qwen{}, have undergone extensive training using up to \num{3} trillion tokens of diverse texts and codes, encompassing a wide range of areas. These models have consistently demonstrated superior performance across a multitude of downstream tasks, even when compared to their more significantly larger counterparts.
+
+\item 
+The \qwenchat{} models have been carefully finetuned on a curated dataset relevant to task performing, chat, tool use, agent, safety, etc. The benchmark evaluation demonstrates that the SFT models can achieve superior performance. Furthermore, we have trained reward models to mimic human preference and applied them in RLHF for chat models that can produce responses preferred by humans. Through the human evaluation of a challenging test, we find that \qwenchat{} models trained with RLHF are highly competitive, still falling behind GPT-4 on our benchmark. 
+
+\item In addition, we present specialized models called \qwencoder{}, which includes \qwencodersevenb{} and \qwencoderfourteenb{}, as well as their chat models, \qwencoderfourteenbchat{} and \qwencodersevenbchat{}. Specifically, \qwencoder{} has been pre-trained on extensive datasets of code and further fine-tuned to handle conversations related to code generation, debugging, and interpretation. The results of experiments conducted on benchmark datasets, such as HumanEval~\citep{codex}, MBPP~\citep{mbpp}, and HumanEvalPack~\citep{octopack}, demonstrate the high level of proficiency of \qwencoder{} in code understanding and generation. 
+
+\item This research additionally introduces \mathqwenchat{} specifically designed to tackle mathematical problems.
+Our results show that both \mathqwensevenbchat{} and \mathqwenfourteenbchat{} outperform open-sourced models in the same sizes with large margins and are approaching GPT-3.5 on math-related benchmark datasets such as GSM8K~\citep{gsm8k} and MATH~\citep{hendrycks2021measuring}.
+
+\item Besides, we have open-sourced \qwenvl{} and \qwenvlchat{}, which have the versatile ability to comprehend visual and language instructions. These models outperform the current open-source vision-language models across various evaluation benchmarks and support text recognition and visual grounding in both Chinese and English languages. Moreover, these models enable multi-image conversations and storytelling. Further details can be found in~\citet{qwenvl}.
+\end{enumerate}
+
+Now, we officially open-source the 14B-parameter and 7B-parameter base pretrained models \qwen{} and aligned chat models \qwenchat{}\footnote{GitHub: \url{https://github.com/QwenLM/Qwen}.}. 
+This release aims at providing more comprehensive and powerful LLMs at developer- or application-friendly scales.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=.9\textwidth]{figures/radar_14b.pdf}
+\caption{\textbf{Performance of GPT-4, GPT-3.5, the previous 13B SOTA, as well as \qwen{}\textsc{-14B}.} We demonstrate the results on \num{12} datasets covering multiple domains, including language understanding, knowledge, reasoning, etc. \qwen{} significantly outperforms the previous SOTA of similar model sizes, but still lag behind both GPT-3.5 and GPT-4.}
+\label{fig:results}
+\end{figure}
+
+The structure of this report is as follows: Section~\ref{sec:pretraining} describes our approach to pretraining and results of \qwen{}. Section~\ref{sec:alignment} covers our methodology for alignment and reports the results of both automatic evaluation and human evaluation. Additionally, this section describes details about our efforts in building chat models capable of tool use, code interpreter, and agent. In Sections~\ref{sec:coding} and~\ref{sec:math}, we delve into specialized models of coding and math and their performance. Section~\ref{sec:related-work} provides an overview of relevant related work, and Section~\ref{sec:conclusion} concludes this paper and points out our future work.

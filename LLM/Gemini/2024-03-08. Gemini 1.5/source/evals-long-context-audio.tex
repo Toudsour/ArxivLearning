@@ -1,0 +1,19 @@
+Next, we evaluate Gemini 1.5's long context understanding capabilities on audio inputs. To evaluate long-context automatic speech recognition (ASR) performance, we test Gemini 1.5 models on an internal benchmark derived from 15 minute segments of YouTube videos. For this evaluation, we report results against the 1.0 Pro model, which is trained on audio segments much shorter in length.  We also report performance with the Universal Speech Model (USM)~\cite{usm} and Whisper~\cite{whisper-v3}. Note that ASR tasks report a word error rate (WER) metric, where a lower number is better. 
+
+The Table~\ref{tab:long-context-asr} below shows that the 1.0 Pro model, when evaluated on transcribing 15-minute videos without segmentation, has a WER of 100\% due to a mismatch between training and testing audio lengths. When we segment the videos every 30 seconds and pass the textual content of the language model across each segment boundary, the 1.0 Pro model can achieve a WER of 7.8\%. The USM model with a CTC decoder, while robust to long segments, achieves a WER of 8.8\%. As indicated in the table, Whisper is not robust to long segments and hence requires audio to be segmented every 30 seconds to achieve a WER of 7.3\%. In comparison, \modelname{} is much more robust on these longer-context tasks. Specifically, thanks to its long-context capabilities and without the added complexity of extra input segmentation and pre-processing, \modelname{} can transcribe 15-minute videos more accurately than other models, achieving a WER of 5.5\%, while \modelnameflash{} trailing behind 1.0 Pro with a WER of 8.8\%, a remarkable level of quality considering its smaller size and superier efficiency.
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{cccccccc}
+\toprule
+\multicolumn{1}{l}{} & 
+\multicolumn{1}{l}{\multirow{2}{*}{\textbf{USM}}} & 
+\multicolumn{2}{c}{\multirow{2}{*}{\textbf{Whisper}}} & 
+\multicolumn{4}{c}{\textbf{Gemini}} \\\cmidrule{5-8}
+&&&& \multicolumn{2}{c}{\textbf{1.0 Pro}} & \textbf{1.5 Pro} & \textbf{1.5 Flash} \\\midrule % updated this to save space
+\textbf{Segmentation} & --- & --- & 30s & --- & 30s & --- & --- \\ \midrule
+\textbf{WER} & 8.8\% & 12.5\% & 7.3\% & 100\% & 7.8\% & \sota{5.5\%} & 8.8\% \\
+\bottomrule
+\end{tabular}
+\caption{Word error rate (WER) for various models on 15-minute videos.\label{tab:long-context-asr}}
+\end{table}

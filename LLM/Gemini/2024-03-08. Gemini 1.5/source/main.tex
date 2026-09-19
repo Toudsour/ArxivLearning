@@ -1,0 +1,320 @@
+\documentclass[11pt, letterpaper, logo, onecolumn, copyright, numbering]{googledeepmind}
+
+\usepackage[authoryear, sort&compress, round]{natbib}
+
+\usepackage[inkscapeformat=png]{svg}
+
+
+\usepackage[most, breakable, skins]{tcolorbox}
+
+\tcbuselibrary{skins}
+\usepackage{lipsum}
+\usepackage{tabularx}
+\usepackage{afterpage}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{makecell}
+\usepackage{multirow}
+\usepackage{multicol}
+\usepackage{array}
+\usepackage{float}
+\usepackage{listings, listings-rust}
+\usepackage{fontawesome5}
+\usepackage{amssymb,graphicx}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{longtable}
+\usepackage{graphicx}
+\usepackage{pdflscape}
+\usepackage{adjustbox}
+
+\usepackage{CJKutf8}
+
+\lstset{
+basicstyle=\footnotesize\ttfamily,
+columns=flexible,
+frame=single,
+xleftmargin=1em,
+breaklines=true,
+breakindent=0em
+}
+
+% colours
+\definecolor{medgray55}{gray}{0.55}
+\definecolor{medgray}{gray}{0.7}
+\definecolor{litegray}{gray}{0.9}
+\definecolor{gblue}{RGB}{210, 227, 252}
+\definecolor{gred}{RGB}{250, 210, 207}
+\definecolor{gyellow}{RGB}{254, 239, 195}
+\definecolor{ggreen}{RGB}{206, 234, 214}
+\definecolor{gorange}{RGB}{254, 223, 200}
+
+\definecolor{gblue9}{RGB}{23, 78, 166}
+\definecolor{gred9}{RGB}{165, 14, 14}
+\definecolor{gyellow9}{RGB}{227, 116, 0}
+\definecolor{ggreen9}{RGB}{13, 101, 45}
+\definecolor{gorange9}{RGB}{176, 96, 0}
+
+\definecolor{myblue}{rgb}{0,0,1}
+\definecolor{myred}{rgb}{1,0,0}
+\definecolor{mylightgray}{gray}{0.95}
+
+\definecolor{highlightblue}{HTML}{185ABC}
+
+\makeatletter
+
+\renewcommand\paragraph{\@startsection{paragraph}{4}{\z@}%
+            {-2.5ex\@plus -1ex \@minus -.25ex}%
+            {1.25ex \@plus .25ex}%
+            {\itshape\normalsize\bfseries}}
+\makeatother
+\setcounter{secnumdepth}{4} % how many sectioning levels to assign numbers to
+\setcounter{tocdepth}{4}    % how many sectioning levels to show in ToC
+
+
+\newcolumntype{L}[1]{>{\raggedright\let\newline\\\arraybackslash\hspace{0pt}}m{#1}}
+\newcolumntype{C}[1]{>{\centering}m{#1}}
+
+\newcolumntype{R}[1]{>{\raggedleft\let\newline\\\arraybackslash\hspace{0pt}}m{#1}}
+
+\definecolor{ao}{rgb}{0.0, 0.0, 1.0}
+
+\newcommand{\sota}[1]{\textcolor{ao}{$\textbf{#1}$}}
+\newcommand{\red}[1]{\textcolor{red}{{#1}}}
+\newcommand{\green}[1]{\textcolor{green}{{#1}}}
+\newcommand\rowincludegraphics[2][]{\raisebox{-0.55\height}{\includegraphics[#1]{#2}}}
+\newcommand\vcent[1]{\vcenter{\hbox{#1}}}
+\newcommand{\vvr}[1]{\textcolor{red}{[Vinay TODO: #1]}}
+\newcommand{\ov}[1]{\textcolor{red}{[OV: #1]}}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand\loudspeaker[1][3]{\ensuremath{\vcent{\rule{.6ex}{.6ex}}\kern-.5ex%
+  \vcent{\scalebox{.6}[1]{\rotatebox[origin=center]{90}{$\blacktriangle$}}}%
+  \ifnum#1>0\relax\kern.05ex\vcent{\scalebox{.4}{\ttfamily)}}%
+  \ifnum#1>1\relax\kern-.4ex\vcent{\scalebox{.56}{\ttfamily)}}%
+  \ifnum#1>2\relax\kern-.55ex\vcent{\scalebox{.7}{\ttfamily)}}%
+  \fi\fi\fi}%
+}
+
+\makeatletter
+\renewcommand\subparagraph{%
+ \@startsection {subparagraph}{5}{\z@ }{3.25ex \@plus 1ex
+ \@minus .2ex}{-1em}{\normalfont \normalsize \bfseries }}%
+\makeatother
+
+\newcommand{\modelname}{Gemini 1.5 Pro}
+\newcommand{\modelnameflash}{Gemini 1.5 Flash}
+
+\bibliographystyle{plainnat}
+
+
+\let\cite\citep
+
+\title{Gemini 1.5: Unlocking multimodal understanding across millions of tokens of context}
+
+
+\reportnumber{} % Leave blank if n/a
+
+
+\renewcommand{\today}{}
+
+\author[*,1]{Gemini Team, Google\footnote{Please send correspondence to gemini-1\_5-report@google.com.}}
+
+\begin{abstract}
+\input{abstract}
+\end{abstract}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+\input{intro_v2}
+\section{An Improved \modelname}
+\input{Improvements}
+\section{Model Architecture}
+\label{sec:arch}
+\input{arch}
+\subsection{Serving efficiency and latency}
+\input{arch-efficiency}
+\section{Training Infrastructure and Dataset}
+\label{sec:infra}
+\input{infra}
+
+\vspace{-5px}
+\section{Evaluation Results}
+\label{sec:eval}
+\input{evals-intro}
+
+\subsection{Qualitative Examples of Multimodal Long-Context Capabilities}
+\label{sec:eval-qualitative}
+\input{evals-qualitative}
+\subsection{Long-context Evaluations}
+\input{evals-quantitative-intro}
+\subsubsection{Diagnostic Long-Context Evaluations}
+\paragraph{Perplexity over Long Sequences}
+\label{sec:long-perplexity}
+
+\input{evals-perplexity-over-long-sequences}
+
+\paragraph{Text Haystack}
+\label{sec:text-haystack}
+
+\input{evals-text-haystack}
+
+\paragraph{Video Haystack}
+
+\input{evals-video-haystack}
+
+\input{evals-audio-haystack}
+
+\paragraph{Improved Diagnostics}
+
+\input{evals-improved-diagnostics}
+
+\subsubsection{Realistic Long-Context Evaluations}
+\label{sec:realistic-long-evals}
+Having investigated the model’s multimodal abilities on handling long-context using a battery of diagnostic tests, we now turn to a series of novel multimodal tasks designed to better reflect the potential uses of this model, thus stress-testing models in a more realistic way.
+
+\paragraph{In-context language learning – learning to translate a new language from one book}
+\label{sec:in-context-learning-eval}
+\input{evals-in-context-language-learning}
+
+\paragraph{In-context language learning - learning to transcribe speech in a new language in context}
+\input{evals-in-context-language-transcription}
+
+\paragraph{Scaling In-Context learning for low-resource machine translation}
+\input{evals-in-context-learning-scaling}
+
+\paragraph{Long-document QA}
+
+\input{evals-long-context-qa}
+\paragraph{Long-context Audio}
+\input{evals-long-context-audio}
+\paragraph{Long-context Video QA}
+
+\input{evals-long-context-video-qa-full-video}
+\paragraph{In-Context Planning}
+\label{sec:incontext_planning}
+\input{evals-long-context-planning}
+\paragraph{Unstructured Multimodal Data Analytics Task}
+\input{evals-long-context-analytics}
+
+\section{Core Capability Evaluations}
+\label{sec:core-capability}
+\input{core-capability-intro}
+\subsection{Core Text Evals}
+\input{core-text-evals}
+\subsection{Core Vision Multimodal Evaluations}
+\input{core-vision-mm-evals}
+\subsection{Core Audio Multimodal Evaluations}
+\input{core-audio-mm-evals}
+%\input{evals-text}
+
+\clearpage
+\section{Advancing mathematical reasoning
+}
+\label{sec:mathematical_reasoning}
+\input{mathematical_reasoning}
+
+\clearpage
+\section{Flash-8B: Pushing the frontier for more efficient models}
+\label{sec:flash8b-section}
+\input{flash8b-section}
+
+\clearpage
+
+% \section{Responsible Deployment}
+\section{Safety, Security, and Responsibility}
+\label{sec:responsible-deployment}
+\input{responsible-deployment}
+
+\clearpage
+\section{Discussion}
+\label{discussion}
+\input{conclusions_v2}
+\newpage
+\bibliography{main}
+
+\clearpage
+\section{Contributions and Acknowledgments}
+\label{sec:contributions}
+\input{contributions}
+
+
+\clearpage
+\section{Appendix}
+\subsection{Model Card}
+\label{app:model-card}
+\input{appendix-model-card.tex}
+
+
+\subsection{Further haystack results}
+\label{app:more-haystacks}
+\input{app-multineedle}
+
+%\subsection{Further \modelnameflash{}-8B results}
+%\label{app:more-flash8b}
+%\input{app-flash8b-more-evals}
+
+\subsection{Automatic question-generation pipeline for Long-document QA}
+\label{app:automatic-question-generation}
+\input{app-long-span-qa}
+
+\subsection{Multilingual performance breakdown}
+\label{app:multilingual-performance-breakdown}
+\input{app-multilingual-performance-breakdown.tex}
+
+\subsection{Long context video}
+\subsubsection{Video Haystack}
+\label{app:video-haystack-qualitative}
+\input{app-video-haystack-qualitative}
+
+\subsubsection{1H-Video QA Hard Examples}
+\label{app:long-context-video-qualitative}
+\input{app-1h-videoqa-examples.tex}
+
+\subsection{Generic long context math prompting}
+\label{app:long-context-math}
+\input{app-long-context-math}
+
+\subsection{Unstructured Multimodal Data Analytics}
+\label{app:long-context-analytics}
+\input{app-long-context-analytics}
+
+\subsection{Planning}
+\label{app:long-context-planning}
+\input{app-long-context-planning}
+
+\subsection{Productivity Impact of LLMs Across Jobs}
+\label{app:productivity-examples}
+\input{app-productivity-examples}
+
+\subsection{Expertise QA}
+\label{app:expertise}
+\input{app-expertise}
+
+% \subsection{\textsc{Dolomites}: Domain-Specific Long-Form Methodical Tasks}
+% \label{app:dolomites}
+% \input{app-dolomites}
+
+\input{app-stem-qa-with-context}
+\input{app-information-seeking}
+
+\subsection{Prompts and answer extraction strategies}
+\label{app:prompts-and-answer-extraction}
+\input{app-prompts-and-answer-extraction.tex}
+
+\subsection{More MTOB results}
+\label{app:more-mtob-results}
+\input{app-more-mtob-results.tex}
+
+% \subsection{BetterChartQA breakdowns}
+\subsection{More BetterChartQA Details and Results}
+\label{app:BetterChartQA}
+\label{app:better_chart_qa}
+\input{app-better-chart-qa}
+
+
+\end{document}

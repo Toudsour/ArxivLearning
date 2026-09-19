@@ -1,0 +1,187 @@
+\begin{tikzpicture}[
+    module/.style={draw, very thick, minimum width=0.4cm, minimum height=0.8cm, align=center},
+    amodule/.style={module, fill=myhailuo4light!90},
+    emodule/.style={module, fill=myhailuo1},
+    rmodule/.style={module, fill=myhailuo4dark,text=white},
+    smodule/.style={draw, very thick, minimum width=0.4cm, minimum height=0.8cm, align=center},
+    asmodule/.style={smodule, fill=myhailuo4light!90},
+    esmodule/.style={smodule, fill=myhailuo1},
+    rsmodule/.style={smodule, fill=myhailuo4dark,text=white},
+    crossmodule/.style={smodule, pattern={crosshatch[angle=45,line width=4pt]},pattern color=gray!70
+    },
+    fillmodule/.style={smodule, draw=black, fill=gray, dashed},
+    legend/.style={draw, very thick, minimum width=0.4cm, minimum height=0.4cm, align=center, pattern={crosshatch[angle=45,line width=4pt]},pattern color=gray!70
+    },
+    arrow/.style={-stealth', ultra thick, rounded corners},
+    font=\large\sffamily]
+
+%\draw[dashed, ultra thin,color=gray!20, step=0.4] (-0.25,-10.2) grid (29.05,4);
+
+\node[legend] (idle) at (23.8, 4.4){};
+\node[anchor=west, right=5pt of idle.east] (idle_text) {Idle time};
+\node[legend, pattern color=red,anchor=west, right=5pt of idle_text.east] (waste) {};
+\node[anchor=west, right=5pt of waste.east] {Waste time};
+
+\begin{scope}[yshift=0.4cm]
+    \node[amodule, minimum width=8cm] at ($(0,2.8)!0.5!(8,3.6)$){a2a-dispatch};
+    \node[rmodule, minimum width=3.2cm] at ($(8,2.8)!0.5!(11.2,3.6)$){allgather};
+    \node[emodule, minimum width=6.4cm] at ($(11.2,2.8)!0.5!(17.6,3.6)$){expert};
+    \node[rmodule, minimum width=3.2cm] at ($(17.6,2.8)!0.5!(20.8,3.6)$){reduce scatter};
+    \node[amodule, minimum width=8cm] at ($(20.8,2.8)!0.5!(28.8,3.6)$){a2a-combine};
+\end{scope}
+
+\node[anchor=west] at (0, 4.4) {w/o EP + ETP overlap};
+\node[anchor=west] at (0, 2.4) {w/ EP + ETP overlap};
+
+% a.0
+\node[anchor=east] at (-2.2, 0.4) {\huge\bfseries{(a)}};
+\node[asmodule, minimum width=2cm] (device0) at ($(0,1.2)!0.5!(2,2)$){0};
+\node[rsmodule, minimum width=0.8cm] at ($(2,1.2)!0.5!(2.8,2)$){0};
+\node[esmodule, minimum width=1.6cm] at ($(2.8,1.2)!0.5!(4.4,2)$){0};
+\node[crossmodule, minimum width=0.4cm] at ($(4.4,1.2)!0.5!(4.8,2)$){};
+\node[rsmodule, minimum width=0.8cm] at ($(4.8,1.2)!0.5!(5.6,2)$){0};
+\node[crossmodule, minimum width=2.4cm] at ($(5.6,1.2)!0.5!(8,2)$){};
+\node[asmodule, minimum width=2cm] at ($(8,1.2)!0.5!(10,2)$){0};
+\node[fillmodule, minimum width=18.8cm] at ($(10,1.2)!0.5!(28.8,2)$){};
+
+\node[anchor=east, left=5pt of device0.west] (device0_text) {Device 0};
+
+% a.1
+\begin{scope}[xshift=2cm, yshift=-0.8cm]
+    \node[asmodule, minimum width=2cm] at ($(0,1.2)!0.5!(2,2)$){1};
+    \node[rsmodule, minimum width=0.8cm] at ($(2,1.2)!0.5!(2.8,2)$){1};
+    \node[esmodule, minimum width=1.6cm] at ($(2.8,1.2)!0.5!(4.4,2)$){1};
+    \node[crossmodule, minimum width=0.4cm] at ($(4.4,1.2)!0.5!(4.8,2)$){};
+    \node[rsmodule, minimum width=0.8cm] at ($(4.8,1.2)!0.5!(5.6,2)$){1};
+    \node[crossmodule, minimum width=2.4cm] at ($(5.6,1.2)!0.5!(8,2)$){};
+    \node[asmodule, minimum width=2cm] at ($(8,1.2)!0.5!(10,2)$){1};
+    \node[fillmodule, minimum width=2cm] (device1) at ($(-2,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=16.8cm] at ($(10,1.2)!0.5!(26.8,2)$){};
+\end{scope}
+
+\node[anchor=east, left=5pt of device1.west] (device1_text) {Device 1};
+
+% a.2
+\begin{scope}[xshift=4cm, yshift=-1.6cm]
+    \node[asmodule, minimum width=2cm] at ($(0,1.2)!0.5!(2,2)$){2};
+    \node[rsmodule, minimum width=0.8cm] at ($(2,1.2)!0.5!(2.8,2)$){2};
+    \node[esmodule, minimum width=1.6cm] at ($(2.8,1.2)!0.5!(4.4,2)$){2};
+    \node[crossmodule, minimum width=0.4cm] at ($(4.4,1.2)!0.5!(4.8,2)$){};
+    \node[rsmodule, minimum width=0.8cm] at ($(4.8,1.2)!0.5!(5.6,2)$){2};
+    \node[crossmodule, minimum width=2.4cm] at ($(5.6,1.2)!0.5!(8,2)$){};
+    \node[asmodule, minimum width=2cm] at ($(8,1.2)!0.5!(10,2)$){2};
+    \node[fillmodule, minimum width=4cm] (device2) at ($(-4,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=14.8cm] at ($(10,1.2)!0.5!(24.8,2)$){};
+\end{scope}
+
+\node[anchor=east, left=5pt of device2.west] (device2_text) {Device 2};
+
+% a.3
+\begin{scope}[xshift=6cm, yshift=-2.4cm]
+    \node[asmodule, minimum width=2cm] at ($(0,1.2)!0.5!(2,2)$){3};
+    \node[rsmodule, minimum width=0.8cm] at ($(2,1.2)!0.5!(2.8,2)$){3};
+    \node[esmodule, minimum width=1.6cm] at ($(2.8,1.2)!0.5!(4.4,2)$){3};
+    \node[rsmodule, minimum width=0.8cm] at ($(4.4,1.2)!0.5!(5.2,2)$){3};
+    \node[crossmodule, minimum width=2.8cm] at ($(5.2,1.2)!0.5!(8,2)$){};
+    \node[asmodule, minimum width=2cm] at ($(8,1.2)!0.5!(10,2)$){3};
+    \node[fillmodule, minimum width=6cm] (device3) at ($(-6,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=12.8cm] at ($(10,1.2)!0.5!(22.8,2)$){};
+\end{scope}
+
+\node[anchor=east, left=5pt of device3.west] (device3_text) {Device 3};
+
+\draw[thick, gray] (0,-2.35) -- (28.8,-2.35);
+\draw[thick, gray] (0,-2.45) -- (28.8,-2.45);
+
+% (b)(c)
+\begin{scope}[yshift=-8cm]
+\node[anchor=east] at (-2.2, 0.4) {\huge\bfseries{(b)}};
+\node[anchor=east] at (-2.2, -4.8) {\huge\bfseries{(c)}}; 
+\begin{scope}[yshift=0.4cm]
+    \node[amodule, minimum width=6.4cm] at ($(0,2.8)!0.5!(6.4,3.6)$){a2a-dispatch};
+    \node[rmodule, minimum width=3.2cm] at ($(6.4,2.8)!0.5!(9.6,3.6)$){allgather};
+    \node[emodule, minimum width=9.6cm] at ($(9.6,2.8)!0.5!(19.2,3.6)$){expert};
+    \node[rmodule, minimum width=3.2cm] at ($(19.2,2.8)!0.5!(22.4,3.6)$){reduce scatter};
+    \node[amodule, minimum width=6.4cm] at ($(22.4,2.8)!0.5!(28.8,3.6)$){a2a-combine};
+\end{scope}
+
+\node[anchor=west] at (0, 4.4) {w/o EP + ETP overlap};
+\node[anchor=west] at (0, 2.4) {w/ EP + ETP overlap};
+
+% b.0
+\node[asmodule, minimum width=1.6cm] (device0_b) at ($(0,1.2)!0.5!(1.6,2)$){0};
+\node[rsmodule, minimum width=0.8cm] at ($(1.6,1.2)!0.5!(2.4,2)$){0};
+\node[esmodule, minimum width=2.4cm] at ($(2.4,1.2)!0.5!(4.8,2)$){0};
+\node[crossmodule, minimum width=0.8cm] at ($(4.8,1.2)!0.5!(5.6,2)$){};
+\node[rsmodule, minimum width=0.8cm] at ($(5.6,1.2)!0.5!(6.4,2)$){0};
+\node[asmodule, minimum width=1.6cm] at ($(6.4,1.2)!0.5!(8,2)$){0};
+\node[fillmodule, minimum width=20.8cm] at ($(8,1.2)!0.5!(28.8,2)$){};
+
+\node[anchor=east, left=5pt of device0_b.west] (device0_b_text) {Device 0};
+% b.1
+\begin{scope}[xshift=1.6cm, yshift=-0.8cm]
+    \node[asmodule, minimum width=1.6cm] at ($(0,1.2)!0.5!(1.6,2)$){1};
+    \node[rsmodule, minimum width=0.8cm] at ($(1.6,1.2)!0.5!(2.4,2)$){1};
+    \node[crossmodule, minimum width=0.8cm] at ($(2.4,1.2)!0.5!(3.2,2)$){};
+    \node[esmodule, minimum width=2.4cm] at ($(3.2,1.2)!0.5!(5.6,2)$){1};
+    \node[rsmodule, minimum width=0.8cm] at ($(5.6,1.2)!0.5!(6.4,2)$){1};
+    \node[asmodule, minimum width=1.6cm] at ($(6.4,1.2)!0.5!(8,2)$){1};
+    \node[fillmodule, minimum width=1.6cm] (device1_b) at ($(-1.6,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=19.2cm] at ($(8,1.2)!0.5!(27.2,2)$){};
+\end{scope}
+\node[anchor=east, left=5pt of device1_b.west] (device1_b_text) {Device 1};
+
+% b.2
+\begin{scope}[xshift=3.2cm, yshift=-1.6cm]
+    \node[asmodule, minimum width=1.6cm] at ($(0,1.2)!0.5!(1.6,2)$){2};
+    \node[rsmodule, minimum width=0.8cm] at ($(1.6,1.2)!0.5!(2.4,2)$){2};
+    \node[crossmodule, minimum width=1.6cm] at ($(2.4,1.2)!0.5!(4,2)$){};
+    \node[esmodule, minimum width=2.4cm] at ($(4,1.2)!0.5!(6.4,2)$){2};
+    \node[rsmodule, minimum width=0.8cm] at ($(6.4,1.2)!0.5!(7.2,2)$){2};
+    \node[asmodule, minimum width=1.6cm] at ($(7.2,1.2)!0.5!(8.8,2)$){2};
+    \node[fillmodule, minimum width=3.2cm] (device2_b) at ($(-3.2,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=16.8cm] at ($(8.8,1.2)!0.5!(25.6,2)$){};
+\end{scope}
+\node[anchor=east, left=5pt of device2_b.west] (device2_b_text) {Device 2};
+% b.3
+\begin{scope}[xshift=4.8cm, yshift=-2.4cm]
+    \node[asmodule, minimum width=1.6cm] at ($(0,1.2)!0.5!(1.6,2)$){3};
+    \node[rsmodule, minimum width=0.8cm] at ($(1.6,1.2)!0.5!(2.4,2)$){3};
+    \node[crossmodule, minimum width=2.4cm] at ($(2.4,1.2)!0.5!(4.8,2)$){};
+    \node[esmodule, minimum width=2.4cm] at ($(4.8,1.2)!0.5!(7.2,2)$){3};
+    \node[rsmodule, minimum width=0.8cm] at ($(7.2,1.2)!0.5!(8,2)$){3};
+    \node[asmodule, minimum width=1.6cm] at ($(8,1.2)!0.5!(9.6,2)$){3};
+    \node[fillmodule, minimum width=4.8cm] (device3_b) at ($(-4.8,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=14.4cm] at ($(9.6,1.2)!0.5!(24,2)$){};
+\end{scope}
+\node[anchor=east, left=5pt of device3_b.west] (device3_b_text) {Device 3};
+
+\draw[thick, gray] (0,-2.35) -- (28.8,-2.35);
+\draw[thick, gray] (0,-2.45) -- (28.8,-2.45);
+
+% c.0
+\begin{scope}[yshift=-5.6cm]
+    \node[asmodule, minimum width=3.2cm](device0_c) at ($(0,1.2)!0.5!(3.2,2)$){0};
+    \node[rsmodule, minimum width=1.6cm] at ($(3.2,1.2)!0.5!(4.8,2)$){0};
+    \node[esmodule, minimum width=4.8cm] at ($(4.8,1.2)!0.5!(9.6,2)$){0};
+    \node[rsmodule, minimum width=1.6cm] at ($(9.6,1.2)!0.5!(11.2,2)$){0};
+    \node[asmodule, minimum width=3.2cm] at ($(11.2,1.2)!0.5!(14.4,2)$){0};
+    \node[fillmodule, minimum width=14.4cm] at ($(14.4,1.2)!0.5!(28.8,2)$){};
+\end{scope}
+\node[anchor=east, left=5pt of device0_c.west] (device0_c_text) {Device 0};
+
+\begin{scope}[xshift=3.2cm,yshift=-6.4cm]
+    \node[asmodule, minimum width=3.2cm] at ($(0,1.2)!0.5!(3.2,2)$){1};
+    \node[rsmodule, minimum width=1.6cm] at ($(3.2,1.2)!0.5!(4.8,2)$){1};
+    \node[crossmodule, minimum width=1.6cm, pattern color=red] at ($(4.8,1.2)!0.5!(6.4,2)$){};
+    \node[esmodule, minimum width=4.8cm] at ($(6.4,1.2)!0.5!(11.2,2)$){1};
+    \node[rsmodule, minimum width=1.6cm] at ($(11.2,1.2)!0.5!(12.8,2)$){1};
+    \node[asmodule, minimum width=3.2cm] at ($(12.8,1.2)!0.5!(16,2)$){1};
+    \node[fillmodule, minimum width=3.2cm] (device1_c) at ($(-3.2,1.2)!0.5!(0,2)$){};
+    \node[fillmodule, minimum width=9.6cm] at ($(16,1.2)!0.5!(25.6,2)$){};
+\end{scope}
+\node[anchor=east, left=5pt of device1_c.west] (device1_c_text) {Device 1};
+\node[anchor=north, below=0.4cm of device1_c_text.south] (time) {Time};
+\draw[arrow] (time) -- ([shift={(2.4cm,0)}]time.center);
+\end{scope}
+\end{tikzpicture}

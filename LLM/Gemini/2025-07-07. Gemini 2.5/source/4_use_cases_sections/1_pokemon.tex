@@ -1,0 +1,42 @@
+\subsection{Gemini Plays \pokemon}
+\label{sec:gemini_plays_pokemon}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.75\textwidth]{figures/gpp_timeline_run1_v_run2_hours.pdf}
+    \caption{Progression of the Gemini Plays \pokemon agent through the game, across two runs. Run 1 was the development run where changes to the harness were performed. Run 2 is the fully autonomous run with the final fixed scaffold. Both runs have the same starter (Squirtle). The events are ordered on the y-axis by the order they happened, following the order of Run 2 when there is a conflict. Notably, the GPP agent additionally went through the difficult (and optional) Seafoam Islands dungeon in Run 2, while in Run 1, GPP reached Cinnabar Island via Pallet Town and Route 21.}
+    \label{fig:pokemon:progression}
+\end{figure}
+
+On March 28, 2025, an independent developer not affiliated with Google, \href{https://bsky.app/profile/jcz.dev}{Joel Zhang}, set up a Twitch stream (Gemini Plays \pokemon, or GPP) for Gemini 2.5 Pro (Gemini 2.5 Pro Exp 03-25) to play \pokemon Blue on stream \cite{gpp2025twitch} as an experiment to better understand how well the model was capable of playing \pokemon (in a similar spirit to Claude Plays \pokemon, see \citealt{anthropic_claude_extended_thinking}). In this initial run through the game, the goal was to live-stream the development process of an agentic harness capable of playing the full game (and in particular the minimal transformation of vision to text necessary to do so), see Figure~\ref{fig:appendix:pokemon_agent_harness} for a description of the final agent setup. As such, over the course of the run, modifications were made to the setup as difficulties arose, providing a deeply interesting lens via which to analyze some of the qualitative improvements that the 2.5 Pro model has made, particularly in the regimes of solving long reasoning problems and agentic capabilities over extended time horizons. Around 1 month later, on May 2, 2025, Gemini 2.5 Pro completed the game after 813 hours and entered the Hall of Fame to become the \pokemon League Champion! On May 22, 2025, GPP began a fully autonomous 2nd run through the game with Gemini 2.5 Pro (Gemini 2.5 Pro Preview 05-06) with the finalized fixed agentic harness, and progressed through the game considerably faster, completing the game in 406.5 hours (nearly exactly half the time of the first run).
+
+See Figure~\ref{fig:pokemon:progression} for a timeline of GPP’s progress through major game milestones to game completion. We report \# hours to each milestone in order to normalize for the amount of time models take per action. See Appendix~\ref{sub:appendix:pokemon} for more figures.
+
+\subsubsection*{Capabilities assessment} Gemini 2.5 Pro showcased many impressive capabilities associated with reasoning and long-term planning while playing Pokémon. We will now discuss two in particular, but for more examples, see Appendix \ref{sub:appendix:pokemon}.
+
+\paragraph{Long Context Agentic Tooling} 
+Within the agent scaffolding, GPP has access to two agentic tools (see Figure~\ref{fig:appendix:pokemon_agent_harness}). These prompted versions of Gemini 2.5 Pro, hereafter \texttt{pathfinder} and \texttt{boulder\_puzzle\_strategist}, have been able to:
+\begin{enumerate}
+    \item Solve complex spinner puzzles in one shot (for instance in Rocket Hideout),
+    \item Solve the step-constrained multi-map puzzle of the Safari Zone,
+    \item Find long pathways through complex mazes like Route 13,
+    \item Solve boulder puzzles across long distances in Victory Road and the Seafoam Islands.
+\end{enumerate}
+Each task requires reasoning over a long context - the \texttt{pathfinder} model would often have to reason over contexts of 100K+ tokens, and find paths up to 50 actions in length (in the extreme case, paths consisting of up to 150 actions have also been found!).
+
+\paragraph{Long Horizon Task Coherence} 
+While Gemini 2.5 Pro is impressive in a more local sense, the agent also exhibited remarkable long-term task coherence in achieving global, high-level goals in the face of real and hallucinated setbacks towards making forward progress. Because the agent is able to change goals at will, and will generally follow those goals as long as needed, it is extremely impressive that the agent can satisfy numerous requirements for tactical, necessary goals, such as acquiring Hidden Moves, as well as maintain enough strategic task coherence to beat the entire game and become the \pokemon Champion.
+
+\subsubsection*{Where does 2.5 Pro struggle while playing \pokemon?}
+
+In addition to more standard hallucination issues (which interestingly were plausibly reduced in Run 2 by explicitly prompting the model to act as a player completely new to the game, see Appendix~\ref{sub:appendix:pokemon_additional_challenges} for more details), there are a few particular points of struggle we would like to emphasize.
+
+\paragraph{Screen reading}
+While obtaining excellent benchmark numbers on real-world vision tasks, 2.5 Pro struggled to utilize the raw pixels of the Game Boy screen directly, though it could occasionally take cues from information on the pixels. As a result, it was necessary for the required information from the screen to be translated into a text format in the agent framework, using information from the game’s RAM state. During one portion of the game, the developer tested an ablation where all vision was completely removed from the model context -- the model was able to function roughly as well as without the vision information, suggesting that most of the performance does not significantly depend on the visual input.
+
+\paragraph{Long Context Reasoning}
+Gemini 2.5 Pro’s state-of-the-art long context performance for both reasoning and retrieval tasks (see Tables~\ref{tab:results_gemini} and \ref{tab:results_comparison_gemini_other_llms}) was a cornerstone of the GPP agent’s success. Its ability to reason over a 100k token context was instrumental for leveraging the complex toolset and maintaining a relatively coherent strategy (e.g., optimal balance of performance, planning quality, and information recall.)
+
+While Gemini 2.5 Pro supports 1M+ token context, making effective use of it for agents presents a new research frontier. In this agentic setup, it was observed that as the context grew significantly beyond 100k tokens, the agent showed a tendency toward favoring repeating actions from its vast history rather than synthesizing novel plans. This phenomenon, albeit anecdotal, highlights an important distinction between long-context for retrieval and long-context for multi-step, generative reasoning.
+
+Teaching an agent to effectively plan and avoid such loops over massive past trajectories of context is an exciting and active area of research; the co-design of agent scaffolds and models to unlock the full potential of million-token context is an intriguing research direction and one of our primary focuses.

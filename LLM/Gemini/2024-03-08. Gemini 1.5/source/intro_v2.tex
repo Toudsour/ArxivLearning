@@ -1,0 +1,127 @@
+\vspace{7px}
+We present our latest multimodal models from the Gemini line: \modelname{} and \modelnameflash{}. They are members of Gemini 1.5, a new family of highly-capable multimodal models which incorporates our latest innovations in sparse and dense scaling as well as major advances in training, distillation
+and serving infrastructure that allow it to push the boundary of efficiency, reasoning, planning, multi-linguality, function calling and long-context performance. Gemini 1.5 models are built to handle extremely long contexts; they have the ability to recall and reason over fine-grained information from up to at least 10M tokens. This scale is unprecedented among contemporary large language models (LLMs), and enables the processing of long-form mixed-modality inputs including entire collections of documents, multiple hours of video, and almost five days long of audio.
+
+The Gemini 1.5 Pro presented in this report is an update over the previous Gemini 1.5 Pro February version and it outperforms it predecessor on most capabilities and benchmarks. All in all, the Gemini 1.5 series represents a generational leap in model performance and training efficiency. \modelname{} surpasses Gemini 1.0 Pro and 1.0 Ultra on a wide array of benchmarks while requiring significantly less compute to train. Similarly, \modelnameflash{} performs uniformly better compared to 1.0 Pro and even performs at a similar level to 1.0 Ultra on several benchmarks. 
+
+
+
+The ability to model data of increasingly longer contexts has tracked the development of more general and capable language models, from the now toy 2-gram language model proposed by~\citet{shannon_48}, to the modern n-gram models of the 1990s \&  
+2000s typically constrained to 5 tokens of context~\cite{LLM_MT, chen1999empirical, kneser_ney, jelinek1998statistical}, to recurrent neural networks language models from the 2010s which could effectively condition on hundreds of tokens~\cite{mikolov2010recurrent, jozefowicz2016exploring}, to the modern Transformer~\cite{vaswani2017} which can condition on hundreds of thousands of tokens~\cite{claude}. \modelname{} continues this trend by extending language model context lengths by over an order of magnitude. Scaling to millions of tokens, we find a continued improvement in predictive performance (% Figure~\ref{fig:perplexity_increase} and 
+Section~\ref{sec:long-perplexity}), near perfect recall ($>$99\%) on synthetic retrieval tasks (Figure~\ref{fig:all_greens} and Section~\ref{sec:text-haystack}), and a host of surprising new capabilities like in-context learning from entire long documents and multimodal content (Section~\ref{sec:realistic-long-evals}).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figs/haystack/gemini_1.5_tech-report_03.png}
+    \caption{\modelname{} achieves near-perfect “needle” recall ($>$99.7\%) up to 1M tokens of “haystack” in all modalities, i.e., text, video and audio. It even maintains this recall performance when extending to 10M tokens in the text modality (approximately 7M words); 9.7M tokens in the audio modality (up to 107 hours); 9.9M tokens in the video modality (up to 10.5 hours). The x-axis represents the context window, and the y-axis the depth percentage of the needle placed for a given context length. The results are color-coded to indicate: green for successful retrievals and red for unsuccessful ones. Note that the performance for all modalities is obtained with the previously reported \modelname{} version from February.}
+    \label{fig:all_greens}
+\end{figure}
+
+
+To measure the effectiveness of our models' multimodal long-context capabilities, we conduct experiments on both synthetic and real-world tasks. In synthetic ``needle-in-a-haystack'' tasks inspired by~\citet{needle} that probe how reliably the model can recall information amidst distractor context, 
+we find that both \modelname{} and \modelnameflash{} achieve near-perfect ($>$99\%) ``needle'' recall up to multiple millions of tokens of ``haystack'' in all modalities, i.e., text, video and audio. As part of our experimental setup, we also assessed the performance of \modelname{} when extending the context to 10M tokens across all three modalities. We found that the recall performance was maintained even with this significant increase in context size.
+
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{llll}
+\toprule
+\multicolumn{1}{l}{\makecell[l]{\textbf{Gemini 1.5 Pro}}} &
+\multicolumn{1}{c}{\textbf{Relative to 1.5 Pro (Feb)}} & 
+\multicolumn{1}{c}{\textbf{Relative to 1.0 Pro}} & \multicolumn{1}{c}{\textbf{Relative to 1.0 Ultra}} \\ \midrule
+
+\multicolumn{1}{l}{
+{\makecell{Long-Context Text, \\ Video \& Audio}}
+} & 
+\multicolumn{1}{l}{\small \makecell{no change}} & 
+\multicolumn{1}{l}{\small \makecell{from 32k \\up to 10M tokens}} & 
+\multicolumn{1}{l}{\small \makecell{from 32k \\up to 10M tokens}} \\ \midrule
+
+\multicolumn{1}{l}{ Core Capabilities} & 
+\multicolumn{1}{l}{\makecell{Win-rate: 78.1\% \\ \scriptsize{(25/32 benchmarks)}}} & 
+\multicolumn{1}{l}{\makecell{Win-rate: 88.0\% \\ \scriptsize{(44/50 benchmarks)}}} & 
+\multicolumn{1}{l}{\makecell{Win-rate: 77.8\% \\ \scriptsize{(35/45 benchmarks)}}} \\ \cmidrule{2-4}
+\multicolumn{1}{l}{\qquad \; Text\; \; } & \multicolumn{1}{l}{\small \makecell{\small Win-rate: 78.6\% \\ \scriptsize{(11/14 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 95.8\% \\ \scriptsize{(23/24 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 84.2\% \\ \scriptsize{(16/19 benchmarks)}}} \\
+\multicolumn{1}{l}{\qquad \; Vision\; \; } & \multicolumn{1}{l}{\small \makecell{\small Win-rate: 92.3\%\\ \scriptsize{(12/13 benchmarks)}}} &
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 95.2\%\\ \scriptsize{(20/21 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 85.7\%\\ \scriptsize{(18/21 benchmarks)}}} \\
+\multicolumn{1}{l}{\qquad \; Audio$^\text{*}$ \; \; } & \multicolumn{1}{l}{\small \makecell{\small Win-rate: 80\% \\ \scriptsize{(4/5 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 60\% \\ \scriptsize{(3/5 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 40\%\\ \scriptsize{(2/5 benchmarks)}}} \\ \bottomrule
+\end{tabular}
+\caption{\textbf{\modelname{} Win-rates} compared to \modelname{} from the February release, as well as the Gemini 1.0 family. \modelname{} maintains high levels of performance even as its context window increases. Detailed results are presented in Table~\ref{tab:herotable_details}. $^*$ In speech recognition, it is generally accepted that any difference in Word Error Rate (WER) that falls within a 3\% relative range is not statistically significant and can be considered as mere noise, and we grouped such instances as wins for the latest systems.}
+\label{tab:herotable}
+\end{table}
+\vspace{10px}
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{lll}
+\toprule
+\multicolumn{1}{l}{\textbf{Gemini 1.5 Flash}} & \multicolumn{1}{c}{\textbf{Relative to 1.0 Pro}} & \multicolumn{1}{c}{\textbf{Relative to 1.0 Ultra}} \\ \midrule
+
+\multicolumn{1}{l}{
+{\makecell{Long-Context Text, \\ Video \& Audio}}
+} & 
+\multicolumn{1}{l}{\small \makecell{from 32k up to 10M tokens}} & 
+\multicolumn{1}{l}{\small \makecell{from 32k up to 10M tokens}} \\ \midrule
+
+\multicolumn{1}{l}{Core Capabilities} & 
+\multicolumn{1}{l}{\makecell{Win-rate: 82.0\% \\ \scriptsize{(41/50 benchmarks)}}} & 
+\multicolumn{1}{l}{\makecell{Win-rate: 46.7\% \\ \scriptsize{(21/44 benchmarks)}}} \\ \cmidrule{2-3}
+\multicolumn{1}{l}{\qquad \; Text\; \; } & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 94.7\% \\ \scriptsize{(18/19 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 42.1\% \\ \scriptsize{(8/19 benchmarks)}}} \\
+\multicolumn{1}{l}{\qquad \; Vision} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 90.5\%\\ \scriptsize{(19/21 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 61.9\%\\ \scriptsize{(13/21 benchmarks)}}} \\
+\multicolumn{1}{l}{\qquad \; Audio} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 0\% \\ \scriptsize{(0/5 benchmarks)}}} & 
+\multicolumn{1}{l}{\small \makecell{\small Win-rate: 0\%\\ \scriptsize{(0/5 benchmarks)}}} \\ \bottomrule
+\end{tabular}
+\caption{\textbf{\modelnameflash{} Win-rates} compared to Gemini 1.0 family. \modelnameflash{} while being smaller and way more efficient and faster to serve, maintains high levels of performance even as its context window increases. Detailed results are presented in Table~\ref{tab:herotable_details}.}
+\label{tab:herotable_flash}
+\end{table}
+
+
+In more realistic multimodal long-context benchmarks which require retrieval \textit{and} reasoning over multiple parts of the context (such as answering questions from long documents or long videos), we also see \modelname{} outperforming all competing models across all modalities even when these models are augmented with external retrieval methods. We showcase the in-context learning abilities of both \modelname{} and \modelnameflash{} enabled by very long context: for example, learning to translate a new language from a single set of linguistic documentation. With only instructional materials (a 500-page reference grammar, a dictionary, and $\approx400$ extra parallel sentences) all provided in context, \modelname{} and \modelnameflash{} are capable of learning to translate from English to Kalamang--- a Papuan language with fewer than 200 speakers\footnote{Kalamang language: \url{https://endangeredlanguages.com/lang/1891}} and therefore almost no online presence---with quality similar to a person who learned from the same materials. Moreover, we add in 45 minutes of transcribed Kalamang speech recordings to demonstrate that Gemini 1.5, for the first time with an LLM, can leverage mixed-modal documentation to learn speech recognition for a new language in context. We further showcase how long-context capability of Gemini 1.5 models break grounds on long-context automatic speech recognition, long-context video understanding, in-context planning and unstructured multimodal data analytics tasks.
+
+% \begin{table}[h!]
+% \centering
+% \begin{tabular}{lll}
+% \toprule
+% \multicolumn{1}{l}{\textbf{Gemini 1.5 Pro}} & \multicolumn{1}{c}{\textbf{Relative to 1.0 Pro}} & \multicolumn{1}{c}{\textbf{Relative to 1.0 Ultra}} \\ \midrule
+
+% \multicolumn{1}{l}{
+% {\makecell{Long-Context Text, \\ Video \& Audio}}
+% } & 
+% \multicolumn{1}{l}{\small \makecell{from 32k up to 10M tokens}} & 
+% \multicolumn{1}{l}{\small \makecell{from 32k up to 10M tokens}} \\ \midrule
+
+% \multicolumn{1}{l}{Core Capabilities} & 
+% \multicolumn{1}{l}{\makecell{Win-rate: 87.8\% \\ \scriptsize{(43/49 benchmarks)}}} & 
+% \multicolumn{1}{l}{\makecell{Win-rate: 77.3\% \\ \scriptsize{(34/44 benchmarks)}}} \\ \cmidrule{2-3}
+% \multicolumn{1}{l}{\qquad \; Text\; \; } & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 95.7\% \\ \scriptsize{(22/23 benchmarks)}}} & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 83.3\% \\ \scriptsize{(15/18 benchmarks)}}} \\
+% \multicolumn{1}{l}{\qquad \; Vision} & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 95.2\%\\ \scriptsize{(20/21 benchmarks)}}} & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 85.7\%\\ \scriptsize{(18/21 benchmarks)}}} \\
+% \multicolumn{1}{l}{\qquad \; Audio} & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 20\% \\ \scriptsize{(1/5 benchmarks)}}} & 
+% \multicolumn{1}{l}{\small \makecell{\small Win-rate: 20\%\\ \scriptsize{(1/5 benchmarks)}}} \\ \bottomrule
+% \end{tabular}
+% \caption{\modelname{} compared to Gemini 1.0 family. \modelname{} maintains high levels of performance even as its context window increases. Detailed results are presented in Table~\ref{tab:herotable_details}.}
+% \label{tab:herotable}
+% \end{table}
+
+
+
+Importantly, this leap in long-context performance does not come at the expense of the core multi-modal capabilities of the model.\footnote{We define the core capabilities as those capabilities of the model that are primarily non long-context (e.g., math, science, reasoning, code) similar to capabilities covered in the Gemini 1.0 Technical Report\cite{geminiteam2023gemini}.} Across a extensive battery of evaluations, both \modelname{} and \modelnameflash{} greatly surpass Gemini 1.0 Pro (44/50 for \modelname{} and 41/50 for \modelnameflash{}). These include core capabilities such as Math, Science and Reasoning (+49.6\% and +30.8\%, respectively, Sec.~\ref{subsubsec:RMS}), Multilinguality (+21.4\% and +16.7\%, Sec.~\ref{sec:multilinguality}), Video Understanding (+18.7\% and +7.5\%, Sec.~\ref{sec:video_understanding}), Natural Image Understanding (+21.7\% and +18.9\%, Sec.~\ref{sec:real_world_vision}), Chart and Document Understanding (+63.9\% and +35.9\%, Sec.~\ref{sec:chart_doc}), Multimodal Reasoning (+31.5\% and +15.6\%, Sec.~\ref{sec:multimodal_reasoning}), Code (+21.5\% and +10.3\%, Sec.~\ref{sec:coding}), and more (see Table~\ref{tab:herotable_details} and Table~\ref{tab:herotable_flash} for full breakdowns). These evaluations additionally evaluate on a series of ``agentic'' tasks including Function Calling (+72.8\% and +54.6\%, Sec.~\ref{sec:function_calling}), planning (Sec.~\ref{sec:incontext_planning}) and in-the-wild long-tail real world use cases such as improving job productivity for professionals (Sec.~\ref{sec:expert_tail_tasks}). These advances are particularly striking when benchmarking against Gemini 1.0 Ultra, a state-of-the-art model across many capabilities. Despite using significantly less training compute and being more efficient to serve, \modelname{} performs better on more than half of the overall benchmarks (35/45), and the majority of vision (18/21) and text (16/19) benchmarks. 
+For \modelnameflash{}, which substantially more efficient to serve and faster at inference time, we find it to be be better than Ultra 1.0 on the majority of vision benchmarks (13/21) and almost half the text benchmarks (8/18).
+
+In the following sections, we provide an overview of the model architecture and present the results of large-scale quantitative evaluations comparing Gemini 1.5 Pro and 1.5 Flash to other LLMs. We present detailed evaluations for the models' long context capabilities followed by evaluations of their core capabilities, similar to the Gemini 1.0 Technical Report~\cite{geminiteam2023gemini}, covering well-studied benchmarks across text, code, image, video and audio. Finally, we discuss our approach to responsible deployment, including our process for impact assessment developing model policies, evaluations, and mitigations of harm before deployment decisions.\footnote{See the model card~\citep{mitchell-2019-model} in Appendix Section~\ref{app:model-card}.}
+
+\vspace{-10px}

@@ -1,0 +1,25 @@
+\section{Broader Impact}
+This paper introduces an open bilingual pre-trained language model with 130 billion parameters. Currently most pre-trained language models with over 100 billion parameters are privately owned by governments and large corporations~\citep{brown2020language,thoppilan2022lamda,rae2021scaling,chowdhery2022palm,wang2021ernie}. A few of them~\citep{brown2020language,lieber2021jurassic} provide limited inference APIs with fees. In contrast, the weights and code of \glm are open to anyone who is interested in LLMs. Moreover, we significantly lower the hardware requirements for inference by speed-up implementation and INT4 quantization. The paper can have a broader impact on the research community, individual developers and small companies, and society.
+
+\subsection{Impact on AI Research}
+Most research institutions cannot afford the substantial cost of pretraining large language models. As a result, most researchers, except employees of governments and large corporations, only have access to the limited inference APIs with fees. With the inference APIs, researchers can only analyze the outputs of models as black boxes, which limits the scope of potential work. With \glm, researchers can analyze the model parameters and internal states corresponding to specific inputs, leading to in-depth studies of LLMs' theory, capacity, and flaws. Researchers can also modify the model architecture and weights, to validate the proposed algorithms to improve LLMs~\cite{Zhu2020Modifying,Cao2021Editing,Hase2021Belief,Mitchell2022Editing}.
+
+With INT4 quantization, \glm can perform inference on popularized GPUs such as 4 $\times$ RTX 3090 or 8 $\times$ RTX 2080 Ti, which can be easily accessed from cloud service. As a result, researchers who cannot afford powerful data-center GPU servers like DGX-A100 can also utilize \glm.
+
+\subsection{Impact on Individual Developers and Small Companies}
+Currently, individual developers and small companies who want to integrate LLMs into their business can only choose paid inference APIs. The increased cost can hinder their attempts. Instead, \glm can be deployed on popularized hardware that they own or can access via cloud service to reduce the cost. Furthermore, they can utilize distillation techniques~\cite{sanh2019distilbert,jiao2020tinybert} to obtain smaller models that preserve comparable performance on their specific tasks. While some developers may lack the ability to complete deployment and distillation on their own, we believe with \glm and more open LLMs in the future, the corresponding toolkits and service providers will become more available.
+
+We also note that currently most applications of LLMs are based on prompt engineering, partly due to the limitation of inference APIs. In downstream scenarios such as online customer service, the companies accumulate huge amounts of human-generated data that contain domain knowledge. With the open-source weights and code, developers can finetune \glm on their own data to mitigate the gap of domain knowledge.
+
+\subsection{Social Impact}
+Large language models, together with other machine learning models in different modalities (e.g., Image~\citep{ramesh2021zero,ding2021cogview,sahariaphotorealistic} and Video~\citep{hong2022cogvideo}), could be used to generate synthetic text for harmful applications, such as telemarketing fraud, political propaganda, and personal harassment as is discussed in~\citep{weidinger2021ethical,Sheng2021SocietalBI,Dev2021HarmsOG}. 
+We do not anticipate any hazardous outputs, especially towards vulnerable and historically disadvantaged groups of people, after using the model.
+
+While some people think that restricting access to LLMs can prevent such harmful applications, we argue that promoting LLM inclusivity can lead to better defense against potential harm caused by LLMs. 
+Currently, only governments and large corporations can afford the considerable costs of pre-training LLMs. 
+There is no guarantee that organizations having the substantial financial resources to pretrain an LLM will not do harm with it. 
+Without access to such LLMs, individuals cannot even realize the role of LLMs in harm. Conversely, releasing an open LLM can provide access and transparency to all the researchers and promote the research to reduce the potential harm of LLMs, like algorithms to identify the synthetic text~\cite{gehrmann2019gltr} or detect fake news~\cite{Li2021ExploringTI}. 
+
+Also, it is known that LLMs can suffer from problems in fairness, bias, privacy, and truthfulness~\cite{abs-2112-12938,lin2022truthfulqa,Liang2021SocialBias,Bender2021Danger}.
+An open LLM can reveal the model parameters and internal states corresponding to specific inputs instead of providing APIs to black-box models. 
+In conclusion, researchers can conduct analysis of LLMs' flaws in depth and propose improved algorithms to solve the problems. 

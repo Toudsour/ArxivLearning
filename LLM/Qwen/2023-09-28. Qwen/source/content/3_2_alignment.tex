@@ -1,0 +1,288 @@
+\section{Alignment}
+\label{sec:alignment}
+
+Pretrained large language models have been found to be not aligned with human behavior, making them unsuitable for serving as AI assistants in most cases. Recent research has shown that the use of alignment techniques, such as supervised finetuning (SFT) and reinforcement learning from human feedback (RLHF), can significantly improve the ability of language models to engage in natural conversation. In this section, we will delve into the details of how \qwen{} models have been trained using SFT and RLHF, and evaluate their performance in the context of chat-based assistance.
+
+\subsection{Supervised Finetuning}
+To gain an understanding of human behavior, the initial step is to carry out SFT, which finetunes a pretrained LLM on chat-style data, including both queries and responses. In the following sections, we will delve into the details of data construction and training methods.
+
+\subsubsection{Data}
+
+To enhance the capabilities of our supervised finetuning datasets, we have annotated conversations in multiple styles. While conventional datasets~\citep{flan} contain a vast amount of data prompted with questions, instructions, and answers in natural language, our approach takes it a step further by annotating human-style conversations. This practice, inspired by~\citet{instructgpt}, aims at improving the model's helpfulness by focusing on natural language generation for diverse tasks.
+To ensure the model's ability to generalize to a wide range of scenarios, we specifically excluded data formatted in prompt templates that could potentially limit its capabilities. Furthermore, we have prioritized the safety of the language model by annotating data related to safety concerns such as violence, bias, and pornography. 
+
+In addition to data quality, we have observed that the training method can significantly impact the final performance of the model. To achieve this, we utilized the ChatML-style format~\citep{chatml}, which is a versatile meta language capable of describing both the metadata (such as roles) and the content of a turn. This format enables the model to effectively distinguish between various types of information, including system setup, user inputs, and assistant outputs, among others. By leveraging this approach, we can enhance the model's ability to accurately process and analyze complex conversational data.
+
+\subsubsection{Training}
+Consistent with pretraining, we also apply next-token prediction as the training task for SFT. We apply the loss masks for the system and user inputs. More details are demonstrated in Section~\ref{appendix:data_format}. 
+
+The model's training process utilizes the AdamW optimizer, with the following hyperparameters: $\beta_1$ set to \num{0.9}, $\beta_2$ set to \num{0.95},  and $\epsilon$ set to $10^{-8}$.
+The sequence length is limited to \num{2048}, and the batch size is \num{128}.
+The model undergoes a total of \num{4000} steps,  with the learning rate gradually increased over the first \num{1430} steps, reaching a peak of $2 \times 10^{-6}$.
+To prevent overfitting, weight decay is applied with a value of \num{0.1}, dropout is set to \num{0.1}, and gradient clipping is enforced with a limit of \num{1.0}.
+
+
+\subsection{Reinforcement Learning from Human Feedback}
+
+While SFT has proven to be effective, we acknowledge that its generalization and creativity capabilities may be limited, and it is prone to overfitting. To address this issue, we have implemented Reinforcement Learning from Human Feedback (RLHF) to further align SFT models with human preferences, following the approaches of~\citet{instructgpt, rlhf}. This process involves training a reward model and using Proximal Policy Optimization (PPO)~\citep{ppo} to conduct policy training.
+
+\subsubsection{Reward Model}
+To create a successful reward model, like building a large language model (LLM), it is crucial to first undergo pretraining and then finetuning. This pretraining process, also known as preference model pretraining (PMP)~\citep{PMP}, necessitates a vast dataset of comparison data. This dataset consists of sample pairs, each containing two distinct responses for a single query and their corresponding preferences. Similarly, finetuning is also conducted on this type of comparison data, but with a higher quality due to the presence of quality annotations.
+
+During the fine-tuning phase, we gather a variety of prompts and adjust the reward model based on human feedback for responses from the \qwen{} models. To ensure the diversity and complexity of user prompts are properly taken into account, we have created a classification system with around \num{6600} detailed tags and implemented a balanced sampling algorithm that considers both diversity and complexity when selecting prompts for annotation by the reward model~\citep{instag}. To generate a wide range of responses, we have utilized \qwen{} models of different sizes and sampling strategies, as diverse responses can help reduce annotation difficulties and enhance the performance of the reward model. These responses are then evaluated by annotators following a standard annotation guideline, and comparison pairs are formed based on their scores. 
+
+In creating the reward model, we utilize the same-sized pre-trained language model \qwen{} to initiate the process. It is important to mention that we have incorporated a pooling layer into the original \qwen{} model to extract the reward for a sentence based on a specific end token.
+The learning rate for this process has been set to a constant value of $3 \times 10^{-6}$,  and the batch size is \num{64}. Additionally, the sequence length is set to \num{2048}, and the training process lasts for a single epoch.
+
+We adopted the accuracy on the test dataset as an important but not exclusive evaluation metric for the reward model. In Table~\ref{tab:res-rm}, we report the test pairwise accuracy of PMP and reward models on diverse human preference benchmark datasets~\citep{PMP,learn-summary, pmlr-v162-ethayarajh22a, lightman2023lets}. Specifically, \qwen{} Helpful-base and \qwen{} Helpful-online are our proprietary datasets. The responses in \qwen{} Helpful-base are generated from \qwen{} without RLHF, whereas \qwen{} Helpful-online includes responses from \qwen{} with RLHF. The results show that the PMP model demonstrates high generalization capabilities on out-of-distribution data, and the reward model demonstrates significant improvement on our \qwen{} reward datasets.
+
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{Test Accuracy of \qwen{} preference
+model pretraining (PMP) and reward model (RM) on diverse human preference benchmark datasets.}
+\label{tab:res-rm}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+ \multirow{2}{*}{Dataset}  & \qwen{}   & \qwen{} &  Anthropic  & Anthropic  & OpenAI  & Stanford & OpenAI  \\ 
+  &  Helpful-base  & Helpful-online &  Helpful-base &  Helpful-online &  Summ. &  SHP & PRM800K \\\midrule
+PMP    &     62.68          &         61.62              &       76.52                &      65.43    &  69.60       &     60.05    &      70.59          \\
+RM     &     74.78         &          69.71             &        73.98               &       64.57    &  69.99       &     60.10    &      70.52   
+\\\bottomrule
+\end{tabular}
+\label{tb:rm_acc}
+\end{table}
+
+\subsubsection{Reinforcement Learning}
+
+Our Proximal Policy Optimization (PPO) process involves four models: the policy model, value model, reference model, and reward model. Before starting the PPO procedure, we pause the policy model's updates and focus solely on updating the value model for \num{50} steps. This approach ensures that the value model can adapt to different reward models effectively.
+
+During the PPO operation, we use a strategy of sampling two responses for each query simultaneously. This strategy has proven to be more effective based on our internal benchmarking evaluations. We set the KL divergence coefficient to \num{0.04} and normalize the reward based on the running mean. 
+
+The policy and value models have learning rates of $1 \times 10^{-6}$ and $5 \times 10^{-6}$, respectively. To enhance training stability, we utilize value loss clipping with a clip value of \num{0.15}. For inference, the policy top-p is set to \num{0.9}. Our findings indicate that although the entropy is slightly lower than when top-p is set to \num{1.0}, there is a faster increase in reward, ultimately resulting in consistently higher evaluation rewards under similar conditions.
+
+Additionally, we have implemented a pretrained gradient to mitigate the alignment tax. 
+Empirical findings indicate that, with this specific reward model, the KL penalty is adequately robust to counteract the alignment tax in benchmarks that are not strictly code or math in nature, such as those that test common sense knowledge and reading comprehension. It is imperative to utilize a significantly larger volume of the pretrained data in comparison to the PPO data to ensure the effectiveness of the pretrained gradient. Additionally, our empirical study suggests that an overly large value for this coefficient can considerably impede the alignment to the reward model, eventually compromising the ultimate alignment, while an overly small value would only have a marginal effect on alignment tax reduction.
+
+
+\subsection{Automatic and Human Evaluation of Aligned Models}
+
+To showcase the effectiveness of our aligned models, we conduct a comparison with other aligned models on well-established benchmarks, including MMLU~\citep{mmlu}, C-Eval~\citep{ceval}, GSM8K~\citep{gsm8k}, HumanEval~\citep{codex}, and BBH~\citep{bbh}. 
+Besides the widely used few-shot setting, we test our aligned models in the zero-shot setting to demonstrate how well the models follow instructions. The prompt in a zero-shot setting consists of an instruction and a question without any previous examples in the context. The results of the baselines are collected from their official reports and OpenCompass~\citep{opencompass}.
+
+The results in Table~\ref{tab:res-overall-chat} demonstrate the effectiveness of our aligned models in understanding human instructions and generating appropriate responses. \qwen{}-14B-Chat outperforms all other models except ChatGPT~\citep{chatgpt} and \llamatwochat{}\textsc{-70B}~\citep{llama2} in all datasets, including MMLU~\citep{mmlu}, C-Eval~\citep{ceval}, GSM8K~\citep{gsm8k}, HumanEval~\citep{codex}, and BBH~\citep{bbh}. In particular, \qwen{}'s performance in HumanEval, which measures the quality of generated codes, is significantly higher than that of other open-source models. 
+
+Moreover, \qwen{}'s performance is consistently better than that of open-source models of similar size, such as LLaMA2~\citep{llama2}, ChatGLM2~\citep{chatglm2}, InternLM~\citep{internlm}, and Baichuan2~\citep{baichuan2}. This suggests that our alignment approach, which involves fine-tuning the model on a large dataset of human conversations, has been effective in improving the model's ability to understand and generate human-like language.
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Performance of aligned models on widely-used benchmarks.} We report both zero-shot and few-shot performance of the models.}
+\label{tab:res-overall-chat}
+\resizebox{0.95\columnwidth}{!}{
+\begin{tabular}{@{}lcc@{ / }cc@{ / }cc@{ / }ccc@{ / }c@{}}
+\toprule
+\textbf{Model} &  \textbf{Params}          & \multicolumn{2}{c}{\bf MMLU}      & \multicolumn{2}{c}{\bf C-Eval}    & \multicolumn{2}{c}{\bf GSM8K}     & \bf HumanEval      & \multicolumn{2}{c}{\bf BBH}    \\ 
+&    & 0-shot & 5-shot    &  0-shot & 5-shot   & 0-shot & 8-shot     & 0-shot   & 0-shot & 3-shot  \\ \midrule
+\multicolumn{11}{c}{\textit{Proprietary models}}\\
+\arrayrulecolor{black}\midrule
+GPT-3.5 & -   & - & 69.1     & - & 52.5   & -   & 78.2      & 73.2      & -   & 70.1       \\
+GPT-4 & - & - & \textbf{83.0}   & - & \textbf{69.9}   & -  & \textbf{91.4}     & \textbf{86.6}      & -   & \textbf{86.7}       \\
+\arrayrulecolor{black}\midrule
+\multicolumn{11}{c}{\textit{Open-source models}}\\
+\arrayrulecolor{black}\midrule
+\multirow{1}{*}{ChatGLM2}   & 6B & 45.5 &  46.0    & 50.1 & 52.6  & -   & 28.8      & 11.0    & -     & 32.7     \\
+ \arrayrulecolor{lightgray}\midrule
+InternLM-Chat  & 7B  & - & 51.1   & -   & 53.6   & -   & 33.0      & 14.6       & -  & 32.5     \\ \midrule
+\multirow{2}{*}{Baichuan2-Chat}  & 7B  & - & 52.9  &  - &   55.6    & -  & 32.8      & 13.4       & -    & 35.8      \\
+  & 13B & - & 57.3    & -  & 56.7     & - & 55.3      & 17.7      & -    & 49.9    \\ \midrule
+\multirow{3}{*}{\llamatwochat{}} & 7B  & - & 46.2      & - & 31.9     & - & 26.3      & 12.2      & -    & 35.6  \\ 
+& 13B  &  - &  54.6      & - & 36.2    & -  & 37.1      & 18.9     & -    & 40.1    \\
+& \textcolor{gray}{70B}   & \textcolor{gray}{-} & \textcolor{gray}{63.8}     & \textcolor{gray}{-} & \textcolor{gray}{44.3}   & \textcolor{gray}{-}   & \textcolor{gray}{59.3}      & \textcolor{gray}{32.3}      & \textcolor{gray}{-}    & \textcolor{gray}{60.8}       \\
+  \arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwenchat{}}  & 1.8B & 42.4 & 43.9      & 50.7 & 50.3      & 27.8 & 19.5   & 14.6         & 27.1 & 25.0     \\
+  & 7B   & 55.8 & 57.0      & 59.7 & 59.3      & 50.3 & 54.1      & 37.2           & 39.6 & 46.7     \\
+ & 14B   & 64.6 & \bf 66.5      & 69.8 & \bf 71.7      & \bf 60.1 & 59.3  & \bf 43.9           & 46.9 & \bf 58.7    \\ \bottomrule
+\end{tabular}}
+\end{table}
+
+
+\begin{figure}[htbp]
+\includegraphics[width= 1\textwidth]{figures/base_winrate_bar.pdf}
+\caption{\textbf{Results of the human evaluation for chat models.} We compare Qwen-7B (SFT), Qwen-14B (SFT), Qwen-14B (RLHF), as well as GPT-4 against GPT-3.5. Each bar segment represents the percentage of wins, ties, and losses, from bottom to top. On average, the RLHF model outperforms the SFT model. The dataset consists of 300 Chinese instructions.}
+\label{fig:humaneval-winrate}
+\end{figure}
+
+Despite this, we have reservations about the ability of traditional benchmark evaluation to accurately measure the performance and potential of chat models trained with alignment techniques in today's landscape. The results mentioned earlier provide some evidence of our competitive standing, but we believe that it is crucial to develop new evaluation methods specifically tailored to aligned models.
+
+We believe that human evaluation is crucial, which is why we have created a carefully curated dataset for this purpose. Our process involved collecting \num{300} instructions in Chinese that covered a wide range of topics, including knowledge, language understanding, creative writing, coding, and mathematics. 
+To evaluate the performance of different models, we chose the SFT version of \qwenchat{}-7B and the SFT and RLHF versions of \qwenchat{}-14B, and added two strong baselines, GPT-3.5 and GPT-4\footnote{To obtain the results from the models, we use the OpenAI APIs of GPT-3.5-turbo-0613 and GPT-4-0613.}, for comparison. For each instruction, we asked three annotators to rank the model responses by the overall score of helpfulness, informativeness, validity, and other relevant factors.
+Our dataset and evaluation methodology provides a comprehensive and rigorous assessment of the capabilities of different language models in various domains.
+
+
+Figure~\ref{fig:humaneval-winrate} illustrates the win rates of the various models. For each model, we report the percentage of wins, ties, and losses against GPT-3.5, with the segments of each bar from bottom to top representing these statistics.
+The experimental results clearly demonstrate that the RLHF model outperforms the SFT models by significant margins, indicating that RLHF can encourage the model to generate responses that are more preferred by humans. In terms of overall performance, we find that the RLHF model significantly outperforms the SFT models, falling behind GPT-4. 
+This indicates the effectiveness of RLHF for aligning to human preference. 
+To provide a more comprehensive understanding of the models' performance, we include a case study with examples from different models in Appendix~\ref{app:cases}.
+Nonetheless, it remains difficult to accurately capture the gap between our models and the proprietary models. As such, a more extensive and rigorous assessment is required for the chat models.
+
+
+\subsection{Tool Use, Code Interpreter, and Agent}\label{sec:tool_use}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Performance of \qwen{} on the in-house Chinese benchmark that evaluates its ability to use unseen tools via ReAct prompting.}
+\label{tab:res-react-chat}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Model}   & \textbf{Params}     & \textbf{Tool Selection (Acc.↑)} & \textbf{Tool Input (Rouge-L↑)} & \textbf{False Positive Error (\%)↓} \\ \midrule
+GPT-4    & -    & 95                   & 90              & 15.0                \\
+\arrayrulecolor{lightgray}\midrule
+GPT-3.5  & -    & 85                  & 88                  & 75.0                \\
+\arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwenchat{}} & 1.8B  & 92 & 89 & 19.3 \\
+ & 7B  & \textbf{98}               & 91                  & \phantom{0}7.3        \\
+ & 14B  & \textbf{98} & \textbf{93} & \textbf{\phantom{0}2.4} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{The proportion of code generated by \qwen{} that is executable on the in-house evaluation benchmark for Code Interpreter. This benchmark examines \qwen{}'s coding proficiency in math problem solving, data visualization, and general purposes. \codellama{} underperforms on visualization tasks because it hallucinates non-existent columns solely based on CSV file names (see Figure~\ref{fig:code-interpreter-showcase}).}
+\label{tab:res-agent-code-executable-rate}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\multirow{2}{*}[-\aboverulesep]{\textbf{Model}} & \multirow{2}{*}[-\aboverulesep]{\textbf{Params}} &  \multicolumn{3}{c}{\textbf{Category}} & \\ \cmidrule(l){3-6}
+&  & Math (\%) & Visualization (\%)  & General (\%) & All (\%) \\ \midrule
+GPT-4    & - & 91.9 & 85.9 & 82.8 & 86.8 \\
+\arrayrulecolor{lightgray}\midrule
+GPT-3.5  & - & 89.2 & 65.0 & 74.1 & 72.9 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\llamatwochat{}}  & 7B & 41.9 & 33.1 & 24.1 & 33.6 \\
+ & 13B & 50.0 & 40.5 & 48.3 & 44.4 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\codellama{}\textsc{-Instruct}}  & 7B & 85.1 & 54.0 & 70.7 & 65.1 \\
+ & 13B & 93.2 & 55.8 & 74.1 & 68.8 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM-Chat} & 7B v1.1 & 78.4 & 44.2 & 62.1 & 56.3 \\
+ & 20B & 70.3 & 44.2 & 65.5 & 54.9 \\
+\arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwenchat{}} & 1.8B & 33.8 & 30.1 & 8.6 & 26.8 \\
+   & 7B          & 82.4 & 64.4 & 67.2 & 70.2 \\
+  & 14B          & 89.2 & 84.1 & 65.5 & 81.7 \\ 
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Correctness of the final response on the in-house evaluation benchmark for Code Interpreter. Visualization-Hard tasks involve planning multiple steps, while Visualization-Easy tasks do not. Visualization-All measures both types of tasks. 
+\codellama{} excels in performing Visualization-Easy tasks but tends to underperform in Visualization-Hard tasks, due to its inclination to hallucinate non-existent columns based on the name of a CSV file (see Figure~\ref{fig:code-interpreter-showcase}). 
+}
+\label{tab:res-agent-code-correctness}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\multirow{2}{*}[-\aboverulesep]{\textbf{Model}} & \multirow{2}{*}[-\aboverulesep]{\textbf{Params}} & \multicolumn{4}{c}{\textbf{Category}} \\ \cmidrule(l){3-6}
+ & & Math (\%) & Vis.-Hard (\%) & Vis.-Easy (\%) & Vis.-All (\%) \\ \midrule
+GPT-4    & - & 82.8 & 66.7 & 60.8 & 63.8 \\
+\arrayrulecolor{lightgray}\midrule
+GPT-3.5  & - & 47.3 & 33.3 & 55.7 & 44.2 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\llamatwochat{}} & 7B & 3.9 & 14.3 & 39.2 & 26.4 \\
+ & 13B & 8.3 & 8.3 & 40.5 & 23.9 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\codellama{}\textsc{-Instruct}}  & 7B & 14.3 & 26.2 & 60.8 & 42.9 \\
+  & 13B & 28.2 & 27.4 & 62.0 & 44.2 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM-Chat} & 7B v1.1 & 28.5 & 4.8 & 40.5 & 22.1 \\
+ & 20B & 34.6 & 21.4 & 45.6 & 33.1 \\
+\arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwenchat{}} & 1.8B & 14.7 & 3.6 & 20.3 & 11.7 \\ 
+       & 7B & 41.9 & 40.5 & 54.4 & 47.2 \\
+       & 14B & 58.4 & 53.6 & 59.5 & 56.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{Results of \qwen{}-Chat on the Hugging Face Agent benchmark.}
+\label{tab:res-agent-chat}
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+\multirow{2}{*}[-\aboverulesep]{\textbf{Task}} & \multirow{2}{*}[-\aboverulesep]{\textbf{Model}} & \multirow{2}{*}[-\aboverulesep]{\textbf{Params}} & \multicolumn{3}{c}{\textbf{Metric}} \\ \cmidrule(l){4-6}
+ &    &    & Tool Selection $\uparrow $ & Tool Used  $\uparrow $ & Code Correctness $\uparrow $\\
+ \arrayrulecolor{black}\midrule
+\multirow{7}{*}{Run Mode} & GPT-4  & -   & 100                   & 100                & 97.4                \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& GPT-3.5  & -   & 95.4                   & 96.3                & 87.0                \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& Starcoder-Base & 15B & 86.1 & 87.0 & 68.9 \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& Starcoder & 15B & 87.0 & 88.0 & 68.9 \\
+\arrayrulecolor{black}\cmidrule{2-6}
+& \multirow{3}{*}{\qwenchat{}} & 1.8B & 85.2 & 84.3 & 61.1 \\ 
+&  & 7B & 87.0 & 87.0 & 71.5 \\ 
+&  & 14B & 93.5 & 94.4 & 87.0 \\ 
+\arrayrulecolor{black}\midrule
+\multirow{7}{*}{Chat Mode} & GPT-4  & -   & 97.9 & 97.9 & 98.5               \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& GPT-3.5  & -   & 97.3 & 96.8 &  89.6                \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& Starcoder-Base & 15B & 97.9 & 97.9 & 91.1 \\
+\arrayrulecolor{lightgray}\cmidrule{2-6}
+& Starcoder & 15B & 97.9 & 97.9 & 89.6 \\
+\arrayrulecolor{black}\cmidrule{2-6}
+& \multirow{3}{*}{\qwenchat{}} & 1.8B & 93.6 & 93.6 & 73.2 \\ 
+&  & 7B & 94.7 & 94.7 & 85.1 \\ 
+&  & 14B & 97.9 & 97.9 & 95.5 \\ 
+\arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+
+The \qwen{} models, which are designed to be versatile, have the remarkable ability to assist with (semi-)automating daily tasks by leveraging their skills in tool-use and planning. As such, they can serve as agents or copilots to help streamline various tasks. We explore \qwen{}'s proficiency in the following areas:
+\begin{itemize}
+    \item Utilizing unseen tools through ReAct prompting~\citep{yao2022react} (see Table~\ref{tab:res-react-chat}).
+    \item Using a Python code interpreter to enhance math reasoning, data analysis, and more (see Table~\ref{tab:res-agent-code-executable-rate} and Table~\ref{tab:res-agent-code-correctness}).
+    \item Functioning as an agent that accesses Hugging Face's extensive collection of multimodal models while engaging with humans (see Table~\ref{tab:res-agent-chat}).
+\end{itemize}
+
+To enhance \qwen{}'s capabilities as an agent or copilot, we employ the self-instruct~\citep{self_instruct} strategy for SFT. Specifically, we utilize the in-context learning capability of \qwen{} for self-instruction. By providing a few examples, we can prompt \qwen{} to generate more relevant queries and generate outputs that follow a specific format, such as ReAct~\citep{yao2022react}. We then apply rules and involve human annotators to filter out any noisy samples. 
+Afterwards, the samples are incorporated into \qwen{}'s training data, resulting in an updated version of \qwen{} that is more dependable for self-instruction.
+We iterate through this process multiple times until we gather an ample number of samples that possess both exceptional quality and a wide range of diversity. As a result, our final collection consists of around \num{2000} high-quality samples. 
+
+During the finetuning process, we mix these high-quality samples with all the other general-purpose SFT samples, rather than introducing an additional training stage. By doing so, we are able to retain essential general-purpose capabilities that are also pertinent for constructing agent applications.
+
+\paragraph{Using Tools via ReAct Prompting}
+
+We have created and made publicly available a benchmark for evaluating \qwen{}'s ability to call plugins, tools, functions, or APIs using ReAct Prompting~\citep[see][]{qwen-tool-eval}. 
+To ensure fair evaluation, we have excluded any plugins that were included in \qwen{}'s training set from the evaluation set. The benchmark assesses the model's accuracy in selecting the correct plugin from a pool of up to five candidates, as well as the plausibility of the parameters passed into the plugin and the frequency of false positives. In this evaluation, a false positive occurs when the model incorrectly invokes a plugin in response to a query, despite not being required to do so.
+
+The results presented in Table~\ref{tab:res-react-chat} demonstrate that \qwen{} consistently achieves higher accuracy in identifying the relevance of a query to the available tools as the model size increases. However, the table also highlights that beyond a certain point, there is little improvement in performance when it comes to selecting the appropriate tool and providing relevant arguments. This suggests that the current preliminary benchmark may be relatively easy and may require further enhancement in future iterations.
+It is worth noting that GPT-3.5 stands out as an exception, displaying suboptimal performance on this particular benchmark. This could potentially be attributed to the fact that the benchmark primarily focuses on the Chinese language, which may not align well with GPT-3.5's capabilities. Additionally, we observe that GPT-3.5 tends to attempt to use at least one tool, even if the query cannot be effectively addressed by the provided tools.
+
+\paragraph{Using Code Interpreter for Math Reasoning and Data Analysis}
+
+The Python code interpreter is widely regarded as a powerful tool for augmenting the capabilities of an LLM agent. It is worth investigating whether \qwen{} can harness the full potential of this interpreter to enhance its performance in diverse domains, such as mathematical reasoning and data analysis. To facilitate this exploration, we have developed and made publicly available a benchmark that is specifically tailored for this purpose~\citep[see][]{qwen-code-interpreter-eval}.
+
+The benchmark encompasses three primary categories of tasks: math problem-solving, data visualization, and other general-purpose tasks like file post-processing and web crawling. Within the visualization tasks, we differentiate between two levels of difficulty. The easier level can be achieved by simply writing and executing a single code snippet without the need for advanced planning skills. However, the more challenging level requires strategic planning and executing multiple code snippets in a sequential manner. This is because the subsequent code must be written based on the output of the previous code. For example, an agent may need to examine the structure of a CSV file using one code snippet before proceeding to write and execute additional code to create a plot.
+
+Regarding evaluation metrics, we consider both the executability and correctness of the generated code. To elaborate on the correctness metrics, for math problems, we measure accuracy by verifying if the ground truth numerical answer is present in both the code execution result and the final response. When it comes to data visualization, we assess accuracy by utilizing \qwen{}\textsc{-VL}~\citep{qwenvl}, a powerful multimodal language model. \qwen{}\textsc{-VL} is capable of answering text questions paired with images, and we rely on it to confirm whether the image generated by the code fulfills the user's request.
+
+The results regarding executability and correctness are presented in Table~\ref{tab:res-agent-code-executable-rate} and Table~\ref{tab:res-agent-code-correctness}, respectively. It is evident that \codellama{} generally outperforms \llamatwo{}, its generalist counterpart, which is not surprising since this benchmark specifically requires coding skills.
+However, it is worth noting that specialist models that are optimized for code synthesis do not necessarily outperform generalist models. This is due to the fact that this benchmark encompasses various skills beyond coding, such as abstracting math problems into equations, understanding language-specified constraints, and responding in the specified format such as ReAct.
+Notably, \qwensevenbchat{} and \qwenfourteenbchat{} surpass all other open-source alternatives of similar scale significantly, despite being generalist models.
+
+\paragraph{Serving as a Hugging Face Agent}
+
+Hugging Face provides a framework called the Hugging Face Agent or Transformers Agent~\citep{transformers-agents}, which empowers LLM agents with a curated set of multimodal tools, including speech recognition and image synthesis. This framework allows an LLM agent to interact with humans, interpret natural language commands, and employ the provided tools as needed.
+
+To evaluate \qwen{}'s effectiveness as a Hugging Face agent, we utilized the evaluation benchmarks offered by Hugging Face. The results are presented in Table~\ref{tab:res-agent-chat}. The evaluation results reveal that \qwen{} performs quite well in comparison to other open-source alternatives, only slightly behind the proprietary GPT-4, demonstrating \qwen{}'s competitive capabilities.

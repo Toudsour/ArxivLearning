@@ -1,0 +1,28 @@
+% Please add the following required packages to your document preamble:
+% \usepackage{booktabs}
+% \usepackage{multirow}
+% \usepackage[normalem]{ulem}
+% \useunder{\uline}{\ul}{}
+\vspace{-2mm}
+\begin{table}[H]
+\centering
+\caption{1-shot GEM English natural language generation tasks (WebNLG, E2E, and WikiLingua). We compare two versions of GLM-130B (uni: unidirectional attention, bi: bidirectional attention), showing that bidirectional attention can also improve conditional generation's performance.}
+\vspace{-2mm}
+\footnotesize
+\begin{tabular}{@{}cllccccc@{}}
+\toprule[1.2pt]
+\multirow{2}{*}{Task}                                                     & \multicolumn{1}{c}{\multirow{2}{*}{Dataset}}    & \multicolumn{1}{c}{\multirow{2}{*}{Metric}} & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}LaMDA\\ 137B\end{tabular}} & \multirow{2}{*}{\begin{tabular}[c]{@{}c@{}}GPT-3 175B\\ (Davinci)\end{tabular}} & \multicolumn{2}{c}{GLM-130B} & \multirow{2}{*}{PaLM-540B} \\ \cmidrule(lr){6-7}
+                                                                          & \multicolumn{1}{c}{}                            & \multicolumn{1}{c}{}                        &                                                                       &                                                                                 & uni      & bi                &                            \\ \midrule
+\multirow{6}{*}{\begin{tabular}[c]{@{}c@{}}Data\\ to\\ Text\end{tabular}} & \multirow{3}{*}{WebNLG}                         & ROUGE-2                                     & 30.5                                                                  & 29.9                                                                            & 25.3     & {\ul 38.5}        & \textbf{44.4}              \\
+                                                                          &                                                 & ROUGE-L                                     & -                                                                     & 41.2                                                                            & 36.7     & {\ul 49.3}        & \textbf{53.8}              \\
+                                                                          &                                                 & BLEURT-20                                   & -                                                                     & 59.0                                                                            & 53.2     & {\ul 67.7}        & \textbf{73.9}              \\ \cmidrule(l){2-8} 
+                                                                          & \multirow{3}{*}{E2E}                            & ROUGE-2                                     & 29.2                                                                  & 30.3                                                                            & 30.9     & {\ul 33.9}        & \textbf{35.2}              \\
+                                                                          &                                                 & ROUGE-L                                     & -                                                                     & 39.2                                                                            & 40.0     & {\ul 42.6}        & \textbf{43.9}              \\
+                                                                          &                                                 & BLEURT-20                                   & -                                                                     & 64.5                                                                            & 65.0     & {\ul 68.1}        & \textbf{69.7}              \\ \midrule
+\multicolumn{1}{l}{\multirow{3}{*}{Summary}}                              & \multicolumn{1}{c}{\multirow{3}{*}{WikiLingua}} & ROUGE-2                                     & 5.4                                                                   & 7.2                                                                             & 5.8      & \textbf{10.4}     & {\ul 9.9}                  \\
+\multicolumn{1}{l}{}                                                      & \multicolumn{1}{c}{}                            & ROUGE-L                                     & -                                                                     & 18.9                                                                            & 16.4     & \textbf{23.4}     & {\ul 20.6}                 \\
+\multicolumn{1}{l}{}                                                      & \multicolumn{1}{c}{}                            & BLEURT-20                                   & -                                                                     & 41.2                                                                            & 39.4     & {\ul 45.0}        & \textbf{47.7}              \\ \bottomrule[1.2pt]
+\end{tabular}
+\label{tab:nlg}
+\vspace{-4mm}
+\end{table}

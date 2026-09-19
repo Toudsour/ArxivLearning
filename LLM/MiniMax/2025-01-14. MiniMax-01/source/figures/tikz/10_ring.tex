@@ -1,0 +1,54 @@
+\begin{tikzpicture}[
+    arrow/.style={-stealth, thick},
+    box/.style={draw, very thick, align=center, 
+    pattern={Lines[angle=45,distance=4pt]}, pattern color=gray
+    },
+    emptybox/.style={draw, thick, align=center,
+    },
+    arrow/.style={-stealth', line width=1.8pt, rounded corners, align=center},
+    font=\large\sffamily
+]
+    % Left diagram
+    \begin{scope}[xshift=0cm]
+        \draw[box] (0,2.4) -- (0,4.4) -- (2,2.4) -- cycle;
+        \draw[box] (0,0) rectangle (2,2);
+        \draw[box] (2.4, 0) -- (2.4,2) -- (4.4,0) -- cycle;
+
+        % ([shift={(2.4cm,0)}]time.center)
+        % Arrows
+        \draw[arrow] (-2,1) -- (-10pt,1) node[above=5pt, midway, text width=2cm] {non-causal compute};
+        \draw[arrow] (3.4,3.4) -- ($(1,3.4)+(10pt,0)$) node[above=5pt, midway] {causal compute};
+        \draw[arrow] (3.4,3.4) -- ($(3.4,1)+(0,10pt)$);
+        
+        % Label
+        %\node[text width=2.5cm, align=center, anchor=north] at (2.2, -10pt) {ring attention\\no packing};
+        \node[align=center, anchor=north] at (2.2, -10pt) {\Large\bfseries{(a)}};
+    \end{scope}
+
+    % Right diagram
+    \begin{scope}[xshift=9cm]
+        % empty box
+       \draw[emptybox] (0,2.4) -- (0,4.4) -- (2,2.4) -- cycle;
+        \draw[emptybox] (0,0) rectangle (2,2);
+        \draw[emptybox] (2.4, 0) -- (2.4,2) -- (4.4,0) -- cycle;
+
+        % box
+        \draw[box, pattern color=myhailuo2] (0,3.2) -- (0,4.4) -- (1.2,3.2) -- cycle;
+        
+        \draw[box, pattern color=myhailuo3] (1.2,2.4) -- (1.2,3.2) -- (2, 2.4) -- cycle;
+        \draw[box, pattern color=myhailuo3] (2.4,0.6) -- (3.8,0.6) -- (2.4, 2) -- cycle;
+        \draw[box, pattern color=myhailuo4] (3.8,0) -- (3.8,0.6) -- (4.4,0) -- cycle;
+
+        \draw[box, pattern color=myhailuo3] (1.2,0.6) rectangle (2,2);
+        
+        % Arrows
+        \draw[arrow] (-2,1) -- (-10pt,1) node[above=5pt, midway, text width=3cm, xshift=-10pt] {non-causal varlen compute};
+        \draw[arrow] (3.4,3.4) -- ($(1,3.4)+(10pt,0)$) node[above=5pt, midway, text width=3cm] {causal\\varlen compute};
+        \draw[arrow] (3.4,3.4) -- ($(3.4,1)+(0,10pt)$);
+        % Label
+       %\node[text width=10cm, align=center, anchor=north] at (2.2, -10pt) {varlen ring attention\\3 samples packing w/ different lengths};
+       \node[align=center, anchor=north] at (2.2, -10pt) {\Large\bfseries{(b)}};
+        
+    \end{scope}
+
+\end{tikzpicture}

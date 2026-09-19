@@ -1,0 +1,124 @@
+
+\documentclass[UTF8]{article} % For LaTeX2e
+\usepackage{iclr2023_conference,times}
+
+\input{math_commands.tex}
+
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{colortbl}
+\usepackage{CJKutf8}
+\usepackage[utf8]{inputenc}
+\definecolor{lightgray}{rgb}{0.9,0.9,0.9}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{multirow}
+\usepackage{colortbl}
+\usepackage{tabularx}
+\usepackage{blindtext}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18} 
+\usepackage{tikz}
+\usetikzlibrary{er,positioning,bayesnet}
+\usepackage[inline]{enumitem}
+\usepackage{makecell}
+\usepackage{tipa}
+\usepackage{siunitx}
+\usepackage{tocloft}
+\usepackage{listings}
+\usepackage[raster,skins]{tcolorbox} %textbox
+\usepackage{xltabular}
+\usepackage[framemethod=tikz]{mdframed}
+\surroundwithmdframed[
+  hidealllines=true,
+  innerleftmargin=0pt,
+  innertopmargin=0pt,
+  innerbottommargin=0pt]{lstlisting}
+\lstnewenvironment{response}[1][] 
+ {\lstset{
+ columns=fullflexible,
+  breakautoindent=false, breakindent=0pt, breaklines, linewidth=8cm, #1}}
+ {}
+\tcbuselibrary{breakable}
+
+\setlength{\cftbeforesecskip}{5pt}
+\setlength{\cftbeforesubsecskip}{5pt}
+
+\newcommand{\specialcell}[2][c]{%
+  \begin{tabular}[#1]{@{}c@{}}#2\end{tabular}}
+
+\title{Qwen Technical Report}
+\author{
+\\
+\parbox{\linewidth}{Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xiaodong Deng, Yang Fan, Wenbin Ge, Yu Han, Fei Huang, Binyuan Hui, Luo Ji, Mei Li, Junyang Lin, Runji Lin, Dayiheng Liu, Gao Liu, Chengqiang Lu, Keming Lu, Jianxin Ma, Rui Men, Xingzhang Ren, Xuancheng Ren, Chuanqi Tan, Sinan Tan, Jianhong Tu, Peng Wang, Shijie Wang, Wei Wang, Shengguang Wu, Benfeng Xu, Jin Xu, An Yang, Hao Yang, Jian Yang, Shusheng Yang, Yang Yao, Bowen Yu, Hongyi Yuan, Zheng Yuan, Jianwei Zhang, Xingxuan Zhang, Yichang Zhang, Zhenru Zhang, Chang Zhou, Jingren Zhou, Xiaohuan Zhou, Tianhang Zhu.}
+\AND
+Qwen Team, Alibaba Group\thanks{Authors are ordered alphabetically by the last name. Correspondence to: ericzhou.zc@alibaba-inc.com.}   \\
+}
+%\author{Qwen Team, Alibaba Group}
+
+
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+\newcommand{\qwen}{\textsc{Qwen}}
+\newcommand{\qwenchat}{\textsc{Qwen-Chat}}
+\newcommand{\qwenonepeightbchat}{\textsc{Qwen-1.8B-Chat}}
+\newcommand{\qwensevenbchat}{\textsc{Qwen-7B-Chat}}
+\newcommand{\qwenfourteenbchat}{\textsc{Qwen-14B-Chat}}
+\newcommand{\qwencoder}{\textsc{Code-Qwen}}
+\newcommand{\qwencodersevenb}{\textsc{Code-Qwen-7B}}
+\newcommand{\qwencoderfourteenb}{\textsc{Code-Qwen-14B}}
+\newcommand{\qwencoderchat}{\textsc{Code-Qwen-Chat}}
+\newcommand{\qwencodersevenbchat}{\textsc{Code-Qwen-7B-Chat}}
+\newcommand{\qwencoderfourteenbchat}{\textsc{Code-Qwen-14B-Chat}}
+\newcommand{\mathqwen}{\textsc{Math-Qwen}}
+\newcommand{\mathqwenchat}{\textsc{Math-Qwen-Chat}}
+\newcommand{\mathqwensevenbchat}{\textsc{Math-Qwen-7B-Chat}}
+\newcommand{\mathqwenfourteenbchat}{\textsc{Math-Qwen-14B-Chat}}
+\newcommand{\qwenvl}{\textsc{Qwen-VL}}
+\newcommand{\qwenvlchat}{\textsc{Qwen-VL-Chat}}
+\newcommand{\llama}{\textsc{Llama}}
+\newcommand{\llamatwo}{\textsc{Llama 2}}
+\newcommand{\llamatwochat}{\textsc{Llama 2-Chat}}
+\newcommand{\codellama}{\textsc{Code LLaMA}}
+\iclrfinalcopy
+\begin{document}
+
+
+\maketitle
+
+\begin{abstract}
+Large language models (LLMs) have revolutionized the field of artificial intelligence, enabling natural language processing tasks that were previously thought to be exclusive to humans. In this work, we introduce \qwen{}\footnote{\qwen{} is a moniker of Qianwen, which means ``thousands of prompts'' in Chinese. The pronunciation of ``\qwen{}'' can vary depending on the context and the individual speaking it. Here is one possible way to pronounce it: /kw\textipa{E}n/.}, the first installment of our large language model series. \qwen{} is a comprehensive language model series that encompasses distinct models with varying parameter counts. It  includes \qwen{}, the base pretrained language models, and \qwenchat{}, the chat models finetuned with human alignment techniques. 
+The base language models consistently demonstrate superior performance across a multitude of downstream tasks, and the chat models, particularly those trained using Reinforcement Learning from Human Feedback (RLHF), are highly competitive. 
+The chat models possess advanced tool-use and planning capabilities for creating agent applications, showcasing impressive performance even when compared to bigger models on complex tasks like utilizing a code interpreter.
+Furthermore, we have developed coding-specialized models, \qwencoder{} and \qwencoderchat{}, as well as mathematics-focused models, \mathqwenchat{}, which are built upon base language models. 
+These models demonstrate significantly improved performance in comparison with open-source models, and slightly fall behind the proprietary models. 
+  
+\end{abstract}
+\clearpage
+
+\tableofcontents
+\clearpage
+
+\input{content/1_intro.tex}
+\input{content/3_1_pretraining}
+\input{content/3_2_alignment}
+\input{content/3_3_coding}
+\input{content/3_4_mathematics}
+\input{content/2_related_work}
+\input{content/5_conclusion}
+\clearpage
+
+\bibliography{biblio}
+\bibliographystyle{iclr2023_conference}
+\clearpage
+
+\appendix
+\input{content/6_appendix}
+
+\end{document}

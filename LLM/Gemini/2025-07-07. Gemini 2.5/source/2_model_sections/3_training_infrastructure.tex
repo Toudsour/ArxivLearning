@@ -1,0 +1,15 @@
+\subsection{Training Infrastructure}
+\label{sub:training_infrastructure}
+
+This model family is the first to be trained on TPUv5p architecture. We employed synchronous data-parallel training to parallelise over multiple 8960-chip pods of Google's TPUv5p accelerators, distributed across multiple datacenters.
+
+The main advances in software pre-training infrastructure compared with Gemini 1.5 were related to elasticity and mitigation of SDC (Silent Data Corruption) errors:  
+\begin{enumerate}
+    \item \textbf{Slice-Granularity Elasticity}: Our system now automatically continues training with fewer “slices” of TPU chips when there is a localized failure, and this reconfiguration results in tens of seconds of lost training time per interruption, compared with the 10 or more minute delay waiting for healthy machines to be rescheduled without elasticity; the system continues training at around 97\% throughput while the failed slice is recovering. At the scale of this training run we see interruptions from hardware failures multiple times per hour, but our fault tolerance machinery is designed to tolerate the higher failure rates expected at much larger scales.
+    \item \textbf{Split-Phase SDC Detection}: On previous large-scale runs it could take many hours to detect and localize machines with SDC errors, requiring both downtime while debugging, and rollback/replay of a large number of potentially corrupt training steps.  We now use lightweight deterministic replay to immediately repeat any step with suspicious metrics, and compare per-device intermediate checksums to localize the root cause of any data corruption.  Empirically, accelerators that start to exhibit intermittent SDCs are identified within a few minutes, and quickly excluded from the job.   During this run, around 0.25\% of steps were replayed due to suspected SDCs and 6\% of these replays turned out to be genuine hardware corruption.
+\end{enumerate}
+
+
+Both of the above techniques were relatively simple to implement due to the single-controller design of the Pathways system \cite{barham2022pathways}, which allows all accelerators to be coordinated from a single python program with a global view of the system state.  The controller can make use of parallel `remote python' operations on TPU workers to monitor training metrics, track performance stragglers, and root-cause SDC errors.
+
+Overall during the run, 93.4\% of the time was spent performing TPU computations; the remainder was approximately spent half in elastic reconfigurations, and half in rare tail cases where elasticity failed.  Around 4.5\% of the computed steps were replays or rollbacks for model debugging interventions.

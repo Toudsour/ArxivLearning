@@ -1,0 +1,32 @@
+
+\begin{figure}[t]
+    \centering
+    \begin{subfigure}[]{0.48\textwidth}
+        %\includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-04-long-docs.pdf}
+        \includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-google-io-2024-long-docs-04.pdf}
+    \label{fig:nll-long-docs}
+    %\caption{}
+    \end{subfigure}
+    \begin{subfigure}[]{0.48\textwidth}
+        %\includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-03-long-code.pdf} % Original figure from Feb report
+        % \includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-google-io-2024-code-04.pdf} % Figure with Flash, but Pro still from Feb report
+        \includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-google-io-2024-code-05.pdf}
+        
+    \label{fig:nll-long-code}
+    %\caption{}
+    \end{subfigure}
+    \caption{
+    \small{Cumulative average negative log-likelihood (NLL) as a function of token position in long documents and code data. A lower value demonstrates better prediction. \modelname{} shows improved predictions up to 1M tokens for long-documents and 10M tokens for code, whereas Gemini 1.0 Pro improves up to only 32K tokens. Gemini 1.5 Flash shows improvement up to 1M tokens for long-documents and 2M tokens in code. The NLL of Gemini 1.5 Pro follows a power-law trend up until 1M tokens (documents) and 2M tokens (code) with a deviating trend at 10M tokens.}
+    \label{fig:nll-plots}}
+\end{figure}
+
+We start by reporting results on the text modality. To evaluate the ability of the models to make use of very long contexts to improve next-token prediction, which is the objective function used to train language models, we record the negative log-likelihood (NLL) of tokens at different positions in the input sequences from held-out text (i.e., not used in training). Here, a lower value implies an improved prediction. Typically, we expect tokens at the beginning of a sequence  to have high NLL, as there is little to no context that the model can use to predict them, and tokens later in the sequence to have lower NLL as more information becomes available to the model. The shape of the resulting curve indicates the abilities of models to reason over long-context. A downward trend signifies models making use of long-context to reduce models’ uncertainty. On the other hand, an upward trend signifies that models are unable to effectively use information from the previous context and may be deteriorating in prediction quality, highlighting the limitations in their long-context understanding capability.
+
+We perform this analysis on two data sources: (a) a dataset of long documents with up to 1 million tokens, and (b) a dataset of code repositories constructed by first randomly shuffling all the files and then concatenating them. The code dataset contains sequences longer than 1 million tokens with some natural form of semantic association (e.g., a whole repository), allowing for further evaluation of sequences of up to 10M tokens. Figure~\ref{fig:nll-plots} shows the cumulative NLL up to a specific token index.\footnote{We note that we are unable to obtain logits for other commercially available LLMs for comparison.} We also fit a power law of the form $L(x) =\alpha x^\beta + \gamma$ to these data points (dashed line). 
+
+We find in Figure~\ref{fig:nll-plots} that NLL decreases monotonically with sequence length and thus prediction accuracy improves up to the tested sequence lengths (1M for long documents, and 10M for code), indicating that our models can make use of the whole input even at very long-context lengths. This suggests that Gemini 1.5 models are able to improve their predictions by finding useful patterns in tokens, even if they occurred millions of tokens in the past, as in the case of code. 
+
+Finally, we see this improved prediction follows a regular power-law structure. While it is well known that language models follow a power-law in terms of training compute to model performance (NLL)~\cite{kaplan2020scaling} up to a very large scale, we demonstrate that a power law can hold between log-loss and context length up to extremely long context lengths. We see the power-law fit is quite accurate up to 1M tokens for long-documents and about 2M tokens for code for \modelname{}. From inspecting longer code token predictions closer to 10M, we see a phenomena of the increased context occasionally providing outsized benefit (e.g. due to repetition of code blocks) which may explain the power-law deviation. However this deserves further study, and may be dependent on the exact dataset used.
+
+
+

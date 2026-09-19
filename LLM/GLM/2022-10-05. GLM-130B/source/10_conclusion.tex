@@ -1,0 +1,127 @@
+\section{Conclusion and Lessons}
+
+
+
+We introduce \glm, a bilingual pre-trained language model that aims to facilitate open and inclusive LLM research. 
+%transparency and inclusivity in LLM research.
+\glm's technical and engineering undertakings generate insight into LLMs' architectures, pre-training objectives, training stability and efficiency, and affordable inference. Altogether, it contributes to the high quality of \glm in terms of both language performance on 112 tasks and ethical results on bias and toxicity benchmarks. 
+Our experiences of both success and failure are condensed into the lessons for training 100B-scale LLMs, attached in the Appendix \ref{sec:lessons}.
+
+
+\hide{
+\begin{enumerate}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item 
+    The bidirectional-attention GLM is a strong objective alternative, in addition to GPTs. % at large scale.
+    \item Configure LLMs based on the cluster and parallel strategy used to squeeze hardware potential.
+    \item Counter-stereotypically, DeepNorm, a type of Post-LN, is the LN option to stabilize \glm.
+    \item Training instability that LLMs suffer from arises systematically, numerically, and unexpectedly.
+%    \item FP16 is a challenging but rewarding decision for \glm: it induces more systematical instability, but is a must for enabling LLMs to train and inference on inclusive ranges of platforms.
+     \item Though FP16 induces more instability, it enables training and inference on diverse platforms. 
+ 
+    \item Shrinking embedding layer's gradient by a factor of 10 can solve most numerical instability.
+    \item GLM has a INT4 weight quantization scaling law unobserved in GPT-style BLOOM.
+    \item To create powerful LLMs, the main focus can be on 1) more and better data, 2) better architectures and pre-training objectives, and 3) more sufficient training.
+\end{enumerate}
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\hide{
+We introduce \glm, an open bilingual pre-trained model that aims to promote transparency and inclusivity in LLM research.
+Our engineering undertakings and unique insights into LLMs' architectures, objectives, and training process jointly contribute to its average strong language performance over 112 tasks and mitigated bias and toxicity benchmarks we evaluate.
+We condense our experiences of both success and failure into the following valuable lessons to our community:
+
+\begin{enumerate}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item Bidirectional-attention GLM can be stronger than unidirectional GPTs at large scale.
+    \item Configure your LLMs based on your cluster and parallel strategy to squeeze hardware potential.
+    \item Counter-stereotypically, DeepNorm, a type of Post-LN, is the LN option to stabilize \glm.
+    \item Instabilities that LLMs suffer from in pre-training arouses systematically and numerically.
+    \item FP16 is a challenging but rewarding decision for \glm: it induces more systematical instability, but is a must for enabling LLMs to train and inference on inclusive ranges of platforms.
+    \item Shrinking embedding layer's gradient to its 0.1 can solve most numerical instability problems.
+    \item GLM architecture presents a unique scaling law of INT4 weight quantization unseen in BLOOM.
+    \item To create inclusive LLMs better than those of big companies', community's later focus should be on 1) more and better data, 2) better architectures and objectives, and 3) more sufficient training.
+\end{enumerate}
+
+}
+
+% \begin{insight}
+% \rm Bidirectional-attention GLM can be stronger than unidirectional GPT at large scale.
+% \end{insight}
+
+% \yuxiao{how about let us summarize Lessons in Conclusion or move them into a new Section. Listing them separately does not impress (me)}
+
+% \yuxiao{after going through some other part, it seems that there are many factors impacting the performance. it seems  bidir glm might be a major source of improvements but difficult to eliminate other factor.s
+% }
+
+% \begin{insight}
+% \rm It is a counter-stereotype that the Post-LN initialized with DeepNorm would be the only feasible layer normalization to stabilize \glm's pre-training. 
+% % Additionally, it contributes to narrow weight distributions for the 4-bit quantization.
+% \end{insight}
+
+% \yuxiao{"only" seems to be a very strong word... }
+
+
+
+
+% \begin{insight}
+% \rm Shrinking embedding layer's gradient to its 0.1 can solve most instability problems.
+% \end{insight}
+
+
+
+
+% \vvpara{PE and FFNs.}For positional encoding, we test two state-of-the-art options: Rotary Positional Encoding (RoPE, \cite{su2021roformer}) that is adopted by PaLM-540B and GPT-J~\cite{gpt-j} and ALiBi~\citep{press2021train} that is used in BLOOM-176B. 
+% For \glm, RoPE is an empirically better option than ALiBi in terms of both engineering efficiency and training convergence, as RoPE is directly coupled with GLM's 1) bidirectional attention and 2) different attention masks for every samples. 
+
+
+%\vvpara{Rotary Positional Encoding (RoPE, \cite{su2021roformer}).}
+%Vanilla transformer adopts absolute (or sinuous) PE, and is later evolved into relative PE~\citep{dai2019transformer}.
+%Two recent popular relative PE variants are RoPE adopted by PaLM-540B~\citep{chowdhery2022palm} and GPT-J~\cite{gpt-j}, and ALiBi~\citep{press2021train} adopted by BLOOM-176B~\citep{scao2022what}.
+%In our testing, we find RoPE to be a better option for \glm, 
+%likely because its bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.
+% \aohan{probably because GLM's speicial bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.}
+
+% \begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+%     \item RoPE has a better affinity with GLM's bidirectional attention, \aohan{while ALiBi seems to slow down convergence even compared to absolute PE}. \footnote{This might be attributed to the original implementation as ALiBi's author later contacted us to share a better implementation adapted for bidirectional attention after the publishing of \glm.}
+%     \item RoPE outstrips ALiBi by 5\% in speed on \glm, as GLM has different attention masks for every samples and thus ALiBi requires element-wise manipulation \aohan{over the huge attention matrices}.
+% \end{itemize}
+
+
+% \yuxiao{will further short these two paras}
+
+% \clearpage
+
+
+
+% \footnote{The code implementation of this part of the CUDA kernel function is referenced from Megatron-LM \cite{shoeybi2019megatron}.
+
+% All these system-level optimization contributes to a final GPU utility of 41.06\%, which is better than the $\sim$25\% GPU utility reported by Megatron-LM's original implementation~\citep{shoeybi2019megatron}.
+
+
+% \begin{insight}
+% \rm Backbone architecture matters in LLMs' post quantization. While GLM scaled up to \glm can be quantized to as low as INT4, other LLMs only support INT8.
+% \end{insight}
+
+
+
+% \begin{insight}
+% \rm To create Inclusive LLMs better than PaLM, community's later focus should be on 1) more and better data, 2) better architectures and objectives, and 3) more sufficient training.
+% \end{insight}

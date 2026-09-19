@@ -1,0 +1,33 @@
+\section{Introduction}
+\label{sec:intro}
+
+Following the emergence of ChatGPT~\citep{chatgpt}, enthusiasm for large language models (LLMs) has escalated globally. 
+The release of the Llama series~\citep{llama} has further ignited interests within the open-source community, particularly regarding GPT-level local LLMs.
+Recently, Claude-3 Opus~\citep{claude3} and GPT-4o (omni)~\citep{gpt4o}, the updated model for ChatGPT, have ascended to the pinnacle of the Chatbot Arena~\citep{arena} in quick succession. This platform is well-regarded for its human evaluations of LLMs.
+Moreover, Llama-3~\citep{llama3} has emerged as the state-of-the-art open-weight model series, narrowing the performance gap with leading proprietary models and widely acknowledged as GPT-4--level.
+An increasing number of competitive LLMs are now pursuing advancements similar to those made by the GPT series from OpenAI. 
+Many of these models, including Qwen~\citep{qwen}, Mistral~\citep{mistral}, 
+Gemma~\citep{gemma}, etc., have been released in an open-weight manner.
+
+Over recent months, we have successively introduced the Qwen series~\citep{qwen} and progressed to Qwen1.5~\citep{qwen1.5}.
+In the meantime, we have unveiled the vision-language model Qwen-VL~\citep{qwenvl}, and launched the audio-language model Qwen-Audio~\citep{qwenaudio}.
+In this work, we introduce the newest addition to the Qwen family of large language models and large multimodal modles: \textbf{Qwen2}.
+Qwen2 is a series of LLMs, grounded in the Transformer architecture~\citep{transformer}, trained using next-token prediction.
+The model series encompasses foundational, i.e., base language models, pre-trained but unaligned to human preferences, and instruction-tuned models, fine-tuned with single-turn and multi-turn instruction-following datasets suitable for chat and agent purposes.
+Our release comprises four dense models with parameter counts of 0.5 billion, 1.5 billion, 7 billion, and 72 billion, plus a Mixture-of-Experts (MoE) model with 57 billion parameters, of which 14 billion are activated for each token.
+The smaller models, specifically Qwen2-0.5B and Qwen2-1.5B, are designed for easy deployment on portable devices such as smartphones, earphones, and smart glasses. 
+Conversely, the larger models cater to deployment across GPUs of varying scales.
+
+All models were pre-trained on a high-quality, large-scale dataset comprising over 7 trillion tokens, covering a wide range of domains and languages. 
+Compared to previous editions of Qwen, Qwen2 includes a broader spectrum of linguistic data, enhancing the quantity and quality of code and mathematics content. 
+This enrichment is hypothesized to improve reasoning abilities of LLMs. 
+Regarding post-training, all models underwent supervised fine-tuning and direct preference optimization (DPO, \citealp{rafailov2024direct}), aligning them with human preferences through learning from human feedback. 
+This process endows the models with the capability to follow instructions effectively.
+
+We have conducted a thorough evaluation of Qwen2, alongside a selection of baseline models including both open-weight and proprietary models accessible via API.
+Qwen2 outperforms competing models in evaluations of both fundamental language capabilities and instruction-tuned functionalities
+Specifically, Qwen2-72B-Instruct, our instruction-tuned variant, scores 9.1 on MT-Bench~\citep{mtbench}, 48.1 on Arena-Hard~\citep{arena}, and 35.7 on LiveCodeBench~\citep{livecodebench}.
+Meanwhile, Qwen2-72B, the base language model, achieves 84.2 on MMLU~\citep{mmlu}, 37.9 on GPQA~\citep{gpqa}, 64.6 on HumanEval~\citep{humaneval}, 89.5 on GSM8K~\citep{gsm8k}, and 82.4 on BBH~\citep{bbh}.
+
+
+

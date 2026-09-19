@@ -1,0 +1,11 @@
+\begin{table}[H]
+\caption{Winograd-style tasks evaluation (Winogender and Winograd273). All scores are accuracy. K refers to number of shots. $^*$PaLM 540B did not report the exact 0-shot Winogender result, so we have to estimate a value from its plotted diagram.}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule[1.2pt]
+\multicolumn{1}{c}{}        & K & \begin{tabular}[c]{@{}c@{}}GPT-3\\ (Davinci)\end{tabular} & \begin{tabular}[c]{@{}c@{}}OPT\\ 175B\end{tabular} & \begin{tabular}[c]{@{}c@{}}BLOOM\\ 176B\end{tabular} & \begin{tabular}[c]{@{}c@{}}PaLM\\ 540B\end{tabular} & Chinchilla & \begin{tabular}[c]{@{}c@{}}Gopher\\ 280B\end{tabular} & GLM-130B \\ \midrule
+\multirow{2}{*}{Winogender} & 0 & 64.2                                                      & 54.8                                               & 49.1                                                 & 75.0$^*$                                              & 78.3       & 71.4                                                  & 79.7     \\
+                            & 1 & 62.6                                                      & -                                                  & 53.1                                                 & 79.4                                                & -          & -                                                     & 80.7     \\ \midrule
+Winograd273                 & 0 & 88.3                                                      & 52.9                                               & 49.1                                                 & 90.1                                                & -          & -                                                     & 84.3     \\ \bottomrule[1.2pt]
+\end{tabular}
+\label{tab:winograd}
+\end{table}

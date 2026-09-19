@@ -1,0 +1,398 @@
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/Collapse.pdf}
+    \caption{Handling training collapses and instability is the first priority when training LLMs.}
+    \label{fig:collapse}
+\end{figure}
+
+\section{Technical Details}
+
+In this section, we introduce additional details about the technical issues we have identified and solved throughout the \glm training.
+Along with concurrent open-source LLM efforts, we believe that those published details could serve as great cornerstones to future LLM training.
+
+\subsection{Tokenization}
+For the tokenization of the corpus, we implement a text tokenizer based on the package \textit{icetk} with several adjustments. As an image-text unified tokenizer, the vocabulary size of icetk is 150000. The first 20000 tokens are image tokens and the rest are text tokens. The text tokenizer of icetk is formulated and trained by sentencepiece\footnote{\url{https://github.com/google/sentencepiece}}, on a 25GB bilingual corpus equally distributed with English and Chinese contents. We divide tokens recognized by the tokenizer into four categories. The common tokens are assigned from No.20000 to No.20099, consisting of punctuations, numbers and spaces free of extended definition. No.20100 to No.83822 are English tokens and No.83823 to No.145653 are Chinese tokens. Tokens after No.145653 are other special tokens including concatenated punctuations and pieces from other languages, etc.
+
+During our implementation, We ignore the first 20000 image tokens and simply utilize the latter 130000 intended for text tokenization. we disable the ignoring of linebreak to tokenize the linebreak mark 
+\texttt{\textbackslash n} 
+into No. 20004 token \texttt{<n>}. On the basis of inherent tokens, we add special tokens \texttt{[MASK]} and \texttt{[gMASK]} for model prediction. We also add special tokens \texttt{<sop>}, \texttt{<eop>}, \texttt{<eos>} for sentence and passage separation.
+
+\subsection{Layer Normalization} \label{app:ln}
+Here we briefly introduce the history of layer normalization in language modeling problems, and how its variants perform in recent LLMs including our experiments for them on \glm.
+
+\vvpara{Post-LN~\citep{vaswani2017attention}.}
+Post-LN is jointly proposed with the transformer architecture and is placed between the residual blocks. 
+It is then adopted by BERT~\citep{devlin2019bert} for bidirectional language model pre-training.
+Nevertheless, Post-LN was later accused of transformers' slow and vulnerable converging~\citep{xiong2020layer} and the Pre-LN emerged as a substitute.
+
+\vvpara{Pre-LN~\citep{xiong2020layer}.}
+On the contrary, Pre-LN is located in the residual blocks to reduce exploding gradients and becomes dominant in existing language models, including all recent LLMs.
+% However, a recent study reveals that Pre-LN has a weaker tuning performance than Post-LN~\citep{he2021realformer}.
+However, OPT-175B~\citep{zhang2022opt}, BLOOM~\citep{scao2022what}, and text-to-image model CogView~\cite{ding2021cogview} later observe that Pre-LN is still unable to handle the vulnerable training when models scale up to 100B or meet multi-modal data.
+This is also justified in \glm's preliminary experiments, where Pre-LN consistently crashes in its early stage training.
+
+Additionally, another problem rooted in Pre-LN transformers is that it may harm the model performance after tuning compared to Post-LN.
+This is observed in~\citep{he2021realformer}.%, \aohan{"first" to be confirmed} 
+
+\vvpara{Sandwich-LN~\citep{ding2021cogview}.}
+As a remedy, on top of Pre-LN, CogView (later in Normformer~\citep{shleifer2021normformer}) develops Sandwich-LN which appends extra normalization to the end of each residual branch.
+Accompanied with PB-Relax (Precision-Bottleneck Relaxation) techniques, they stabilize the training of a 4-billion text-to-image generation model.
+Despite its superiority over Pre-LN, sadly Sandwich-LN is also proved to collapse in \glm training; let alone the potential consequent weaker tuning performance caused by its Pre-LN nature.
+
+\subsection{Positional Encoding and Feed-forward Network} \label{app:pe-ffn}
+
+\paragraph{Positional Encoding} Vanilla transformer adopts absolute (or sinuous) position encoding, and is later evolved into relative positional encoding~\citep{dai2019transformer}.
+% Two recent popular relative PE variants are RoPE adopted by PaLM-540B~\citep{chowdhery2022palm} and GPT-J~\cite{gpt-j}, and ALiBi~\citep{press2021train} adopted by BLOOM-176B~\citep{scao2022what}.
+% In our testing, we find RoPE to be a better option for \glm, 
+% likely because its bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.
+Relative PEs can capture word relevance better than absolute positional encoding. 
+Rotary Positional Embedding (RoPE) \citep{su2021roformer} is a relative position encoding implemented in the form of absolute position encoding, and its core idea is shown in the following equation.
+\begin{equation}
+(\boldsymbol{R}_m q)^{\top}(\boldsymbol{R}_n k) = q^{\top} \boldsymbol{R}_m^{\top}\boldsymbol{R}_n k = q^{\top} \boldsymbol{R}_{n-m} k
+\end{equation}
+
+The product of $q$ at position $m$ and $k$ at position $n$ is related to their distance $n - m$, which reflects the relativity of the position encoding. The definition of $\boldsymbol{R}$ in the above equation is
+\begin{equation}
+\boldsymbol{R}_{\theta, m}^{d}=\left(\begin{array}{ccccccc}
+\cos m \theta_{1} & -\sin m \theta_{1} & 0 & 0 & \cdots & 0 & 0 \\
+\sin m \theta_{1} & \cos m \theta_{1} & 0 & 0 & \cdots & 0 & 0 \\
+0 & 0 & \cos m \theta_{2} & -\sin m \theta_{2} & \cdots & 0 & 0 \\\
+0 & 0 & \sin m \theta_{2} & \cos m \theta_{2} & \cdots & 0 & 0 \\\
+\vdots & \vdots & \vdots & \vdots & \ddots & \vdots & \vdots \\
+0 & 0 & 0 & 0 & \cdots & \cos m \theta_{d / 2} & -\sin m \theta_{d / 2} \\
+0 & 0 & 0 & 0 & \cdots & \sin m \theta_{d / 2} & \cos m \theta_{d / 2}
+\end{array}\right)
+\end{equation}
+
+To allow its value to decay as the distance increases, $\theta$ takes the value
+\begin{equation}
+\theta = \left\{\theta_i = 10000^{\frac{-2(i-1)} d},\quad i \in \left[1, 2, \cdots, \frac d 2\right]\right\}
+\end{equation}
+
+% For long generation with [gMASK] (which is always at the end of the context), 
+A two-dimensional absolute position encoding method is proposed in vanilla GLM for modeling both intra- and inter-span position information.
+In \glm, different from the two-dimensional positional encoding used in vanilla GLM, we turn back to conventional one-dimensional positional encoding.
+However, we originally thought that two-dimensional form cannot be directly applied to RoPE\footnote{We later found the instructions to implement two-dimensional RoPE from its author's blog \url{https://kexue.fm/archives/8397}, but our training has proceeded for weeks.}.
+As a substitute plan, in \glm we simply remove the second dimension used in the original GLM as we find that the unidirectional attention mask sub-matrices for [MASK] generation indicate the token order as well.
+This observation results in our transforming \glm's positional encoding into a one-dimensional one according to the following strategies:
+
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item For sequences corrupted by short spans, we discard the second-dimensional position encoding.
+    \item For sequences corrupted by a long span at the end, we change the positional ids to one-dimensional $0, 1, \cdots, s - 1$, and generated tokens will just prolong the first-dimensional positional encoding from the last context token $s - 1$.
+\end{itemize}
+
+
+\paragraph{Feed-forward Network}
+%Though both options bring performance improvements on downstream tasks, it is actually challenging to stabilize the training of GLM-base with GAU. 
+%Thus, GLU is adopted in \glm rather than the latest GAU. 
+Some recent efforts to improve transformer architecture have been on the FFN, including replacing it with GLU (adopted in PaLM). Research shows that using GLU can improve model performance, which is consistent with our experimental results (Cf. Table~\ref{tab:pe-ffn-ablation}). Specifically, we use GLU with the GeLU~\citep{hendrycks2016gaussian} activation. as
+\begin{equation}
+\operatorname{FFN}_{\mathrm{GeGLU}}\left(\boldsymbol{x}; \boldsymbol{W}_1, \boldsymbol{V}, \boldsymbol{W}_{2}\right)=\left(\mathrm{GeLU}(\boldsymbol{x} \boldsymbol{W}_1) \otimes \boldsymbol{x} \boldsymbol{V}\right) \boldsymbol{W}_{2}
+\end{equation}
+
+In order to keep the same parameter as the vanilla FFN, the feed-forward size $d_{\mathrm{ffn}}$ (which is usually $4 d_{\mathrm{H}}$, where $d_{\mathrm{H}}$ is the hidden dimension) is reduced to $\frac 8 3 d_{\mathrm{H}}$ as the $\boldsymbol{V}$ is additionally introduced.
+
+% Vanilla transformer adopts absolute (or sinuous) PE, and is later evolved into relative PE~\citep{dai2019transformer}.
+% Two recent popular relative PE variants are RoPE adopted by PaLM-540B~\citep{chowdhery2022palm} and GPT-J~\cite{gpt-j}, and ALiBi~\citep{press2021train} adopted by BLOOM-176B~\citep{scao2022what}.
+% In our testing, we find RoPE to be a better option for \glm, 
+% likely because its bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.
+% % \aohan{probably because GLM's special bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.}
+
+% % \begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+% %     \item RoPE has a better affinity with GLM's bidirectional attention, \aohan{while ALiBi seems to slow down convergence even compared to absolute PE}. \footnote{This might be attributed to the original implementation as ALiBi's author later contacted us to share a better implementation adapted for bidirectional attention after the publishing of \glm.}
+% %     \item RoPE outstrips ALiBi by 5\% in speed on \glm, as GLM has different attention masks for every sample and thus ALiBi requires element-wise manipulation \aohan{over the huge attention matrices}.
+% % \end{itemize}
+
+% And in \glm, different from the two-dimensional positional encoding used in vanilla GLM, we turn back to conventional one-dimensional positional encoding.
+% At the time when we designed \glm, unfortunately, we did not figure out how to implement two-dimensional RoPE\footnote{It was not until recently that we found a blog by RoPE's author on suggestions for two-dimensional RoPE.}.
+% As a substitute plan, in \glm we simply remove the second dimension used in original GLM as we find that the unidirectional attention mask sub-matrices for [MASK] generation indicate the token order as well.
+% For long generation with [gMASK] (which is always at the end of the context), generated tokens will just prolong the first-dimensional positional encoding from the last context token.
+% More details on \glm's positional encoding formulation are presented in Appendix~\ref{app:pe}.
+% Some recent efforts on transformer has been on improving the FFNs. 
+% In \glm we test the Gated Linear Unit (GLU, \cite{dauphin2017language})---adopted in PaLM-540B---and Gated Attention Unit (GAU, \cite{hua2022transformer}) by pre-training GLM-base (110M) over a random 50G Chinese and English mixed corpus. %\yuxiao{what does 'random' mean here?}
+
+
+\begin{wraptable}{r}{4.5cm}
+	\centering
+	\footnotesize
+	\vspace{-4mm}
+    \renewcommand\tabcolsep{2pt}
+    \renewcommand\arraystretch{1.1}
+	\caption{Ablation Study for PE and FFN on GLM\textsubscript{Base}}
+	\vspace{-1mm}
+	\scalebox{1.00}{
+	\label{tab:pe-ffn-ablation}
+	\begin{tabular}{@{}lc@{}}
+    \toprule[1.2pt]
+    Model           & Test PPL        \\ \midrule
+    GLM\textsubscript{Base}        & 24.58 \\
+    \quad + ALiBi         & 24.14 \\
+    \quad + RoPE          & 22.95 \\
+    \quad + RoPE + GeGLU  & \textbf{22.31} \\
+    \bottomrule[1.2pt]
+    \end{tabular}
+    }
+    % \vspace{-3mm}
+\end{wraptable}
+
+\paragraph{Ablation Study on PE and FFN} In order to validate our PE and FFN choices, we test them in our experiments by pre-training GLM\textsubscript{Base} (110M) over a random 50G Chinese and English mixed corpus. We compare absolute PE with two recent popular relative PE variants, RoPE~\citep{chowdhery2022palm} and ALiBi~\citep{press2021train}. For FFN, we compare vanilla FFN with Gate Linear Unit with GeLU activations. Results from Table \ref{tab:pe-ffn-ablation} show that both ALiBi and RoPE improve perplexity on the test set, and the improvement is more significant with RoPE while using GeGLU can further improve the model's performance.
+
+\subsection{Pipeline Parallel Analysis} \label{app:pipeline}
+
+% \begin{figure}[t]
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/pipeline/pipeline-parallel.png}
+%     \caption{\aohan{this figure is copied from deepspeed} 3D-parallelism: data parallelism, tensor model parallelism, and pipeline parallelism.}
+%     \label{fig:3d-parallelism}
+% \end{figure}
+\begin{figure}[t] 
+\centering    
+\subfigure[Naive pipeline implementation, which can be extremely inefficient.] {
+ \label{fig:pipeline-naive}
+\vspace{-4mm}
+\includegraphics[width=\linewidth]{figures/pipeline/pipeline.pdf}  
+}     
+\subfigure[GPipe~\citep{huang2019gpipe} implementation.] { 
+\label{fig:gpipe}
+\includegraphics[width=\linewidth]{figures/pipeline/pipeline-gpipe.pdf} 
+}    
+\subfigure[Pipedream~\citep{narayanan2021memory} implementation (used in \glm).] { 
+\label{fig:pipedream}
+\vspace{-4mm}
+\includegraphics[width=\linewidth]{figures/pipeline/pipeline-pipedream.pdf} 
+}
+\vspace{-4mm}
+\caption{Different pipeline strategies and their conceptual comparison.}     
+\label{fig}     
+\end{figure}
+
+In pipeline parallelism, each stage consists of three operations (Cf. Figure~\ref{fig:pipeline-naive}): forward (denoted as F), backward (denoted as B), and optimizer step (denoted as U).
+However, naive sequential pipeline implementation leads to an unbearable amount of bubbles.
+The improved Gpipe~\citep{huang2019gpipe} (Cf. Figure~\ref{fig:gpipe}) strategy reduces bubbles drastically via splitting data into micro-batches; the more micro-batches there are, the more stages can compute simultaneously in an iteration. 
+The recent PipeDream-Flush~\citep{narayanan2021memory} (Cf. Figure~\ref{fig:pipedream}) additionally optimizes the GPU memory usage by interweaving forward and backward from different stages to reduce forward activation's memory occupation.
+
+We analyze the bubble share in \glm's pre-training by assuming that the number of pipeline segments is $p$, the number of micro-batches is $m$, and the time for forward and backward per micro-batch are $t_f$ and $t_b$. 
+In ideal case, forward and backward take $t_{\mathrm{ideal}} = m(t_f + t_b)$. 
+But in practice, the default pipeline delivery strategy causes $p - 1$ forward propagation and $p - 1$ backward propagation bubbles, respectively, for a total time of $t_{\mathrm{bubble}} = (p - 1)( t_f + t_b)$, so that the bubble occupancy is
+\begin{equation}
+    \text{bubble-ratio} = \frac {t_{\mathrm{bubble}}} {t_{\mathrm{ideal}} + t_{\mathrm{bubble}}} = \frac {p - 1} {m + p - 1}
+\end{equation}
+
+For larger numbers of micro-batches, the bubble percentage will be reduced to an acceptable level. In particular, experiments in GPipe \cite{huang2019gpipe} show that when $m \ge 4p$, the total percentage of pipeline bubble time is reduced to a negligible level due to the forward recomputation technique in backpropagation that allows some overlap in computational communication, thus showing that the bubbles introduced in parallel by the pipeline model do not seriously deplete the training efficiency. 
+
+In general, in order to make full use of the hardware, it is common to place models into model parallel groups consisting of multiple nodes and try to use the full memory of each node. In this case, we can freely adjust the ratio of pipeline model parallelism and tensor model parallelism. Since data parallelism hardly affects the computation time, we assume that the scale of data parallelism is $d = 1$, the total number of nodes is $n$, the scale of tensor model parallelism is $t$, and the scale of pipeline model parallelism is $p$, and satisfies $n = t\times p$, the bubble share in this case is
+\begin{equation}
+    \text{bubble-ratio} = \frac {n/t - 1} {m + n/t - 1} 
+\end{equation}
+
+From the above equation, we can see that increasing the size of tensor parallelism will further reduce the bubble ratio. However, the tensor parallelism scale cannot be increased indefinitely, which would lead to a reduction in computational granularity and greatly increase the communication cost across a certain threshold. Therefore, we can conclude that the size of tensor model parallelism should increase slowly as the model size increases, but not more than the number of graphics cards in a single machine. In the training of \glm, the experiments show that the optimal tensor parallelism scale is $t = 4$ and does not scale up to the scale of $t = 8$ in the DGX-A100 system. The other parameters are $m = 176, p = 8$, and the bubble share is calculated to be only 3.8\%, which is sufficient to demonstrate the efficiency of pipeline model parallelism.
+
+
+\subsection{Inference Acceleration} \label{app:inference_acceleration}
+
+% \vvpara{Computation Graph Optimization.}
+% GPU operators, including compute-intensive and memory-intensive, manage the computation of modern neural networks in GPUs. 
+% In Transformer, there is another time-consuming access-intensive element-wise operators in large quantities. 
+% We may consider operator fusion for them in computational graphs to reduce memory access for acceleration. 
+% Specifically, we use the JIT method provided by the PyTorch framework to implement operator fusion on the operator combinations of \texttt{bias+dropout+add}, \texttt{bias+gelu}, and the rotary position encoding (\cite{su2021roformer}, Cf. Section~\ref{sec:glm-arch}) used in \glm. 
+% We also implement a customized CUDA kernel function from Megatron-LM for the \texttt{scale+mask+softmax} operation. 
+% \yuxiao{possible to have a number to show off the optimization effort?, otherwise, we may have to remove this para or move it to appendix}
+
+\input{tables/faster-transformer}
+A model's plain PyTorch implementation is easy to read and run, but it can be intolerably slow for LLMs. 
+Based on NVIDIA's FasterTransformer\footnote{\url{https://github.com/NVIDIA/FasterTransformer}} we spend two months implementing \glm into C++ to speed up inference, including the following main optimizations: 
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item Optimize time-costing operations such as GeGLU, Layer Normalization, and SoftMax.
+    \item Reduce the number of GPU kernel calls (e.g., fuse MultiheadAttention into one computation kernel).
+    \item Specify the algorithm of the best performance when calling cuBLAS.
+    \item Improve the computing efficiency by transposing the model parameters in advance.
+    \item Use half2 in FP16 computation to double the half's access bandwidth and computing throughput.
+\end{itemize}
+
+We currently pack up the full FasterTransformer implementation for \glm into a plug-and-play docker image for users' convenience, and we are still working on adapting it to our Pytorch implementation
+%\footnote{\url{https://github.com/THUDM/SwissArmyTransformer}} 
+by only changing one line of code.
+A comparison between our speeding up \glm implementation and the so far default available BLOOM-176B implementation in Huggingface Transformers\footnote{\url{https://huggingface.co/docs/transformers/model_doc/bloom}} is shown in Table~\ref{tab:fastertransformer}.
+Our implementation for \glm can be 7.0 to 8.4 times faster than BLOOM-176B's Pytorch implementation.
+The exertion to accelerate LLM for tolerable response speed could be extremely crucial to its popularization.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/activation_outliers_plot2d_combine.pdf}
+    \caption{Distribution of outliers
+    %(whose absolute value > 6)
+    in \glm's activations. The vertical axis denotes the hidden state dimensions (4,096 rather than 12,288 as this is a parallel segment), and the horizontal denotes tokens in a input sentence. Using a 128$\times$128 2D histogram to get a better view of the distribution of outliers. The figure on the right swaps some of the vertical coordinates so that it can be clearly seen that the outlier occur about 30\% of its dimensions.
+    }
+    \label{fig:activation_outliers}
+    \vspace{-4mm}
+\end{figure}
+
+\subsection{Activation Outlier Analysis} \label{app:activation_analysis}
+As is described in prior sections, \glm's weight can be quantized into INT4 to drastically cut down parameter redundancy in the inference.
+However, we also find that \glm's activations (i.e., hidden states between layers) cannot be properly quantized, as they contain value outliers as is also suggested in concurrent literature~\citep{dettmers2022llm}.
+
+What is special in \glm is that 30\% of its dimensions may present value outliers (Cf. Figure~\ref{fig:activation_outliers}), while other GPT-based LLMs (e.g., OPT-175B and BLOOM 176B) only has very few outlying dimensions~\citep{dettmers2022llm}.
+Therefore, the solution to decompose matrix multiplication for higher-precision computation in outlying dimensions proposed in~\citep{dettmers2022llm} is not applicable to \glm.
+
+\begin{wrapfigure}{r}{4cm}
+    \small
+    \vspace{-10mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/outlier_scale.png}
+    \vspace{-6mm}
+    \caption{\glm's activation outliers' absolute value scale.}
+    \label{fig:outlier_scale}
+    \vspace{-4mm}
+\end{wrapfigure}
+
+We study whether these outliers can be ignored in LLM quantization, and the answer is interestingly ``no''.
+These values can be several orders of magnitude larger than ordinary activation values (Cf. Figure~\ref{fig:outlier_scale}).
+While most values (accounts for 99.98\% dimensions in a hidden state) stay less them 6, those two outlying dimensions can reach 50 or even over 100. 
+They are speculated to be some important clues for \glm and potentially other LLMs to memorize some fixed world or language knowledge, and thus removing or omitting them in quantization can lead to significant performance degradation.
+
+\subsection{Weight Quantization} \label{app:quantization_analysis}
+
+\subsubsection{Preliminaries}
+
+% We denote $\mathbf{W}$ as matrices, $w$ as vectors, and $b$ is the bit width for quantization.
+\paragraph{Absmax Quantization} is a symmetric quantization that a range of $[-\mathrm{absmax}(x), \mathrm{absmax}(x)]$ is mapped to $[-(2^b - 1), 2^b - 1]$ for $x$.
+\begin{align}
+    s_{x} &= \frac {\mathrm{absmax}(x)} {2^{b - 1} - 1} \\
+    x_{q} &= \mathrm{round}(x / s_{x})
+\end{align}
+where $s_x$ is the scaling factor, $x_q$ is the quantization result and $b$ is the bit width.
+\vspace{-0.5em}
+\paragraph{Zeropoint Quantization} is an asymmetric quantization that a range of $[\min(x), \max(x)]$ is mapped to $[-(2^b - 1), 2^b - 1]$.
+\begin{align}
+    s_{x} &= \frac {\max(x) - \min(x)} {2^b - 2} \\
+    z_{x} &= \mathrm{round}(\min(x) / s_{x}) + 2^{b - 1} - 1\\
+    x_{q} &= \mathrm{round}(x / s_{x}) - z_{x}
+\end{align}
+where $z_x$ is the zero point.
+\vspace{-0.5em}
+\paragraph{Col/Row-wise Quantization} Using a single scaling factor for the weight matrix often leads to more quantization errors because one single outlier leads to a decrease in the quantization precision of all other elements. A common workaround is to group the weight matrix by rows or by columns, with each group being quantized separately and having independent scaling factors.
+
+% \paragraph{Dequantization}
+% \begin{equation}
+%     \bar{\mathbf{W}} = s_{W}(W_{q} + z_{W})
+% \end{equation}
+
+\subsection{Quantization settings}
+
+Our goal is to save GPU memory as much as possible without hurting model performance. In practice, we only quantize linear layers, which take up most of the transformer parameters, and leave input/output embedding, layer normalization, and bias terms unchanged. At the quantization precision of INT4, two INT4 weights are compressed into one INT8 weight for saving GPU memory usage. Absmax quantization is adopted since we found it enough to maintain model performance, and it is more computationally efficient than zeropoint quantization.
+During inference, only quantized weights are stored in GPU memory, the FP16 weights for linear layers will be dequantized at runtime.
+
+\subsubsection{Quantization Results at Scales}
+
+\input{tables/weight_quantization}
+
+GLM models at 110M to 10B scale are from GLM's original paper\citep{du2022glm}. Although the architecture of smaller scale GLMs are not the same as \glm, we believe that the training objective is the key factor for quantization. Table~\ref{tab:weight-quantization} shows the performance of GLM and BLOOM family models at different scales on the LAMBADA dataset with different quantization methods. Almost all models maintain performance at INT8 precision. In general, GLM maintains better performance than BLOOM at INT4 precision as it scales.
+
+% \todo{detailed description of our quantization experiments.}
+
+
+
+\subsubsection{Weight Distribution Analysis}
+
+To achieve INT4 weight quantization, we analyze the weight value distribution of major linear layers in \glm and a counterpart BLOOM-176B in a histogram (Cf. Figure~\ref{fig:quantization_appendix}).
+The horizontal axis denotes the weight value, and the vertical axis denotes the number of weights of such value in log scale.
+As we can see, it is majorly the \texttt{w2} linear layers in BLOOM-176B that present skewed distributions, which would hinder the symmetrical quantization.
+On the contrary, \glm's \texttt{w2} is well-shaped without many outliers and skewed distribution, and thus paces the way for its INT4 quantization with little performance loss.
+
+
+
+
+
+
+
+
+\subsection{Ablation on Contribution Attribution}
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/ablation.pdf}
+    \caption{Contribution attribution analysis on GLM objective and MIP training. We take GLM-10B (English only) as an example in the ablation. Generally, GLM objective's bidirectional attention accounts for 70\% of the improvements, while MIP's major contribution lies in text similarity tasks.}
+    \label{fig:ablation_analysis}
+    \vspace{-5mm}
+\end{figure}
+
+We analyze the contribution attribution of techniques leveraged in \glm.
+A series of ablation studies have been presented in the paper, and for the convenience of reading, they were originally scattered around the whole passage.
+Here we summarize them here into the following list for readers' reference:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Ablation on ordinary PostLN and DeepNorm}: Figure~\ref{fig:layernorm}.
+    \item \textbf{Ablation on Bidirectional/Unidirectional Attention}: Figure~\ref{fig:lambada} (LAMBADA), Table~\ref{tab:nlg} (Conditional NLG), Figure~\ref{fig:superglue} (SuperGLUE). 
+    \item \textbf{Ablation on Embedding Layer Gradient Shrink (EGS)}: Figure~\ref{fig:shrink}.
+    \item \textbf{Ablation on Positional Encodings and FFN}: Appendix~\ref{app:pe-ffn} Table~\ref{tab:pe-ffn-ablation}.
+\end{itemize}
+
+Additionally, we conduct the following study to justify the contribution of the two most influential techniques--GLM Objective and Multi-task Instruction Pre-training (MIP)--used in GLM-130B.
+
+\vvpara{GLM Objective and MIP.}
+Ablating a 100B-scale LLM from scratch can be too expensive.
+As a substitute, we try our best to conduct the comparison between GLM objective and MIP on GLM-10B (an English-only version released in~\citep{du2022glm}, without MIP).
+We additionally train a GLM-10B initialized from a middle-stage original checkpoint with MIP (5\%) to match the same training tokens of the original self-supervision-only GLM-130B.
+The MIP, this time, follows the exact dataset setting in T0~\citep{sanh2022multitask} and the information extraction datasets in GLM-130B to allow the correct evaluation on some types of tasks (e.g., NLI).
+
+Figure~\ref{fig:ablation_analysis} shows the ablation results.
+On the 8 datasets we test, we find that the GLM objective is a major contributor to the improvement (from GLM (uni) to GLM + MIP (bi)). 
+For example, it accounts for 73\% improvement in LAMBADA and 90\% improvement in MMLU, which are very widely adopted challenging benchmarks for LLMs.
+As for MIP, on some datasets (e.g., WiC, ReCoRD, Hellaswag), MIP may even harm the performance.
+While for datasets related to text similarity and coreference (e.g., WSC, BoolQ, ANLI R1), MIP is the main contributor.
+It is likely because the text similarity and coreference challenges, which people usually construct intentionally to test language models' ability, are seldom seen in the self-supervised corpus that makes up people's daily written texts.
+Thus, MIP training mainly helps to bridge the gap between self-supervised pre-training and these tasks.
+
+
+
+
+
+\subsection{Lessons Learned} \label{sec:lessons}
+
+\begin{insight}[\bf Bidirectional Architecture]
+\rm The bidirectional-attention GLM is a strong  architecture alternative, in  addition to GPTs.
+\end{insight}
+
+\begin{insight}[\bf Platform-aware Configuration]
+\rm Configure LLMs based on the cluster and parallel strategy used to squeeze hardware potential.
+\end{insight}
+
+\begin{insight}[\bf Improved Post-LN]
+\rm Counter-stereotypically, DeepNorm, a type of Post-LN, is the option to stabilize \glm.
+\end{insight}
+
+\begin{insight}[\bf Training Stability Categorization]
+\rm Unexpected training instability that LLMs suffer from arouses systematically and numerically.
+\end{insight}
+
+\begin{insight}[\bf Systematical Instability: FP16]
+\rm Though FP16 induces more instability, it enables training and inference on diverse platforms.
+\end{insight}
+
+\begin{insight}[\bf Numerical Instability: Embedding Gradient Shrink]
+\rm Shrinking embedding layer's gradient to its 0.1 can solve most numerical instability problems.
+\end{insight}
+
+\begin{insight}[\bf GLM's INT4 Quantization Scaling Law]
+\rm GLM has a unique INT4 weight quantization scaling law unobserved in GPT-style BLOOM.
+\end{insight}
+
+\begin{insight}[\bf Future Direction]
+\rm To create powerful LLMs, the main focus can be on 1) more and better data, 2) better architectures and pre-training objectives, and 3) more sufficient training.
+\end{insight}
+
+
+
+\clearpage 
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figures/quantization-appendix.png}
+    \caption{Weight value distribution of linear layers in \glm (in orange, \texttt{attn-dense}, \texttt{attn-qkv}, \texttt{glu-w1}, \texttt{glu-w2}) and BLOOM-176B (in blue, \texttt{attn-dense}, \texttt{attn-qkv}, \texttt{ffn-w1}, \texttt{ffn-w2})'s first 28 transformer layers. Generally for \glm it is \texttt{attn-dense} and \texttt{w2} that may present narrow value distributions. \texttt{attn-qkv} and \texttt{w1} may also be a reason for enabling INT4 quantization in middle layers of \glm.}
+    \label{fig:quantization_appendix}
+    % \vspace{-5mm}
+\end{figure}
+
+\input{tables/configurations}

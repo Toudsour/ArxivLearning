@@ -1,0 +1,315 @@
+\section{Appendix}
+
+
+\subsection{More Training Details}
+
+\subsubsection{Data Format for \qwenchat{}}
+\label{appendix:data_format}
+Different from conventional pretraining based on autoregressive next-token prediction, despite using a similar training task, there should be a specially design data format for SFT and RLHF to build a conversational AI assistant model. 
+Common formats include ``human-assistant'' and ChatML formats. 
+As to our knowledge, one of the earliest examples of the human-assistant format comes from Anthropic~\citep{PMP}, which adds a special phrase ``\verb|\n\nhuman: |'' in front of the user input and ``\verb|\n\nassistant: |'' in front of the assistant response. It is easy for the base language model to transfer to the pattern of conversational AI. However, as the specific phrases are common words, it might be hard for the model to disambiguate from these words in other contexts. 
+
+Instead, we turned to the ChatML format proposed by OpenAI.\footnote{https://github.com/openai/openai-python/blob/main/chatml.md} This format allows the use of special tokens, i.e., ``\verb|<im_start>|'' and ``\verb|<im_end>|'', that do not appear in pretraining, and thus resolve the aforementioned problem. We demonstrate an example of the format below.
+
+\tcbset{
+    breakable, enhanced,   
+    left*=10pt, right*=10pt,
+    top=0pt, bottom=0pt,
+    colback=white!10!white,
+    colframe=black!75!black,
+    fonttitle=\bfseries\large,
+    subtitle style={boxrule=0pt,colback=gray!50!white},
+}
+\begin{tcolorbox}[title=ChatML Format]
+\small
+\begin{lstlisting}
+<|im_start|>system
+You are a helpful assistant.<|im_end|>
+<|im_start|>user
+Hello!<|im_end|>
+<|im_start|>assistant
+Hello! How can I assist you today?<|im_end|>
+\end{lstlisting}
+\end{tcolorbox}
+
+
+\subsection{Evaluation}
+
+\subsubsection{Automatic Evaluation}
+
+To provide a whole picture of the performance of our model series \qwen{}, here in this section we illustrate the detailed performance of our models as well as the baselines in the comprehensive benchmark evaluation proposed by \citet{opencompass}.
+We report the results in multiple tables based on the officially provided categories, including examination, language, knowledge, understanding, and reasoning. In terms of the performance of the baseline models, we report the higher results between the reported ones and those on the leaderboard. 
+
+\paragraph{Examination} Here we evaluate the models on a series of datasets relevant to the examination. The datasets include:
+
+\begin{itemize}
+    \item \textbf{MMLU} \citep{mmlu} Massive Multi-task Language Understanding is designed for measuring language understanding capabilities. We report 5-shot results.
+    \item \textbf{C-Eval} \citep{ceval} C-Eval is a Chinese evaluation dataset spanning \num{52} diverse disciplines. We report 5-shot results.
+    \item \textbf{CMMLU} \citep{cmmlu} CMMLU is designed for assessing language understanding capabilities in Chinese.  We report 5-shot results.
+    \item \textbf{AGIEval} \citep{agieval} This is a benchmark consisting of human-centric examinations, including college entrance exams, law school admission tests, math competitions, and lawyer qualification tests. We report zero-shot results.
+    \item \textbf{Gaokao-Bench} \citep{gaokao-bench} This is a benchmark with Gaokao (Chinese college-entrance examination) questions.  We report zero-shot results.
+    \item \textbf{ARC} \citep{arc} ARC is a dataset consisting of grade-school level, multiple-choice science questions. It includes an easy set and a challenge set, which are referred by ARC-e and ARC-c. We report zero-shot results.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{\textbf{Results on MMLU}. All are tested with five-shot accuracy. We provide the reported results of the other models for comparison.}
+\label{tab:exam-mmlu}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\bf Model & \bf Params &
+  \multicolumn{1}{c}{\bf Average} &
+  \multicolumn{1}{c}{\bf STEM} &
+  \multicolumn{1}{c}{\bf Social Sciences} &
+  \multicolumn{1}{c}{\bf Humanities} &
+  \multicolumn{1}{c}{\bf Others} \\
+  \midrule
+\multirow{2}{*}{MPT}  & 7B & 26.8     & 25.3 & 27.1 & 26.7 & 28.2 \\
+ & \textcolor{gray}{30B} & \textcolor{gray}{46.9}     & \textcolor{gray}{39.0} & \textcolor{gray}{52.8} & \textcolor{gray}{44.5} & \textcolor{gray}{52.9} \\
+ \arrayrulecolor{lightgray}\midrule
+ \multirow{2}{*}{Falcon}  & 7B & 26.2 & 26.2 & 24.7 & 26.4 & 27.4 \\
+ & \textcolor{gray}{40B} & \textcolor{gray}{55.4}     & \textcolor{gray}{45.5} & \textcolor{gray}{65.4} & \textcolor{gray}{49.3} & \textcolor{gray}{65.0} \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{ChatGLM2}  & 6B & 47.9     & 41.2 & 54.4 & 43.7 & 54.5 \\
+ & 12B & 56.2     & 48.2 & 65.1 & 52.6 & 60.9 \\
+ \arrayrulecolor{lightgray}\midrule
+InternLM  & 7B & 51.0     & -    & -    & -    & -    \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2} & 7B & 54.2     & -    & -    & -    & -    \\
+ & 13B & 59.2     & -    & -    & -    & -    \\
+ \arrayrulecolor{lightgray}\midrule
+XVERSE   & 13B & 55.1     & 44.5 & 64.4 & 50.5 & 62.9 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{4}{*}{LLaMA}    & 7B & 35.1     & 30.5 & 38.3 & 34.0 & 38.1 \\
+  & 13B   & 46.9     & 35.8 & 53.8 & 45.0 & 53.3 \\
+  & \textcolor{gray}{33B}   & \textcolor{gray}{57.8}     & \textcolor{gray}{46.0} & \textcolor{gray}{66.7} & \textcolor{gray}{55.8} & \textcolor{gray}{63.4} \\
+  & \textcolor{gray}{65B}   & \textcolor{gray}{63.4}     & \textcolor{gray}{51.7} & \textcolor{gray}{72.9} & \textcolor{gray}{61.8} & \textcolor{gray}{67.4} \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{4}{*}{\llamatwo{}}   & 7B  & 45.3     & 36.4 & 51.2 & 42.9 & 52.2 \\
+   & 13B & 54.8     & 44.1 & 62.6 & 52.8 & 61.1 \\
+   & \textcolor{gray}{34B}   & \textcolor{gray}{62.6}     & \textcolor{gray}{52.1} & \textcolor{gray}{71.8} & \textcolor{gray}{59.4} & \textcolor{gray}{69.2} \\
+   & \textcolor{gray}{70B}   & \textcolor{gray}{68.9}     & \textcolor{gray}{58.0} & \textcolor{gray}{80.3} & \textcolor{gray}{65.0} & \textcolor{gray}{74.6} \\
+   \arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwen{}} & 1.8B & 44.6     & 39.6 & 50.0 & 40.4 & 51.0 \\ 
+  & 7B & 58.2     & 50.2 & 68.6 & 52.5 & 64.9 \\
+ & 14B & \bf 66.3     & \bf 59.4 & \bf 76.2 & \bf 60.9 & \bf 71.8 \\ 
+ \arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tb]
+\centering
+\small
+\caption{\textbf{Leaderboard results of C-Eval}. We include the results of both proprietary models and open-source models. Note that there are a number of models on the leaderboard with very few details, in terms of proprietary models, we only report the results of GPT-3.5, GPT-4, InternLM and ChatGLM2.
+}
+\label{tab:exam-ceval}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & Params & Avg. & Avg. (Hard) & STEM & Social Sciences & Humanities & Others \\ 
+\midrule
+\multicolumn{8}{c}{\textit{Proprietary models}}\\
+\midrule
+GPT-3.5 & - & 54.4 & 41.4 & 52.9 & 61.8 & 50.9 & 53.6 \\
+\arrayrulecolor{lightgray}\midrule
+GPT-4 & - & 68.7 & \textbf{54.9} & \textbf{67.1} & 77.6 & 64.5 & 67.8 \\
+\arrayrulecolor{lightgray}\midrule
+InternLM & 123B & 68.8 & 50.0 & 63.5 & 81.4 & 72.7 & 63.0 \\
+\arrayrulecolor{lightgray}\midrule
+ChatGLM2 & - & \textbf{71.1} & 50.0 & 64.4 & \textbf{81.6} & \textbf{73.7} & \textbf{71.3} \\
+\arrayrulecolor{black}\midrule
+\multicolumn{8}{c}{\textit{Open-source models}}\\
+\arrayrulecolor{black}\midrule
+ChatGLM2 & 6B             & 51.7     & 37.1 & 48.6 & 60.5 & 51.3 & 49.8 \\
+\arrayrulecolor{lightgray}\midrule
+InternLM & 7B             & 52.8     & 37.1 & 48.0 & 67.4 & 55.4 & 45.8 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2}  & 7B    & 54.0     & - & - & - & - & - \\
+        & 13B   & 58.1     & - & - & - & - & - \\
+\arrayrulecolor{lightgray}\midrule
+XVERSE     & 13B         & 54.7     & 33.5 & 45.6 & 66.2 & 58.3 & 56.9 \\
+\arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwen{}}   & 1.8B        & 54.7     & 41.8 & 50.8 & 69.9 & 56.3 & 46.2 \\
+ & 7B         & 63.5     & 46.4 & 57.7 & 78.1 & 66.6 & 57.8 \\
+ & 14B        & \bf 72.1     & \bf 53.7 & \bf 65.7 & \bf 85.4 & \bf 75.3 & \bf 68.4 \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Results on the other datasets of examination}. Specifically, we report the results on CMMLU, AGIEval, ARC-e, and ARC-c.}
+\label{tab:exam-others}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\bf Model & \bf Params &
+  \multicolumn{1}{c}{\bf CMMLU} &
+  \multicolumn{1}{c}{\bf AGIEval} &
+  \multicolumn{1}{c}{\bf Gaokao-Bench} &
+  \multicolumn{1}{c}{\bf ARC-e} &
+  \multicolumn{1}{c}{\bf ARC-c} \\
+  \midrule
+\multirow{1}{*}{MPT}  & 7B & 25.9 & 21.3 & 19.8 & 70.2 & 42.6 \\
+ \arrayrulecolor{lightgray}\midrule
+ \multirow{1}{*}{Falcon}  & 7B & - & - & - & 70.0 & 42.4 \\
+  \arrayrulecolor{lightgray}\midrule
+\multirow{1}{*}{ChatGLM2}  & 6B & 49.3   & 39.0 & 46.4 & 73.0 & 61.0 \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM}  & 7B & 51.8     & 36.9    & 43.0    & 78.7    & 69.5    \\
+& \textcolor{gray}{20B} & \textcolor{gray}{59.0} & \textcolor{gray}{44.6} & \textcolor{gray}{45.5} & \textcolor{gray}{86.1} & \textcolor{gray}{81.7} \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2} & 7B & 57.1    & 42.7    & 47.5    & 54.7    & 32.5    \\
+ & 13B & 62.0     & 48.2    & 54.3    & 61.9    & 38.0    \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{4}{*}{LLaMA}    & 7B & 26.8     & 20.6 & 21.3 & 72.8 & 47.6 \\
+  & 13B   & 31.5     & 22.0 & 20.4 & 74.8 & 52.7 \\
+  & \textcolor{gray}{33B}   & \textcolor{gray}{36.0}     & \textcolor{gray}{33.5} & \textcolor{gray}{18.9} & \textcolor{gray}{80.0} & \textcolor{gray}{67.5} \\
+  & \textcolor{gray}{65B}   & \textcolor{gray}{40.6}     & \textcolor{gray}{33.9} & \textcolor{gray}{19.1} & \textcolor{gray}{80.6} & \textcolor{gray}{69.5} \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{3}{*}{\llamatwo{}}   & 7B  & 31.8     & 21.8 & 18.9 & 75.2 & 45.9 \\
+   & 13B & 38.4     & 30.9 & 18.2 & 77.3 & 60.3 \\
+   & \textcolor{gray}{70B}   & \textcolor{gray}{53.6}     & \textcolor{gray}{40.2} & \textcolor{gray}{23.3} & \textcolor{gray}{85.9} & \textcolor{gray}{78.3} \\
+\arrayrulecolor{lightgray}\midrule
+StableBeluga2 &  \textcolor{gray}{70B} & \textcolor{gray}{51.8} & \textcolor{gray}{41.6} & \textcolor{gray}{40.9} & \textcolor{gray}{91.2} & \textcolor{gray}{86.1} \\
+   \arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwen{}} & 1.8B & 49.3     & 36.9 & 44.9 & 71.6 & 53.2 \\ 
+  & 7B & 62.2     & 45.8 & 52.5 & 84.0 & 75.3 \\
+ & 14B & \bf 71.0     & \bf 52.3 & \bf 61.9 & \bf 90.3 & \bf 84.4\\ 
+ \arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+
+In terms of MMLU, we report the detailed results in Table~\ref{tab:exam-mmlu}. In terms of C-Eval, we report the results in Table~\ref{tab:exam-ceval}. For the rest of the datasets, we report the results in Table~\ref{tab:exam-others}. Note that AGIEval includes the parts of Chinese and English, while \llamatwo{} only reported the results in the English part, so we use the results on OpenCompass. Additionally, while CMMLU, AGIEval, and Gaokao-Bench are related to Chinese, and MPT, Falcon, and the LLaMA series were not optimized for Chinese, these models achieved low performance on the datasets. 
+
+\paragraph{Knowledge and Understanding} Here we evaluate the models on a series of datasets relevant to knowledge and natural language understanding.
+The datasets include
+
+\begin{itemize}
+    \item \textbf{BoolQ} \citep{boolq} This is a QA dataset, where the questions are about passages of Wikipedia, and the model should answer yes or no to the given possible answer. We report zero-shot results.
+    \item \textbf{CommonsenseQA} \citep{commonsenseqa} This is a dataset of multiple-choice question answering that asseses the understanding of commonsense knowledge. We report 8-shot results.
+    \item \textbf{NaturalQuestions} \citep{naturalquestions} It is a dataset of QA where the questions are from users and the answers are verified by experts. We report zero-shot results.
+    \item \textbf{LAMBADA} \citep{lambada} This is dataset to evaluate language understanding by word prediction. It consists of passages related to human subjects. We report zero-shot results.
+\end{itemize}
+
+
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Results on the datasets concerning knowledge and understanding.} Specifically, we report the results on BoolQ, CommonsenseQA, NaturalQuestions, and LAMBADA.}
+\label{tab:knowledge}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\bf Model & \bf Params &
+  \multicolumn{1}{c}{\bf BoolQ} &
+  \multicolumn{1}{c}{\bf CommonsenseQA} & 
+  \multicolumn{1}{c}{\bf NaturalQuestions} &
+  \multicolumn{1}{c}{\bf LAMBADA} \\
+  \midrule
+\multirow{2}{*}{MPT}  & 7B & 75.0 & 61.8 & 11.6 & 70.0 \\
+ \arrayrulecolor{lightgray}\midrule
+ \multirow{2}{*}{Falcon}  & 7B & 67.5 & 20.8 & 15.7 & -\\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{1}{*}{ChatGLM2}  & 6B & 79.0   & 65.4 & 9.7 & 54.3\\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM}  & 7B & 64.1     & 59.8       & 8.9     & 67.0 \\
+& \textcolor{gray}{20B} & \textcolor{gray}{87.5} & \textcolor{gray}{70.6} & \textcolor{gray}{25.2} & \textcolor{gray}{71.8}  \\
+\arrayrulecolor{lightgray}\midrule
+XVERSE   & 13B & 64.2     & 62.2 & 0.3  & 48.2 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2} & 7B & 63.2    & 63.0     & 9.4    & 73.3  \\
+ & 13B & 67.0     & 65.6       & 16.3     & 74.0 \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{4}{*}{LLaMA}    & 7B & 76.5     & 64.9  & 16.8 & 73.3 \\
+  & 13B   & 78.7     & 67.4  & 20.2 & 75.2 \\
+  & \textcolor{gray}{33B}   & \textcolor{gray}{84.4}     & \textcolor{gray}{72.5}  & \textcolor{gray}{30.9} & \textcolor{gray}{77.2}  \\
+  & \textcolor{gray}{65B}   & \textcolor{gray}{86.6}     & \textcolor{gray}{74.1}  & \textcolor{gray}{33.4} & \textcolor{gray}{77.7} \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{3}{*}{\llamatwo{}}   & 7B  & 77.4     & 66.5  & 19.1 & 73.3 \\
+   & 13B & 82.4    & 67.3  & \bf 24.9 & \bf 76.5 \\
+   & \textcolor{gray}{70B}   & \textcolor{gray}{87.7}     & \textcolor{gray}{78.5}  & \textcolor{gray}{34.2} & \textcolor{gray}{78.9}  \\
+\arrayrulecolor{lightgray}\midrule
+StableBeluga2 &  \textcolor{gray}{70B} & \textcolor{gray}{89.4} & \textcolor{gray}{72.6} & \textcolor{gray}{25.1} & \textcolor{gray}{71.3}  \\
+   \arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwen{}} & 1.8B & 68.0     & 60.1  & 3.2 & 58.4\\ 
+  & 7B & 76.4     & 66.8  & 17.4  & 67.9 \\
+ & 14B & \bf 86.2     & \bf 70.3 &  23.9 & 71.1 \\ 
+ \arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+We report the results in Table~\ref{tab:knowledge}. 
+
+
+\paragraph{Reasoning} We report the evaluation results on the datasets concerning reasoning, focusing on natural language reasoning. For the others, such as mathematics and coding, as we have illustrated detailed results, here we do not report those results repeatedly. The datasets for evaluation include:
+
+\begin{itemize}
+    \item \textbf{HellaSwag} \citep{hellaswag} This is a commonsense natural language inference (NLI) dataset, where the questions are easy for humans but struggling for previous language models. We report zero-shot results.
+    \item \textbf{PIQA} \citep{piqa} This is an NLI dataset assessing the physical knowledge. We report zero-shot results.
+    \item \textbf{SIQA} \citep{siqa} This is an NLI dataset evaluating social commonsense intelligence. We report zero-shot results.
+    \item \textbf{OCNLI} \citep{ocnli} This is an NLI dataset focusing on Chinese. We report zero-shot results.
+\end{itemize}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Results on the datasets related to natural language reasoning.} Specifically, we report the results on HellaSwag, PIQA, SIQA, and OCNLI.}
+\label{tab:reasoning}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\bf Model & \bf Params &
+  \multicolumn{1}{c}{\bf HellaSwag} &
+  \multicolumn{1}{c}{\bf PIQA} & 
+  \multicolumn{1}{c}{\bf SIQA} &
+  \multicolumn{1}{c}{\bf OCNLI} \\
+  \midrule
+\multirow{1}{*}{MPT}  & 7B & 76.4 & \bf 80.6 & 48.5 & 30.0   \\
+ \arrayrulecolor{lightgray}\midrule
+ \multirow{1}{*}{Falcon}  & 7B & 74.1 & 76.7 & 47.2 & -  \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{1}{*}{ChatGLM2}  & 6B & 57.0   & 69.6 & 64.3  & 33.1  \\ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM}  & 7B & 70.6     & 77.9       & 60.5   & 37.5     \\
+& \textcolor{gray}{20B} & \textcolor{gray}{78.1} & \textcolor{gray}{80.3} & \textcolor{gray}{72.8} & \textcolor{gray}{42.5}  \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2} & 7B & 67.0    & 76.2     & 44.4 & 30.3       \\
+ & 13B & 70.8     & 78.1       & 44.3    & 30.0   \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{4}{*}{LLaMA}    & 7B & 76.1     & 79.8  & 48.9  & 33.6  \\
+  & 13B   & 79.2     & 80.1  & 52.5  & 32.1 \\
+  & \textcolor{gray}{33B}   & \textcolor{gray}{82.8}     & \textcolor{gray}{82.3}  & \textcolor{gray}{57.8} & \textcolor{gray}{30.7} \\
+  & \textcolor{gray}{65B}   & \textcolor{gray}{84.2}     & \textcolor{gray}{82.8}  & \textcolor{gray}{61.2} & \textcolor{gray}{44.9} \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{3}{*}{\llamatwo{}}   & 7B  & 77.2     & 78.8  & 48.5   & 32.1 \\
+   & 13B & \bf 80.7    & 80.5  &  54.8   & 34.1   \\
+   & \textcolor{gray}{70B}   & \textcolor{gray}{85.3}     & \textcolor{gray}{82.8}  & \textcolor{gray}{64.8} & \textcolor{gray}{46.5}  \\
+\arrayrulecolor{lightgray}\midrule
+StableBeluga2 & \textcolor{gray}{70B} & \textcolor{gray}{84.1} & \textcolor{gray}{83.3} & \textcolor{gray}{78.1} & \textcolor{gray}{48.3} \\
+   \arrayrulecolor{black}\midrule
+\multirow{3}{*}{\qwen{}} & 1.8B & 56.7     & 73.3  & 56.1 & 39.0 \\ 
+  & 7B & 75.1     & 77.9  & 69.9  & 47.4  \\
+ & 14B & 80.2    & 79.9 &  \bf 77.9  & \bf 57.9 \\ 
+ \arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+We report the results in Table~\ref{tab:reasoning}.
+
+\subsubsection{Human Evaluation}\label{app:cases}
+In this section, we demonstrate the cases of human analysis. 
+In our self-constructed evaluation dataset, the instructions are either manually written data or manual revised from public datasets, such as CLiB\footnote{https://github.com/jeinlee1991/chinese-llm-benchmark}, C-Eval~\citep{ceval}, FacTool~\citep{chern2023factool}, LeetCode\footnote{https://leetcode.cn/}), etc.
+
+In terms of each case, we demonstrate the responses and Elo ratings\footnote{https://en.wikipedia.org/wiki/Elo\_rating\_system} of all models for comparison. Specifically, as the data in our human evaluation are in Chinese, we also provide their translations in English.
+
+\input{content/cases}
+
+\subsection{Analysis of Code Interpreter}
+\label{app:code-interpreter-showcase}
+
+Here we provide a case of comparison between \codellama{} and \qwenchat{}. This case demonstrates the advantages of \qwenchat{} in processing tabular data and performing complex tasks.
+
+\begin{figure}[htbp]
+\includegraphics[width= 1\textwidth]{figures/fig_code_interpreter_showcase.pdf}
+\caption{Example showcasing \qwenchat{}'s ability in using a code interpreter via ReAct prompting. The ReAct instruction is omitted for clarity. \qwen{} creates a two-step plan and first investigates the columns present in the CSV file before proceeding to draw the plot, as shown in the top-left figure. \codellama{}, however, attempts to draw the plot based on non-existent columns in its initial attempt, as seen in the bottom figure. \codellama{} can only reliably perform the task if the columns are provided in the user query, as shown in the top-right figure.}
+\label{fig:code-interpreter-showcase}
+\end{figure}

@@ -1,0 +1,16 @@
+% Please add the following required packages to your document preamble:
+% \usepackage{booktabs}
+% \usepackage{multirow}
+\begin{table}[H]
+\centering
+\caption{Commonsense reasoning (Commonsense QA, MC-TACO). K refers to number of shots.}
+\begin{tabular}{@{}clcccc@{}}
+\toprule[1.2pt]
+                                      & K & GPT-3 (Davinci) & OPT 175B & BLOOM 176B & GLM-130B \\ \midrule
+\multirow{2}{*}{Commonsense QA (Acc)} & 0 & 57.2            & -        & 42.8       & 61.6     \\
+                                      & 1 & 61.2            & -        & -          & 62.2     \\ \midrule
+\multicolumn{1}{l}{MC-TACO (EM)}      & 0 & -            & 12.4     & 13.1       & 13.6     \\ \bottomrule[1.2pt]
+% \multicolumn{1}{l}{MC-TACO (EM)}      & 0 & 10.5            & 12.4     & 13.1       & 13.6     \\ \bottomrule[1.2pt]
+\end{tabular}
+\label{tab:csqa}
+\end{table}

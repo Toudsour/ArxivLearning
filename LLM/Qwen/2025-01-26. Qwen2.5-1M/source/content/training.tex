@@ -1,0 +1,77 @@
+\section{Pre-training}
+
+Long-context pre-training is computationally intensive and can be expensive. To enhance training efficiency and reduce costs, we focus on optimizing data efficiency and refining training strategies during the pre-training process of Qwen2.5-1M models. Specifically, our improvements come from the following aspects:
+
+\paragraph{Natural and Synthetic Data.}
+
+During the pre-training phase, we assemble an extensive and diverse corpus of natural long-text data to ensure that our Qwen2.5-1M models are exposed to a wide array of linguistic patterns and contexts. This corpus encompasses various domains, including but not limited to Common Crawl, arXiv, books, and code repositories.
+
+Despite the richness, natural corpus often exhibits weak long-distance associations, making it challenging for models to learn the connections between distant tokens effectively. This limitation arises because natural texts typically prioritize local coherence over global structure, where the model can effortlessly predict the next token without relying on long-range dependencies.
+
+To address these challenges, we augmented the natural corpus with synthetic data designed to enhance the model's capacity to understand and generate long-range dependencies. The synthetic data generation process involved several sophisticated tasks aimed at improving the model's comprehension of sequential relationships and contextual understanding:
+
+\begin{itemize}
+    \item \textbf{Fill in the Middle} (FIM, \citealp{fim2022openai}): FIM tasks require the model to predict missing segments within a given text sequence. By inserting gaps at various positions and lengths, FIM encourages the model to focus on integrating distant contextual information surrounding the gap.
+    \item \textbf{Keyword-Based and Position-Based Retrieval}: This task involves retrieving relevant paragraphs based on specific keywords or recalling paragraphs that appear before or after a specified position. This task enables the model to enhance its ability to identify and connect relevant information across different parts of a text while improving its understanding of positional relationships within sequences.    
+    \item \textbf{Paragraph Reordering}: In this task, paragraphs are shuffled, and the model must reorder them to restore the original sequence. This task strengthens the model's ability to recognize logical flows and structural coherence, essential for generating well-organized and coherent text.
+\end{itemize}
+
+By integrating these synthetic data tasks into the pre-training process, we significantly improved the model's ability to capture long-range information. This approach not only enhances data efficiency but also reduces the overall computational cost by accelerating the learning process and requiring fewer iterations to achieve high performance.
+
+\paragraph{Training Strategy.} Training with long contexts requires substantial GPU memory, thus posing a severe challenge to both training costs and time. To improve training efficiency, the Qwen2.5-1M models adopted a progressive context length expansion strategy, which includes five stages.
+
+The first two stages are similar to those of other Qwen2.5 models, where we directly use an intermediate version from Qwen2.5 Base models for subsequent long-context training. Specifically, the model is initially trained with a context length of 4096 tokens, and then the training is transferred to a context length of 32768 tokens. During this process, we employ the Adaptive Base Frequency (ABF) technique~\citep{ropeabf}, adjusting the base frequency of the Rotary Position Embedding (RoPE, \citealp{rope}) from 10,000 to 1,000,000.
+
+In the subsequent three stages, the context lengths are expanded to 65,536 tokens, 131,072 tokens, and 262,144 tokens, with the RoPE base frequencies set to 1,000,000, 5,000,000, and 10,000,000, respectively. During these stages, the training data is curated to include 75\% sequences at the current maximum length and 25\% shorter sequences. This approach ensures that the model can effectively adapt to longer contexts while preserving its capability to process and generalize across sequences of different lengths.
+
+
+\begin{table}[tbp]
+\centering
+\caption{\textbf{Performance of Qwen2.5-14B-1M on RULER at each pre-training stage.}}
+\label{tab:pretrain_stage}
+\small
+\begin{tabular}{@{}rlllllll@{}}
+\toprule
+\multirow{2}[2]{*}{\makecell{\bf Training Length}} & \multicolumn{6}{c}{\bf RULER}  \\ 
+\cmidrule{2-8}
+ & \bf Avg.  & \bf 4K   & \bf 8K    & \bf 16K  & \bf 32K  & \bf 64K   & \bf 128K  \\ \midrule
+32,768 Tokens   & 82.3 & 96.8 & 94.7 & 95.9 & 92.2 & 76.4 & 37.6   \\
+65,536 Tokens   & 86.8 & 96.5 & 95.5 & 93.6 & 92.5 & 86.7 & 56.0 \\
+131,072 Tokens & 92.5 & 96.5 & 95.9 & 93.0 & 92.6 & 93.0 & 83.8 \\
+262,144 Tokens  & 92.7 & 95.6 & 93.8 & 93.1 & 94.1 & 91.9 & 87.6  \\ 
+\bottomrule
+\end{tabular}
+\end{table}
+
+To monitor the performance changes of the progress training, we evaluate Qwen2.5-14B-1M on the RULER~\citep{hsieh2024ruler} benchmark at the end of each training phase. As illustrated in Table \ref{tab:pretrain_stage}, training with progressively longer sequences consistently enhances the model's comprehension capabilities for the corresponding sequence lengths.
+Notably, even the final pre-training stage, which uses sequences of 262,144 tokens, significantly improves performance on the 128K samples. This finding aligns with previous research \citep{an2024string}, suggesting that models benefit significantly from training on longer sequences to fully realize their potential on relatively shorter tasks.
+
+
+\section{Post-Training}
+
+The aim of post-training is to effectively enhance the model's performance on long-context tasks while ensuring that performance on short tasks does not decline. We highlight the following efforts in building the Qwen2.5-1M models during post-training:
+
+\paragraph{Synthesizing Long Instruction Data.} In long-context tasks, human annotation can be expensive and unreliable. To address this issue, our training data includes a substantial portion of synthetic long-context question-answer pairs. Specifically, inspired by \cite{llama3, longalign2024bai}, we select long documents from the pre-training corpus and prompt Qwen2.5 to generate queries based on a randomly extracted segment of each document. These queries encompass a variety of tasks, including summarization, information retrieval, multi-hop question answering, reasoning, coding, and others. We then leverage the Qwen-Agent framework~\citep{qwen-agent-2405} to generate high-quality responses based on the full documents. This framework employs advanced techniques such as retrieval-augmented generation, chunk-by-chunk reading, and step-by-step reasoning, enabling it to integrate the overall content of the documents into its responses comprehensively. Finally, we utilize the full documents, the model-generated queries, and the agent-based generated responses to constitute synthetic training data.
+
+\paragraph{Two-stage Supervised Fine-tuning.} To enhance the model's performance on long-context tasks without compromising its performance on shorter tasks, we utilize a two-stage training scheme.
+In the first stage, similar to the Qwen2.5 models, we trained the model exclusively on short instruction data, each containing up to 32,768 tokens, and maintained the same number of training steps. This stage ensures that the model retained its proficiency in handling short tasks.
+In the second stage, we introduce a mixed dataset comprising both short and long sequences, with lengths ranging from up to 32,768 tokens to up to 262,144 tokens. We carefully balance the ratio of short to long data to prevent the model from forgetting the skills it has acquired during the first stage.
+
+\paragraph{Reinforcement Learning.} We employ offline reinforcement learning, similar to Direct Preference Optimization (DPO, \citealp{rafailov2024direct}), to enhance the model's alignment with human preferences. Specifically, we utilize the training pairs from the offline RL phase of other Qwen2.5 models, which consisted solely of short samples up to 8,192 tokens. We find that training on these short samples is sufficient to significantly improve the model's alignment with human preferences and to generalize effectively to long-context tasks. 
+To substantiate this claim, we evaluated the model before and after RL using the longbench-chat benchmark. As shown in Table \ref{tab:rl_ablation}, the RL stage lead to significant improvements across all models, demonstrating the effective generalization of RL from short-context to long-context tasks.
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Performance on Longbench-Chat before and after RL stage.}}
+\label{tab:rl_ablation}
+\small
+\begin{tabular}{lcc}
+\toprule
+Model & Before RL & After RL \\
+\midrule
+Qwen2.5-7B-Instruct-1M & 7.32 & 8.08 (+0.75) \\
+Qwen2.5-14B-Instruct-1M & 8.56 & 8.76 (+0.20) \\
+Qwen2.5-Turbo & 7.60 & 8.34 (+0.74) \\
+\bottomrule
+\end{tabular}
+\end{table}

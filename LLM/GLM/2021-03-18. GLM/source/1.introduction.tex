@@ -1,0 +1,107 @@
+\section{Introduction}
+\label{sec:intro}
+Language models pretrained on unlabeled texts have substantially advanced the state of the art in various NLP tasks, ranging from natural language understanding (NLU) to text generation~\cite{GPT2018a,devlinBERT2019,YangXLNet2019,GPT2-2018,raffelT52020,lewisBART2019,GPT3-2020}. % The scale of the largest pretrained models has increased by over 1,000 times in the past two years.
+Downstream task performance as well as the scale of the parameters have also constantly increased in the past few years.
+
+
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{figures/example.pdf}
+    \caption{Illustration of \model. We blank out text spans (green part) and generate them autoregressively. (Some attention edges are omitted; cf. Figure~\ref{fig:model}.)}
+    \label{fig:example}
+\end{figure}
+
+
+In general, existing pretraining frameworks can be categorized into three families: \textit{autoregressive}, \textit{autoencoding}, and \textit{encoder-decoder} models. Autoregressive models, such as GPT~\cite{GPT2018a}, learn left-to-right language models. While they succeed in long-text generation and show few-shot learning ability when scaled to billions of parameters~\cite{GPT2-2018,GPT3-2020}, the inherent disadvantage is the unidirectional attention mechanism, which cannot fully capture the dependencies between the context words in NLU tasks. Autoencoding models, such as BERT~\cite{devlinBERT2019}, learn bidirectional context encoders via denoising objectives, e.g. Masked Language Model (MLM). The encoders 
+produce contextualized representations that suit natural language understanding tasks, but could not be directly applied for text generation. Encoder-decoder models adopt bidirectional attention for the encoder, unidirectional attention for the decoder, and cross attention between them~\cite{songMASS2019,PALM2020,lewisBART2019}. They are typically deployed in conditional generation tasks, such as text summarization and response generation.
+\footnote{Unconditional generation refers to generating text as a language model without finetuning, while conditional generation refers to sequence-to-sequence tasks.}. 
+T5~\cite{raffelT52020} unifies NLU and conditional generation via encoder-decoder models but requires more parameters to match the performance of BRET-based models such as RoBERTa~\cite{RoBERTa} and DeBERTa \cite{He2021DeBERTaDB}. 
+% \Cref{tab:summary} compares different pretraining frameworks.
+
+None of these pretraining frameworks is flexible enough to perform competitively across all NLP tasks. %Considering the high computational cost of pretraining a large language model, it hinders downstream task development and model selection. 
+Previous works have tried to unify different frameworks by combining their objectives via multi-task learning~\cite{UniLM19,UniLMv220}. However, since the autoencoding and autoregressive objectives differ by nature, a simple unification cannot fully inherit the advantages of both frameworks.
+
+% \begin{table}[!t]
+%  \begin{minipage}[c]{0.47\textwidth}
+%     \centering
+%     \includegraphics[width=\textwidth]{figures/example.pdf}
+%     \vspace{0.01in}
+%     \makeatletter\def\@captype{figure}\makeatother\caption{Illustration of \model. We blank out text spans (green part) and generate them autoregressively. (Some attention edges are omitted; cf. Figure~\ref{fig:model}.)}
+%     \label{fig:example}
+%   \end{minipage}
+%   \hfill
+%   \begin{minipage}[c]{0.49\textwidth}
+%     \centering
+%     \small
+%     \begin{tabular}{cccc}
+%     \toprule
+%         Framework & NLU & Cond. & Uncond.  \\
+%         \midrule
+%         Autoregressive & --- & --- & \checkmark \\
+%         Autoencoding & \checkmark & $\times$ & $\times$ \\
+%         Encoder-Decoder & --- & \checkmark & --- \\
+%         \midrule
+%         \model & \checkmark & \checkmark & \checkmark\\
+%         \bottomrule
+%     \end{tabular}
+%     \vspace{0.15in}
+%     \makeatletter\def\@captype{table}\makeatother\caption{Summary of the pretraining frameworks\protect\footnotemark. ``Cond.'' and ``Uncond.'' refer to conditional and unconditional text generation, respectively. }
+%     \label{tab:summary}
+%   \end{minipage}
+%   \vspace{-0.15in}
+% \end{table}
+% \begin{table*}[t]
+%     \centering
+%     \caption{Summary of the pretraining frameworks and downstream tasks\protect\footnotemark. ``\checkmark'' means ``is good at'', ``--'' means ``can be adapted to'', and ``$\times$'' means ``cannot be directly applied to''.}
+%     \label{tab:summary}
+%     \vspace{0.05in}
+%     \resizebox{\textwidth}{!}{
+%     \begin{tabular}{lccccl}
+%         \toprule
+%         Downstream Task & Autoreg. & Autoenc. & Enc.-Dec. & GLM & Example \\
+%         \midrule
+%         NLU & --- & \checkmark & --- & \checkmark & Sentiment Classification\\
+%         Conditional Generation & --- & $\times$ & \checkmark & \checkmark & Text Summarization \\
+%         Unconditional Generation & \checkmark & $\times$ & --- & \checkmark & Language Modeling\\
+%         \bottomrule
+%     \end{tabular}
+%     }
+% \end{table*}
+
+In this paper, we propose a pretraining framework named \model (General Language Model), based on autoregressive blank infilling. We randomly blank out continuous spans of tokens from the input text, following the idea of autoencoding, and train the model to sequentially reconstruct the spans, following the idea of autoregressive pretraining (see \Cref{fig:example}). While blanking filling has been used in T5~\cite{raffelT52020} for text-to-text pretraining, we propose two improvements, namely span shuffling and 2D positional encoding. Empirically, we show that with the same amount of parameters and computational cost, \model significantly outperforms BERT on the SuperGLUE benchmark by a large margin of 4.6\% -- 5.0\% and outperforms RoBERTa and BART when pretrained on a corpus of similar size (158GB). GLM also significantly outperforms T5 on NLU and generation tasks with fewer parameters and data.
+% \zy{add comparison with T5 on seq2seq tasks}
+% To learn both bidirectional and unidirectional attention mechanisms in a unified framework, we divide the input text into two parts, where the unmasked tokens can attend to each other, but the masked tokens cannot attend to subsequent masked tokens. 
+% Figure~\ref{fig:model} illustrates our pretraining framework. 
+
+Inspired by Pattern-Exploiting Training (PET) \cite{PET:2001-07676}, we reformulate NLU tasks as manually-crafted cloze questions that mimic human language. Different from the BERT-based models used by PET, GLM can naturally handle multi-token answers to the cloze question via autoregressive blank filling.
+% When finetuning on downstream tasks, we reformulate them as blank infilling generation, 
+% For example, a sentiment classification task is reformulated as a cloze question ``[SENTENCE]. It's really \rule{0.4cm}{0.4pt}''. The choice of words ``good'' or ``bad'' in the blank indicates the sentiment being positive or negative. 
+% With such formulation, \model benefits from the consistency between pretraining and finetuning, because they both train the model to generate masked spans given their contexts. 
+
+Furthermore, we show that by varying the number and lengths of missing spans, the autoregressive blank filling objective can pretrain language models for conditional and unconditional generation. Through multi-task learning of different pretraining objectives, a single GLM can excel in both NLU and (conditional and unconditional) text generation.
+Empirically, compared with standalone baselines, \model with multi-task pretraining achieves improvements in NLU, conditional text generation, and language modeling tasks altogether by sharing the parameters.
+
+% we propose to address this challenge by formulating classification tasks as blank-filling generation. For example, sentiment classification can be reformulated as filling the blank in ``[SENTENCE] It's really \rule{0.4cm}{0.4pt}". The prediction of ``good" or ``bad" indicates the sentence is positive or negative. This is inspired by recent success of context priming and cloze questions in the few-shot learning setting~\cite{GPT3-2020,PET:2001-07676,PET2:2009-07118}. With this new formulation, we mask continuous spans of tokens in the input text and pretraining an autoregressive blank-filling model, called \model, for the classification, generation, and seq2seq tasks. Since the formulation improves the consistency of pretraining and finetuning, \model can outperform BERT-like models in the low-data setting.
+
+
+% \begin{table}[]
+%     \centering
+%     \small
+%     \caption{Summary of the pretraining frameworks. ``Cond.~Gen.'' and ``Uncond.~Gen.'' refer to conditional and unconditional text generation, respectively. ``\checkmark'' means ``is good at'', ``---'' means ``could be adapted to'', and ``$\times$'' means ``cannot be directly applied to''. We define unconditional generation as the task of generating text without further training as in a standard language model, while conditional generation refers to seq2seq tasks such as text summarization. }
+%     \label{tab:summary}
+%     \begin{tabular}{c|c|c|c}
+%     \toprule
+%         Framework & NLU & Cond.~Gen. & Uncond.~Gen.  \\
+%         \midrule
+%         Autoregressive & --- & --- & \checkmark \\
+%         Autoencoding & \checkmark & $\times$ & $\times$ \\
+%         Encoder-Decoder & --- & \checkmark & --- \\
+%         \midrule
+%         \model & \checkmark & \checkmark & \checkmark\\
+%         \bottomrule
+%     \end{tabular}
+% \end{table}
+
+% T5~\cite{raffelT52020} also proposes a text-to-text framework for NLU tasks, but there are two major disadvantages. Firstly, the encoder-decoder architecture of T5 makes it impossible to share parameters between bidirectional and unidirectional attention. Secondly, T5 relies on sentinel tokens to distinguish different masked spans, leading to a waste of model capacity. As a result, the parameter efficiency of T5 is worse than that of BERT-based models~\cite{RoBERTa}. Instead, we train a single transformer model for the autoregressive blank filling task. By masking out part of the attention flow properly, the transformer model automatically learns a bidirectional encoder and a unidirectional decoder with shared parameters. We also propose a novel 2D position encoding to handle the variable-length blanks, as a replacement for the sentinel token. We can formulate all the three pretraining objectives as autoregressive blank filling with different numbers and lengths of masked spans, resulting in a general pretraining framework.
+
+% We propose BlockLM, a new pretrained language model with an autoregressive block filling objective. The blocks can vary from small spans of several tokens that in total cover 15\% tokens of the original text (BERT-style pretraining), to long, continuous passages that cover the whole text (GPT-style pretraining). The two tasks pretraining a unified language model with unidirectional attention within blocks and bidirectional attention outside blocks. The model predicts tokens in a block autoregressively, which, combined with a novel 2D position encoding, enables the model to fill blanks of unknown lengths. To exploit the model's ability of blank filling, we convert natural language understanding tasks into cloze questions, breaking the  inconsistency between pretraining and finetuning. Empirically, BlockLM with the BERT-style objective outperforms BERT on the SuperGLUE natural language understanding benchmark with the same amount of pretraining data. And BlockLM with the unified objective achieves improvements in context-conditioned generation and language modeling tasks with shared parameters.

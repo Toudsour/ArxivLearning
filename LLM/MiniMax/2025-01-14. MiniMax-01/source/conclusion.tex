@@ -1,0 +1,15 @@
+In this report, we present MiniMax-Text-01 and MiniMax-VL-01, two novel models developed entirely from the ground up. These models demonstrate top-tier performance across standard benchmarks, particularly excelling in long-context processing with the ability to handle context windows of up to 4 million tokens. 
+Our research findings challenge the prevailing assumption that state-of-the-art language models must be built upon traditional attention mechanisms. 
+By strategically integrating linear attention with optimized hardware utilization and carefully designing training recipes, we have successfully expanded the context window by an order of magnitude. This breakthrough not only enhances the efficiency and scalability of LLMs but also paves the way for future models to support even longer context windows and facilitate the development of more sophisticated AI agents.
+To promote collaboration and advancement in the field, we have made our model publicly available at \href{https://github.com/MiniMax-AI}{https://github.com/MiniMax-AI}. For general use and evaluation, we provide a Chatbot with online search capabilities \href{https://www.hailuo.ai/}{(https://www.hailuo.ai/)} and the online API \href{https://intl.minimaxi.com}{(https://intl.minimaxi.com)}. We are committed to keeping this series open source and will release updates as we develop improved models.
+
+While MiniMax-Text-01 and MiniMax-VL-01 show strong performance in general language and vision-language tasks, we acknowledge several limitations that necessitate further exploration:
+
+\begin{enumerate}
+\item 
+\textbf{Long-Context Evaluation}: Current evaluation datasets for long-context retrieval tasks are primarily designed for artificial or simplified scenarios, and the assessment of long-text reasoning capabilities remains limited in practical applications such as document analysis. We plan to enhance long-context retrieval in more realistic settings and expand the evaluation of long-context reasoning across a wider array of tasks.
+\item 
+\textbf{Model Architecture}: The model currently retains a 1/8 component with vanilla softmax attention. We are investigating more efficient architectures that can eliminate softmax attention entirely, potentially enabling unlimited context windows without computational overhead.
+\item 
+\textbf{Complex Programming Tasks}: The model's performance on advanced programming tasks is to be improved, as the coding dataset in our pre-training stage is still limited at the moment. We are continuously improving training data selection and refining continue training procedures to address these limitations in the next model version. 
+\end{enumerate}

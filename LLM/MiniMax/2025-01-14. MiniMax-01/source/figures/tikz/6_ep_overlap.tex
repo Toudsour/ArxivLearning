@@ -1,0 +1,49 @@
+\begin{tikzpicture}[
+    module/.style={draw, very thick, minimum width=1ex, minimum height=1cm, align=center},
+    amodule/.style={module, fill=myhailuo4light!90},
+    emodule/.style={module, fill=myhailuo1},
+    crossmodule/.style={module, pattern={crosshatch[angle=45,line width=4pt]},pattern color=gray!70
+    },
+    legend/.style={draw, very thick, minimum width=0.5cm, minimum height=0.5cm, align=center, pattern={crosshatch[angle=45,line width=4pt]},pattern color=gray!70
+    },
+    fillmodule/.style={module, draw=black, minimum width=1cm, fill=gray, dashed},
+    arrow/.style={-stealth', ultra thick, rounded corners},
+    font=\Large\sffamily]
+
+%\draw[dashed, ultra thin,color=gray!20] (-0.5,-0.5) grid (16.5,4.5);
+
+\node[amodule, minimum width=6cm] at ($(0,3.5)!0.5!(6,4.5)$){a2a-dispatch};
+\node[emodule, minimum width=4cm] at ($(6,3.5)!0.5!(10,4.5)$){expert};
+\node[amodule, minimum width=6cm] at ($(10,3.5)!0.5!(16,4.5)$){a2a-combine};
+
+\node[anchor=west] at (0, 5) {w/o EP overlap};
+\node[anchor=west] at (0, 2.5) {w/ EP overlap};
+
+\node[amodule, minimum width=3cm] (device0) at ($(0,1)!0.5!(3,2)$){0};
+\node[emodule, minimum width=2cm] at ($(3,1)!0.5!(5,2)$){0};
+\node[crossmodule, minimum width=1cm] at ($(5,1)!0.5!(6,2)$){};
+\node[amodule, minimum width=3cm] at ($(6,1)!0.5!(9,2)$){0};
+
+\node[anchor=east, left=5pt of device0.west] (device0_text) {Device 0};
+
+\node[amodule, minimum width=3cm] (device1) at ($(3,0)!0.5!(6,1)$){1};
+\node[emodule, minimum width=2cm] at ($(6,0)!0.5!(8,1)$){1};
+\node[crossmodule, minimum width=1cm] at ($(8,0)!0.5!(9,1)$){};
+\node[amodule, minimum width=3cm] at ($(9,0)!0.5!(12,1)$){1};
+
+\node[fillmodule] (device_1) at ($(0,0)!0.5!(1,1)$){};
+\node[anchor=east, left=5pt of device_1.west] (device1_text) {Device 1};
+\node[anchor=north, below=0.5cm of device1_text.south] (time) {Time};
+\draw[arrow] (time) -- ([shift={(3cm,0)}]time.center);
+\node[legend] (idle) at ([shift={(14.75cm,5.7cm)}]time.center){};
+\node[anchor=west, right=5pt of idle.east] {Idle time};
+
+\foreach \x in {1,2,12,13,14,15} {
+    \node[fillmodule] at ($(\x,0)!0.5!(\x+1,1)$){};
+}
+\foreach \x in {9,10,11,...,15} {
+    \node[fillmodule] at ($(\x,1)!0.5!(\x+1,2)$){};
+}
+
+
+\end{tikzpicture}

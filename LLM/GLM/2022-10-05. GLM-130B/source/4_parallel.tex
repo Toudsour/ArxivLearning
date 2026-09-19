@@ -1,0 +1,182 @@
+
+\subsection{Platform-Aware Parallel Strategies and Model Configurations} \label{sec:parallel_strategy}
+
+%The only shot that we get for training \glm is 60-day access to a cluster of 96 DGX-A100 GPU (8$\times$40G) servers. 
+
+%The only shot that we get for training 
+\glm is trained on a cluster of 96 DGX-A100 GPU (8$\times$40G) servers with a 60-day access.  
+The goal is to pass through as many tokens as possible, as a recent study~\citep{hoffmann2022training} suggests that most existing LLMs are largely under-trained. 
+
+\vvpara{The 3D Parallel Strategy.}
+The data parallelism~\citep{valiant1990bridging} and tensor model parallelism~\citep{shoeybi2019megatron} are the de facto practices for training billion-scale models~\citep{gpt-j,du2022glm}. 
+To further handle
+%the performance drop of the matrix multiplication operator \texttt{GEMM} and the resultant decrease in overall GPU utilization 
+the huge GPU memory requirement and the decrease in overall GPU utilization resulted from applying tensor parallel between nodes---as 40G rather than 80G A100s are used for training \glm, we combine the pipeline model parallelism with the other two strategies to form a 3D parallel strategy. 
+
+The pipeline parallelism divides the model into sequential stages for each parallel group, and to further minimize bubbles introduced by pipeline, we leverage the PipeDream-Flush~\citep{narayanan2021memory} implementation from DeepSpeed~\citep{rasley2020deepspeed} to train \glm with a relative big global batch size (4,224) to reduce time and GPU memory wasting. 
+Through both numerical and empirical examinations, we adopt 4-way tensor parallelism and 8-way pipeline parallelism (Cf. Appendix~\ref{app:pipeline} for details). Following the calculation in~\citep{chowdhery2022palm}, we report hardware FLOPs utilization (HFU) of 43.3\% and model FLOPs utilization (MFU) of 32.5\% due to re-materialization.
+% 135 TFLOP/s per GPU (40G)
+% for 96$\times$8 A100 (40G) GPUs. 
+
+% \yuxiao{please help add others' numbers here, even they are better or use v100 or whatever. I'll try to re-frame it}
+% \aohan{OPT: 992 80G A100, 147 TFLOPS, BLOOM: 384 80G A100 150 TFLOPS}
+
+\vvpara{\glm Configurations.}
+We aim to enable our 100B-scale LLM to run a single DGX-A100 (40G) node in FP16 precision. 
+%By adopting the hidden state dimension size 12,288 in GPT-3, 
+Based on the hidden state dimension of 12,288 we adopt from GPT-3, the resultant model size has to be no more than 130B parameters, thus \glm.
+% and each parallel group contains no more than $k$=9 layers. 
+To maximize GPU utilization, we configure the model based on the platform and its corresponding parallel strategy. 
+% Note that the front and back ends of a pipeline parallel stage store additional word embeddings. 
+To avoid insufficient memory utilization in the middle stages
+%they should contain one less layer than others. 
+due to the additional word embedding at both ends, we balance the pipeline partition by removing one layer from them, making 9$\times$8-2=70 transformer layers in \glm.
+% Thus, given an $l$-layer model's stage contains $k$ layers, we find the most balanced partition to be $l$=$kp$-2, making 9$\times$8-2=70 transformer layers in \glm.
+
+
+During the 60-day access to the cluster, we manage to train \glm for 400 billion tokens (roughly 200 billion each for Chinese and English) with a fixed sequence length of 2,048 per sample. 
+% Details of the training datasets can be found in the Appendix \ref{app:data}. 
+For the [gMASK] training objective, we use a context window of 2,048 tokens. 
+For the [MASK] and multi-task objectives, we use a context window of 512 and concatenate four samples together to cater the 2,048-sequence-length. 
+We warm-up the batch size from 192 to 4224 over the first 2.5\% samples. 
+We use AdamW~\citep{loshchilov2017decoupled} as our optimizer with $\beta_1$ and $\beta_2$ set to 0.9 and 0.95, and a weight decay value of 0.1. 
+We warm up the learning rate from $10^{-7}$ to $8\times 10^{-5}$ over the first 0.5\% samples, then decay it by a $10\times$ cosine schedule. 
+We use a dropout rate of 0.1 and clip gradients using a clipping value of 1.0 (Cf. Table~\ref{tab:config} for the full configurations).
+
+
+
+
+
+
+
+
+
+
+
+
+\hide{%start of hide %%%%%%%%%%%%%=====================================================================
+
+\subsection{Parallel Strategies} \label{sec:parallel_strategy}
+Training LLMs can be outrageously expensive.
+It is said that GPT-3~\citep{brown2020language} was trained over 10,000 NVIDIA V100 GPUs for months at substantial expenses.
+However, recent study~\citep{hoffmann2022training} shows that existing LLMs are largely under-trained; what matters in the first place to LLMs' performance is the number of trained tokens.
+Thus for Inclusive LLM, an optimized framework that fully exploits computing potential is never overemphasized.
+
+Here we introduce \glm's framework-level insights, including the 3D parallel strategy (Cf. Figure~\ref{fig:3d-parallelism} in Appendix), LLM configuration principles, and computation graph optimization.
+They in all contribute \todo{} speeding up to pre-training, making a crucial improvement to \glm's quality.
+
+\vvpara{3D Parallel Strategy.}
+\aohan{I think this section should be downplayed as more details can be found in the appendix}
+Parallel strategies, including data parallelism~\citep{valiant1990bridging} and tensor model parallelism~\citep{shoeybi2019megatron}, are de facto practices for training billion-scale language models. 
+However, when models continue to scale up to over 100B, the scaling up of a tensor parallelism group become insufficient.
+On one hand, as the computation per layer is evenly distributed in a group, a single node's computational granularity would decrease when group sizes grow up, causing a performance drop of matrix multiplication operator \texttt{GEMM} and a decrease in overall utilization.
+On the other hand, if group size exceeds certain threshold (e.g., number of GPUs per node), the \texttt{All-Reduce} operation becomes a bottleneck due to the expensive cross-node communication.
+
+Therefore, in \glm we combine another parallel strategy---pipeline model parallelism---with two established practices to form the 3D parallel strategy.
+The pipeline parallelism divides the model into sequential stages for each parallel group, and to minimize bubbles introduced by pipeline, we refer to Gpipe~\citep{huang2019gpipe} and PipeDream-Flush~\citep{narayanan2021memory} implementation from DeepSpeed~\citep{rasley2020deepspeed} to reduce time and GPU memory wasting (Cf. Appendix~\ref{app:pipeline}).
+
+We analyze the bubble ratio in \glm's pre-training. Given the number of pipeline stages $p$, the number of micro-batches in a parallel group $m$, and the time for forward and backward per micro-batch $t_f$ and $t_b$. 
+In ideal case without pipeline, forward and backward take $t_{\mathrm{ideal}} = m(t_f + t_b)$. 
+But with pipeline, the splitting causes $p - 1$ forward and backward bubbles respectively for a total time of $t_{\mathrm{bubble}} = (p - 1)( t_f + t_b)$.
+If there are $n$ GPUs in a parallel group, in practice we assign each GPU only with one tensor parallel split (group size $t$) from one pipeline parallel stage (altogether $p$ stages), which results in $n=t\times p$.
+Then we have
+\begin{equation}
+    \begin{split}
+        \text{bubble-ratio} = \frac {t_{\mathrm{bubble}}} {t_{\mathrm{ideal}} + t_{\mathrm{bubble}}} = \frac {p - 1} {m + p - 1} = \frac {n/t - 1} {m + n/t - 1} 
+    \end{split}
+\end{equation}
+\noindent where increasing tensor parallel splits $t$ and the number of micro-batches $m$ could reduce the bubble ratios.
+But $t$ should not exceed the number of GPUs per node and a too large $m$ is known to harm language models' performance~\citep{you2020large}.
+After testing on our 96 DGX-A100 nodes, we adopt $t=4$, $m=176$, and $p=8$, which leads to a bubble ratio of only 3.8\% and a utilization of 135 TFLOP/s per GPU in pre-training.
+
+\vvpara{Principles for LLM Configuration.}
+Compared to ordinary-sized language models, configurations of LLMs should be based on the computing platforms to exploit training efficiency.
+In \glm, these peculiarly platform-dependent configurations include:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Total size}: one of our commission for inclusivity is that \glm should be able to inference on a single DGX-A100 (40G) node in FP16 precision. Based on 12,288 hidden state dimension we adopt following~\citep{brown2020language}, it leads to not more than 130B parameters in our LLM and each parallel group contains not more than 9 layers. 
+    \item \textbf{Number of layers}: as the pipeline parallel stages in both ends in LLMs store additional word embeddings' parameters, to avoid insufficient memory utilization on the middle stages, they should contain one less layer than others. Given an $l$-layer \glm stage contains $k$ layers, we find the the most balanced partition being $l=kp - 2$, resulting in $9\times8 - 2=70$ transformer layers in \glm.
+\end{itemize}
+
+\yuxiao{how about move the configuration to sec 2.2?}
+% \todo{leave for aohan: hidden dimension (w.r.t. kernel performance?), number of layers ($l = kp - 2$), consideration for inference \glm on a single DGX-A100, and etc.?}
+
+\begin{insight}
+\rm Configure your LLMs based on the computing cluster and parallel strategy. Squeezing hardware potential is always a top priority for LLM pre-training out of big companies.
+\end{insight}
+
+\vvpara{Computation Graph Optimization.}
+GPU operators, including compute-intensive and memory-intensive, manage the computation of modern neural networks in GPUs. 
+In Transformer, there is another time-consuming access-intensive element-wise operators in large quantities. 
+We may consider operator fusion for them in computational graphs to reduce memory access for acceleration. 
+Specifically, we use the JIT method provided by the PyTorch framework to implement operator fusion on the operator combinations of \texttt{bias+dropout+add}, \texttt{bias+gelu}, and the rotary position encoding (\cite{su2021roformer}, Cf. Section~\ref{sec:glm-arch}) used in \glm. 
+We also implement a customized CUDA kernel function from Megatron-LM for the \texttt{scale+mask+softmax} operation. 
+\yuxiao{possible to have a number to show off the optimization effort?, otherwise, we may have to remove this para or move it to appendix}
+% \footnote{The code implementation of this part of the CUDA kernel function is referenced from Megatron-LM \cite{shoeybi2019megatron}.
+
+% All these system-level optimization contributes to a final GPU utility of 41.06\%, which is better than the $\sim$25\% GPU utility reported by Megatron-LM's original implementation~\citep{shoeybi2019megatron}.
+
+
+}%end of hide %%%%%%%%%%%%%=====================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\hide{
+\subsection{mixed precision training strategy}
+
+Existing exascale pre-trained language models are often trained in BF16 half-precision format to save memory and speed up computation \cite{rae2021scaling, chowdhery2022palm}. BF16 format has the same representation range as single-precision, which can reduce the overflow up and down during the training of exascale language models. However, the efficient computation of BF16 format is only supported by a few high-end gas pedals (e.g., Nvidia's A100, 3090, etc.), and the parameters of models trained in BF16 format cannot be converted to FP16 format due to the difference in representation range, and regressing to single-precision for use will lead to a great waste of time and memory. Therefore, pre-trained language models in BF16 format greatly increase the threshold for researchers to use. Our work is devoted to exploring mixed precision training strategies using FP16 format in the training of very large scale language models.
+
+The \ref{sec:mixed-precision-training} section of this paper introduces a number of mixed-precision strategies commonly used in training deep neural networks, including techniques such as preserving single-precision parameter copies and dynamic scaling of the loss function, which have successfully accelerated the training process for a range of models. However, in our experiments, we observed that the direct application of these strategies to the training of very large scale language models at the scale of tens and hundreds of billions in FP16 half-precision format still results in training non-convergence. It is not surprising that the pre-training model OPT \cite{zhang2022opt} with 100 billion parameters using FP16 precision also experienced multiple divergences during training, which implies that we need to propose targeted mixed-precision strategies for the training of very large scale language models.
+
+Each attention head in the multi-headed attention layer of the Transformer model is computed as follows
+\begin{equation}
+    \operatorname{Attention}\left(\boldsymbol{Q}_i, \boldsymbol{K}_i, \boldsymbol{V}_i\right) = \operatorname{softmax}\left(\frac{\ boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\sqrt{d}}\right) \boldsymbol{V}_i
+\end{equation}
+
+We observed that, especially in the case of large sizes of individual attention heads in large-scale language models, the elements in the fraction matrix $\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}\left/\sqrt{d}\right.$ may be much larger than the input and overflow. Subsequent researchers have explored this problem, and Ming Ding et al. found that the fraction matrix inside each head in multihead attention has the property of small variance but large bias when training a multimodal model with billions of parameters, and targeted the PB-Relax method \cite{ding2021cogview}, which uses the Softmax function translation invariant property eliminates the bias in the fractional matrix, thus alleviating the overflow problem. Its core formula is as follows.
+\vspace{0.5em}
+\begin{equation}
+   \operatorname{softmax}\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\sqrt{d}}\right) =
+   \operatorname{softmax}\left(\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{alpha\sqrt{d}} - \max\left(\frac{\boldsymbol{Q}_i\ boldsymbol{K}_i^{\top}}{\alpha\sqrt{d}}\right)\right)\times\alpha\right) 
+\end{equation}
+
+Our experimental results show that the PB-Relax method can solve the training non-convergence problem for models with tens of billions of parameters, however, the training scattering phenomenon still occurs when the number of parameters is expanded by tens and hundreds of billions. Numerically, the PB-Relax method still cannot avoid the overflow phenomenon when the variance within the fraction matrix is relatively large, so we propose a hybrid precision-based calculation method of
+\vspace{0.5em}
+\begin{equation}
+   \operatorname{softmax}\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\sqrt{d}}\right) =
+   \operatorname{FP16}\left(\operatorname{softmax}\left(\operatorname{FP32}\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\ alpha\sqrt{d}}\right)\times\alpha\right)\right)
+\end{equation}
+
+In this method, the more computationally intensive $\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}\left/\sqrt{d}\right.$ is still computed in half-precision to ensure efficiency, and $\alpha$ is pre-divided to avoid overflow. the Softmax operation is computed in single precision, and the The softmax operation is computed in single precision, and the single-precision fraction matrix is multiplied back to $\alpha$ before computation to ensure that the result remains unchanged. $\alpha$ is a data- and model-dependent hyperparameter, and in our experiments, taking $\alpha$ equal to the number of layers in the network avoids overflow. In terms of efficiency, the only cost of this mixed-precision strategy is the computation of the single-precision Softmax function, however, we find that matrix multiplication is the absolute dominant model computation in the pre-training of very large models. Compared to computing the Softmax function at half precision, the overall computational efficiency is only about 1\% loss. We were surprised to find that computing Softmax with half-precision and using the PB-Relax method to mitigate the overflow instead reduced the training efficiency by 8\%, which may be due to the reduction in efficiency caused by too intensive manipulation of the fractional matrix with large shapes in the multi-headed attention.
+}

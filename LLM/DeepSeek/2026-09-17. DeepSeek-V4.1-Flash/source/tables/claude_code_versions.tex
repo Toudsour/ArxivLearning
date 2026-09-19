@@ -1,0 +1,29 @@
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \renewcommand{\arraystretch}{1.0}
+  \caption{\centering Performance across Claude Code versions at Max reasoning effort.}
+  \label{tab:claude-code-versions}
+  \newsavebox{\claudecodeversionstable}
+  \begin{lrbox}{\claudecodeversionstable}
+  \begin{tabular}{@{}l|cccc|c@{}}
+    \toprule
+    \textbf{Benchmark {\tiny (Metric)}}
+      & \textbf{v2.1.105} & \textbf{v2.1.238} & \textbf{v2.1.251} & \textbf{v2.1.259}
+      & \textbf{Average} \\
+    \midrule
+    DeepSWE v1.1 {\tiny (Resolved)}
+      & 68.4 & 68.7 & 69.8 & 68.6 & 68.9 \\
+    Terminal-Bench v2.1 {\tiny (Pass@1)}
+      & 87.3 & 88.4 & 88.0 & 87.6 & 87.8 \\
+    \bottomrule
+  \end{tabular}
+  \end{lrbox}
+  \usebox{\claudecodeversionstable}
+  \par\vspace{3pt}
+  \begin{minipage}{\wd\claudecodeversionstable}
+    \scriptsize
+    \textit{Note.} Average is computed from the unrounded Pass@1 scores of the four versions.
+  \end{minipage}
+\end{table}

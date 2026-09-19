@@ -1,0 +1,129 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/mjljAh6N9CuVwf8TjZpkN2fwxEE</id>
+  <title>arXiv Query: search_query=ti:Qwen3.8&amp;id_list=&amp;start=0&amp;max_results=60</title>
+  <updated>2026-09-19T13:52:47Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=ti:Qwen3.8&amp;start=0&amp;max_results=60&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>60</opensearch:itemsPerPage>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2608.30320v1</id>
+    <title>On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability</title>
+    <updated>2026-08-31T06:35:07Z</updated>
+    <link href="https://arxiv.org/abs/2608.30320v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2608.30320v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We describe the architecture and ablations of Qwen3.8-Flash-Next, a sparse mixture-of-experts model with 125B parameters, 6B activated per token, and additional 51B parameters of n-gram embedding tables held off the accelerator. On fourteen pre-training benchmarks the model leads the 397B-A17B predecessor on eight and trails it on the rest by at most 2.6 points, at 1/3 the activated parameters, 1/3 the training tokens, and roughly 1/9 the training FLOPs. Token mixing uses a layer-wise hybrid of Gated DeltaNet (GDN) and global attention, with one full-attention layer in every four; at continued-pretraining time those full-attention layers are replaced by Qwen Sparse Attention (QSA), which scores context at micro-block granularity with a compressed lightweight indexer. The residual stream is widened to four branches and read through an elementwise gate, a design we call the Gated Residual (GR). Capacity is added outside the backbone by a single n-gram embedding layer whose tables are prefetched from host memory. We evaluate every candidate change along three axes: loss together with downstream benchmarks; the cost of the change in training, prefill and decode; and its effect on the optimal hyperparameters and training stability. Loss and downstream accuracy do not always move together: enlarging the n-gram vocabulary lowers loss monotonically while downstream accuracy saturates. The architecture and the Muon optimizer together shift the optimal learning rate and batch size upwards, render batch-size warmup unnecessary, and substantially improve stability under stress tests. Loss, benchmarks, efficiency and stability form one design problem. Solved jointly, they yield a recipe that is simultaneously more efficient, more capable and more stable.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-08-31T06:35:07Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Zihan Qiu</name>
+    </author>
+    <author>
+      <name>Zekun Wang</name>
+    </author>
+    <author>
+      <name>Xiao Li</name>
+    </author>
+    <author>
+      <name>Yanpeng Li</name>
+    </author>
+    <author>
+      <name>Yang Xu</name>
+    </author>
+    <author>
+      <name>Yixuan Wang</name>
+    </author>
+    <author>
+      <name>Huaqing Zhang</name>
+    </author>
+    <author>
+      <name>Rui Men</name>
+    </author>
+    <author>
+      <name>Bochao Mao</name>
+    </author>
+    <author>
+      <name>Chengruidong Zhang</name>
+    </author>
+    <author>
+      <name>Fan Zhou</name>
+    </author>
+    <author>
+      <name>Hao Luo</name>
+    </author>
+    <author>
+      <name>Haofeng Huang</name>
+    </author>
+    <author>
+      <name>Haoran Lian</name>
+    </author>
+    <author>
+      <name>Haoyan Huang</name>
+    </author>
+    <author>
+      <name>Hongqing Chen</name>
+    </author>
+    <author>
+      <name>Jianwei Zhang</name>
+    </author>
+    <author>
+      <name>Jing Xu</name>
+    </author>
+    <author>
+      <name>Junjie Wang</name>
+    </author>
+    <author>
+      <name>Langshi Chen</name>
+    </author>
+    <author>
+      <name>Liangyu Wang</name>
+    </author>
+    <author>
+      <name>Linlang Jiang</name>
+    </author>
+    <author>
+      <name>Man Yuan</name>
+    </author>
+    <author>
+      <name>Minmin Sun</name>
+    </author>
+    <author>
+      <name>Peng Jin</name>
+    </author>
+    <author>
+      <name>Siqi Zhang</name>
+    </author>
+    <author>
+      <name>Siyu Wang</name>
+    </author>
+    <author>
+      <name>Xingzhang Ren</name>
+    </author>
+    <author>
+      <name>Yakai Wang</name>
+    </author>
+    <author>
+      <name>Yi Zhang</name>
+    </author>
+    <author>
+      <name>Yiming Dong</name>
+    </author>
+    <author>
+      <name>Yizhong Cao</name>
+    </author>
+    <author>
+      <name>Yubo Ma</name>
+    </author>
+    <author>
+      <name>Yunfei Mao</name>
+    </author>
+    <author>
+      <name>Bo Zheng</name>
+    </author>
+    <author>
+      <name>Dayiheng Liu</name>
+    </author>
+  </entry>
+</feed>

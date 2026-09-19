@@ -1,0 +1,33 @@
+\section{Related Work}
+In this section, we review related work to \glm on topics of pre-training, transferring, and inference of pre-trained LLMs~\citep{qiu2020pre,bommasani2021opportunities}.
+% leverage self-supervised learning %han2021pre,
+%~\citep{liu2021self} 
+% over web-scale corpora and have deeply influenced the academia and society in recent years.
+% Here we review some \glm's related work on training, transferring, and inference.
+
+\vvpara{Pre-Training.}
+Vanilla language modeling refers to decoder-only autoregressive models (e.g., GPT~\citep{radford2018improving}), but it also recognizes any forms of self-supervised objectives on texts. %over unlabeled corpora.%, especially with the transformer architecture.
+Recently, transformer-based~\citep{vaswani2017attention} language models present a fascinating scaling law: new abilities~\citep{wei2022emergent} arise as models scale up, from 1.5B~\citep{radford2019language}, 10B-scale language models~\citep{raffel2020exploring,shoeybi2019megatron,black2022gpt}, to 100B-scale GPT-3~\citep{brown2020language}.
+Later, despite many 100B-scale LLMs~\citep{lieber2021jurassic,thoppilan2022lamda,rae2021scaling,smith2022using,chowdhery2022palm,wu2021yuan,zeng2021pangu,wang2021ernie} in both English and Chinese, they are not available to public or only accessible via limited APIs.
+The closeness of LLMs severely stymies its development.
+\glm's efforts, along with recent ElutherAI, OPT-175B~\citep{zhang2022opt}, and BLOOM-176B~\citep{scao2022what}, aim to offer high-quality open-sourced LLMs to our community.
+%What additionally makes \glm distinct from others is that, \glm focuses on the inclusivity of LLMs to all researchers and developers.
+%From our decision of its size, the choice of its architecture, and the expenditure to allow its fast inference on popularized GPUs, \glm believes it is the inclusivity of all that be the key to realize LLMs' promised welfare to people.
+
+\vvpara{Transferring.}
+Though fine-tuning has been a \textit{de facto} way for transfer learning, the evaluation for LLMs has been focused on prompting and in-context learning due to their tremendous sizes~\citep{brown2020language,liu2021pre}.
+% Following peer LLMs, in this work our evaluation is also under such setting.
+Nevertheless, some recent attempts has been on parameter-efficient learning on language models
+~\citep{houlsby2019parameter} and prompt tuning (i.e., P-tuning, ~\cite{li2021prefix,liu2021gpt,lester2021power,liu2022p}). %,hu2022lora,zaken2022bitfit
+For now we do not focus on them and will leave the comprehensive testing of them on \glm in future study.
+
+\vvpara{Inference.}
+Most public-accessible LLMs nowadays are providing their services via limited APIs.%, as their size is not for economical GPUs.
+In this work, an important part of our endeavor has been on LLMs' efficient and fast inference.
+Related work may include distillation~\citep{sanh2019distilbert,jiao2020tinybert,wang2020minilm}, quantization~\citep{zafrir2019q8bert,shen2020q,tao2022compression}, and pruning~\citep{michel2019sixteen,fan2019reducing}.
+Very recent work~\citep{dettmers2022llm} shows that LLMs such as OPT-175B and BLOOM-176B can be quantized to 8 bit due to special distribution of outlier dimensions.
+In this work, we demonstrate GLM's scaling law for INT4 weight quantization, which allows \glm to inference on as few as 4$\times$RTX 3090 (24G) GPUs or 8$\times$RTX 2080 Ti (11G) GPUs.
+
+% In this work, however, we demonstrate that \glm can be further quantized into 4 bit according to our novel insights for LLM architecture choices.
+% Such quantization, together with our engineering exertion on adapting \glm to FasterTransformer, allows \glm to be efficiently inferenced on as few as 4$\times$RTX 3090 (24G) GPUs or 8$\times$GTX 1080 Ti (11G) GPUs.
+% It realizes LLMs' economical availability to public and a phased accomplishment to our commitment of LLMs' inclusivity.

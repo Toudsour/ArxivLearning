@@ -1,0 +1,281 @@
+\section{Inference and Deployment}
+
+Inference and deployment present significant challenges when LLMs process long-context tasks. Key issues include deploying models with longer sequences within the constraints of limited GPU memory, reducing computation to speed up processing, while maintaining accuracy during the optimization. In this section, we will introduce our approaches to addressing these challenges.
+
+First, we present our length extrapolation method, which enables the model to support context lengths that are four times or even greater than the training length during inference. Next, we introduce a sparse attention mechanism that achieves more than a four-fold acceleration in the prefill stage. Finally, we delve into our optimizations at both the kernel and system levels, which further enhance overall inference performance.
+
+Our inference and deployment solution detailed in this section has been open-sourced and integrated into vLLM~\citep{vllm}. It empowers users to deploy the Qwen-2.5 model on their own devices, leveraging our advanced length extrapolation methods and acceleration optimizations for enhanced performance.
+
+\subsection{Length Extrapolation}
+
+Length extrapolation is an inference technique designed to enhance model performance when processing long inputs that exceed the context length used during training. We employ the following two methods to achieve length extrapolation.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.97\textwidth]{figures/dca.pdf}
+    \caption{\textbf{An illustration of Dual Chunk Attention (DCA).} DCA remaps the relative positions to smaller numbers, thereby avoiding large relative positions that were not encountered during training (the gray areas of Figure (a)).}
+     \label{fig:dca}
+\end{figure}
+
+\paragraph{Dual Chunk Attention (DCA, \citealp{chunkllama}).}
+
+Modern LLMs based on RoPE experience performance degradation when processing sequences longer than the length in training, mainly due to encountering untrained, large relative positional distances between queries and keys in computing attention weights.
+
+The DCA method addresses this issue by dividing the entire sequence into multiple chunks and remapping the relative positions into smaller numbers, ensuring that the distance between any two tokens does not exceed the pre-training length. An example of the remapped relative positional matrix is shown in Figure~\ref{fig:dca}(b).
+
+DCA employs three distinct attention patterns to efficiently manage token interactions at various distances:
+
+\begin{itemize}
+    \item \textbf{Intra-Chunk Attention} handles the attention between tokens within the same chunk. Given that the distance between two tokens is relatively short, it preserves the original relative positions.
+    \item \textbf{Inter-Chunk Attention} manages the attention between tokens that are not in the same chunk. To ensure that the maximum distance does not exceed the pre-training length, it uses a repeated sequences as relative positions among different chunks.
+    \item \textbf{Successive-Chunk Attention} ensures the continuity of short-range relative positions by carefully managing the attention between two adjacent chunks. If the distance between a query and a key is within the local window size, it retains the original relative positions. Otherwise, it adopts the approach used in Inter-Chunk Attention to handle longer distances.
+\end{itemize}
+
+By integrating these patterns, DCA enhances the model's capability to process context lengths that are four times longer or even more. Moreover, DCA can be seamlessly integrated with flash attention, and thus efficiently implemented in a production environment.
+
+\paragraph{Attention Scaling in YaRN~\citep{yarn}.}
+
+When processing very long sequences, the attention mechanisms in LLMs can be distracted, leading to less focused on the key information. \citet{yarn} demonstrate that introducing a temperature parameter $t$ to the attention logits can significantly enhance model performance in a simple yet effective manner. Specifically, the computation of attention weights are modified into
+\begin{equation}
+\text{softmax}\left( \frac{\bf{q}^T\bf{k}}{t \sqrt{D}} \right), \ \ \text{where}\ \ \sqrt{\frac{1}{t}} = 0.1 \ln (s) + 1,
+\end{equation}
+$\bf{q}$ and $\bf{k}$ represent the query and key vectors, respectively. The scaling factor $s$ is the ratio of the inference length to the training length, and $D$ denotes the dimension of each attention head.
+
+In the experiments in this report, we always use attention scaling in YaRN together with DCA. Note these two length extrapolation methods do not alter the model's behavior when processing short sequences, thus ensuring that performance on shorter tasks remains unaffected.
+
+\paragraph{Effects of Length Extrapolation}
+
+To demonstrate the effectiveness of the length extrapolation method, we evaluate the performance of the Qwen2.5-1M models and their 128k counterparts, both with and without DCA, under a context length of 1 million tokens. We select three tasks from RULER \citep{hsieh2024ruler} for this evaluation: Passkey Retrieval, NIAH (Needle in a Haystack) with multiple queries, and NIAH with multiple values.
+
+The results are shown in Figure \ref{fig:dca_ablation}. First, we find that DCA significantly enhances the performance of all instruction models when handling long-context tasks, particularly when the context length far exceeds the length in training.
+Second, for the relatively simple Passkey Retrieval task, DCA enable both the Qwen2.5-7B-Instruct and Qwen2.5-14B-Instruct models to achieve over 80\% accuracy on sequences up to 1 million tokens, despite being trained only on sequences up to 32K tokens. This underscores the efficacy of DCA as a robust solution for length extrapolation.
+Finally, comparing the Qwen2.5-1M models with their 128k versions, we observed that training on longer sequences (up to 256k tokens) substantially improves the model's ability to extrapolate performance to even longer contexts.
+
+\begin{figure}[!h]
+    \centering
+    \includegraphics[width=1\textwidth]{figures/dca_ablation.pdf}
+    \caption{\textbf{The effects of length extrapolation on Long-Context Tasks.}}
+     \label{fig:dca_ablation}
+\end{figure}
+
+\subsection{Efficient Inference with Sparse Attention}
+
+For long-context LLMs, inference speed is critical to user experience. The computational complexity of conventional attention mechanisms scales quadratically with the length of the input sequence. When the input length reaches one million tokens, the time spent on the attention mechanism can account for over 90\% of the total forward pass time. Therefore, introducing sparse attention mechanisms is an essential step for the successful deployment of long-context models.
+
+Specifically, we implemente a sparse attention mechanism based on MInference~\citep{jiang2024minference} to accelerate the prefill phase. Building on this foundation, we further optimize memory usage by integrating chunked prefill, combine these improvements with length extrapolation techniques, and introduce a sparse refinement method to address potential accuracy degradation in long sequences.
+
+\begin{figure}[tb]
+    \centering
+     \begin{subfigure}[b]{0.45\textwidth}
+         \centering
+         \includegraphics[width=0.72\textwidth]{figures/minf.png}
+         \caption{Vertical-Slash pattern in MInference.}
+         \label{subfig:vertical_slash}
+     \end{subfigure}
+    ~
+     \begin{subfigure}[b]{0.45\textwidth}
+         \centering
+         \includegraphics[width=0.72\textwidth]{figures/chunkprefill.png}
+         \caption{Combining MInference with chunked prefill.}
+         \label{subfig:chunk_prefill}
+     \end{subfigure}
+    \caption{\textbf{An illustration of MInference and our version integrated with chunked prefill.}\label{fig:minference}}
+\end{figure}
+
+\paragraph{MInference~\citep{jiang2024minference}.}
+
+Attention computations in large language models (LLMs) exhibit sparsity for long context inputs. \citet{jiang2024minference} successfully identify and utilize only the critical tokens for attention computation, achieving results that are nearly identical to those obtained using full attention mechanisms.
+These critical tokens exhibit a distinct pattern across all samples, appearing as vertical and diagonal lines in the attention map. This pattern, referred to as the "Vertical-Slash" pattern, is illustrated in Figure \ref{fig:minference}(a).
+
+To leverage this sparsity, MInference first conducts an offline search to determine an optimal sparsification configuration. This configuration specifies how many vertical and diagonal lines each attention head should adopt. During inference, MInference initially computes the attention between the last query tokens (i.e., last\_q) and all key tokens. Based on the partial attention results, it dynamically selects critical tokens following the "Vertical-Slash" pattern based on the pre-determined configuration, and finally computes attention only on these selected critical tokens.
+This approach significantly reduces computational and memory access costs by approximately 10 times while introducing only minimal accuracy loss.
+
+\paragraph{Integrating with Chunked prefill.}
+
+In MInference, the entire sequence is encoded simultaneously, leading to VRAM consumption by activation values that scales linearly with the input length. For instance, when the input reaches 1 million tokens, the VRAM consumption of activation values in a single MLP layer of Qwen2.5-7B can soar to 71GB, significantly exceeding the memory usage of model weights and key-value caches.
+
+To address this challenge, chunked prefill can be employed during inference to reduce VRAM consumption. By using a chunk length of 32,768 tokens, chunked prefill can decrease activation VRAM usage by 96.7\%. Additionally, when handling multiple requests, chunked prefill helps prevent decoding from being bottlenecked by lengthy prefill operations.
+
+To integrate chunked prefill into MInference, we propose a strategy that selects critical tokens for each chunk, as illustrated in Figure \ref{fig:minference}(b). The input sequence is divided into multiple chunks, which are processed sequentially by the model. In the attention layer, rather than considering the last tokens of the entire input sequence that are not yet accessible, we leverage the last 64 tokens within each chunk to identify the critical tokens. This approach introduces distinct vertical and diagonal lines for each chunk during the token selection process, without significant loss in accuracy during our pilot experiments.
+
+By integrating chunked prefill with MInference, our method significantly increases the maximum supported sequence length within limited VRAM resources.
+
+\paragraph{Integrating with DCA.}
+
+MInference can seamlessly integrate DCA into its implementation. However, we observe a performance drop in certain cases involving length extrapolation.
+
+We hypothesize that the non-continuity of relative positions in DCA may disrupt the ``slash'' pattern, leading to decreased accuracy in selecting critical tokens. To address this issue, we propose to recover continuous relative positions when selecting critical tokens for both successive and inter-chunk attentions, ensuring that the relative positions along the diagonal lines are as consistent as possible, as illustrated in Figure \ref{fig:minference_dca}.
+It is important to note that continuous relative positions are only introduced during the critical token selection phase, and the final computation of attention weights still uses the non-continuous position embeddings in DCA.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.75\textwidth]{figures/dca_minference.pdf}
+    \caption{\textbf{Comparison of Relative Positional Matrices in DCA and in Selecting Critical Tokens.} The relative positions along the diagonal lines in (b) are more consistent than those in (a). For example, the diagonal line marked in red boxes contains $[5,6,7,3,4,5,6,7]$ in (a) and $[7,7,7,4,4,7,7,7]$ in (b).}
+     \label{fig:minference_dca}
+\end{figure}
+
+\paragraph{Sparsity refinement on 1M sequences.} 
+
+Before deployment, MInference requires an offline search to determine the optimal sparsification configuration for each attention head. This search process is conducted on short sequences due to the computational demand of full attention matrices, which scale quadratically with sequence length. Given the VRAM limitations of the devices used, the sequences in this search are typically kept below 32k tokens, leading to suboptimal performance on longer sequences, such as those with 1M tokens.
+
+To address this limitation, we developed a method to refine the sparsification configuration specifically for sequences up to 1M tokens. Our approach leverages the efficient implementation of Flash Attention~\citep{flashattn} to obtain \textit{softmax\_lse}, which is defined as:
+\begin{equation}
+\text{softmax\_lse}_{\text{full}} = \log \sum_{0 \leq j \leq i} \exp\left(\frac{\mathbf{q}^T k_j}{\sqrt{D}}\right).
+\end{equation}
+The above \textit{softmax\_lse} represents the sum of unnormalized attention weights for the query $\mathbf{q}$. Similarly, we define the \textit{softmax\_lse} for sparse attention as:
+\begin{equation}
+\text{softmax\_lse}_{\text{sparse}} = \log \sum_{j \in \text{Critical}} \exp\left(\frac{\mathbf{q}^T k_j}{\sqrt{D}}\right),
+\end{equation}
+indicating the sum of unnormalized attention weights for the query $q_i$ only on critical tokens. Consequently, we can calculate the recall of attention weights as:
+\begin{equation}
+\text{Attention\_Recall} := \exp(\text{softmax\_lse}_{\text{sparse}} - \text{softmax\_lse}_{\text{full}}),
+\end{equation}
+which is between 0 and 1, indicating how well the critical tokens are captured in the sparse attention computation.
+
+Using this attention recall metric, we refine the sparsification configuration on a calibration set consisting of 1M-token sequences. The refinement process is detailed in Algorithm \ref{alg:refinement}.
+
+
+\begin{algorithm}[H]
+\caption{Sparsity Refinement\label{alg:refinement}}
+\begin{algorithmic}[1] 
+    \Procedure{}{} 
+        \For{$l \gets 1$ \textbf{to} $num\_layers$}
+            \For{$h \gets 1$ \textbf{to} $num\_heads$}
+                \State $\mathbf{q} \gets \text{Queries of Layer } l \text{ and Head } h$
+                \State $\mathbf{k} \gets \text{Keys of Layer } l \text{ and Head } h$
+                \State $\mathbf{v} \gets \text{Values of Layer } l \text{ and Head } h$
+                \State $\mathbf{o}_{\text{full}},\ \text{softmax\_lse}_{\text{full}} \gets \text{full\_attention}(\mathbf{q}, \mathbf{k}, \mathbf{v})$
+                \\
+                \State $c \gets \text{Sparsity configs on Layer } l \text{ and Head } h$
+                \State $\mathbf{o}_{\text{sparse}},\ \text{softmax\_lse}_{\text{sparse}} \gets \text{sparse\_attention}(\mathbf{q}, \mathbf{k}, \mathbf{v}, c)$
+                \State \If{$\exp(\text{softmax\_lse}_{\text{sparse}} - \text{softmax\_lse}_{\text{full}}) < Threshold$}
+                    \State Add Vertical \& Slash Budgets to the config $c$.
+                \EndIf
+            \EndFor
+        \EndFor
+    \EndProcedure
+\end{algorithmic}
+\end{algorithm}
+
+
+
+\paragraph{Impact of Sparse Attention on Accuracy}
+
+To demonstrate the necessity of our method of integrating DCA and sparsity refinement, we evaluate Qwen2.5-7B-Instruct-1M on the Needle in a Haystack Test~\citep{niah} with context lengths up to 1 million tokens. We choose this model because smaller models exhibit lower tolerance for information losses due to sparse attention, thereby better highlighting the value of our improvements.
+
+As illustrated in Figure \ref{fig:minference_ablation}, Qwen2.5-7B-Instruct-1M with full attention successfully retrieves the majority of needles even in contexts of 1 million tokens. However, using the original MInference method results in a significant performance drop. For context lengths exceeding 400k tokens, the model's retrieval accuracy can fall to 60\% or lower.
+
+After incorporating continuous relative positions to select critical tokens and refining the sparsification configuration, as shown in Figure \ref{fig:minference_ablation}(c), the model recovers most of the performance and maintains about 4 times speedup during the prefilling stage.
+
+\begin{figure}[!h]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/minference_ablation.pdf}
+    \caption{\textbf{Evaluate Qwen2.5-7B-Instruct-1M on Needle in A Haystack with Different Sparsification Configurations.}\label{fig:minference_ablation}}
+\end{figure}
+
+\subsection{Inference Engine}
+
+In addition to algorithmic advancements, optimizing the inference engine is essential for enabling LLMs to process long sequence effectively. The API services for Qwen2.5-1M Models are powered by BladeLLM, a high-performance inference engine developed by the Alibaba PAI Engine team. BladeLLM has been specifically optimized for long-sequence prefill and decoding through enhancements in kernel performance, pipeline parallelism, and scheduling algorithms.
+To assist the open-source community in efficiently deploying the Qwen models with extended context lengths, several of these optimizations have been open-sourced and will be integrated into vLLM~\citep{vllm}.
+
+\subsubsection{Kernel Optimization}
+
+\paragraph{Sparse Attention Kernel Optimization}
+
+As the context length ($L_c$) increases, the computational complexity of attention ($O(L_c^2)$) and memory access ($O(L_c)$) grow significantly. To tackle this issue, the industry has explored optimization strategies to enhance efficiency through sparsity, such as the Vertical-Slash method by MInference~\citep{jiang2024minference}. However, we observe that the efficiency of the attention kernel after sparsification remains low, still resulting in a significant proportion of the total inference time in end-to-end applications. Therefore, extreme optimization of the sparse attention kernel is even more crucial to fully unleashing the potential of sparsification.
+
+To mitigate the overhead associated with sparse memory access, we implemente multi-stage pipeline parallelism and performed intensive instruction-level optimization when loading sparse KV pairs from global memory. 
+Our optimized sparse attention kernel is engineered to leverage the capabilities of various GPU architectures, including NVIDIA's Ampere and Hopper series, AMD's MI300 series, and other hardware platforms.
+
+Our experiments demonstrate that the optimized kernel in BladeLLM achieves remarkable high computational efficiency across multiple hardware platforms, with a peak FLOPs utilization rate of up to 90\%. As shown in Figure \ref{fig:bench_spattn}, on the A100 GPU, under a 1 million token context, MInference exhibits 13.7x speedup compared to FlashAttention, while BladeLLM achieves 27.8x speedup under the same sparsity configuration.
+
+
+\begin{figure}[t]
+    \centering
+    \begin{minipage}[b]{0.53\textwidth}
+        \centering
+	\includegraphics[width=\linewidth]{figures/spattn.png}
+    \vspace{-1.8em}
+	\caption{\textbf{Performance of Sparse Attention Kernels.}}
+	\label{fig:bench_spattn}
+    \end{minipage}\hfill
+    \begin{minipage}[b]{0.47\textwidth}
+	\includegraphics[width=\linewidth]{figures/blade_moe_bw.png}
+	\caption{\textbf{Performance of MoE Kernels.}}
+	\label{fig:bench_moe}
+    \end{minipage}
+\end{figure}
+
+\paragraph{MoE Kernel Optimization}
+
+Mixture-of-Experts (MoE) models, characterized by their sparse activation of parameters and outstanding accuracy, are particularly well-suited for large-scale deployment. In optimizing the performance of our MoE model, Qwen2.5-Turbo, we have identified that decoding performance is significantly influenced by memory access speed. Specifically, during the decoding phase, when handling batch sizes of 32 or greater, the access to large model parameters in each decoding iteration becomes a critical bottleneck for the overall efficiency of MOE layers. Therefore, enhancing memory access efficiency within the MoE kernel is crucial to achieving peak decoding performance.
+
+BladeLLM enhances the efficiency of MoE kernels through a variety of optimization techniques, including improved Tensor Core utilization specifically tailored for memory-bound scenarios and fine-grained warp specialization. On the H20 GPU, these optimizations achieve peak memory access efficiency of 3.4 TB/s, representing a 55\% improvement over the FusedMoE kernels in vLLM. Performance results across different batch sizes are illustrated in Figure \ref{fig:bench_moe}.
+
+\subsubsection{Dynamic Chunked Pipeline Parallelism}
+
+Pipeline parallelism is a technique that divides the model into multiple segments, allowing different parts of the model to be processed concurrently. This approach significantly reduces communication volume compared to tensor parallelism, and its kernel execution efficiency is enhanced due to more intensive operations. In recent industry practices, segmented pipeline parallelism (Chunked Pipeline Parallelism) has been employed to accelerate the prefilling phase.
+Nevertheless, in scenarios involving extensive context lengths, we have identified an issue: variations in history length (i.e., the length of the past KV Cache) across different chunks lead to substantial disparities in attention computation time. This discrepancy results in numerous pipeline bubbles, as depicted in Figure \ref{fig:pp}(a).
+
+BladeLLM employs Dynamic Chunked Pipeline Parallelism (DCPP) for long-context prefilling, dynamically adjusting the chunk size based on the computation complexity of the attention kernel to ensure that the execution time of each chunk is as equal as possible, thereby minimizing pipeline bubbles, as shown in Figure \ref{fig:pp}(b).
+
+
+\begin{figure}[h]
+    \centering
+     \begin{subfigure}[b]{0.49\textwidth}
+         \centering
+         \includegraphics[height=0.08\textheight,width=\textwidth]{figures/pp_bubble.png}
+         \caption{Pipeline Bubbles in Chunked Prefilling}
+         \label{subfig:pp_bubble}
+     \end{subfigure}
+    ~
+     \begin{subfigure}[b]{0.49\textwidth}
+         \centering
+         \includegraphics[height=0.08\textheight,width=\textwidth]{figures/dcpp.png}
+         \caption{Dynamic Chunked Pipeline Parallelism}
+         \label{subfig:dcpp}
+     \end{subfigure}
+    
+    \caption{\textbf{Optimization of Pipeline Parallelism in BladeLLM.}\label{fig:pp}}
+\end{figure}
+
+\subsubsection{Scheduling}
+
+A typical LLM inference engine can be divided into the following components:
+
+\begin{itemize}
+    \item \textbf{API Server}: Responsible for receiving requests and sending responses.
+    \item \textbf{Scheduler}: Responsible for request scheduling, KV Cache Block allocation, etc.
+    \item \textbf{Model Runner}: Responsible for model computation and sampling.
+    \item \textbf{Decoder}: Responsible for converting sampled Token IDs into texts for output.
+\end{itemize}
+
+In early mainstream inference engines, the Scheduler, Model Runner, and Decoder operated in a serial manner, as shown in Figure \ref{fig:tag}(a). In this setup, non-GPU operations such as the Scheduler and Decoder occupied a significant portion of the decode time, leading to lower GPU utilization.
+
+To address these issues, BladeLLM has implemented a fully asynchronous LLM inference architecture called Totally Asynchronous Generator (TAG), as shown in Figure \ref{fig:tag}(b). Specifically, the three components are handled by three separate processes, where no synchronization is required among them.
+
+\begin{enumerate}
+    \item \textbf{Scheduler}: Allocates KV Cache for the next Model Runner step based on anticipated tokens (usually 1, but can be more in speculative sampling) without waiting for previous results of Model Runner.
+    \item \textbf{Model Runner}: Retrieves requests from the queue allocated by the Scheduler and processes them. After processing, it places the sampled token IDs directly into the Decoder's queue and continues with the next computation step.
+    \item \textbf{Decoder}: Asynchronously retrieves token IDs from the queue, converts them to text, and sends them to the API Server.
+\end{enumerate}
+
+Furthermore, BladeLLM employs shared memory across its components to further reduce inter-process communication overhead. Through these methods, BladeLLM significantly reduces overhead in non-GPU stages of the inference engines, substantially enhancing decoding efficiency.
+
+\begin{figure}
+	\centering
+    \begin{subfigure}[b]{0.6\textwidth}
+    \centering
+        \includegraphics[width=1\textwidth]{figures/tag_1.png}
+        \caption{Serial Execution Pipeline of Early Mainstream Inference Engines}
+    \end{subfigure}
+    \vspace{1em}
+    
+    \begin{subfigure}[b]{0.6\textwidth}
+    \centering
+        \includegraphics[width=1\textwidth]{figures/tag_2.png}
+        \caption{Totally Asynchronous Generator (TAG)}
+    \end{subfigure}
+	\caption{\textbf{Scheduling Optimization in BladeLLM}.}
+	\label{fig:tag}
+\end{figure}

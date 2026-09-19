@@ -1,0 +1,260 @@
+\section{\glm Inference on RTX 2080 Ti}
+
+%We aim to empower everyone equipped with relatively limited computing resources to freely and efficiently conduct LLM studies. 
+
+One of the major goals of \glm is to lower the hardware requirements for accessing 100B-scale LLMs without efficiency and effectiveness disadvantages. 
+
+%\vvpara{130B for NVIDIA A100s (40G).}
+As mentioned, the model size of 130B is determined for running the full \glm model on a single A100 (40G$\times$8) server, rather than the high-end A100 (80G$\times$8) machine required by OPT-175B and BLOOM-176B. 
+To accelerate \glm inference, we also leverage FasterTransformer~\citep{timonin2022accelerated}
+% \yuxiao{ make it a reference rather than footnote \url{https://github.com/NVIDIA/FasterTransformer} }
+to implement \glm in C++.  
+Compared to the PyTorch implementation of BLOOM-176B in Huggingface, \glm's decoding inference is 7-8.4$\times$ faster on the same single A100 server. (Cf. Appendix~\ref{app:inference_acceleration} for details).
+
+\vvpara{INT4 Quantization for RTX 3090s/2080s.}
+To further support popularized GPUs,
+% \aohan{3090/2080 are top-tier GPUs, absolutely not low-end}
+we attempt to compress \glm as much as possible while maintaining performance superiority, particularly via  quantization~\citep{zafrir2019q8bert,shen2020q,tao2022compression}, which introduces little task-agnostic performance drops for generative language models. 
+
+\begin{wrapfigure}{r}{6cm}
+    \small
+    \vspace{-6mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/quantization-scaling-law.png}
+    \vspace{-4mm}
+    \caption{(Left) \texttt{attn-dense} and \texttt{w2}'s weight distributions; (Right) \glm's INT4 weight quantization scaling law.}
+    \label{fig:scaling_law}
+    \vspace{-5mm}
+\end{wrapfigure}
+
+Typically, the practice is to quantize both model weights and activations to INT8.
+%, enabling the INT8 matrix multiplication kernel for efficiency. 
+However, our analysis in Appendix~\ref{app:activation_analysis} suggests that LLMs' activations may contain extreme outliers. 
+Concurrently, the emergent outliers in OPT-175B and BLOOM-176B are also discovered~\citep{dettmers2022llm}, which influence only about 0.1\% feature dimensions and are thus solved by matrix multiplication decomposition for the outlying dimensions.
+Differently, there exist about 30\% outliers in GLM-130B's activations, making the technique above far less efficient. % due to the slow high-precision computation.
+Thus, we decide to focus on the quantization of model weights (i.e., mostly linear layers) while keeping the FP16 precision for activations.  
+The quantized model is dynamically converted to FP16 precision at runtime, introducing a small computational overhead but greatly reducing the GPU memory usage for storing model weights. 
+
+Excitingly, we manage to reach the INT4 weight quantization for \glm while existing successes have thus far only come to the INT8. 
+Memory-wise, by comparing to INT8, the INT4 version helps additionally save half of the required GPU memory to 70GB, thus allowing \glm inference on 4 $\times$ RTX 3090 Ti (24G) or 8 $\times$ RTX 2080 Ti (11G). 
+Performance-wise, Table~\ref{tab:quantization} left indicates that without post-training at all, the INT4-version \glm experiences almost no performance degradation, thus maintaining the performance advantages over GPT-3 on common benchmarks. 
+
+\vvpara{GLM's INT4 Weight Quantization Scaling Law.}
+We examine the underlying mechanism of this unique INT4 weight quantization scaling law exhibited in Figure~\ref{fig:scaling_law} right. %, while it does not apply to GPT-based BLOOM-176B.  
+%in Figure~\ref{fig:scaling_law}.
+We plot the weight value distributions in  Figure~\ref{fig:scaling_law} left, which turns out to directly impact the quantization quality.
+Specifically, a wider-distributed linear layer needs to be quantized with larger bins, leading to more precision loss.
+%\yuxiao{to xiao: a wide distribution balabala}
+Thus the wide-distributed \texttt{attn-dense} and \texttt{w2} matrices explain the INT4 quantization failure for GPT-style BLOOM.
+Conversely, GLMs tend to have much narrower distributions than those of similar-sized GPTs, and the gap between INT4 and FP16 versions keeps further decreasing as the GLM model size scales up (Cf.  Figure~\ref{fig:quantization_appendix} in Appendix for details).
+% We summarize the discovery as \textbf{GLM's Scaling Law for INT4 Weight Quantization}, which demonstrates GLM's unique advantage to be quantized into INT4 precision as the architecture scales up (Cf. Appendix~\ref{app:quantization_analysis} for more details).
+
+\input{tables/quantization}
+
+% \yuxiao{how about make fig 6 half of the column and also lower the height of figure 5, so likely they will make a good couple}
+% \aohan{I am trying to plot the distributions of two models into one graph. yx: cool}
+
+
+
+
+% \todo{details for scaling law experiments}
+
+% \begin{figure}[t]
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/quantization.pdf}
+%     \caption{Weight value distribution of \texttt{w2} from BLOOM-176B and \glm's first-8 layers' FFN (or GLU). A more skewed distribution with outliers is likely to suffer from more quantization loss.}
+%     \label{fig:weight_dist}
+%     \vspace{-5mm}
+% \end{figure}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+% \begin{table}[H]
+% \begin{tabular}{@{}llllll@{}}
+% \multirow{2}{*}{} & \multirow{2}{*}{MMLU} & \multirow{2}{*}{LAMBADA} & \multirow{2}{*}{WikiText-2(PPL)} & \multirow{2}{*}{WikiText-103(PPL)} & \multirow{2}{*}{PTB(PPL)} \\
+%                   &                       &                          &                                  &                                    &                           \\
+% FP16              & 44.751                & 80.206                   & 10.901                           & 10.759                             & 18.964                    \\
+% INT8              & 44.709                & 80.206                   & 10.904                           & 10.763                             & 18.994                    \\
+% INT4              & 44.801                & 79.468                   & 11.167                           & 11.046                             & 19.535  
+% \end{tabular}
+% \end{table}
+
+
+
+\hide{%%%%%%%% hide start %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+\section{Inference for Inclusivity}
+In terms of LLM inclusivity, we think its scope should not be limited to accessibility, but also usability.
+It is particularly a fact that, even with released LLM checkpoints such as OPT-175B~\citep{zhang2022opt} and BLOOM-176B~\citep{scao2022what}, individuals and academic researchers can hardly afford the cost for inference, which have been reported to depend on an 8 $\times$ A100 (80G) server.
+Thus, a considerable amount of sweat we spend in \glm has been on supporting its high usability and fast inference speed on popularized GPUs, such as NVIDIA RTX 3090 Ti (24G).
+
+Interestingly, such efforts actually deeply associate with our \textit{algorithm designs}, rather than mere engineering undertakings.
+We will show that GLM series presents \textit{a unique scaling law to allow INT4 quantization}, while other existing public LLMs (OPT and BLOOM series) would fail.
+
+\vvpara{Inference Acceleration.}
+A model's plain PyTorch implementation is easy to read and run; but it can be intolerably slow for LLMs. 
+Based on NVIDIA's FasterTransformer\footnote{\url{https://github.com/NVIDIA/FasterTransformer}} we spend two months \aohan{no need to mention?} implementing \glm into C++ to speed up its inference (Cf. Appendix~\ref{app:inference_acceleration} for details).
+Compared to a naive implementation (e.g., BLOOM-176B by Huggingface Transformers), \glm's decoding inference on the same-length sequences can be up to $\times$8.4 faster.
+
+\vvpara{GLM's INT4 Weight Quantization Scaling Law.}
+Notwithstanding \glm's accelerated inference speed, its demand for at least a DGX-A100 (40G) server can still discourage individual users.
+In light of the situation, we endeavor to compress \glm to fit into 4 $\times$ RTX 3090 Ti (24G)'s capacity, particularly via the quantization~\citep{zafrir2019q8bert,shen2020q,tao2022compression}, which presents little task-agnostic performance drop for generative language models.
+
+\input{tables/quantization}
+
+\begin{wrapfigure}{r}{4.5cm}
+    \small
+    \vspace{-5mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/quantization_scaling_law.pdf}
+    \vspace{-4mm}
+    \caption{\glm's INT4 weight quantization scaling law.}
+    \label{fig:scaling_law}
+    \vspace{-8mm}
+\end{wrapfigure}
+
+Typical methods quantize both model weights and activation to INT8.%, enabling the INT8 matrix multiplication kernel for efficiency. 
+But in our analysis, we find LLMs' activations may contain extreme outliers (Cf. Appendix~\ref{app:activation_analysis}).
+Concurrent to our efforts, \citep{dettmers2022llm} also discovers the emergent outliers in OPT-175B and BLOOM-176B, which influence only about 0.1\% feature dimensions and are thus solved by matrix multiplication decomposition for outlying dimensions.
+However, we find substantial outliers (30\%) in GLM-130B's activations, making it far less efficient to apply due to the slow high-precision computation.
+
+% Therefore, a mixed-precision decomposition for \texttt{matmul} can be far less efficient than a single FP16 \texttt{matmul}. 
+After a few weeks of trial, we finally decide to keep activations' FP16 precision and only consider the symmetric quantization of model weights (majorly consist of linear layers). 
+The quantized model is dynamically converted to FP16 precision at runtime, introducing a small computational overhead but greatly reducing GPU memory usage for storing model weights.
+% We quantize all linear layers, which take up most of the transformer parameters, via vector-wise symmetric quantization, and leave input/output embedding, layer normalization, and bias terms unchanged. 
+
+Surprisingly we notice \glm's unusual talent for INT4 weight quantization, which saves half of required GPU memory to 70GB compared to INT8 and thus allows \glm's inference on even 4 $\times$ RTX 3090 Ti (24G) or 8 $\times$ RTX 2080 Ti (11G).
+More surprising, it requires no post-training at all and shows little quality degradation (Cf. Table~\ref{tab:quantization}).
+However, such a nice property does not apply to BLOOM-176B and OPT series models (Cf. Figure~\ref{fig:scaling_law}).
+To understand it deeper, we dive into LLMs' weight value distribution (Cf. Figure~\ref{fig:weight_dist},~\ref{fig:quantization_appendix}), which directly impact the quantization quality.
+We find language models' skewed \texttt{w2} matrix is the major cause for INT4 quantization failure, especially for GPTs.
+On the contrary, GLMs usually present more symmetrical \texttt{w2} value distributions than similar-sized GPTs, and it seems to keep improving as they scale up.
+We summarize the discovery as \textbf{GLM's Scaling Law for INT4 Weight Quantization}, which demonstrates GLM's unique advantage to be quantized into INT4 precision as the architecture scales up.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/quantization.pdf}
+    \caption{Weight value distribution of \texttt{w2} from BLOOM-176B and \glm's first-8 layers' FFN (or GLU). A more skewed distribution with outliers is likely to suffer from more quantization loss.}
+    \label{fig:weight_dist}
+    \vspace{-5mm}
+\end{figure}
+
+
+
+
+
+
+
+
+
+%==========================================================================
+%==========================================================================
+%==========================================================================
+%==========================================================================
+
+
+
+
+\section{Inference for Inclusivity}
+In terms of LLM inclusivity, we think its scope should not be limited to accessibility, but also usability.
+It is particularly a fact that, even with released LLM checkpoints such as OPT-175B~\citep{zhang2022opt} and BLOOM-176B~\citep{scao2022what}, individuals and academic researchers can hardly afford the cost for inference, which have been reported to depend on an 8 $\times$ A100 (80G) server.
+Thus, a considerable amount of sweat we spend in \glm has been on supporting its high usability and fast inference speed on popularized GPUs, such as NVIDIA RTX 3090 Ti (24G).
+
+Interestingly, such efforts actually deeply associate with our \textit{algorithm designs}, rather than mere engineering undertakings.
+We will show in the following part that \glm is the only LLM so far being able to be quantized into INT4 precision, while other existing public LLMs (OPT-175B, BLOOM-176B, and even those 10B-scale smaller language models) would fail.
+
+\subsection{Inference Acceleration.}
+\du{This section can be mostly moved to appendix, leaving only the resutls.}
+A model's plain Pytorch implementation is easy to read and run; but it can be intolerably slow for LLMs. 
+Based on NVIDIA's FasterTransformer\footnote{\url{https://github.com/NVIDIA/FasterTransformer}} we spend two months implementing \glm into C++ to speed up inference, including the following main optimizations: 
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item Optimize time-costing operations such as GeGLU, Layer Normalization and SoftMax.
+    \item Reduce number of GPU kernel calls (e.g., fuse MultiheadAttention into one computation kernel).
+    \item Specify the algorithm of the best performance when calling cuBLAS.
+    \item Improve the computing efficiency by transposing the model parameters in advance.
+    \item Use half2 in FP16 computation to double the half's access bandwidth and computing throughput.
+\end{itemize}
+
+We currently pack up the full FasterTransformer implementation for \glm into a plug-and-play docker image for users' convenience, and we are still working on adapting it to our Pytorch implementation
+%\footnote{\url{https://github.com/THUDM/SwissArmyTransformer}} 
+by only changing one line of code.
+A comparison between our speeding up \glm implementation and the so far default available BLOOM-176B implementation in Huggingface Transformers\footnote{\url{https://huggingface.co/docs/transformers/model_doc/bloom}} is shown in Table~\ref{tab:fastertransformer}.
+Our implementation for \glm can be 7.0 to 8.4 times faster than BLOOM-176B's Pytorch implementation.
+The exertion to accelerate LLM for tolerable response speed could be extremely crucial to its popularization.
+
+\input{tables/quantization}
+
+\subsection{Compression via Quantization}
+We have improved \glm's inference speed substantially, but its demand for at least a DGX-A100 (40G) server can still discourage individual developers and researchers.
+In light of the situation, we endeavor to compress \glm to fit into 4 $\times$ RTX 3090 Ti (24G)'s capacity, particularly via the quantization~\citep{zafrir2019q8bert,shen2020q,tao2022compression}, which presents little task-agnostic performance drop for generative language models.
+
+\vvpara{INT4 Weight Quantization.}
+Typical methods quantize both model weights and activation to INT8, enabling the INT8 matrix multiplication kernel for efficiency. 
+However, we find substantial outliers in GLM-130B's activations, making it hard for precision reduction. %to reduce the precision of activations. 
+Concurrent to our efforts and observations in \glm, researchers~\citep{dettmers2022llm} also discover the issue of emergent outliers in LLMs. 
+In their in-depth analysis on OPT-175B and BLOOM-176B, they find the outliers make up only about 0.1\% of all feature dimensions.
+Therefore, they propose to decompose the matrix multiplication for high-precision multiplication in outlying dimensions.
+
+But our detailed analysis demonstrates that the outliers in GLM-130B can sometimes make up at most 30\% of the feature dimension, which is different from GPT-based LLMs. %\todo{, possibly because we used GLU as a variant of FFN.}
+Therefore, a mixed-precision decomposition for \texttt{matmul} can be far less efficient than a single FP16 \texttt{matmul}. 
+After a few weeks of trial, we finally decide to keep the FP16 precision of activation and only consider the quantization of model weights. 
+In this case, the quantized \glm is dynamically converted to FP16 precision at runtime, introducing a small computational overhead but greatly reducing GPU memory usage for storing model weights.
+We quantize all linear layers, which take up most of the transformer parameters, via vector-wise symmetric quantization, and leave input/output embedding, layer normalization, and bias terms unchanged. 
+
+Surprisingly we note \glm's unusual talent for INT4 weight quantization.
+At the quantization precision of INT4, two INT4 weights are compressed into one INT8 weight for saving GPU memory usage.
+Thus approximately only 70GB GPU memory is required to serve INT4 \glm weights, which allow \glm's inference on even 4 $\times$ RTX 3090 Ti (24G) or 8 $\times$ RTX 2080 Ti (11G).
+More surprising, it requires no post-training at all and shows almost no quality degradation.
+On the contrary, it does not apply to BLOOM-176B in our experiments.
+
+\vvpara{Empirical Understanding.}
+Such nice property for \glm is fascinating but mysterious.
+We try our best to understand it and empirically demonstrate that the INT4 weight quantization for \glm may be a compound result of multiple factors, rather than a single one.
+
+In terms of whether a model can be properly quantized, the most fundamental reason lies in the skewness of its weight distribution.
+Since existing methods on weight mostly rely on symmetrical quantization, if weight distributions in certain linear layers are too skewed, the quantization would lose much precision.
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{GLM pre-training objective}: 
+    \item \textbf{Gated Linear Unit (GLU)}:
+    \item \textbf{Scaling}:
+\end{itemize}
+
+\begin{insight}
+\rm Backbone architecture matters in LLMs' post quantization. While GLM scaled up to \glm can be quantized to as low as INT4, other LLMs only support INT8.
+\end{insight}
+
+
+
+
+
+
+
+
+
+% \begin{table}[H]
+% \begin{tabular}{@{}llllll@{}}
+% \multirow{2}{*}{} & \multirow{2}{*}{MMLU} & \multirow{2}{*}{LAMBADA} & \multirow{2}{*}{WikiText-2(PPL)} & \multirow{2}{*}{WikiText-103(PPL)} & \multirow{2}{*}{PTB(PPL)} \\
+%                   &                       &                          &                                  &                                    &                           \\
+% FP16              & 44.751                & 80.206                   & 10.901                           & 10.759                             & 18.964                    \\
+% INT8              & 44.709                & 80.206                   & 10.904                           & 10.763                             & 18.994                    \\
+% INT4              & 44.801                & 79.468                   & 11.167                           & 11.046                             & 19.535  
+% \end{tabular}
+% \end{table}
+} 
+%%%%%%%%%%%%%%%%%% hide end %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+

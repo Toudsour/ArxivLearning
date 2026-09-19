@@ -1,0 +1,115 @@
+
+
+The final component of our evaluation harness for the \modelname{}  and \modelnameflash{} measures the quality of the models' core capabilities (i.e., performance on non long-context task). The evaluations in this section consist of benchmarks covering all three modalities:text, vision and audio. We rely on a combination of established benchmarks that are public and used by the community along with some internal benchmarks that are held-out and unleaked. Our selection criteria primarily aim to measure the improvement of Gemini 1.5 series compared to its predecessor, Gemini 1.0 series of models: Gemini 1.0 Pro and Gemini 1.0 Ultra. Our goal is to highlight the extent of the trade-off, if it exists, between the 1.5 generation of Gemini models that excel in long-context capabilities and their performance on non long-context tasks. In particular, as we develop the 1.5 series, we aim to enhance the models' proficiency in this new dimension of multimodal long-context without compromising their quality across all other capabilities. 
+
+% \begin{table}[h!]
+% \centering
+% \begin{tabular}{llll}
+% \toprule
+% \multicolumn{2}{c}{\multirow{2}{*}{\textbf{Core Capability}}} & \multicolumn{2}{c}{\textbf{1.5 Pro Relative to}} \\ \cmidrule{3-4}
+% \multicolumn{2}{c}{} & \multicolumn{1}{c}{\textbf{1.0 Pro}} & \multicolumn{1}{c}{\textbf{1.0 Ultra}} \\ \midrule
+
+% \multicolumn{1}{l}
+% {\multirow{4}{*}{Text}} &
+% \makecell[l]{Math, Science \& Reasoning}       & \multicolumn{1}{l}{\sota{+48.3\%}} &  \multicolumn{1}{l}{\sota{+18.4\%}} \\
+% \multicolumn{1}{l}{}    & Multilinguality       & \multicolumn{1}{l}{\sota{+21.4\%}} &  \multicolumn{1}{l}{\sota{+5.9\%}} \\
+% \multicolumn{1}{l}{}    & Coding                & \multicolumn{1}{l}{\sota{+21.5\%}}  &  \multicolumn{1}{l}{\sota{+11.7\%}} \\
+% \multicolumn{1}{l}{}    & Instruction following & \multicolumn{1}{l}{\sota{+9.2\%}}  &  \multicolumn{1}{l}{\sota{+2.5\%}} \\
+% \midrule
+
+% \multicolumn{1}{l}{\multirow{2}{*}{Vision}} & Image understanding & \multicolumn{1}{l}{\sota{+42.3\%}}  & \multicolumn{1}{l}{\sota{+23.3\%}} \\ 
+% \multicolumn{1}{l}{}                             & Video understanding & \multicolumn{1}{l}{\sota{+14.5\%}} & \multicolumn{1}{l}{\sota{+1.6\%}} \\ \midrule
+
+% \multicolumn{1}{l}{\multirow{2}{*}{Audio}} & Speech recognition & \multicolumn{1}{l}{\sota{+2.2\%}} & \multicolumn{1}{l}{-3.8\%} \\ 
+% \multicolumn{1}{l}{}                            & Speech translation & \multicolumn{1}{l}{-1.5\%} & \multicolumn{1}{l}{-3.9\%} \\ \bottomrule
+% \end{tabular}
+% \caption{Detailed breakdown of the results presented in Table~\ref{tab:herotable}.}
+% \label{tab:herotable_details}
+% \end{table}
+% \vspace{-10px}
+
+% \begin{table}[h!]
+% \centering
+% \begin{tabular}{llllll}
+% \toprule
+% \multicolumn{2}{c}{\multirow{2}{*}{\textbf{Core Capability}}} & \multicolumn{2}{c}{\textbf{1.5 Pro Relative to}} & \multicolumn{2}{c}{\textbf{1.5 Flash Relative to}} \\ \cmidrule{3-4} \cmidrule{5-6}
+% \multicolumn{2}{c}{} & 
+% \multicolumn{1}{c}{\textbf{1.0 Pro}} & 
+% \multicolumn{1}{c}{\textbf{1.0 Ultra}} & 
+% \multicolumn{1}{c}{\textbf{1.0 Pro}} & 
+% \multicolumn{1}{c}{\textbf{1.0 Ultra}}\\ \midrule
+
+% \multicolumn{1}{l}
+% {\multirow{5}{*}{Text}} &
+% \makecell[l]{Math, Science \& Reasoning}       & \multicolumn{1}{l}{\sota{+48.3\%}} &  \multicolumn{1}{l}{\sota{+18.4\%}} & \multicolumn{1}{c}{\sota{+30.4\%}} & \multicolumn{1}{c}{\sota{+5.0\%}} \\
+% \multicolumn{1}{l}{}    & Multilinguality       & \multicolumn{1}{l}{\sota{+21.4\%}} &  \multicolumn{1}{l}{\sota{+5.9\%}}  & \multicolumn{1}{c}{\sota{+16.7\%}} & \multicolumn{1}{c}{\sota{+2.1\%}} \\
+% \multicolumn{1}{l}{}    & Coding                & \multicolumn{1}{l}{\sota{+21.5\%}}  &  \multicolumn{1}{l}{\sota{+11.7\%}}  & \multicolumn{1}{c}{\sota{+10.3\%}}  & \multicolumn{1}{c}{\sota{+1.5\%}}\\
+% \multicolumn{1}{l}{}    & Instruction following & \multicolumn{1}{l}{\sota{+11.2\%}}  &  \multicolumn{1}{l}{\sota{+0.6\%}}  & \multicolumn{1}{c}{\sota{+8.9\%}}  & \multicolumn{1}{c}{\sota{+0.4\%}} \\
+% \multicolumn{1}{l}{}    & Function calling & \multicolumn{1}{l}{\sota{+72.8\%}}  &  \multicolumn{1}{c}{\textemdash}  & \multicolumn{1}{c}{\sota{+54.6\%}} & \multicolumn{1}{c}{\textemdash} \\
+% \midrule
+
+% \multicolumn{1}{l}{\multirow{4}{*}{Vision}} & Multimodal reasoning & \multicolumn{1}{l}{\sota{+28.0\%}}  & \multicolumn{1}{l}{\sota{+11.7\%}}  & \multicolumn{1}{c}{\sota{+15.1\%}} & \multicolumn{1}{c}{\sota{+0.4\%}} \\ 
+% \multicolumn{1}{l}{}                        & Charts \& Documents & \multicolumn{1}{l}{\sota{+63.7\%}} & \multicolumn{1}{l}{\sota{+39.6\%}}  & \multicolumn{1}{c}{\sota{+35.8\%}} & \multicolumn{1}{c}{\sota{+18.0\%}} \\ 
+% \multicolumn{1}{l}{}                        & Natural images & \multicolumn{1}{l}{\sota{+21.7\%}} & \multicolumn{1}{l}{\sota{+8.1\%}}  & \multicolumn{1}{c}{\sota{+18.9\%}} & \multicolumn{1}{c}{\sota{+5.6\%}} \\ 
+% \multicolumn{1}{l}{}                        & Video understanding & \multicolumn{1}{l}{\sota{+16.9\%}} & \multicolumn{1}{l}{\sota{+0.4\%}}  & \multicolumn{1}{c}{\sota{+7.5\%}} & \multicolumn{1}{c}{-8.1\%} \\ \midrule
+
+% \multicolumn{1}{l}{\multirow{2}{*}{Audio}} & Speech recognition & \multicolumn{1}{l}{\sota{+2.2\%}} & \multicolumn{1}{l}{-3.8\%}  & \multicolumn{1}{c}{-17.9\%} & \multicolumn{1}{c}{-25.5\%} \\ 
+% \multicolumn{1}{l}{}                            & Speech translation & \multicolumn{1}{l}{-1.5\%} & \multicolumn{1}{l}{-3.9\%}  & \multicolumn{1}{c}{-9.8\%} & \multicolumn{1}{c}{-11.9\%} \\ \bottomrule
+
+% \end{tabular}
+% \caption{Detailed breakdown of the results presented in Table~\ref{tab:herotable}.}
+% \label{tab:herotable_details}
+% \end{table}
+
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{lllllll}
+\toprule
+\multicolumn{2}{c}{\multirow{2}{*}{\textbf{Core Capability}}} & \multicolumn{3}{c}{\textbf{1.5 Pro Relative to}} & \multicolumn{2}{c}{\textbf{1.5 Flash Relative to}} \\ \cmidrule{3-5} \cmidrule{6-7}
+\multicolumn{2}{c}{} & 
+\multicolumn{1}{c}{\textbf{1.5 Pro (Feb)}} & 
+\multicolumn{1}{c}{\textbf{1.0 Pro}} & 
+\multicolumn{1}{c}{\textbf{1.0 Ultra}} & 
+\multicolumn{1}{c}{\textbf{1.0 Pro}} & 
+\multicolumn{1}{c}{\textbf{1.0 Ultra}}\\ \midrule
+
+\multicolumn{1}{l}
+{\multirow{5}{*}{Text}} &
+\makecell[l]{Math, Science \& Reasoning}       &
+\multicolumn{1}{l}{\sota{+5.9\%}} &  \multicolumn{1}{l}{\sota{+49.6\%}} &  \multicolumn{1}{l}{\sota{+18.1\%}} & \multicolumn{1}{c}{\sota{+30.8\%}} & \multicolumn{1}{c}{\sota{+4.1\%}} \\
+\multicolumn{1}{l}{}    & Multilinguality       &
+\multicolumn{1}{l}{-0.7\%} & 
+\multicolumn{1}{l}{\sota{+21.4\%}} &  \multicolumn{1}{l}{\sota{+5.9\%}}  & \multicolumn{1}{c}{\sota{+16.7\%}} & \multicolumn{1}{c}{\sota{+2.1\%}} \\
+\multicolumn{1}{l}{}    & Coding                &
+\multicolumn{1}{l}{\sota{+11.6\%}}  & \multicolumn{1}{l}{\sota{+21.5\%}}  &  \multicolumn{1}{l}{\sota{+11.7\%}}  & \multicolumn{1}{c}{\sota{+10.3\%}}  & \multicolumn{1}{c}{\sota{+1.5\%}}\\
+\multicolumn{1}{l}{}    & Instruction following &
+\multicolumn{1}{l}{\textemdash} & 
+\multicolumn{1}{l}{\sota{+9.9\%}}  &  \multicolumn{1}{l}{-0.2\%}  & \multicolumn{1}{c}{\sota{+8.7\%}}  & \multicolumn{1}{c}{-1.2\%} \\
+\multicolumn{1}{l}{}    & Function calling &
+\multicolumn{1}{l}{\textemdash}  & \multicolumn{1}{l}{\sota{+72.8\%}}  &  \multicolumn{1}{c}{\textemdash}  & \multicolumn{1}{c}{\sota{+54.6\%}} & \multicolumn{1}{c}{\textemdash} \\
+\midrule
+
+\multicolumn{1}{l}{\multirow{4}{*}{Vision}} & Multimodal reasoning &
+\multicolumn{1}{l}{\sota{+15.5\%}}  &
+\multicolumn{1}{l}{\sota{+31.5\%}}  & \multicolumn{1}{l}{\sota{+14.8\%}}  & \multicolumn{1}{c}{\sota{+15.6\%}} & \multicolumn{1}{c}{\sota{+1.0\%}} \\ 
+\multicolumn{1}{l}{}                        & Charts \& Documents & \multicolumn{1}{l}{\sota{+8.8\%}} & 
+\multicolumn{1}{l}{\sota{+63.9\%}} &
+\multicolumn{1}{l}{\sota{+39.6\%}}  & \multicolumn{1}{c}{\sota{+35.9\%}} & \multicolumn{1}{c}{\sota{+17.9\%}} \\ 
+\multicolumn{1}{l}{}                        & Natural images & \multicolumn{1}{l}{\sota{+8.3\%}} & 
+\multicolumn{1}{l}{\sota{+21.7\%}} & \multicolumn{1}{l}{\sota{+8.1\%}}  & \multicolumn{1}{c}{\sota{+18.9\%}} & \multicolumn{1}{c}{\sota{+5.6\%}} \\ 
+\multicolumn{1}{l}{}                        & Video understanding & 
+\multicolumn{1}{l}{-0.3\%} & \multicolumn{1}{l}{\sota{+18.7\%}} & \multicolumn{1}{l}{\sota{+2.1\%}}  & \multicolumn{1}{c}{\sota{+7.5\%}} & \multicolumn{1}{c}{-8.1\%} \\ \midrule
+
+\multicolumn{1}{l}{\multirow{2}{*}{Audio}} & Speech recognition$^\text{*}$ & \multicolumn{1}{l}{\sota{+1.0\%}} & 
+\multicolumn{1}{l}{\sota{+2.2\%}} & \multicolumn{1}{l}{-3.8\%}  & \multicolumn{1}{c}{-17.9\%} & \multicolumn{1}{c}{-25.5\%} \\ 
+\multicolumn{1}{l}{}                            & Speech translation & 
+\multicolumn{1}{l}{\sota{-1.7\%}} &
+\multicolumn{1}{l}{-1.5\%} & \multicolumn{1}{l}{-3.9\%}  & \multicolumn{1}{c}{-9.8\%} & \multicolumn{1}{c}{-11.9\%} \\ \bottomrule
+
+\end{tabular}
+\caption{Detailed breakdown of the results presented in Table~\ref{tab:herotable}. $^*$ In speech recognition, it is generally accepted that any difference in Word Error Rate (WER) that falls within a 3\% relative range is not statistically significant and can be considered as mere noise, and we grouped such instances as wins for the latest systems.}
+\label{tab:herotable_details}
+\end{table}
+
+All in all, we find a clear generational improvement between the 1.0 and 1.5 series, with \modelname{} uniformly outperforming 1.0 Pro and approaching (often even surpassing) 1.0 Ultra, a state-of-the-art model on most benchmarks, despite being significantly more efficient to train. An outlier to this picture is the situation on the audio capability. The post-training data of the model contains 5 head languages, resulting thus in slight regressions on multi-lingual datasets that are not head heavy (e.g.,  YouYube, FLEURS and Covost 2).

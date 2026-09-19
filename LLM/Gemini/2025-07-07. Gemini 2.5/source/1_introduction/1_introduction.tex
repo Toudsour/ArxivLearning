@@ -1,0 +1,68 @@
+\section{Introduction}
+\label{sec:introduction}
+
+We present our latest family of natively multimodal models with advanced reasoning through thinking, long context and tool-use capabilities: Gemini 2.5 Pro and 2.5 Flash and our earlier Gemini 2.0 Flash and Gemini 2.0 Flash-Lite models. Together these form a new family of highly-capable models representing our next generation of AI models, designed to power a new era of agentic systems. Building upon the foundation of the Gemini 1.5 series \cite{geminiteam2024gemini}, this Gemini 2.X generation brings us closer to the vision of a universal AI assistant \citep{universalaiassistant}. 
+
+The Gemini 2.X series are all built to be natively multimodal, supporting long context inputs of >1 million tokens and have native tool use support. This allows them to comprehend vast datasets and handle complex problems from different information sources, including text, audio, images, video and even entire code repositories. These extensive capabilities can also be combined to build complex agentic systems, as happened in the case of Gemini Plays Pokémon\footnote {Pokémon is a trademark of Nintendo Co., Ltd., Creatures Inc., and Game Freak Inc.} \cite{gpp2025twitch}. Different models in the series have different strengths and capabilities: (1) Gemini 2.5 Pro is our most intelligent thinking model, exhibiting strong reasoning and code capabilities. It excels at producing interactive web applications, is capable of codebase-level understanding and also exhibits emergent multimodal coding abilities. (2) Gemini 2.5 Flash is our hybrid reasoning model with a controllable thinking budget, and is useful for most complex tasks while also controlling the tradeoff between quality, cost, and latency.  (3) Gemini 2.0 Flash is our fast and cost-efficient non-thinking model for everyday tasks and (4) Gemini 2.0 Flash-Lite is our fastest and most cost-efficient model, built for at-scale usage. A full comparison of the models in the Gemini 2.X model family is provided in Table~\ref{tab:gemini_2x_model_family}. Taken together, the Gemini 2.X family of models cover the whole Pareto frontier of model capability vs cost, shifting it forward across a large variety of core capabilities, applications and use-cases, see Figure~\ref{fig:pareto_plot}. 
+
+\begin{table}[t]
+    \centering
+    \begingroup
+    \renewcommand{\arraystretch}{1.5} % Increase vertical spacing by 50% (1.0 is default)
+    \resizebox{\textwidth}{!}{%
+        \begin{tabular}{l p{2.2cm} p{2.2cm} p{2.2cm} p{2.2cm} p{2.2cm} p{2.2cm}}
+            \toprule
+            & \textit{\Centerstack{Gemini 1.5 \\ Flash}} &
+             \textit{\Centerstack{Gemini 1.5 \\ Pro}} &
+             \textbf{\Centerstack{Gemini 2.0 \\ Flash-Lite}} &
+             \textbf{\Centerstack{Gemini 2.0 \\ Flash}} &
+             \textbf{\Centerstack{Gemini 2.5 \\ Flash}} &
+             \textbf{\Centerstack{Gemini 2.5 \\ Pro}} \\
+            \midrule
+            \textbf{Input modalities} & 
+             \Centerstack{Text, Image, \\ Video, Audio} &
+             \Centerstack{Text, Image, \\ Video, Audio} &
+             \Centerstack{Text, Image, \\ Video, Audio} &
+             \Centerstack{Text, Image, \\ Video, Audio} &
+             \Centerstack{Text, Image, \\ Video, Audio} &
+             \Centerstack{Text, Image, \\ Video, Audio} \\
+            \textbf{Input length} & 1M & 2M & 1M & 1M & 1M & 1M \\
+            \textbf{Output modalities} & 
+             Text & 
+             Text & 
+             Text & 
+             Text, Image* & 
+             Text, Audio* & 
+             Text, Audio* \\
+            \textbf{Output length} & 8K & 8K & 8K & 8K & 64K & 64K \\
+            \textbf{Thinking} & No & No & No & Yes* & Dynamic & Dynamic \\
+            \textbf{Supports tool use?} & No & No & No & Yes & Yes & Yes \\
+            \textbf{Knowledge cutoff} & November 2023 & November 2023 & June 2024 & June 2024 & January 2025 & January 2025 \\
+            \bottomrule
+        \end{tabular}%
+    }
+    \endgroup
+    \caption{Comparison of Gemini 2.X model family with Gemini 1.5 Pro and Flash. Tool use refers to the ability of the model to recognize and execute function calls (e.g., to perform web search, complete a math problem, execute code). \textit{*currently limited to Experimental or Preview, see Section~\ref{sub:path_to_2p5}. Information accurate as of publication date.}}
+    \label{tab:gemini_2x_model_family}
+\end{table}
+
+The Gemini 2.5 family of models maintain robust safety metrics while improving dramatically on helpfulness and general tone compared to their 2.0 and 1.5 counterparts. In practice, this means that the 2.5 models are substantially better at providing safe responses without interfering with important use cases or lecturing end users. We also evaluated Gemini 2.5 Pro's Critical Capabilities, including CBRN, cybersecurity, machine learning R\&D, and deceptive alignment. While Gemini 2.5 Pro showed a significant increase in some capabilities compared to previous Gemini models, it did not reach any of the Critical Capability Levels in any area.
+
+Our report is structured as follows: we begin by briefly describing advances we have made in model architecture, training and serving since the release of the Gemini 1.5 model. We then showcase the performance of the Gemini 2.5 models, including qualitative demonstrations of its abilities. We conclude by discussing the safety evaluations and implications of this model series. 
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.99\linewidth,trim={7cm 2.5cm 3.8cm 1.5cm},clip]{1_introduction/figures/pareto_blog.png}
+    \caption{Cost-performance plot. Gemini 2.5 Pro is a marked improvement over Gemini 1.5 Pro, and has an LMArena score that is over 120 points higher than Gemini 1.5 Pro. Cost is a weighted average of input and output tokens pricing per million tokens. Source: \href{https://lmarena.ai/leaderboard/}{LMArena}, imported on 2025-06-16.}
+    \label{fig:pareto_plot}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/speed_comparison_250615.pdf}
+    \caption{Number of output tokens generated per second (after the first chunk has been received from the API) for different models. Source: \url{ArtificialAnalysis.ai}, imported on 2025-06-15.}
+    \label{fig:output_tokens_per_second}
+\end{figure}
+
+
+

@@ -1,0 +1,124 @@
+\begin{figure*}
+    \centering
+    \includegraphics[width=0.98\textwidth]{figures/model.pdf}
+    \caption{\model pretraining. (a) The original text is $[x_1,x_2,x_3,x_4,x_5,x_6]$. Two spans $[x_3]$ and $[x_5,x_6]$ are sampled. (b) Replace the sampled spans with [M] in Part A, and shuffle the spans in Part B. (c)  \model autoregressively generates Part B. Each span is prepended with [S] as input and appended with [E] as output. 2D positional encoding represents inter- and intra-span positions.  (d) Self-attention mask. Grey areas are masked out. Part A tokens can attend to themselves (blue frame) but not B. Part B tokens can attend to A and their antecedents in B (yellow and green frames correspond to the two spans).  $[\text{M}]:=[\text{MASK}]$, $[\text{S}]:=[\text{START}]$, and $[\text{E}]:=[\text{END}]$.}
+    \label{fig:model}
+\end{figure*}
+
+\section{\model Pretraining Framework}
+We propose a general pretraining framework GLM based on a novel autoregressive blank infilling objective. GLM formulates NLU tasks as cloze questions that contain task descriptions, which can be answered by autoregressive generation. 
+%GLM can incorporate different NLP tasks by varying the number and lengths of blank spans. Specifically, GLM formulates the NLU tasks as cloze questions that contain some form of task descriptions, which can be solved by autoregressive blank infilling. 
+% In this section, we introduce the pretraining objective, model architecture, and finetuning method of GLM.
+
+\subsection{Pretraining Objective}
+\label{subsec:objective}
+
+\subsubsection{Autoregressive Blank Infilling}
+\label{subsec:blankinfill}
+
+\model is trained by optimizing an \textit{autoregressive blank infilling} objective. Given an input text $\myvec{x}=[x_1,\cdots,x_n]$, multiple text spans $\{\myvec{s}_1,\cdots,\myvec{s}_m\}$ are sampled, where each span $\myvec{s}_i$ corresponds to a series of consecutive tokens $[s_{i,1},\cdots,s_{i,l_i}]$ in $\myvec{x}$.  Each span is replaced with a single $[\text{MASK}]$ token, forming a corrupted text $\myvec{x}_{\text{corrupt}}$. The model predicts the missing tokens in the spans from the corrupted text in an autoregressive manner, which means when predicting the missing tokens in a span, the model has access to the corrupted text \emph{and} the previously predicted spans. To fully capture the interdependencies between different spans, we randomly permute the order of the spans, similar to the permutation language model~\cite{YangXLNet2019}.
+Formally, let $Z_m$ be the set of all possible permutations of the length-$m$ index sequence $[1,2,\cdots,m]$, and $\myvec{s}_{\myvec{z}_{<i}}$ be $[\myvec{s}_{z_1},\cdots,\myvec{s}_{z_{i-1}}]$, we define the pretraining objective as
+\begin{equation}
+    \max_\theta \E_{\myvec{z}\sim Z_m}\left[\sum_{i=1}^m\log p_\theta(\myvec{s}_{z_i}|\myvec{x}_{\text{corrupt}},\myvec{s}_{\myvec{z}_{<i}})\right]
+    \label{eqn:objective}
+\end{equation}
+% It differs from SpanBERT~\cite{joshiSpanBERT2020} in the sense that the number of missing tokens in a span is unknown to the model. \model predicts the missing tokens in an autoregressive manner. 
+We always generate the tokens in each blank following a left-to-right order, i.e. the probability of generating the span $\myvec{s}_i$ is factorized as:
+\begin{align}
+\begin{split}
+    &p_\theta(\myvec{s}_i|\myvec{x}_{\text{corrupt}},\myvec{s}_{\myvec{z}_{<i}})\\
+    =&\prod_{j=1}^{l_i} p(s_{i,j}|\myvec{x}_{\text{corrupt}},\myvec{s}_{\myvec{z}_{<i}},\myvec{s}_{i,<j})
+\end{split}
+\end{align}
+We implement the autoregressive blank infilling objective with the following techniques. The input $\myvec{x}$ is divided into two parts: Part A is the corrupted text $\myvec{x}_{\text{corrupt}}$, and Part B consists of the masked spans. Part A tokens can attend to each other, but cannot attend to any tokens in B. Part B tokens can attend to Part A and antecedents in B, but cannot attend to any subsequent tokens in B. To enable autoregressive generation, each span is padded with special tokens $[\text{START}]$ and $[\text{END}]$, for input and output respectively. In this way, our model automatically learns a bidirectional encoder (for Part A) and a unidirectional decoder (for Part B) in a unified model. The implementation of \model is illustrated in \Cref{fig:model}.
+
+%The number and length of text spans depend on the pretraining objective, which is described in \Cref{subsec:objective}.
+%As described in Section~\ref{subsec:blankinfill}, the pretraining objective of \model is defined as autoregressive generation of the masked spans. For NLU tasks, it 
+% Previous pretraining works have shown optimal performance when masking 15\% of the original tokens~\cite{devlinBERT2019,YangXLNet2019,raffelT52020}. 
+We randomly sample spans of length drawn from a Poisson distribution with $\lambda=3$. We repeatedly sample new spans until at least 15\% of the original tokens are masked. Empirically, we have found that the 15\% ratio is critical for good performance on downstream NLU tasks.
+
+\subsubsection{Multi-Task Pretraining}
+\label{subsec:multitask}
+
+In the previous section, \model masks short spans and is suited for NLU tasks. However, we are interested in pretraining a single model that can handle both NLU and text generation. We then study a \textit{multi-task pretraining} setup, in which a second objective of generating longer text is jointly optimized with the blank infilling objective. We consider the following two objectives:
+\begin{itemize}
+    \item Document-level. We sample a single span whose length is sampled from a uniform distribution over 50\%--100\% of the original length. The objective aims for long text generation.
+    % The span is masked with a [MASK] token and the model autoregressively generates it. %This objective is a mixture of GPT~\cite{GPT2018a} and Prefix LM discussed by~\cite{raffelT52020}.
+    \item Sentence-level. We restrict that the masked spans must be full sentences. Multiple spans (sentences) are sampled to cover 15\% of the original tokens. This objective aims for seq2seq tasks whose predictions are often complete sentences or paragraphs. % This is inspired by the finding of \cite{PEGASUS:zhang2020} that pretraining Transformers to predict missing sentences is helpful to abstractive summarization.
+\end{itemize}
+Both new objectives are defined in the same way as the original objective, i.e. Eq.~\ref{eqn:objective}. The only difference is the number of spans and the span lengths.
+
+% We can change the pretraining objective of \model by varying the distribution of the span lengths and numbers. We consider two types of pretraining objectives, one for language understanding and one for language generation. The first type is the BERT-style pretraining for natural language understanding. Following BERT, the missing tokens make up 15\% of the original tokens. Empirically we have found that the ratio is critical for good performance on downstream NLU tasks. Following BART~\cite{lewisBART2019},  The second type is the generation pretraining for seq2seq and language modeling. A single span that covers 50\%-100\% of the original tokens are sampled. The span length is sampled from a uniform distribution. The objective can be viewed as a mix of language modeling and seq2seq.
+
+
+
+\subsection{Model Architecture}
+\model uses a single Transformer with several modifications to the architecture: (1) we rearrange the order of layer normalization and the residual connection, which has been shown critical for large-scale language models to avoid numerical errors~\cite{Megatron-LM}; (2) we use a single linear layer for the output token prediction; (3) we replace ReLU activation functions with GeLUs~\cite{GeLU:HendrycksG16}.
+
+% therefore the output position $i$ is defined as
+% \begin{equation}
+%     \myvec{p}_i=\operatorname{softmax}(\myvec{h}_i^L\mymat{W}_o)
+% \end{equation}
+% where $\mymat{W}_o\in\mathbb{R}^{d_h\times|\mathcal{V}|}$ and $|\mathcal{V}|$ is the vocabulary size.
+% First, the input tokens $[x_1,x_2,\cdots,x_n]$ are projected into embedding vectors $\mymat{H}^0=[\myvec{h}^0_1,\myvec{h}^0_2,\cdots,\myvec{h}^0_n]$ via a learnable embedding table. Then $L$ transformer layers are applied to compute the hidden states of the tokens. Each layer consists of a multi-head self-attention layer and a position-wise fully connected feed-forward network. 
+% Specifically, a self-attention head in layer $l$ is defined as
+% \begin{equation}
+%     \begin{split}
+%         &\mymat{Q}^l=\mymat{H}^l\mymat{W}^l_Q,\mymat{K}^l=\mymat{H}^l\mymat{W}^l_K,\mymat{V}^l=\mymat{H}^l\mymat{W}^l_V\\
+%         &\mymat{A}^l=\operatorname{softmax}\left(\frac{\mymat{Q}^l(\mymat{K}^l)^T}{\sqrt{d_k}}+\mymat{M}\right)\mymat{V}^l
+%     \end{split}
+% \end{equation}
+% where $\mymat{W}^l_Q, \mymat{W}^l_K, \mymat{W}^l_V\in\mathbb{R}^{d_h\times d_k}$ are model parameters. $\mymat{M}\in\mathbb{R}^{n\times n}$ is the matrix of self-attention mask, ${M}_{ij}=0$ indicates that token $x_i$ is allowed to attend to token $x_j$ and ${M}_{ij}=-\infty$ indicates prevention.
+
+
+\subsubsection{2D Positional Encoding}
+One of the challenges of the autoregressive blank infilling task is how to encode the positional information. Transformers rely on positional encodings to inject the absolute and relative positions of the tokens. 
+We propose 2D positional encodings to address the challenge. Specifically, each token is encoded with two positional ids. The first positional id represents the position in the corrupted text $\myvec{x}_{\text{corrupt}}$. For the masked spans, it is the position of the corresponding $[\text{MASK}]$ token. The second positional id represents the intra-span position. For tokens in Part A, their second positional ids are $0$. For tokens in Part B, they range from 1 to the length of the span. The two positional ids are projected into two vectors via learnable embedding tables, which are both added to the input token embeddings.
+
+Our encoding method ensures that the model is not aware of the length of the masked span when reconstructing them. It is an important difference as compared to other models. For example, XLNet~\cite{YangXLNet2019} encodes the original position so that it can perceive the number of missing tokens, and SpanBERT~\cite{joshiSpanBERT2020} replaces the span with multiple [MASK] tokens and keeps the length unchanged. Our design fits downstream tasks as usually the length of the generated text is unknown beforehand.
+% As a similar autoregressive model, XLNet encodes the original positions for tokens in Part A and B. As a result, the model can perceive the number of missing tokens in a span.
+
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.45\textwidth]{figures/finetune-nlu.pdf}
+    \caption{Formulation of the sentiment classification task as blank infilling with \model.}
+    \label{fig:finetune}
+\end{figure}
+
+
+\subsection{Finetuning \model}
+\label{subsec:finetune}
+Typically, for downstream NLU tasks, a linear classifier takes the representations of sequences or tokens produced by pretrained models as input and predicts the correct labels.
+% For token classification tasks, the inputs are representations of the target tokens. For sequence classification tasks, the input is the representation of the $[\text{CLS}]$ token, which works as the representation of the sequence. 
+The practices are different from the generative pretraining task, leading to inconsistency between pretraining and finetuning. 
+
+Instead, we reformulate NLU classification tasks as generation tasks of blank infilling, following PET~\cite{PET:2001-07676}. Specifically, given a labeled example $(\myvec{x}, y)$, we convert the input text $\myvec{x}$ to a cloze question $c(\myvec{x})$ via a pattern containing a single mask token. The pattern is written in natural language to represent the semantics of the task. For example, a sentiment classification task can be formulated as ``\{SENTENCE\}. It's really $[\text{MASK}]$''. The candidate labels $y\in\mathcal{Y}$ are also mapped to answers to the cloze, called verbalizer $v(y)$. In sentiment classification, the labels ``positive'' and ``negative'' are mapped to the words ``good'' and ``bad''. The conditional probability of predicting $y$ given $\myvec{x}$ is
+\begin{equation}
+    p(y|\myvec{x})=\frac{p(v(y)|c(\myvec{x}))}{\sum_{y'\in \mathcal{Y}}p(v(y')|c(\myvec{x}))}
+\end{equation}
+where $\mathcal{Y}$ is the label set. Therefore the probability of the sentence being positive or negative is proportional to predicting ``good'' or ``bad'' in the blank. Then we finetune \model with a cross-entropy loss (see \Cref{fig:finetune}).
+
+% \model is especially suited to this setting for two reasons. Firstly, \model can naturally handle filling the blank of unknown length. BERT-style models have to know the number of missing tokens via the number of $[\text{MASK}]$ tokens or the positional encodings. Secondly, \model breaks BERT's independence assumption between masked tokens and thus can capture more dependencies.
+
+For text generation tasks, the given context constitutes the Part A of the input, with a mask token appended at the end. The model generates the text of Part B autoregressively. We can directly apply the pretrained \model for unconditional generation, or finetune it on downstream conditional generation tasks.
+
+\subsection{Discussion and Analysis}
+In this section, we discuss the differences between \model and other pretraining models. % including BERT, XLNet, T5, and UniLM. Note that \model differs from the first three models in that \model incorporates the generative objective. 
+We are mainly concerned with how they can be adapted to downstream blank infilling tasks.
+
+\textbf{Comparison with BERT~\cite{devlinBERT2019}.}
+% BERT is pretrained with an autoencoding objective, i.e. masked language model. 
+% The model needs to predict a subset of tokens in the original text replaced with the $[\text{MASK}]$ token.
+As pointed out by \cite{YangXLNet2019}, BERT fails to capture the interdependencies of masked tokens due to the independence assumption of MLM. Another disadvantage of BERT is that it cannot fill in the blanks of multiple tokens properly. To infer the probability of an answer of length $l$,  BERT needs to perform $l$ consecutive predictions. If the length $l$ is unknown, we may need to enumerate all possible lengths, since BERT needs to change the number of $[\text{MASK}]$ tokens according to the length.
+
+\textbf{Comparison with XLNet~\cite{YangXLNet2019}.}
+Both \model and XLNet are pretrained with autoregressive objectives, but there are two differences between them. First, XLNet uses the original position encodings before corruption. During inference, we need to either know or enumerate the length of the answer, the same problem as BERT. Second, XLNet uses a two-stream self-attention mechanism, instead of the right-shift, to avoid the information leak within Transformer. It doubles the time cost of pretraining.
+
+\textbf{Comparison with T5~\cite{raffelT52020}.}
+T5 proposes a similar blank infilling objective to pretrain an encoder-decoder Transformer. 
+% Instead, \model uses a single Transformer encoder model to learn both bidirectional and unidirectional attention. By sharing parameters for the two types of attention, \model is more parameter-efficient than the encoder-decoder architecture. 
+T5 uses independent positional encodings for the encoder and decoder, and relies on multiple sentinel tokens to differentiate the masked spans. In downstream tasks, only one of the sentinel tokens is used, leading to a waste of model capacity and inconsistency between pretraining and finetuning. Moreover, T5 always predicts spans in a fixed left-to-right order. As a result, \model can significantly outperform T5 on NLU and seq2seq tasks with fewer parameters and data, as stated in \Cref{subsec:single_obj,subsec:multi_obj}.
+
+\textbf{Comparison with UniLM~\cite{UniLM19}.}
+UniLM combines different pretraining objectives under the autoencoding framework by changing the attention mask among bidirectional, unidirectional, and cross attention. However, UniLM always replaces masked spans with [MASK] tokens, which limits its ability to model the dependencies between the masked spans and their context. \model feeds in the previous token and autoregressively generates the next token. Finetuning UniLM on downstream generation tasks also relies on masked language modeling, which is less efficient. UniLMv2~\cite{UniLMv220} adopts partially autoregressive modeling for generation tasks, along with the autoencoding objective for NLU tasks. Instead, \model unifies NLU and generation tasks with autoregressive pretraining.

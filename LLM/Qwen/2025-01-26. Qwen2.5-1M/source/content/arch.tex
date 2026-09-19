@@ -1,0 +1,19 @@
+\section{Architecture}
+
+Qwen2.5-1M series are developed based on Qwen2.5 models~\citep{qwen2.5} and support context length up to 1M tokens. It currently includes two dense models for opensource, namely Qwen2.5-7B-1M, Qwen2.5-14B-1M, and a MOE model for API service, namely Qwen2.5-Turbo.
+
+The Qwen2.5-1M models retain the same Transformer-based architecture as Qwen2.5, ensuring compatibility in inference. Specifically, the architecture incorporates Grouped Query Attention (GQA, \citealp{gqa}) for efficient KV cache utilization, the SwiGLU activation function~\citep{glu} for non-linear transformations, Rotary Positional Embeddings (RoPE, \citealp{rope}) to encode positional information, QKV bias~\citep{qkv_bias} in the attention mechanism, and RMSNorm~\citep{rmsnorm} with pre-normalization to ensure stable training.
+
+\begin{table}[h]
+\caption{\textbf{Model architecture and license of Qwen2.5-1M open-weight models.}}
+\small
+\centering
+\begin{tabular}{@{}lcccccccc@{}} 
+\toprule
+Models  & Layers & Heads (Q / KV) & Tie Embedding & Context / Generation Length  & License \\
+\midrule
+7B  & 28 & 28 / 4 & No & 1M / 8K & Apache 2.0 \\
+14B & 48 & 40 / 8 & No & 1M / 8K & Apache 2.0 \\
+\bottomrule
+\end{tabular}
+\end{table}

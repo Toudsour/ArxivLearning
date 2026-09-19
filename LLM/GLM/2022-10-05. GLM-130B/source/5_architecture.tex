@@ -1,0 +1,380 @@
+
+
+\vspace{-3mm}
+\section{The Design Choices of \glm}
+\vspace{-2mm}
+%We introduce and explain the design choices of \glm's architecture and pre-training objectives. 
+The architecture of a machine learning model defines its inductive bias. %, which matters to its scaling efficiency~\citep{tay2022scaling}. 
+However, it has been realized that it is computationally unaffordable to explore various architectural designs for LLMs.
+%In \glm, we choose a bidirectional General Language Model ~\citep{du2022glm} with 
+We introduce and explain the unique design choices of \glm. 
+%including a bidirectional General Language Model~\citep{du2022glm} as its backbone,  Post-LN with DeepNorm as its layer normalization, 
+%RoPE~\citep{su2021roformer} as its positional encoding technique, %and its pre-training objectives. 
+
+%based on real experiments we present several key insights on architectural designs for the goal of inclusive LLMs.
+
+
+
+
+%The design introduces significant advantages, as well as emerging challenges.
+%In this section, we explain the reasons to adopt the GLM and the solutions for conquering the challenges in scaling it up to 130 billion parameters.
+\vspace{-2mm}
+\subsection{\glm's Architecture} \label{sec:glm-arch}
+\vspace{-2mm}
+
+%Architectures define the inductive bias for machine learning models, which matters to their scaling efficiency~\citep{tay2022scaling}.
+%However, due to the outrageous computing costs of LLMs, it is unaffordable to exploit various architectural designs.
+%In \glm, based on real experiments we present several key insights on architectural designs for the goal of inclusive LLMs.
+
+\vvpara{GLM as  Backbone.}
+Most recent 100B-scale LLMs, such as GPT-3, PaLM, OPT, and BLOOM, follow the traditional GPT-style~\citep{radford2019language} architecture of decoder-only autoregressive language modeling. %, likely due to the arduously expensive cost of stably training with a new architecture. 
+In \glm, we instead make an attempt to explore the potential of a bidirectional GLM---General Language Model~\citep{du2022glm}---as its backbone.
+
+%In the past few years, the community has witnessed the surge of a series of different language model architectures~\citep{radford2019language,devlin2019bert,yang2019xlnet,raffel2020exploring}.
+%Nevertheless, existing LLMs mostly follow the traditional GPT-style~\citep{radford2019language} architecture of decoder-only autoregressive language modeling.
+%It is probably because LLMs can be extremely unstable in training and are thus too expensive to test new ideas once failed.
+%However, it is questionable that GPT-style architecture would be the best option for LLMs.
+
+%In \glm, we take an audacious step to adopt a new architecture---GLM~\citep{du2022glm}---for pre-training a 130-billion LLM.
+
+
+
+GLM is a transformer-based language model that leverages autoregressive blank infilling as its training objective.
+Briefly, for a text sequence $\boldsymbol{x}=[x_1,\cdots,x_n]$, text spans $\{\boldsymbol{s}_1,\cdots,\boldsymbol{s}_m\}$ are sampled from it, each of which $\boldsymbol{s}_i$ denotes a span of consecutive tokens $[s_{i,1},\cdots,s_{i,l_i}]$ and is replaced (i.e., corrupted) with a single mask token to form $\boldsymbol{x}_{\text{corrupt}}$. 
+The model is asked to recover them autoregressively.
+To allow interactions between corrupted spans, their visibility to each other is decided by a randomly sampled permutation on their order. 
+% The pre-training objective is then defined as
+% \begin{equation}
+%     % \footnotesize
+%     \mathcal{L}%_{\text \glm} 
+%     % = \max_\theta \E_{\boldsymbol{z}\sim Z_m}\left[\sum_{i=1}^m\log p_\theta(\boldsymbol{s}_{z_i}|\boldsymbol{x}_{\text{corrupt}},\boldsymbol{s}_{\boldsymbol{z}_{<i}})\right]
+%     = \max_\theta \E_{\boldsymbol{z}\sim Z_m}\left[\sum_{i=1}^m\log \prod_{j=1}^{l_i} p(s_{i,j}|\boldsymbol{x}_{\text{corrupt}},\boldsymbol{s}_{\boldsymbol{z}_{<i}},\boldsymbol{s}_{i,<j}) \right]
+%     \label{eqn:objective}
+% \end{equation}
+% \noindent where $Z_m$ denotes the set of the sequence's all permutations and $\boldsymbol{s}_{\boldsymbol{z}_{<i}}$ denotes $[\boldsymbol{s}_{z_1},\cdots,\boldsymbol{s}_{z_{i-1}}]$.
+
+
+GLM's bidirectional attention over unmasked (i.e., uncorrupted) contexts distinguishes \glm from GPT-style LLMs in which the unidirectional attention is used. 
+To support both understanding and generation, it mixes two corruption objectives, each indicated by a special mask token:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{[MASK]}: short blanks in sentences whose lengths add up to a certain portion of the input.
+    \item \textbf{[gMASK]}: random-length long blanks at the end of sentences with prefix contexts provided.
+\end{itemize}
+
+\begin{wrapfigure}{r}{6cm}
+    \small
+    \vspace{-6mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/architecture.pdf}
+    \vspace{-6mm}
+    \caption{\glm and LLMs of similar scale on zero-shot LAMBADA language modeling. 
+    Details on GLM's bidirectional attention are provided in \citet{du2022glm}.}
+    \label{fig:lambada}
+    \vspace{-8mm}
+\end{wrapfigure}
+
+
+%The setting endows \glm with strong capability on both natural language understanding (using [MASK] similar to BERT) and natural language generation (using [gMASK] similar to GPT) with proper prompts.
+
+Conceptually, the blank infilling objective with bidirectional attention enables a more effective comprehension of contexts than GPT-style models: 
+when using [MASK], \glm behaves as BERT~\citep{devlin2019bert} and T5~\citep{raffel2020exploring}; 
+when using [gMASK], \glm behaves similarly to PrefixLM~\citep{liu2018generating,dong2019unified}.
+
+Empirically, 
+\glm %with bidirectional attention 
+offers a record-high accuracy of 80.2\% on zero-shot LAMBADA  by outperforming both GPT-3 and PaLM 540B in Figure \ref{fig:lambada}. 
+%we test its zero-shot language modeling performance on LAMBADA~\citep{paperno2016lambada} by following GPT-3 and GPT-2. 
+%We follow the evaluation method used in GPT-2~\citep{radford2019language} and GPT-3~\citep{brown2020language}.
+%Figure ~\ref{fig:lambada} suggests \glm with bidirectional attention over contexts offers a record-high accuracy of 80.2\%, outperforming the 4$\times$ larger model---PaLM-540B. 
+By setting the attention mask, \glm's  unidirectional variant is comparable to GPT-3 and OPT-175B. 
+Our observations are in line with existing findings~\citep{liu2018generating,dong2019unified}. 
+%More results are reported in Section ~\ref{sec:results}.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=.92\linewidth]{figures/layernorm.pdf}
+    \vspace{-2mm}
+    \caption{Trials on different LayerNorms for \glm training. It turns out that DeepNorm is the most stable one, as it has small gradient norm and does not spike in the early stage training.}
+    \vspace{-6mm}
+    \label{fig:layernorm}
+\end{figure}
+
+
+
+\vvpara{Layer Normalization (LN,~\cite{ba2016layer}).}
+Training instability is one major challenge for training LLMs~\citep{zhang2022opt,scao2022what,chowdhery2022palm} (Cf. Figure ~\ref{fig:collapse} in Appendix for  collapses in training several 100B-scale models). 
+A proper choice of LNs can help stabilize the training of LLMs. %, such as Pre-LN~\citep{xiong2020layer} for GPT-3, OPT-175B, BLOOM-176B, and Sandwich-LN in CogView~\citep{ding2021cogview} and NormFormers~\citep{shleifer2021normformer}.
+%the vanilla Post-LN~\citep{vaswani2017attention}, Pre-LN~\citep{xiong2020layer}, and Sandwich-LN~\citep{ding2021cogview}. % . 
+%LN~\citep{ba2016layer}) can help stabilize the transformer training, directly impacting the quality of a LLM~\citep{xxx}. 
+%A proper choice of LNs becomes more critical for LLMs where the challenge of training instability significantly exaggerates. %\todo{do we need figures here?}
+%There have been several successful LN variants including vanilla Post-LN~\citep{vaswani2017attention}, Pre-LN~\citep{xiong2020layer}, and Sandwich-LN~\citep{ding2021cogview}.
+We experiment with existing practices, e.g., Pre-LN~\citep{xiong2020layer}, Post-LN~\citep{ba2016layer}, %\yuxiao{xxx}
+Sandwich-LN~\citep{ding2021cogview}, which are unfortunately incapable of stabilizing our \glm test runs (Cf. Figure~\ref{fig:layernorm} (a) and Appendix~\ref{app:ln} for details). 
+
+% \begin{wrapfigure}{r}{6cm}
+%     \small
+%     \vspace{-4mm}
+%     \centering
+%     \includegraphics[width=1.0\linewidth]{figures/layernorm.pdf}
+%     \vspace{-5mm}
+%     \caption{Different LNs' gradient norm along \glm's early training steps.
+%     \yuxiao{
+%     the argument is that 130 made many attempts on choosing a LN, thus comparing against only sandwich-ln seems to unconvincing... is it possible to combine fig 7C and fig 2?}
+%     }
+%     \label{fig:layernorm}
+%     \vspace{-6mm}
+% \end{wrapfigure}
+
+Our search is later focused on Post-LN due to its favorable downstream results in preliminary experiments though it does not stabilize \glm. 
+Fortunately, one of the attempts on Post-LN initialized with the newly-proposed DeepNorm~\citep{wang2022deepnet} generates promising training stability. 
+Specifically, given the number of \glm's layers $N$, 
+%\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    %\item 
+    we adopt $\textrm{DeepNorm}(\boldsymbol{x}) = \textrm{LayerNorm}(\alpha\cdot \boldsymbol{x} + \textrm{Network}(\boldsymbol{x}))$, where $\alpha=(2N)^\frac{1}{2}$, 
+    and 
+  %  \item
+   apply the Xavier normal initialization with the scaling factor of $(2N)^{-\frac{1}{2}}$ to \texttt{ffn}, \texttt{v\_proj} and \texttt{out\_proj}. Additionally, all bias terms are initialized to zero.
+%\end{itemize}
+Figure~\ref{fig:layernorm} shows it significantly benefits the training stability of \glm. 
+
+%In Figure~\ref{fig:layernorm}, along the early pre-training steps of \glm, we plot gradient norm (i.e., the gradients' $l^2$-norm) of Sandwich-LN and Post-LN with DeepNorm initialization, which reflects how drastic a model is updated at a certain step.
+%We observe that \glm with Sandwich-LN has several magnitude larger gradient norms than that of Post-LN with DeepNorm, and it finally collapses at around 2.5k steps; while Post-LN with DeepNorm helps \glm to be stably trained.
+
+% Besides the stability, we also speculate that Post-LN with DeepNorm is a crucial factor to smooth \glm's weight distribution, which paces the way to quantize \glm to an ultra-lower bit (e.g., 4-bit) precision, while other Pre-LN based LLMs can only be quantized to 8-bit~\citep{dettmers2022llm}. 
+% \todo{justify the claim}
+
+
+% \vvpara{Other Improved Components.}
+% In recent works, some other components have been justified as better replacement to vanilla transformer designs in LLMs pre-training, including the choice of positional encoding (PE) and feed-forward network (FFN).
+% In \glm, after experiments we make the following decisions:
+
+
+\vvpara{Positional Encoding and FFNs.}
+We empirically test different options for positional encoding (PE) and FFN improvements in terms of both training stability and downstream performance (Cf. Appendix \ref{app:pe-ffn} for details).  
+For PEs in \glm, we adopt Rotary Positional Encoding (RoPE, \cite{su2021roformer}) rather than  ALiBi~\citep{press2021train}. 
+To improve FFNs in Transformer, we pick GLU with the GeLU~\citep{hendrycks2016gaussian} activation as the replacement.
+
+\vspace{-2mm}
+\subsection{\glm's Pre-Training Setup} \label{sec:training_objective}
+\vspace{-2mm}
+
+
+Inspired by recent works~\citep{aribandi2022ext5,wei2022finetuned,sanh2022multitask}, the \glm pre-training objective includes not only the self-supervised GLM autoregressive blank infilling) but also multi-task learning for a small portion of tokens. 
+This is expected to help boost its downstream zero-shot performance. 
+
+%In \glm, instead of mere self-supervised autoregressive blank infilling, we refer to recent works~\citep{aribandi2022ext5,wei2022finetuned,sanh2022multitask} to include a small portion of multi-task learning in the pre-training to boost its downstream zero-shot learning capability. 
+
+
+\vvpara{Self-Supervised Blank Infilling (95\% tokens).}
+Recall that \glm uses both [MASK] and [gMASK] for this task. 
+Each training sequence is applied with one of them independently at a time.
+Specifically, [MASK] is used to mask consecutive spans in 30\% of training sequences for blank infilling. The lengths of spans follow a Poisson distribution ($\lambda=3$) and add up to 15\% of the input. 
+For the other 70\% sequences, the prefix of each sequence is kept as context and [gMASK] is used to mask the rest of it. 
+The masked length is sampled from the Uniform distribution.
+
+%The setting endows \glm with strong capability on both natural language understanding (using [MASK] similar to BERT) and natural language generation (using [gMASK] similar to GPT) with proper prompts.
+
+The pre-training data includes 1.2T Pile (train split)~\citep{gao2020pile} English, 1.0T Chinese WudaoCorpora~\citep{yuan2021wudaocorpora}, %\todo{to exclude or not?},
+and 250G Chinese corpora (including online forums, encyclopedia, and QA) we crawl from the web, which form a balanced composition of English and Chinese contents.
+
+\vvpara{Multi-Task Instruction Pre-Training (MIP, 5\% tokens).}
+%Recent work such as FLAN~\citep{wei2022finetuned} and T0~\citep{sanh2022multitask} shows that LLMs fine-tuned on multi-task instruction datasets can be better at zero-shot learning.
+%Instead of doing it in fine-tuning, following conclusion in
+T5~\citep{raffel2020exploring} and ExT5~\citep{aribandi2022ext5} suggest that multi-task learning in pre-training can be more helpful than fine-tuning, we thus propose to include a variety of instruction prompted datasets including language understanding, generation, and information extraction in \glm's pre-training.
+
+Compared to recent works~\citep{wei2022finetuned,sanh2022multitask} that leverage multi-task prompted fine-tuning to improve zero-shot task transfer, MIP only accounts for 5\% tokens and is set in the pre-training stage to prevent spoiling LLMs' other general ability, e.g., unconditional free generation.
+Specifically, we include 74 prompted datasets from ~\citep{sanh2022multitask,wang2022deepstruct}, listed in Appendix~\ref{app:data} and Table~\ref{tab:mip}. 
+\glm users are suggested to {avoid evaluating its zero-shot and few-shot capabilities on these datasets} according to the criterion illustrated in Section~\ref{sec:results}.
+% \todo{Difference to FLAN}
+
+% \yuxiao{will ask xiao for details}
+% We originally planed to only include training datasets' training splits of T0~\citep{sanh2022multitask} and DeepStruct~\citep{wang2022deepstruct}.
+% All prompts for T0 datasets are from PromptSource~\citep{bach2022promptsource} and prompts for DeepStruct datasets are newly created.
+% but by a mistake at first we include the training and evaluation datasets' training splits and exclude DeepStruct datasets. 
+% We fixed the mistake at around 23k steps and shifted back to the correct version. 
+% All 74 datasets, corresponding prompts used, and the data preprocess details in MIP are listed in Appendix \ref{app:data}.
+% We suggest that users should not evaluating \glm's zero-shot and few-shot capabilities on these datasets.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\hide{%====start of hide =========================================================================
+
+\section{Algorithm Designs}
+In this section, we introduce the algorithm designs concerning \glm's architectural thoughts and the pre-training objectives.
+Compared to most existing LLMs such as GPT-3~\citep{brown2020language}, PaLM-540B~\citep{chowdhery2022palm}, OPT~\citep{zhang2022opt}, and BLOOM~\citep{scao2022what}, \glm is not a GPT architecture language model, but a bidirectional General Language Model (GLM, \cite{du2022glm}) trained to fill in the blanks. 
+The design introduces significant advantages, as well as emerged challenges.
+In this section, we explain the reasons to adopt the GLM and the solutions for conquering the challenges in scaling it up to 130 billion parameters.
+
+\subsection{\glm's Architecture} \label{sec:glm-arch}
+Architectures define the inductive bias for machine learning models, which matters to their scaling efficiency~\citep{tay2022scaling}.
+However, due to the outrageous computing costs of LLMs, it is unaffordable to exploit various architectural designs.
+In \glm, based on real experiments we present several key insights on architectural designs for the goal of inclusive LLMs.
+
+\vvpara{Backbone Architecture.}
+In the past few years, the community has witnessed the surge of a series of different language model architectures~\citep{radford2019language,devlin2019bert,yang2019xlnet,raffel2020exploring}.
+Nevertheless, existing LLMs mostly follow the traditional GPT-style~\citep{radford2019language} architecture of decoder-only autoregressive language modeling.
+It is probably because LLMs can be extremely unstable in training and are thus too expensive to test new ideas once failed.
+However, it is questionable that GPT-style architecture would be the best option for LLMs.
+
+In \glm, we take an audacious step to adopt a new architecture---GLM~\citep{du2022glm}---for pre-training a 130-billion LLM.
+In brief, GLM is transformer-based language model which leverages autoregressive blank infilling as its basic training objective.
+For a text sequence $\boldsymbol{x}=[x_1,\cdots,x_n]$, text spans $\{\boldsymbol{s}_1,\cdots,\boldsymbol{s}_m\}$ are sampled from it, each of which denotes a span of consecutive tokens $[s_{i,1},\cdots,s_{i,l_i}]$.
+They are replaced (i.e., corrupted) with a single mask token respectively to form $\boldsymbol{x}_{\text{corrupt}}$ and the model is asked to recover them autoregressively.
+To allow interactions between corrupted spans, their visibility to each other are decided by a randomly sampled permutation on their order.
+Then, we can define the pre-training objective for \glm as
+\begin{equation}
+    % \footnotesize
+    \mathcal{L}_{\text \glm} 
+    % = \max_\theta \E_{\boldsymbol{z}\sim Z_m}\left[\sum_{i=1}^m\log p_\theta(\boldsymbol{s}_{z_i}|\boldsymbol{x}_{\text{corrupt}},\boldsymbol{s}_{\boldsymbol{z}_{<i}})\right]
+    = \max_\theta \E_{\boldsymbol{z}\sim Z_m}\left[\sum_{i=1}^m\log \prod_{j=1}^{l_i} p(s_{i,j}|\boldsymbol{x}_{\text{corrupt}},\boldsymbol{s}_{\boldsymbol{z}_{<i}},\boldsymbol{s}_{i,<j}) \right]
+    \label{eqn:objective}
+\end{equation}
+\noindent where $Z_m$ denotes the set of the sequence's all permutations and $\boldsymbol{s}_{\boldsymbol{z}_{<i}}$ denotes $[\boldsymbol{s}_{z_1},\cdots,\boldsymbol{s}_{z_{i-1}}]$.
+
+\glm's bidirectional attention over unmasked (i.e., uncorrupted) contexts distinguishes itself from other GPT-style LLMs' unidirectional attention. 
+It mixes two corruption objectives to allow strong performance on both understanding and generation, each indicated with a special mask token:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{[MASK]}: short consecutive blanks in sentences whose lengths add up to 15\% of the input.
+    \item \textbf{[gMASK]}: random-length long blanks at the end of sentences with prefix contexts provided.
+\end{itemize}
+
+\begin{wrapfigure}{r}{6cm}
+    \small
+    \vspace{-6mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/architecture.pdf}
+    \caption{\glm and other LLMs on zero-shot LAMBADA language modeling. More explanations on GLM's bidirectional attention are provided in \citet{du2022glm}.}
+    \label{fig:lambada}
+    \vspace{-6mm}
+\end{wrapfigure}
+
+The blanking infilling objective with bidirectional attention contributes to a more effective comprehension of the context information than GPT-style models: when using [MASK], \glm behaves as BERT~\citep{devlin2019bert} and T5~\citep{raffel2020exploring}; when using [gMASK], \glm behaves similarly to PrefixLM~\citep{liu2018generating,dong2019unified}.
+
+As an example, we show its results on LAMBADA~\citep{paperno2016lambada} zero-shot language modeling.
+We follow the evaluation method used in GPT-2~\citep{radford2019language} and GPT-3~\citep{brown2020language}.
+We observe that \glm with bidirectional attention over context set up a new record of 80.2\% accuracy, even outperforming the 4$\times$ larger PaLM-540B~\citep{chowdhery2022palm}.
+On the contrary, \glm's ablated unidirectional variant (by setting the attention mask) reports 75.3\% on LAMBADA, comparable to other similar-sized GPT-style models including GPT-3 and OPT-175B~\cite{zhang2022opt}.
+Our observations also accord with findings in~\citep{liu2018generating,dong2019unified}.
+
+\begin{insight}
+\rm Bidirectional-attention GLM can be stronger than unidirectional GPT at large scale.
+\end{insight}
+
+\vvpara{Layer Normalization.}
+Layer normalization (or LN, \cite{ba2016layer}) stabilizes the transformer training and has a significant impact on models' quality and downstream performance.
+A proper choice of LNs becomes more critical for LLMs as models scale up, where the challenge of training instability significantly exaggerates. %\todo{do we need figures here?}
+There have been several successful LN variants including vanilla Post-LN~\citep{vaswani2017attention}, Pre-LN~\citep{xiong2020layer}, and Sandwich-LN~\citep{ding2021cogview}. 
+However, in our extensive experiments, we verify that none of their performance on \glm is satisfying (Cf. Appendix~\ref{app:ln} for our detailed study).
+
+We commit to finding a Post-LN variant that can stabilize \glm's training, and finally targeting on DeepNorm~\citep{wang2022deepnet}, a new initialization approach for Post-LN.
+It is reported to stabilize the training of a 1000-layer transformer.
+Given the number of \glm's layers $N$
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item We adopt $\textrm{DeepNorm}(\boldsymbol{x}) = \textrm{LayerNorm}(\alpha\cdot \boldsymbol{x} + \textrm{Network}(\boldsymbol{x}))$, where $\alpha=(2N)^\frac{1}{2}$.
+    \item We apply Xavier normal initialization with the scaling factor of $(2N)^{-\frac{1}{2}}$ to \texttt{ffn}, \texttt{v\_proj} and \texttt{out\_proj}. Additionally, all bias terms are initialized to zero.
+\end{itemize}
+
+\begin{wrapfigure}{r}{6cm}
+    \small
+    \vspace{-4mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/layernorm.pdf}
+    \vspace{-5mm}
+    \caption{Different LNs' gradient norm along \glm's early training steps.}
+    \label{fig:layernorm}
+    \vspace{-6mm}
+\end{wrapfigure}
+
+Though \glm only possesses 70 layers, the strategy significantly benefits the training stability.
+In Figure~\ref{fig:layernorm}, along the early pre-training steps of \glm, we plot gradient norm (i.e., the gradients' $l^2$-norm) of Sandwich-LN and Post-LN with DeepNorm initialization, which reflects how drastic a model is updated at a certain step.
+We observe that \glm with Sandwich-LN has several magnitude larger gradient norms than that of Post-LN with DeepNorm, and it finally collapses at around 2.5k steps; while Post-LN with DeepNorm helps \glm to be stably trained.
+
+% Besides the stability, we also speculate that Post-LN with DeepNorm is a crucial factor to smooth \glm's weight distribution, which paces the way to quantize \glm to an ultra-lower bit (e.g., 4-bit) precision, while other Pre-LN based LLMs can only be quantized to 8-bit~\citep{dettmers2022llm}. 
+% \todo{justify the claim}
+
+\begin{insight}
+\rm It is a counter-stereotype that the Post-LN initialized with DeepNorm would be the only feasible layer normalization to stabilize \glm's pre-training. 
+% Additionally, it contributes to narrow weight distributions for the 4-bit quantization.
+\end{insight}
+
+% \vvpara{Other Improved Components.}
+% In recent works, some other components have been justified as better replacement to vanilla transformer designs in LLMs pre-training, including the choice of positional encoding (PE) and feed-forward network (FFN).
+% In \glm, after experiments we make the following decisions:
+
+\vvpara{Rotary Positional Encoding (RoPE, \cite{su2021roformer}).}
+Vanilla transformer adopts absolute (or sinuous) PE, and is later evolved into relative PE~\citep{dai2019transformer}.
+Two recent popular relative PE variants are RoPE adopted by PaLM-540B~\citep{chowdhery2022palm} and GPT-J~\cite{gpt-j}, and ALiBi~\citep{press2021train} adopted by BLOOM-176B~\citep{scao2022what}.
+In our testing, we find RoPE to be a better option for \glm, 
+likely because its bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.
+% \aohan{probably because GLM's speicial bidirectional attention makes ALiBi relatively inefficient for both engineering implementation and training convergence.}
+
+% \begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+%     \item RoPE has a better affinity with GLM's bidirectional attention, \aohan{while ALiBi seems to slow down convergence even compared to absolute PE}. \footnote{This might be attributed to the original implementation as ALiBi's author later contacted us to share a better implementation adapted for bidirectional attention after the publishing of \glm.}
+%     \item RoPE outstrips ALiBi by 5\% in speed on \glm, as GLM has different attention masks for every samples and thus ALiBi requires element-wise manipulation \aohan{over the huge attention matrices}.
+% \end{itemize}
+
+And in \glm, different from the two-dimensional positional encoding used in vanilla GLM, we turn back to conventional one-dimensional positional encoding.
+At the time when we designed \glm, unfortunately we did not figure out how to implement two-dimensional RoPE\footnote{It was not until recently that we found a blog by RoPE's author on suggestions for two-dimensional RoPE.}.
+As a substitute plan, in \glm we simply remove the second dimension used in original GLM as we find that the unidirectional attention mask sub-matrices for [MASK] generation indicate the token order as well.
+For long generation with [gMASK] (which is always at the end of the context), generated tokens will just prolong the first-dimensional positional encoding from the last context token.
+More details on \glm's positional encoding formulation are presented in Appendix~\ref{app:pe}.
+
+\vvpara{Gated Linear Units (GLU, \cite{dauphin2017language}).}
+Some recent efforts on transformer has been on improving the FFNs.
+We have noticed the GLU adopted in PaLM-540B and its new variant Gated Attention Unit (GAU, \cite{hua2022transformer}), and test them in our experiments by pre-training GLM-base (110M) over a random 50G Chinese and English mixed corpus. 
+It turns out that both GLU and GAU can improve upon the vanilla FFN, while GLU can be better and more stable in training.
+Consequently in \glm we adopt GLU with GeLU~\citep{hendrycks2016gaussian} activation
+\begin{equation}
+\operatorname{FFN}_{\mathrm{GeGLU}}\left(\boldsymbol{x}; \boldsymbol{W}_1, \boldsymbol{V}, \boldsymbol{W}_{2}\right)=\left(\mathrm{GeLU}(\boldsymbol{x} \boldsymbol{W}_1) \otimes \boldsymbol{x} \boldsymbol{V}\right) \boldsymbol{W}_{2}
+\end{equation}
+
+In order to keep the same parameter as the vanilla FFN, the feed-forward size $d_{\mathrm{ffn}}$ (which is usually $4 d_{\mathrm{H}}$, where $d_{\mathrm{H}}$ is the hidden dimension) is reduced to $\frac 8 3 d_{\mathrm{H}}$ as the $\boldsymbol{V}$ is additionally introduced.
+
+\subsection{\glm's Pre-training Objectives and Data}
+In \glm, instead of mere self-supervised autoregressive blank infilling, we refer to recent works~\citep{aribandi2022ext5,wei2022finetuned,sanh2022multitask} to include a small portion of multi-task learning in the pre-training to boost its downstream zero-shot learning capability. 
+
+\vvpara{Self-supervised Pre-training (95\% tokens).}
+In the \glm's implementation, for 30\% training tokens, we use [MASK] to mask consecutive spans whose lengths conform to the Poisson distribution ($\lambda=3$) and they add up to 15\% of the input sequences.
+For the other 70\% tokens, we provide the prefix of a sequence as context and use [gMASK] to mask the rest tokens for \glm to predict; the masked length is sampled from the Uniform distribution.
+The setting endows \glm with strong capability on both natural language understanding (using [MASK] similar to BERT) and natural language generation (using [gMASK] similar to GPT) with proper prompts.
+
+The pre-training data include 1.2T Pile~\citep{gao2020pile} English corpus, 1.0T Chinese WudaoCorpora~\citep{yuan2021wudaocorpora} \todo{to exclude or not?}, and around 250G several Chinese corpora we crawl from the web, which finally forms a balanced composition of English and Chinese corpora.
+
+\vvpara{Multi-task Instruction Pre-training (MIP, 5\% tokens).}
+Recent work such as FLAN~\citep{wei2022finetuned} and T0~\citep{sanh2022multitask} shows that LLMs fine-tuned on multi-task instruction datasets can be better at zero-shot learning.
+Instead of doing it in fine-tuning, following conclusion in T5~\citep{raffel2020exploring} and ExT5~\citep{aribandi2022ext5} that multi-task learning in pre-training can be even helpful than fine-tuning, we propose to include a variety of instruction prompted datasets including language understanding, generation, and information extraction in \glm's pre-training.
+
+We originally planed to only include training datasets' training splits of T0~\citep{sanh2022multitask} and DeepStruct~\citep{wang2022deepstruct}.
+All prompts for T0 datasets are from PromptSource~\citep{bach2022promptsource} and prompts for DeepStruct datasets are newly created.
+but by a mistake at first we include the training and evaluation datasets' training splits and exclude DeepStruct datasets. 
+We fixed the mistake at around 23k steps and shifted back to the correct version. 
+All 74 datasets, corresponding prompts used, and the data preprocess details in MIP are listed in Appendix \ref{app:data}.
+We suggest that users should not evaluating \glm's zero-shot and few-shot capabilities on these datasets.
+
+}%====end of hide =========================================================================

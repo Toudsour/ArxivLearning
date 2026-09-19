@@ -1,0 +1,163 @@
+\section{Pretraining Setting}
+\label{sec:appendix_pretrain}
+\subsection{Datasets}
+To train \modelx\base and \modelx\largem, we use BookCorpus~\cite{BookCorpusZhu5} and Wikipedia used by BERT~\cite{devlinBERT2019}.
+
+To train \modelx\roberta, we follow the pretraining datasets of RoBERTa~\cite{RoBERTa}, which consist of BookCorups~\cite{BookCorpusZhu5},Wikipedia (16GB), CC-News (the English portion of the CommonCrawl News dataset\footnote{\url{https://commoncrawl.org/2016/10/news-dataset-available}} 76GB), OpenWebText (web content extracted from URLs shared on Reddit with at least three upvotes\cite{OpenWebText2019}, 38GB) and Stories (subset of CommonCrawl data filtered to match the story-like style of Winograd schemas~\cite{Stories2019}, 31GB). The Stories dataset is no longer publicly available\footnote{\url{https://github.com/tensorflow/models/tree/archive/research/lm_commonsense\#1-download-data-files}}. Therefore, we remove the Stories dataset and replace OpenWebText with OpenWebText2\footnote{\url{https://openwebtext2.readthedocs.io/en/latest}} (66GB). The CC-News dataset is not publicly available and we use the CC-News-en published by \cite{CCNewsEn2020}. All the datasets used total 158GB of uncompressed texts, close in size to RoBERTa's 160GB datasets.
+
+\subsection{Hyperparameters}
+\begin{table*}[t]
+    \centering
+    \caption{Hyperparameters for pretraining}
+    \label{tab:hyper_pretrain}
+    \begin{tabular}{lccc}
+    \toprule
+        Hyperparameters & \model\base & \model\largem & \model\roberta \\
+    \midrule
+        Number of Layers & 12 & 24 & 24 \\
+        Hidden size & 768 & 1024 & 1024 \\
+        FFN inner hidden size & 3072 & 4096 & 4096 \\
+        Attention heads & 12 & 16 & 16 \\
+        Attention head size & 64 & 64 & 64 \\
+        Dropout & 0.1 & 0.1 & 0.1 \\
+        Attention Dropout & 0.1 & 0.1 & 0.1 \\
+        Warmup Steps & 6k & 8k & 30K \\
+        Peak Learning Rate & 4e-4 & 2e-4 & 4e-4 \\
+        Batch Size & 1024 & 1024 & 8192 \\
+        Weight Decay & 0.1 & 0.1 & 0.01 \\
+        Max Steps & 120k & 200k & 250k \\
+        Learning Rate Decay & Cosine & Cosine & Cosine \\
+        Adam $\epsilon$ & 1e-6 & 1e-6 & 1e-6 \\
+        Adam $\beta_1$ & 0.9 & 0.9 & 0.9 \\
+        Adam $\beta_2$ & 0.98 & 0.98 & 0.98 \\
+        Gradient Clipping & 1.0 & 1.0 & 1.0 \\
+    \bottomrule
+    \end{tabular}
+\end{table*}
+The hyperparameters for \modelx\base and \modelx\largem are similar to those used by BERT. For trade-off of training speed and fair comparison with BERT (batch size 256 and 1,000,000 training steps), we use batch size of 1024 and 200,000 training steps for \modelx\largem. Since \modelx\base is smaller, we reduce the number of training steps to 120,000 to speed up pre-training. The hyperparameters for \docmodel and \sentmodel are the same as those of \largemodel. The hyperparameters except Transformer architecture for \modelx$_\text{410M}$ and \modelx$_\text{515M}$ are the same as those of \largemodel. The models are trained on 64 V100 GPUs for 200K steps with batch size of 1024 and maximum sequence length of 512, which takes about 2.5 days for \largemodel. 
+
+To train \modelx\roberta, we follow most of the hyperparameters of RoBERTa. The main difference includes: (1) Due to resource limit, we only pre-train \model\roberta for 250,000 steps, which are half of RoBERTa and BART's training steps, and close to T5 in number of trained tokens. (2) We use cosine decay instead of linear decay for learning rate scheduling (3) We additionally apply gradient clipping with value 1.0.
+
+
+
+The hyperparameters for all the pre-training settings are summarized in \Cref{tab:hyper_pretrain}.
+
+\subsection{Implementation}
+Our pretraining implementation is based on Megatron-LM~\cite{Megatron-LM} and DeepSpeed~\cite{DeepSpeed:Rasley}. We include our code in the supplementary material. Due to the size limit of supplementary material, we cannot include the pretrained models, but will make them public available in the future.
+
+\section{Downstream Tasks}
+\subsection{SuperGLUE}
+\label{subsec:appendix_superglue}
+The SuperGLUE benchmark consists of 8 NLU tasks. We formulate them as blank infilling tasks, following \cite{PET2:2009-07118}. Table~\ref{tab:superglue_cloze} shows the cloze questions and verbalizers we used in our experiments. For 3 tasks (ReCoRD, COPA, and WSC), the answer may consist of multiple tokens, and for the other 5 tasks, the answer is always a single token. 
+
+When finetuning \model on the SuperGLUE tasks, we construct the input using the cloze questions in Table~\ref{tab:superglue_cloze} and replace the blank with a [MASK] token. Then we compute the score of generating each answer candidate. For the 5 single-token tasks, the score is defined to be the logit of the verbalizer token. For the 3 multi-token tasks, we use the sum of the log-probabilities of the verbalizer tokens. Thanks to the autoregressive blank infilling mechanism we proposed, we can obtain all the log-probabilities in one pass. Then we compute the cross entropy loss using the groundtruth label and update the model parameters.
+
+For the baseline classifiers, we follow the standard practice to concatenate the input parts of each task (such as the premise and hypothesis for textual entailment, or the passage, question and answer for ReCORD and MultiRC) and add a classification layer on top of the [CLS] token representation. We also implemented cloze-style finetuning for the other pre-trained models, but the performance was usually similar to the standard classifier, as we shown in the ablation study. Models with blank-infilling objectives, such as T5 and our \model, benefits more from converting the NLU tasks into cloze questions. Thus for T5 and \model, we report the performance after such conversion in our main results.
+
+\begin{table*}[]
+    \centering
+    \caption{Cloze questions and verbalizers for the 8 SuperGLUE tasks used in our experiments. $^*$~denotes the answer contains multiple tokens.}
+    \label{tab:superglue_cloze}
+    \resizebox{1.0\textwidth}{!}{
+    \begin{tabular}{llp{7cm}p{3cm}}
+    \toprule
+    Dataset & Task & Cloze Question & Verbalizers  \\
+    \midrule 
+    ReCoRD$^*$ & Question answering & [passage $p$] [cloze question $q$] & Answer candidates \\
+    COPA$^*$ & Causal reasoning & ``[choice $c_1$]'' or ``[choice $c_2$]''? [premise $p$], so \rule{0.4cm}{0.4pt}. & $c_1$ / $c_2$ \\
+    WSC$^*$ & Coreference resolution & [sentence $s$] The pronoun `$*p*$' refers to \rule{0.4cm}{0.4pt}. & Noun $n$ \\
+    RTE & Textual entailment & ``[hypothesis $h$]''? $\mid$ \rule{0.4cm}{0.4pt}, ``[premise $p$]'' & ``yes'' (entailment), ``no'' (not entailment)\\
+    BoolQ & Question answering & [passage $p$]. Question: $q$? Answer: \rule{0.4cm}{0.4pt}. & ``yes'' / ``no''  \\
+    WiC & Word sense disambiguation & ``[sentence $s_1$]'' / ``[sentence $s_2$]'' Similar sense of [word $w$]? \rule{0.4cm}{0.4pt}. & ``yes'' / ``no'' \\
+    CB & Textual entailment & ``[hypothesis $h$]''? $\mid$ \rule{0.4cm}{0.4pt}, ``[premise $p$]'' & ``yes'' (entailment), ``no'' (contradiction), ``maybe'' (neutral) \\
+    MultiRC & Question answering & [passage $p$]. Question: $q$? Is it [answer $a$]? \rule{0.4cm}{0.4pt}. & ``yes'' / ``no'' \\
+    \bottomrule
+    \end{tabular}
+    }
+\end{table*}
+
+\subsection{Sequence-to-Sequence}
+Fot the text summarization task, we use the dataset Gigaword~\cite{GigawordRushCW15} for model fine-tuning and evaluation. We finetune \modelx$_{\text{LARGE}}$ on the training set for 4 epochs with AdamW optimizer. The learning rate has a peak value of 3e-5, warm-up over the 6\% training steps and a linear decay. We also use label smoothing with rate 0.1~\cite{LabelSmooth}. The maximum document length is 192 and the maximum summary length is 32. During decoding, we use beam search with beam size of 5 and remove repeated trigrams. We tweak the value of length penalty on the development set. The evaluation metrics are the F1 scores of Rouge-1, Rouge-2, and Rouge-L~\cite{ROUGE:Lin2004} on the test set.
+
+For the question generation task, we use the SQuAD 1.1 dataset~\cite{SQuAD:RajpurkarZLL16} and follow the dataset split of \cite{NQG:du2017}. The optimizer hyperparameters are the same as those of abstractive summarization. The maximum passage length is 464 and the maximum question length is 48. During decoding, we use beam search with beam size 5 and tweak the value of length penalty on the development set. The evaluation metrics are the scores of BLEU-1, BLEU-2, BLEU-3, BLEU-4~\cite{Bleu:papineni2002}, METEOR~\cite{Meteor:denkowski2014} and Rouge-L~\cite{ROUGE:Lin2004}.
+
+Results of T5\largem on XSum are obtained by running the summarization script provided by Huggingface transformers\footnote{\url{https://github.com/huggingface/transformers/tree/master/examples/pytorch/summarization}}. All the other results of baselines on seq2seq tasks are obtained from the corresponding papers.
+
+\subsection{Text Infilling}
+We follow \cite{BLM2020} and evaluate text infilling performance on the Yahoo Answers dataset \cite{YahooAnswers}, which contains 100K/10K/10K documents for train/valid/test respectively. The average document length is 78 words. To construct the text infilling task, we randomly mask a given ratio $r\in \{10\% \cdots 50\% \}$ of each document's tokens and the contiguous masked tokens are collapsed into a single blank. We finetune \modelx\largem on the training set for 5 epochs with dynamic masking, i.e. the blanks are randomly generated at training time. Similar to the sequence-to-sequence experiments, we use an AdamW optimizer with a peak learning rate 1e-5 and 6\% warm-up linear scheduler. 
+
+For comparison with previous work, we use the same test set constructed by \cite{BLM2020}. The evaluation metric is the BLEU score of the infilled text against the original document. We compare with two baselines: (1) BERT, which learns a left-to-right language model to generate the masked tokens on top of the blank representation, and (2) BLM proposed by \cite{BLM2020}, which can fill in the blank with arbitrary trajectories. 
+
+
+\subsection{Language Modeling}
+We evaluate the model's ability of language modeling with perplexity on BookWiki and accuracy on the LAMBDA dataset~\cite{LAMBADADataset2016}. 
+
+Perplexity is an evaluation criterion that has been well studied for language modeling. Perplexity is the exponentiation of the average cross entropy of a corpus.
+\begin{equation}
+    \text{PPL}=\exp(-\frac{1}{T}\sum_{t=1}^Tp(x_t|\myvec{x}_{<t}))
+\end{equation}
+where $\myvec{x}_{<t}=[x_0,\cdots,x_{t-1}]$. Since transformers can only operate on a window of fixed input size $w$, we cannot fully calculate $p(x_t|\myvec{x}_{< t})$ and can only calculate $p(x_t|\myvec{x}_{t-w:t-1})$. Even calculating this value for each token is prohibitively expensive, since we need to conduct $T$ evaluations of $w$-size contexts. To improve evaluation efficiency, we adopt \emph{overlapping evaluation}, where we advance the sliding windows by some overlap $o$ each time and only compute the cross entropy loss for the last $o$ tokens of the window. In our experiments we set $o=256$ for all the models.
+
+LAMBDA is a cloze-style dataset to test the ability of long-range dependency modeling. Each example is a passage consisting of 4-5 sentences with the last word missing and the model is required to predict the last word of the passage. Since we use WordPiece tokenization, a word can be split into several subword units. We use teacher forcing and consider the prediction correct only when all the predicted tokens are correct. 
+
+\section{Results on Other NLU Benchmarks}
+GLUE~\cite{GLUEBenchmark2018} is another widely-used NLU benchmark, including single sentence tasks (e.g. sentiment analysis~\cite{SentimentBank2013}) and sentence pair tasks (e.g. text similarity~\cite{TextualSimilarity2017} and natural language inference~\cite{MNLI2018,RTE2005}). The benchmark is usually considered as less challenging than SuperGLUE. SQuAD~\cite{SQuAD:RajpurkarZLL16,SQuADKnowWhatYou2018} is an extractive question answering benchmark. We further compare \model with BERT on the two benchmarks.
+
+The results on GLUE and SQuAD are shown in \Cref{tab:glue_result,tab:squad_result}. On the two benchmarks, GLM can still outperform BERT with the same amount of parameters, but with a smaller margin.
+\begin{table*}
+    \centering
+    \caption{Results on the GLUE dev set.}
+    \label{tab:glue_result}
+    \begin{tabular}{l*{9}{r}}
+        \toprule
+        Model & MNLI & QNLI & QQP & RTE & SST-2 & MRPC & CoLA & STS-B & Avg\\
+        \midrule
+        BERT\largem & 86.6 & 92.3 & 91.3 & 73.6 & 93.2 & 88.0 & 60.6 & 90.0 & 84.4\\
+        GLM\largem &  \textbf{86.7} & \textbf{92.8} & \textbf{91.5} & \textbf{74.0} & \textbf{93.5} & \textbf{90.0} & \textbf{61.4} & \textbf{90.7} & \textbf{85.1}\\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\begin{table}
+    \caption{Results on the SQuAD v1.1/v2.0 dev sets.}
+    \label{tab:squad_result}
+    \centering
+    \begin{tabular}{lrr}
+        \toprule
+        Model & \makecell{SQuAD v1.1\\EM/F1} & \makecell{SQuAD v2.0\\EM/F1}\\
+        \midrule
+        BERT\base & 80.8 / 88.5 & 73.7 / 76.3\\
+        GLM\base & \textbf{81.5} / \textbf{88.6} & \textbf{74.7} / \textbf{77.8} \\
+        \midrule
+        BERT\largem & 84.1 / 90.9 & 79.0 / 81.8 \\
+        GLM\largem & \textbf{85.4} / \textbf{91.6} & \textbf{80.3} / \textbf{83.3} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Text Generation Samples}
+We show texts generated by \docmodel given unseen contexts randomly sampled from the test set. We use top-$k$ random sampling with $k=40$ for generation and set maximum sequence length to 512. Some of the texts are cut short.
+
+\begin{example}
+    The Wyoming State Legislature is the legislative branch of the U.S. State of Wyoming. 
+    
+    \textbf{\model}: It consists of a state senate and a house of representatives. As of 2019, state senators are Steve Kish, Joe L. Williams, and Linda S. Bollens. Members of the Wyoming State Legislature are elected from single-member districts representing the majority of the state. The current state senate members are: In recent years, there have been four changes to the senate. The most recent is the creation of a six-seat district that includes all or part of the following: In the 2009 elections, the state senate members were elected to six-year terms. The current state house members are: The Wyoming Constitution assigns certain powers to the governor. Most notably, the governor is president of the senate and governor. However, if the governor desires to appoint a member to the Wyoming state senate, a law authorizes the governor to do so. The governor of Wyoming holds no legislative power but has the power to veto lawmakers, which is not limited to the veto of laws. Under the wyoming state constitution, the governor can veto the actions of the other members of the wyoming house of representatives. The governor can also appoint members of the wyoming senate. In addition, the governor can appoint members of the Wyoming house of representatives. Wyoming's constitution provides that the governor can appoint a member of the wyoming state senate to the wyoming supreme court, and the chairman of the wyoming senate.
+\end{example}
+
+\begin{example}
+    Jonathan Terry is a television and film actor. 
+    
+    \textbf{\model}: He was a voice actor for the ``X-Men" cartoon series. He was also a voice actor for ``the Simpsons" as well as ``the marvelous misadventures of superman. He also has voiced characters in ``the legend of korra" He has appeared on several television series, including ``the simpsons", ``the x-files", ``heroes" and ``the simpsons movie" as the character captain billy higgledy-pig, and the web series ``krusty mysteries" as the character Colonel Trungus. He wrote for ``the Guardian" newspaper. Jonathan Terry was born in London. Terry grew up in Surrey, England and attended the University of Sussex in the United Kingdom, graduating with a degree in english literature. He was a guest lecturer at King's College London, and then took two years of acting courses at the brit school of acting to prepare for his future career in the entertainment industry. Terry first appeared in the TV series ``the Simpsons" as the character captain Billy Higgledy-pig, but his character was only a one-time recurring character in the series' first six seasons. He later appeared as a regular for the show's final six seasons, and has been a frequent guest in the show since. He appeared in the first few episodes of ``" as the character major Jack Ryan. He has also appeared as part of the supporting cast of several episodes of ``the secret life of pets". He has also worked on ``the simpsons" TV show since ``the simpsons movie", most notably playing the roles of Captain Skeletor and the ghost of the same name. He plays characters in several films, including ``", ``", ``" and ``". He has appeared in music videos for the killers in 1993, the pretenders in 1995, and in the TV shows ``the royal" and ``the bill".
+\end{example}
+
+\begin{example}
+    Corona was a station along the port Washington branch of the long island rail road in the Corona section of queens, New York City. It was one of two stations built by the flushing railroad in Corona, this one having been at Grand Avenue (later called National Avenue, now National Street ) and 45th Avenue. 
+    
+    \textbf{\model}: It had a brick entrance building next to the tracks, and one platform with 2 side platforms. The station burned down and was rebuilt in 1908. The station closed on september 15, 1927, with the train service transferred from Grand Avenue to 45th Avenue. There were plans to build a subway extension to Corona, but it was never built. In the 1980s, two stations were constructed on the line, Corona Road and Corona Park. The new Corona station opened in 1988, and the original Corona station was demolished.
+\end{example}
+
+\begin{example}
+    Robert Lee Smith (born July 5, 1938) is a former American football cornerback in the national football league. He played for the Los Angeles Rams (1962–1965) and the Detroit Lions (1965–1966). He was also a kick and punt returner. 
+    
+    \textbf{\model}: In his four-year NFL career, he played in 33 games and started 14, registering 62 career interceptions. He completed his NFL career with five interceptions. Smith was born in La Canada Flintridge, Michigan, in 1938. He attended Bishop O' Dowd high school in Flintridge. Smith' s father was a pharmacist. He graduated from Michigan State University in 1958 with a degree in business administration. Smith played for the Michigan Wolverines football team from 1959 to 1963. In his two years as a reserve cornerback, he led the conference in interceptions with five. In 1962, he set the Wolverines' all-time interception record with 13, and was second overall in the 1962 season's Heisman Trophy voting. Smith also won the Dick Butkus award as the nation's outstanding linebacker. In 1961, the ``Los Angeles Times" wrote that Smith ``is an outstanding pass rusher, with an average of almost 100 yards per punt return." Smith was inducted into the university of Michigan athletic hall of honor in 1989 and the national football foundation hall of fame in 1991. He was elected to the Michigan sports hall of fame in 1995. Smith earned the honor because of his accomplishments prior to his NFL career. He was one of four Michigan players honored as first-overall selections in the 1964 NFL draft. The others were Joe Namath, Bill Nelsen, and Jerry Kramer. In 1966, the NFL gave players \$300,000 a season to play football. After his rookie season, he was not selected to play in the 1966 pro bowl. On January 13, 1966, the Rams traded smith to the Detroit Lions for Paul Hornung, and later that year he was traded to the Lions for Ray ``the Lion" Jones in exchange for Linebacker Jim ``the Hawk" Johnson. On September 10, 1968, he was traded back to Los Angeles for a second round pick in the 1970 draft. He was also traded to the St. Louis Cardinals for a second round pick in the 1970 draft. On June 2, 1970 he was cut by the Cardinals. On November 15, 1970, the Los Angeles Rams acquired Smith from the Lions in exchange for Linebacker Tony Harris. The Rams waived Smith during the September 1, 1972 offseason. Smith's number at Michigan State was \# 7 in 1969.
+\end{example}

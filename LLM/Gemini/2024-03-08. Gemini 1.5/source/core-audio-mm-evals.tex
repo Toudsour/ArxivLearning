@@ -1,0 +1,43 @@
+In addition to long-context evaluations on speech input, we also evaluate \modelname{} and \modelnameflash{} on several Automatic Speech Recognition (ASR) and Automatic Speech Translation (AST) benchmarks. These include internal benchmarks derived from YouTube (both English and 52 other languages), as well as public benchmarks like Multilingual Librispeech (MLS)~\cite{pratap2020mls}, FLEURS~\cite{conneau2023fleurs} and CoVoST-2~\cite{wang2020covost}.~\footnote{For these evaluations presented in this Section, we employ the model before the instruction-tuning phase for fair comparison with the other baselines.} Results are shown in Table~\ref{tab:my_label}. On FLEURS we evaluate a subset of 55 languages for which we have coverage our training data. On CoVoST-2 we evaluate on translating speech in 20 languages into English, reporting on the subset of languages that were seen by the model during pre-training. We report Word-Error-Rate (WER) on all ASR tasks, where lower is better, except the four segmented languages on FLEURS where we aggregate Character-Error-Rates (Chinese, Japanese, Korean and Thai). On AST we report BLEU scores.
+
+
+Our results indicate that \modelname{}, despite being a generalist model, significantly improves over specialist models like USM and Whisper that are trained exclusively for speech understanding on speech understanding benchmarks. Note, \modelname{} performs similarly to Gemini 1.0 Pro on Speech Understanding, showing that performance on non long-context tasks is not compromised by the addition of long-context abilities. Gemini 1.0 Ultra does offer slight benefits over 1.5 Pro, but the former is a model
+requiring more training compute and serving resources. Finally, while \modelnameflash{} ranks behind the more powerful generalist models in the Gemini 1.0 series and 1.5 Pro, it still outperforms specialist models.
+
+
+\begin{scriptsize}
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\textwidth}{!}{
+\begin{tabular}{ccccccccc} 
+\toprule
+\multicolumn{1}{c}{\multirow{2}{*}} & \multicolumn{1}{c}{\multirow{2}{*}{\textbf{Task}}} & \multicolumn{1}{c}{\multirow{2}{*}{\textbf{Metric}}} & \multicolumn{1}{c}{\multirow{2}{*}{\textbf{USM}}} & \multicolumn{1}{c}{\multirow{2}{*}{\textbf{Whisper}}} & \multicolumn{4}{c}{\textbf{Gemini}} \\\cmidrule{6-9} 
+&&&&& \textbf{1.0 Pro} & \textbf{1.0 Ultra} & 
+% \textbf{1.5 Pro} &  
+\makecell{\textbf{1.5 Flash}} &  \makecell{\textbf{1.5 Pro}} \\\midrule
+\multirowcell{11}{\textbf{Automatic}\\ \textbf{Speech}\\ \textbf{Recognition}} & \makecell{\textbf{YouTube}\\ (en-us)} & WER (↓) & 5.8\% & 6.5\% (v3) & 4.8\% & \sota{4.7\%} & 
+%\sota{4.6\%} & 
+4.9\% & 4.8\% \\\cmidrule{2-9}
+& \makecell{\textbf{YouTube}\\ (52 lang)} & WER (↓) & 22.8\% & 41.4\% (v3) & 22.5\%  & \sota{21.0\%} & 
+%22.2\% & 
+23.8\% & 22.6\% \\\cmidrule{2-9}
+& \makecell{\textbf{Multilingual}\\ \textbf{LibriSpeech}\\ (en-us)\\ \citep{pratap2020mls}} & WER (↓) & 7.0\% & 6.2\% (v2) & 4.8\%  & 4.4\% & 
+%4.6\% & 
+5.2\% & \sota{4.2\%} \\\cmidrule{2-9}
+& \makecell{\textbf{FLEURS}\\ (55 lang) \\ \citep{conneau2023fleurs}} & WER (↓) & 11.2\% & 16.6\% (v3) & 6.4\% & \sota{6.0\%} & 
+%6.6\% & 
+9.8\% & 6.5\% \\ \midrule
+\makecell{\textbf{Automatic}\\ \textbf{Speech}\\ \textbf{Translation}}& \makecell{\textbf{Covost 2}\\ (20 lang) \\ \citep{wang2020covost}} & BLEU (↑) & 31.5 & 29.4 (v2) & 40.0 & \sota{41.0} & 
+%40.1 & 
+36.1 & 39.4 \\
+\bottomrule 
+\end{tabular}
+}
+\captionsetup{justification=centering}
+\caption{Comparison of \modelname{} with USM, Whisper, Gemini 1.0 Pro and Gemini 1.0 Ultra on audio understanding tasks.}
+\label{tab:my_label}
+\end{table}
+
+\end{scriptsize}

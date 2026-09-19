@@ -1,0 +1,30 @@
+
+\paragraph{Generating Direct Answers for Search Tasks from Parametric Knowledge}
+\label{subsec:trec-information-seeking}
+
+Search engines have been effective information seeking tools for decades. Recently, there is much interest in paradigms such as conversational information-seeking~\cite{INR-081}. Here, we evaluate the models' ability to answer questions that are common for web search scenarios in addition to those requiring domain knowledge in previous sections. This is important for both evaluating our models' breadth of knowledge and examining its potential to help web search engines (such as providing direct answers along with the search results).
+
+We selected a set of search topics from TREC\footnote{https://trec.nist.gov/} (Text REtrieval Conference) for our evaluation. TREC is a public yearly information retrieval evaluation campaign organized by NIST since 1991. A TREC search test case (called a search topic) typically includes a search query and a description of the information seeking problem underlying the search query in detail. While conventional search evaluation tests retrieval systems by running search queries over a specific corpus and scoring retrieved documents, we format the descriptions as a prompt to our models and ask human raters to assess the quality of the responses. We used a diverse subset of 697 TREC topics covering web information seeking~\cite{collins2014trec}, complex tasks~\cite{yilmaz2015overview,10.1145/2911451.2914675}, and health misinformation~\cite{clarke2020overview}. We reported details of the topic selection and prompt templates in Appendix~\ref{app:information-seeking}.  Responses are generated using only parametric knowledge.
+
+We present human raters two models’ responses to the same prompt and ask them to rate the helpfulness of each response as well as their preference between the two. We randomly shuffled model responses when presenting them to avoid biases. The human raters came from a crowdsourcing platform and had passed a set of exam questions---our internal research shows that these questions are effective for selecting high quality raters. We reported details of the questions and metrics in Appendix~\ref{app:information-seeking}. Table~\ref{tab:is-helpfulness} reports the results of pointwise helpfulness ratings and pairwise model response preference.
+
+\begin{table}[h!]
+\centering
+\normalsize
+\begin{tabular}{lrrrrr}
+\toprule
+\multicolumn{1}{l}{\multirow{2}{*}{\normalsize\textbf{Measure}}} & \multicolumn{4}{c}{\textbf{Gemini}} \\\cmidrule{2-5}
+& \textbf{1.0 Pro} & \textbf{1.0 Ultra} & \textbf{1.5 Flash} & \textbf{1.5 Pro} \\\midrule %
+Helpfulness                                     & 76.7 ±0.7     & 80.4 ±0.6     & 82.3 ±0.9     & \sota{82.9} ±0.9 \\
+% Preference of AI Agent (vs. search engine)    & 53.6 ±0.9     & 58.4 ±0.8     & 57.9 ±1.2     & \sota{62.4} ±1.1 \\
+Preference (vs. 1.0 Pro)                        & -             & -             & 58.6 ±1.4     & \sota{59.2} ±1.4 \\
+Preference (vs. 1.0 Ultra)                      & -             & -             & 51.6 ±1.4     & \sota{55.8} ±1.3 \\
+\bottomrule
+\end{tabular}
+\caption{QA for web search topics: Human helpfulness ratings of model responses and preference across different Gemini 1.0 and 1.5 models on multiple TREC datasets~\cite{collins2014trec, yilmaz2015overview, 10.1145/2911451.2914675, clarke2020overview}. Likert scale ratings are converted to numeric scores and scaled to [0,100]. A preference $>50$ means preferred over the baseline for comparison. 95\% C.I. obtained by bootstrap.}
+\label{tab:is-helpfulness}
+\end{table}
+
+Per the pointwise ratings and rankings (Table~\ref{tab:is-helpfulness}), the Gemini 1.5 models have improved significantly over the 1.0 models in this task. Particularly, the Gemini 1.5 Flash model is comparable to the 1.0 Ultra model, and is significantly better than the 1.0 Pro model in both helpfulness ratings and model preference. The 1.5 Pro model performs the best by all measures, including a significantly stronger preference over the 1.0 Ultra model. \todo{writeme}.
+
+

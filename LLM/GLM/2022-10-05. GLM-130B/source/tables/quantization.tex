@@ -1,0 +1,59 @@
+\begin{table*}[t]
+\footnotesize
+\centering
+\caption{Left: Quantized \glm's performance on several benchmarks; Right: INT4 quantized \glm's inference speed (encode and decode) with FasterTransformer.}
+\vspace{-2mm}
+\begin{subtable}
+    \centering
+    \begin{threeparttable}
+    \centering
+    \renewcommand\tabcolsep{3pt}
+    \renewcommand\arraystretch{0.75}
+    \begin{tabular}{@{}llccc@{}}
+    \toprule[1.2pt]
+    \multirow{2}{*}{Model Precision} & \multicolumn{3}{c}{\glm} & GPT-3 \\ \cmidrule(l){2-4} \cmidrule(l){5-5} 
+                                     & FP16   & INT8   & INT4   & FP16  \\ \midrule
+    MMLU (acc, $\uparrow$)           & 44.75  & 44.71  & 44.80  & 43.9  \\
+    LAMBADA (acc, $\uparrow$)        & 80.21  & 80.21  & 79.47  & 76.2  \\
+    Pile (a part, BPB, $\downarrow$) & 0.634  & 0.638  & 0.641  & 0.74  \\ \bottomrule[1.2pt] %PTB ($\downarrow$)
+    % Wikitext-2 (ppl, $\downarrow$)   & 10.90  & 10.90  & 11.17  & -     \\
+    % Wikitext-103 (ppl, $\downarrow$) & 10.76  & 10.76  & 11.05  & -     \\ 
+    \end{tabular}
+    % \begin{tablenotes}
+    %     \item[*] Using  INT4 and FasterTransformer for inference.
+    % \end{tablenotes}
+    \end{threeparttable}
+\end{subtable}%
+\hspace{.02\linewidth}%
+\begin{subtable}
+    \centering
+    \begin{threeparttable}
+    \centering
+    \renewcommand\tabcolsep{2pt}
+    \renewcommand\arraystretch{0.95}
+    \begin{tabular}{@{}lcccc@{}}
+    \toprule[1.2pt]
+    GPU Type                     & \multicolumn{2}{c}{128 Enc./Dec.} & \multicolumn{2}{c}{512 Enc./Dec,} \\ \midrule
+    8 $\times$ A100 (40G)        & 0.15s           & 4.29s           & 0.18s           & 17.7s           \\
+    8 $\times$ V100 (32G)        & 0.31s           & 6.97s           & 0.67s           & 28.1s           \\
+    4 $\times$ RTX 3090 (24G)    & 0.37s           & 8.16s           & 1.30s           & 32.3s           \\
+    8 $\times$ RTX 2080 Ti (11G) & 0.39s           & 6.77s           & 1.04s           & 27.3s           \\ \bottomrule[1.2pt]
+    \end{tabular}
+    % \begin{tabular}{@{}lcccc@{}}
+    % \toprule[1.2pt]
+    % \multirow{2}{*}{GPU Type}    & \multicolumn{2}{c}{128 Tokens} & \multicolumn{2}{c}{512 Tokens} \\ \cmidrule(l){2-3} \cmidrule(l){4-5} 
+    %                              & Enc.           & Dec.          & Enc.           & Dec.          \\ \midrule
+    % 8 $\times$ A100 (40G)        & 0.15s          & 4.29s         & 0.18s          & 17.7s         \\
+    % 8 $\times$ V100 (32G)        & 0.31s          & 6.97s         & 0.67s          & 28.1s         \\
+    % 8 $\times$ RTX 3090 (24G)    & 0.28s          & 5.07s         & 0.92s          & 20.5s         \\
+    % 4 $\times$ RTX 3090 (24G)    & 0.37s          & 8.16s         & 1.30s          & 32.3s         \\
+    % 8 $\times$ RTX 2080 Ti (11G) & 0.39s          & 6.77s         & 1.04s          & 27.3s         \\ \bottomrule[1.2pt]
+    % \end{tabular}
+    % \begin{tablenotes}
+    %     \item[*] Using  INT4 and FasterTransformer for inference.
+    % \end{tablenotes}
+    \end{threeparttable}
+    \end{subtable}
+    \vspace{-4mm}
+\label{tab:quantization}
+\end{table*}

@@ -1,0 +1,18 @@
+\section{Related Work}
+\textbf{Pretrained Language Models.} Pretraining large-scale language models significantly improves the performance of downstream tasks. There are three types of pretrained models. First, autoencoding models learn a bidirectional contextualized encoder for natural language understanding via denoising objectives~\cite{devlinBERT2019,joshiSpanBERT2020,YangXLNet2019,RoBERTa,ALBERT:lan2020,ELECTRA:clark2020}. 
+% For example, BERT~\cite{devlinBERT2019} pretrains a large transformer model~\cite{Transformer2017} via masked language modeling to obtain contextualized word representations. 
+% SpanBERT~\cite{joshiSpanBERT2020} masks continuous spans of tokens for improved span representations. 
+Second, autoregressive models are trained with a left-to-right language modeling objective~\cite{GPT2018a,GPT2-2018,GPT3-2020}. 
+% GPT~\cite{GPT2018a} shows that the representations learned by generative pretraining can also improve language understanding. 
+% XLNet~\cite{YangXLNet2019} generalizes the autoregressive model with permutation language modeling to learn bidirectional attention for language understanding tasks. 
+Third, encoder-decoder models are pretrained for sequence-to-sequence tasks~\cite{songMASS2019,lewisBART2019,PALM2020,PEGASUS:zhang2020}. 
+% MASS~\cite{songMASS2019} maps an input text with continuous spans masked to the masked tokens.
+
+Among encoder-decoder models, BART~\cite{lewisBART2019} conducts NLU tasks by feeding the same input into the encoder and decoder, and taking the final hidden states of the decoder. Instead, T5~\cite{raffelT52020} formulates most language tasks in the text-to-text framework. However, both models require more parameters to outperform autoencoding models such as RoBERTa~\cite{RoBERTa}.
+UniLM~\cite{UniLM19,UniLMv220} unifies three pretraining models under the masked language modeling objective with different attention masks.
+
+% PALM~\cite{PALM2020} is pretrained for generating coherent text from a given context and adds a BERT-based autoencoding objective to the encoder.
+
+\textbf{NLU as Generation.} Previously, pretrained language models complete classification tasks for NLU with linear classifiers on the learned representations. GPT-2~\cite{GPT2-2018} and GPT-3~\cite{GPT3-2020} show that generative language models can complete NLU tasks such as question answering by directly predicting the correct answers without finetuning, given task instructions or a few labeled examples. However, generative models require much more parameters to work due to the limit of unidirectional attention. Recently, PET~\cite{PET:2001-07676,PET2:2009-07118} proposes to reformulate input examples as cloze questions with patterns similar to the pretraining corpus in the few-shot setting. It has been shown that combined with gradient-based finetuning, PET can achieve better performance in the few-shot setting than GPT-3 while requiring only 0.1\% of its parameters. Similarly, \citet{Augmented2020} and \citet{Augmented2021} convert structured prediction tasks, such as sequence tagging and relation extraction, to sequence generation tasks. 
+
+\textbf{Blank Language Modeling.} \citet{Fillin2020} and \citet{BLM2020} also study blanking infilling models. Different from their work, we pre-train language models with blank infilling objectives and evaluate their performance in downstream NLU and generation tasks.

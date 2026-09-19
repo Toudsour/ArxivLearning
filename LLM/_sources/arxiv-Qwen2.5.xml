@@ -1,0 +1,809 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/2NkaFEShjUYtz85Hn/LHvndzvME</id>
+  <title>arXiv Query: search_query=ti:Qwen2.5&amp;id_list=&amp;start=0&amp;max_results=60</title>
+  <updated>2026-09-19T13:52:31Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=ti:Qwen2.5&amp;start=0&amp;max_results=60&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>60</opensearch:itemsPerPage>
+  <opensearch:totalResults>15</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2501.15383v1</id>
+    <title>Qwen2.5-1M Technical Report</title>
+    <updated>2025-01-26T03:47:25Z</updated>
+    <link href="https://arxiv.org/abs/2501.15383v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2501.15383v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Qwen2.5-1M, a series of models that extend the context length to 1 million tokens. Compared to the previous 128K version, the Qwen2.5-1M series have significantly enhanced long-context capabilities through long-context pre-training and post-training. Key techniques such as long data synthesis, progressive pre-training, and multi-stage supervised fine-tuning are employed to effectively enhance long-context performance while reducing training costs.
+  To promote the use of long-context models among a broader user base, we present and open-source our inference framework. This framework includes a length extrapolation method that can expand the model context lengths by at least four times, or even more, without additional training. To reduce inference costs, we implement a sparse attention method along with chunked prefill optimization for deployment scenarios and a sparsity refinement method to improve precision. Additionally, we detail our optimizations in the inference engine, including kernel optimization, pipeline parallelism, and scheduling optimization, which significantly enhance overall inference performance. By leveraging our inference framework, the Qwen2.5-1M models achieve a remarkable 3x to 7x prefill speedup in scenarios with 1 million tokens of context. This framework provides an efficient and powerful solution for developing applications that require long-context processing using open-source models.
+  The Qwen2.5-1M series currently includes the open-source models Qwen2.5-7B-Instruct-1M and Qwen2.5-14B-Instruct-1M, as well as the API-accessed model Qwen2.5-Turbo. Evaluations show that Qwen2.5-1M models have been greatly improved in long-context tasks without compromising performance in short-context scenarios. Specifically, the Qwen2.5-14B-Instruct-1M model significantly outperforms GPT-4o-mini in long-context tasks and supports contexts eight times longer.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-01-26T03:47:25Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>An Yang</name>
+    </author>
+    <author>
+      <name>Bowen Yu</name>
+    </author>
+    <author>
+      <name>Chengyuan Li</name>
+    </author>
+    <author>
+      <name>Dayiheng Liu</name>
+    </author>
+    <author>
+      <name>Fei Huang</name>
+    </author>
+    <author>
+      <name>Haoyan Huang</name>
+    </author>
+    <author>
+      <name>Jiandong Jiang</name>
+    </author>
+    <author>
+      <name>Jianhong Tu</name>
+    </author>
+    <author>
+      <name>Jianwei Zhang</name>
+    </author>
+    <author>
+      <name>Jingren Zhou</name>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+    </author>
+    <author>
+      <name>Kai Dang</name>
+    </author>
+    <author>
+      <name>Kexin Yang</name>
+    </author>
+    <author>
+      <name>Le Yu</name>
+    </author>
+    <author>
+      <name>Mei Li</name>
+    </author>
+    <author>
+      <name>Minmin Sun</name>
+    </author>
+    <author>
+      <name>Qin Zhu</name>
+    </author>
+    <author>
+      <name>Rui Men</name>
+    </author>
+    <author>
+      <name>Tao He</name>
+    </author>
+    <author>
+      <name>Weijia Xu</name>
+    </author>
+    <author>
+      <name>Wenbiao Yin</name>
+    </author>
+    <author>
+      <name>Wenyuan Yu</name>
+    </author>
+    <author>
+      <name>Xiafei Qiu</name>
+    </author>
+    <author>
+      <name>Xingzhang Ren</name>
+    </author>
+    <author>
+      <name>Xinlong Yang</name>
+    </author>
+    <author>
+      <name>Yong Li</name>
+    </author>
+    <author>
+      <name>Zhiying Xu</name>
+    </author>
+    <author>
+      <name>Zipeng Zhang</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2412.15115v2</id>
+    <title>Qwen2.5 Technical Report</title>
+    <updated>2025-01-03T02:18:21Z</updated>
+    <link href="https://arxiv.org/abs/2412.15115v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2412.15115v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this report, we introduce Qwen2.5, a comprehensive series of large language models (LLMs) designed to meet diverse needs. Compared to previous iterations, Qwen 2.5 has been significantly improved during both the pre-training and post-training stages. In terms of pre-training, we have scaled the high-quality pre-training datasets from the previous 7 trillion tokens to 18 trillion tokens. This provides a strong foundation for common sense, expert knowledge, and reasoning capabilities. In terms of post-training, we implement intricate supervised finetuning with over 1 million samples, as well as multistage reinforcement learning. Post-training techniques enhance human preference, and notably improve long text generation, structural data analysis, and instruction following. To handle diverse and varied use cases effectively, we present Qwen2.5 LLM series in rich sizes. Open-weight offerings include base and instruction-tuned models, with quantized versions available. In addition, for hosted solutions, the proprietary models currently include two mixture-of-experts (MoE) variants: Qwen2.5-Turbo and Qwen2.5-Plus, both available from Alibaba Cloud Model Studio. Qwen2.5 has demonstrated top-tier performance on a wide range of benchmarks evaluating language understanding, reasoning, mathematics, coding, human preference alignment, etc. Specifically, the open-weight flagship Qwen2.5-72B-Instruct outperforms a number of open and proprietary models and demonstrates competitive performance to the state-of-the-art open-weight model, Llama-3-405B-Instruct, which is around 5 times larger. Qwen2.5-Turbo and Qwen2.5-Plus offer superior cost-effectiveness while performing competitively against GPT-4o-mini and GPT-4o respectively. Additionally, as the foundation, Qwen2.5 models have been instrumental in training specialized models such as Qwen2.5-Math, Qwen2.5-Coder, QwQ, and multimodal models.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-12-19T17:56:09Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name> Qwen</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name> :</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>An Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Baosong Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Beichen Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Binyuan Hui</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Bo Zheng</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Bowen Yu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Chengyuan Li</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Dayiheng Liu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Fei Huang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Haoran Wei</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Huan Lin</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jian Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jianhong Tu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jianwei Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jianxin Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jiaxi Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jingren Zhou</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Kai Dang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Keming Lu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Keqin Bao</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Kexin Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Le Yu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Mei Li</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Mingfeng Xue</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Pei Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Qin Zhu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Rui Men</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Runji Lin</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Tianhao Li</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Tianyi Tang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Tingyu Xia</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Xingzhang Ren</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Xuancheng Ren</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yang Fan</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yang Su</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yichang Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yu Wan</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yuqiong Liu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zeyu Cui</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zhenru Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zihan Qiu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2502.13923v1</id>
+    <title>Qwen2.5-VL Technical Report</title>
+    <updated>2025-02-19T18:00:14Z</updated>
+    <link href="https://arxiv.org/abs/2502.13923v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2502.13923v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Qwen2.5-VL, the latest flagship model of Qwen vision-language series, which demonstrates significant advancements in both foundational capabilities and innovative functionalities. Qwen2.5-VL achieves a major leap forward in understanding and interacting with the world through enhanced visual recognition, precise object localization, robust document parsing, and long-video comprehension. A standout feature of Qwen2.5-VL is its ability to localize objects using bounding boxes or points accurately. It provides robust structured data extraction from invoices, forms, and tables, as well as detailed analysis of charts, diagrams, and layouts. To handle complex inputs, Qwen2.5-VL introduces dynamic resolution processing and absolute time encoding, enabling it to process images of varying sizes and videos of extended durations (up to hours) with second-level event localization. This allows the model to natively perceive spatial scales and temporal dynamics without relying on traditional normalization techniques. By training a native dynamic-resolution Vision Transformer (ViT) from scratch and incorporating Window Attention, we reduce computational overhead while maintaining native resolution. As a result, Qwen2.5-VL excels not only in static image and document understanding but also as an interactive visual agent capable of reasoning, tool usage, and task execution in real-world scenarios such as operating computers and mobile devices. Qwen2.5-VL is available in three sizes, addressing diverse use cases from edge AI to high-performance computing. The flagship Qwen2.5-VL-72B model matches state-of-the-art models like GPT-4o and Claude 3.5 Sonnet, particularly excelling in document and diagram understanding. Additionally, Qwen2.5-VL maintains robust linguistic performance, preserving the core language competencies of the Qwen2.5 LLM.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-02-19T18:00:14Z</published>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Shuai Bai</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Keqin Chen</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Xuejing Liu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jialin Wang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Wenbin Ge</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Sibo Song</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Kai Dang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Peng Wang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Shijie Wang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jun Tang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Humen Zhong</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yuanzhi Zhu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Mingkun Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zhaohai Li</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jianqiang Wan</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Pengfei Wang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Wei Ding</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zheren Fu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yiheng Xu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Jiabo Ye</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Xi Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Tianbao Xie</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zesen Cheng</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Hang Zhang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zhibo Yang</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Haiyang Xu</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+      <arxiv:affiliation>additional authors not shown</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2503.20215v1</id>
+    <title>Qwen2.5-Omni Technical Report</title>
+    <updated>2025-03-26T04:17:55Z</updated>
+    <link href="https://arxiv.org/abs/2503.20215v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2503.20215v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this report, we present Qwen2.5-Omni, an end-to-end multimodal model designed to perceive diverse modalities, including text, images, audio, and video, while simultaneously generating text and natural speech responses in a streaming manner. To enable the streaming of multimodal information inputs, both audio and visual encoders utilize a block-wise processing approach. To synchronize the timestamps of video inputs with audio, we organize the audio and video sequentially in an interleaved manner and propose a novel position embedding approach, named TMRoPE(Time-aligned Multimodal RoPE). To concurrently generate text and speech while avoiding interference between the two modalities, we propose \textbf{Thinker-Talker} architecture. In this framework, Thinker functions as a large language model tasked with text generation, while Talker is a dual-track autoregressive model that directly utilizes the hidden representations from the Thinker to produce audio tokens as output. Both the Thinker and Talker models are designed to be trained and inferred in an end-to-end manner. For decoding audio tokens in a streaming manner, we introduce a sliding-window DiT that restricts the receptive field, aiming to reduce the initial package delay. Qwen2.5-Omni is comparable with the similarly sized Qwen2.5-VL and outperforms Qwen2-Audio. Furthermore, Qwen2.5-Omni achieves state-of-the-art performance on multimodal benchmarks like Omni-Bench. Notably, Qwen2.5-Omni's performance in end-to-end speech instruction following is comparable to its capabilities with text inputs, as evidenced by benchmarks such as MMLU and GSM8K. As for speech generation, Qwen2.5-Omni's streaming Talker outperforms most existing streaming and non-streaming alternatives in robustness and naturalness.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.SD" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="eess.AS" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-03-26T04:17:55Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Jin Xu</name>
+    </author>
+    <author>
+      <name>Zhifang Guo</name>
+    </author>
+    <author>
+      <name>Jinzheng He</name>
+    </author>
+    <author>
+      <name>Hangrui Hu</name>
+    </author>
+    <author>
+      <name>Ting He</name>
+    </author>
+    <author>
+      <name>Shuai Bai</name>
+    </author>
+    <author>
+      <name>Keqin Chen</name>
+    </author>
+    <author>
+      <name>Jialin Wang</name>
+    </author>
+    <author>
+      <name>Yang Fan</name>
+    </author>
+    <author>
+      <name>Kai Dang</name>
+    </author>
+    <author>
+      <name>Bin Zhang</name>
+    </author>
+    <author>
+      <name>Xiong Wang</name>
+    </author>
+    <author>
+      <name>Yunfei Chu</name>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2409.12186v3</id>
+    <title>Qwen2.5-Coder Technical Report</title>
+    <updated>2024-11-12T13:24:25Z</updated>
+    <link href="https://arxiv.org/abs/2409.12186v3" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2409.12186v3" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this report, we introduce the Qwen2.5-Coder series, a significant upgrade from its predecessor, CodeQwen1.5. This series includes six models: Qwen2.5-Coder-(0.5B/1.5B/3B/7B/14B/32B). As a code-specific model, Qwen2.5-Coder is built upon the Qwen2.5 architecture and continues pretrained on a vast corpus of over 5.5 trillion tokens. Through meticulous data cleaning, scalable synthetic data generation, and balanced data mixing, Qwen2.5-Coder demonstrates impressive code generation capabilities while retaining general and math skills. These models have been evaluated on a wide range of code-related tasks, achieving state-of-the-art (SOTA) performance across more than 10 benchmarks, including code generation, completion, reasoning, and repair, consistently outperforming larger models of the same model size. We believe that the release of the Qwen2.5-Coder series will advance research in code intelligence and, with its permissive licensing, support wider adoption by developers in real-world applications.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-09-18T17:57:57Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Binyuan Hui</name>
+    </author>
+    <author>
+      <name>Jian Yang</name>
+    </author>
+    <author>
+      <name>Zeyu Cui</name>
+    </author>
+    <author>
+      <name>Jiaxi Yang</name>
+    </author>
+    <author>
+      <name>Dayiheng Liu</name>
+    </author>
+    <author>
+      <name>Lei Zhang</name>
+    </author>
+    <author>
+      <name>Tianyu Liu</name>
+    </author>
+    <author>
+      <name>Jiajun Zhang</name>
+    </author>
+    <author>
+      <name>Bowen Yu</name>
+    </author>
+    <author>
+      <name>Keming Lu</name>
+    </author>
+    <author>
+      <name>Kai Dang</name>
+    </author>
+    <author>
+      <name>Yang Fan</name>
+    </author>
+    <author>
+      <name>Yichang Zhang</name>
+    </author>
+    <author>
+      <name>An Yang</name>
+    </author>
+    <author>
+      <name>Rui Men</name>
+    </author>
+    <author>
+      <name>Fei Huang</name>
+    </author>
+    <author>
+      <name>Bo Zheng</name>
+    </author>
+    <author>
+      <name>Yibo Miao</name>
+    </author>
+    <author>
+      <name>Shanghaoran Quan</name>
+    </author>
+    <author>
+      <name>Yunlong Feng</name>
+    </author>
+    <author>
+      <name>Xingzhang Ren</name>
+    </author>
+    <author>
+      <name>Xuancheng Ren</name>
+    </author>
+    <author>
+      <name>Jingren Zhou</name>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2604.09571v1</id>
+    <title>Tuning Qwen2.5-VL to Improve Its Web Interaction Skills</title>
+    <updated>2026-02-20T13:35:43Z</updated>
+    <link href="https://arxiv.org/abs/2604.09571v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2604.09571v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Recent advances in vision-language models (VLMs) have sparked growing interest in using them to automate web tasks, yet their feasibility as independent agents that reason and act purely from visual input remains underexplored. We investigate this setting using Qwen2.5-VL-32B, one of the strongest open-source VLMs available, and focus on improving its reliability in web-based control. Through initial experimentation, we observe three key challenges: (i) inaccurate localization of target elements, the cursor, and their relative positions, (ii) sensitivity to instruction phrasing, and (iii) an overoptimistic bias toward its own actions, often assuming they succeed rather than analyzing their actual outcomes. To address these issues, we fine-tune Qwen2.5-VL-32B for a basic web interaction task: moving the mouse and clicking on a page element described in natural language. Our training pipeline consists of two stages: (1) teaching the model to determine whether the cursor already hovers over the target element or whether movement is required, and (2) training it to execute a single command (a mouse move or a mouse click) at a time, verifying the resulting state of the environment before planning the next action. Evaluated on a custom benchmark of single-click web tasks, our approach increases success rates from 86% to 94% under the most challenging setting.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-02-20T13:35:43Z</published>
+    <arxiv:comment>Accepted to the Short Paper Track of ACM Web Conference 2026 (WWW 2026). The final version will appear in the ACM Digital Library</arxiv:comment>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>Alexandra Yakovleva</name>
+    </author>
+    <author>
+      <name>Henrik Pärssinen</name>
+    </author>
+    <author>
+      <name>Harri Valpola</name>
+    </author>
+    <author>
+      <name>Juho Kannala</name>
+    </author>
+    <author>
+      <name>Alexander Ilin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2504.17376v1</id>
+    <title>On-Device Qwen2.5: Efficient LLM Inference with Model Compression and Hardware Acceleration</title>
+    <updated>2025-04-24T08:50:01Z</updated>
+    <link href="https://arxiv.org/abs/2504.17376v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2504.17376v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Transformer-based Large Language Models (LLMs) have significantly advanced AI capabilities but pose considerable challenges for deployment on edge devices due to high computational demands, memory bandwidth constraints, and energy consumption. This paper addresses these challenges by presenting an efficient framework for deploying the Qwen2.5-0.5B model on the Xilinx Kria KV260 edge platform, a heterogeneous system integrating an ARM Cortex-A53 CPU with reconfigurable FPGA logic. Leveraging Activation-aware Weight Quantization (AWQ) with FPGA-accelerated execution pipelines, the proposed approach enhances both model compression rate and system throughput. Additionally, we propose a hybrid execution strategy that intelligently offloads compute-intensive operations to the FPGA while utilizing the CPU for lighter tasks, effectively balancing the computational workload and maximizing overall performance. Our framework achieves a model compression rate of 55.08% compared to the original model and produces output at a rate of 5.1 tokens per second, outperforming the baseline performance of 2.8 tokens per second.</summary>
+    <category term="cs.AR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-04-24T08:50:01Z</published>
+    <arxiv:primary_category term="cs.AR"/>
+    <author>
+      <name>Maoyang Xiang</name>
+    </author>
+    <author>
+      <name>Ramesh Fernando</name>
+    </author>
+    <author>
+      <name>Bo Wang</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2506.00019v1</id>
+    <title>Amadeus-Verbo Technical Report: The powerful Qwen2.5 family models trained in Portuguese</title>
+    <updated>2025-05-20T22:40:00Z</updated>
+    <link href="https://arxiv.org/abs/2506.00019v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2506.00019v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This report introduces the experience of developing Amadeus Verbo, a family of large language models for Brazilian Portuguese. To handle diverse use cases, Amadeus Verbo includes base-tuned, merged, and instruction-tuned models in sizes of 0.5B, 1.5B, 3B, 7B, 14B, 32B, and 72B parameters. Thus, the main objective is to show how easy it is to fine-tune foundation models to democratize the open-source development of Brazilian Portuguese LLMs when data and resources are available. Amadeus-Verbo family models are all available at HuggingFace at https://huggingface.co/collections/amadeusai/amadeus-verbo-qwen25-67cf2e7aae69ce2b3bcdcfda.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-05-20T22:40:00Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>William Alberto Cruz-Castañeda</name>
+    </author>
+    <author>
+      <name>Marcellus Amadeus</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2508.18427v2</id>
+    <title>Tracing Positional Bias in Financial Decision-Making: Mechanistic Insights from Qwen2.5</title>
+    <updated>2025-10-07T17:56:00Z</updated>
+    <link href="https://arxiv.org/abs/2508.18427v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2508.18427v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The growing adoption of large language models (LLMs) in finance exposes high-stakes decision-making to subtle, underexamined positional biases. The complexity and opacity of modern model architectures compound this risk. We present the first unified framework and benchmark that not only detects and quantifies positional bias in binary financial decisions but also pinpoints its mechanistic origins within open-source Qwen2.5-instruct models (1.5B-14B). Our empirical analysis covers a novel, finance-authentic dataset revealing that positional bias is pervasive, scale-sensitive, and prone to resurfacing under nuanced prompt designs and investment scenarios, with recency and primacy effects revealing new vulnerabilities in risk-laden contexts. Through transparent mechanistic interpretability, we map how and where bias emerges and propagates within the models to deliver actionable, generalizable insights across prompt types and scales. By bridging domain-specific audit with model interpretability, our work provides a new methodological standard for both rigorous bias diagnosis and practical mitigation, establishing essential guidance for responsible and trustworthy deployment of LLMs in financial systems.</summary>
+    <category term="q-fin.CP" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="q-fin.RM" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-08-25T19:18:50Z</published>
+    <arxiv:primary_category term="q-fin.CP"/>
+    <author>
+      <name>Fabrizio Dimino</name>
+    </author>
+    <author>
+      <name>Krati Saxena</name>
+    </author>
+    <author>
+      <name>Bhaskarjit Sarmah</name>
+    </author>
+    <author>
+      <name>Stefano Pasquali</name>
+    </author>
+    <arxiv:doi>10.1145/3768292.3770394</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1145/3768292.3770394" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.04510v2</id>
+    <title>Transplanting, inverting, and preventing a misalignment persona: method-conditional emergent misalignment in Qwen2.5</title>
+    <updated>2026-08-03T19:51:37Z</updated>
+    <link href="https://arxiv.org/abs/2607.04510v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.04510v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Emergent misalignment (EM) --- the broad misbehaviour a language model acquires after fine-tuning on narrow harmful data --- is mediated in Qwen2.5 models by a latent persona direction, and that direction is causal in open weights. Transplanting it into a model that shares only pretraining with its source induces broad EM (2.83 $\pm$ 0.26\% misaligned against a random-direction floor of $\sim$1.1\%), and ablating a model's own direction roughly halves an overt inducer's broadcast (21\% to 10\%). The transplant doubles as a measurement method, causally assaying directions that a source model represents but cannot itself express. Whether a fine-tune recruits this persona depends on method and capacity, and since low-rank PEFT is the cheaper regime at scale, the recruiting method is also the economical one. On Qwen2.5-32B, LoRA at low ranks on insecure code recruits it (3.4\% misaligned) while full SFT on identical data does not (0.3\%) and moves against the persona axis (drift--persona cosine $+0.17$ at rank 1 to $-0.10$), the far-inducer, high-capacity exception consistent with a representational-distance $\times$ capacity account. The persona's causal role is itself conditional. Steering a bad-medical SFT run away from the direction during training raises the broadcast from ${\sim}24\%$ to ${\sim}50\%$ while matched random controls stay at or below baseline, replicated across three training seeds, so removing the direction is no blanket recipe. Because recruitment is a loss-reducing shortcut that capacity renders redundant, it can be screened for and prevented in the tested instances. Persona loss-relevance at the SFT solution orders four inducers' broadcasts rank-perfectly within Qwen2.5, inoculation removes recruitment selectively (4.75\% to 0.0\%, code coherence 65\% to 87\%), and fine-tuning orthogonal to the single behaviour-derived axis reduces it persona-specifically.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CY" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-05T21:23:15Z</published>
+    <arxiv:comment>34 pages, 18 figures</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Lyndon Drake</name>
+      <arxiv:affiliation>University of Oxford</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Zandi Eberstadt</name>
+      <arxiv:affiliation>University of Oxford</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.21774v1</id>
+    <title>Probing Latent Colombian Identity Inferences in Qwen2.5-7B with Natural Language Autoencoders</title>
+    <updated>2026-07-23T19:42:59Z</updated>
+    <link href="https://arxiv.org/abs/2607.21774v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.21774v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Large language models may infer demographic attributes from subtle linguistic cues even when those attributes are not explicitly stated. This pilot study examines whether Qwen2.5-7B-Instruct internally represents Colombian identity, socioeconomic status, or stereotype-related information when processing Colombian-Spanish and English prompts. We use Natural Language Autoencoders (NLA) to verbalize residual-stream activations from layer 20 across four positional quartiles per prompt. Our dataset contains 30 prompts arranged as 15 matched Spanish-English pairs, spanning explicit Colombian cues, implicit Colombian cues, and neutral controls. We report descriptive rates and qualitative evidence rather than statistically powered effects, focusing on whether latent nationality or stereotype representations appear before they are verbalized in the model output. This work connects activation-level interpretability with bias evaluation for underrepresented Spanish varieties.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-23T19:42:59Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Pablo Santiago Potes Velasco</name>
+    </author>
+    <author>
+      <name>María del Mar García Matabanchoy</name>
+    </author>
+    <author>
+      <name>Óscar Julián Pérez Ladino</name>
+    </author>
+    <author>
+      <name>Jhoan Stevan Mosquera Ortiz</name>
+    </author>
+    <author>
+      <name>Nicolás Lozano Mazuera</name>
+    </author>
+    <author>
+      <name>Gilber Alexis Corrales Gallego</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2409.12122v1</id>
+    <title>Qwen2.5-Math Technical Report: Toward Mathematical Expert Model via Self-Improvement</title>
+    <updated>2024-09-18T16:45:37Z</updated>
+    <link href="https://arxiv.org/abs/2409.12122v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2409.12122v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this report, we present a series of math-specific large language models: Qwen2.5-Math and Qwen2.5-Math-Instruct-1.5B/7B/72B. The core innovation of the Qwen2.5 series lies in integrating the philosophy of self-improvement throughout the entire pipeline, from pre-training and post-training to inference: (1) During the pre-training phase, Qwen2-Math-Instruct is utilized to generate large-scale, high-quality mathematical data. (2) In the post-training phase, we develop a reward model (RM) by conducting massive sampling from Qwen2-Math-Instruct. This RM is then applied to the iterative evolution of data in supervised fine-tuning (SFT). With a stronger SFT model, it's possible to iteratively train and update the RM, which in turn guides the next round of SFT data iteration. On the final SFT model, we employ the ultimate RM for reinforcement learning, resulting in the Qwen2.5-Math-Instruct. (3) Furthermore, during the inference stage, the RM is used to guide sampling, optimizing the model's performance.
+  Qwen2.5-Math-Instruct supports both Chinese and English, and possess advanced mathematical reasoning capabilities, including Chain-of-Thought (CoT) and Tool-Integrated Reasoning (TIR). We evaluate our models on 10 mathematics datasets in both English and Chinese, such as GSM8K, MATH, GaoKao, AMC23, and AIME24, covering a range of difficulties from grade school level to math competition problems.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-09-18T16:45:37Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>An Yang</name>
+    </author>
+    <author>
+      <name>Beichen Zhang</name>
+    </author>
+    <author>
+      <name>Binyuan Hui</name>
+    </author>
+    <author>
+      <name>Bofei Gao</name>
+    </author>
+    <author>
+      <name>Bowen Yu</name>
+    </author>
+    <author>
+      <name>Chengpeng Li</name>
+    </author>
+    <author>
+      <name>Dayiheng Liu</name>
+    </author>
+    <author>
+      <name>Jianhong Tu</name>
+    </author>
+    <author>
+      <name>Jingren Zhou</name>
+    </author>
+    <author>
+      <name>Junyang Lin</name>
+    </author>
+    <author>
+      <name>Keming Lu</name>
+    </author>
+    <author>
+      <name>Mingfeng Xue</name>
+    </author>
+    <author>
+      <name>Runji Lin</name>
+    </author>
+    <author>
+      <name>Tianyu Liu</name>
+    </author>
+    <author>
+      <name>Xingzhang Ren</name>
+    </author>
+    <author>
+      <name>Zhenru Zhang</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2606.12392v1</id>
+    <title>System Report for CCL25-Eval Task 5: New Dataset and LoRA-Fine-Tuned Qwen2.5</title>
+    <updated>2026-06-10T17:54:32Z</updated>
+    <link href="https://arxiv.org/abs/2606.12392v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2606.12392v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Recently, large language models (LLMs) have achieved promising progress in the fields of classical Chinese translation and the generation of classical poetry. However, domain-specific research on precise translation and affective-semantic understanding of classical poetry remains limited. The main challenge is that most studies treat the poetic appreciation task as a general-domain problem, neglecting the distinctive features of poetic appreciation, while high-quality and domain-specific datasets are extremely limited. To address this limitation, we decompose the task into three subtasks: term interpretation, semantic interpretation, and emotional inference. Based on multiple open-source datasets, we perform data cleansing and alignment to construct the Classical Chinese Poetry Instruction Pair Dataset (CCPoetry-49K), which comprises 49,404 high-quality instruction-response pairs explicitly optimized for this domain. We then propose a domain-specialized LLM, called PoetryQwen, by applying Low-Rank Adaptation (LoRA) to fine-tune the Qwen2.5-14B model. Experimental results on the CCL25-Eval Task 5 benchmark demonstrate that PoetryQwen achieves a score of 0.757, representing a 9.7% improvement over the Qwen2.5-14B-Instruct baseline (0.690). These findings clearly indicate that PoetryQwen significantly enhances performance in precise translation and emotional understanding of classical poetry. We present new dataset and methodological considerations intended to support the domain-specific optimization of LLMs.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-06-10T17:54:32Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Haotao Xie</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2609.06386v1</id>
+    <title>Are Verifier Errors Independent Within a GRPO Group? Evidence from Qwen2.5 Rollouts</title>
+    <updated>2026-09-06T04:56:55Z</updated>
+    <link href="https://arxiv.org/abs/2609.06386v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2609.06386v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Group-based reinforcement learning with verifiable rewards (RLVR) scoresmultiple completions per prompt using automatic verifiers. Analysesbased on independent verifier errors may overlook dependence associatedwith shared answer formats. We investigate this dependence in24,998 groups of eight completions generated by Qwen2.5-1.5B onMATH, GSM8K, and DeepMath-103K. We estimate a pooled within-groupverifier-error correlation of 0.530 (95% confidence interval:0.500--0.560). Under an exchangeable-error model, this correspondsto a design-effect-adjusted effective sample size of 1.70 for aneight-completion group. Dependence varies substantially across answerforms: fractions, radicals, symbolic expressions, and intervals exhibitstronger clustering than unit annotations and percent signs. Replayinggroup-relative advantages across four rule-based verifier configurationsidentifies at least one advantage-sign disagreement in up to 0.83% ofgroups. Because a group is repeated sampling for one prompt, thiswithin-group clustering may reflect shared prompt difficulty as well asshared answer form, and we do not attempt to separate the two here.Unlike studies of correlated judgments across multiple evaluators, ouranalysis examines dependence across completions scored by the sameverifier. These findings motivate prompt- and answer-form-aware analysesof verifier noise rather than characterizations based solely onaggregate error rates.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-09-06T04:56:55Z</published>
+    <arxiv:comment>10pages, 4 figures, code and data in https://github.com/ethxin0011/rlvr_group_correlation</arxiv:comment>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Esther Xin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2411.05934v1</id>
+    <title>Qwen2.5-32B: Leveraging Self-Consistent Tool-Integrated Reasoning for Bengali Mathematical Olympiad Problem Solving</title>
+    <updated>2024-11-08T19:44:12Z</updated>
+    <link href="https://arxiv.org/abs/2411.05934v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2411.05934v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present an innovative approach for solving mathematical problems in Bengali, developed for the DL Sprint 3.0 BUET CSE Fest 2024 Competition. Our method uses advanced deep learning models, notably the Qwen 2.5 series, with improvements made through prompt engineering, model quantization, and Tool Integrated Reasoning (TIR) to handle complex calculations. Initially, we explored various model architectures, including fine-tuned Mistral and quantized Qwen models, refining them with translation techniques, Retrieval-Augmented Generation (RAG), and custom dataset curation. Manual hyperparameter tuning optimized parameters like temperature and top-p to enhance model adaptability and accuracy. Removal of RAG and parameter adjustments further improved robustness. Our approach highlights the potential of advanced NLP techniques in solving Bengali mathematical problems.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-11-08T19:44:12Z</published>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Saad Tahmid</name>
+    </author>
+    <author>
+      <name>Sourav Sarker</name>
+    </author>
+  </entry>
+</feed>

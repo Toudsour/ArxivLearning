@@ -1,0 +1,31 @@
+In addition to serving 2M+ context, Gemini 1.5 models were designed for high efficiency and low latency at all context lengths. For most queries, the time per output character dominates total request latency during transformer inference \cite{pope2023efficiently}, and this compounds for applications using chained prompts and agentic workflows.
+
+To assess the latency of Gemini 1.5 compared with other foundation model APIs across multiple languages, we report the average time per output character on English, Japanese, Chinese, and French queries. Latency measurements were taken from the Vertex AI streaming API for Gemini 1.5 and Claude 3, and from the OpenAI streaming API for GPT 3.5 and GPT 4. To account for variance in traffic load, we calculate the mean time per output character for 32 queries and report the minimum value across the 32 requests.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Language} & \makecell{\textbf{Gemini 1.5}\\\textbf{Flash}} & \makecell{\textbf{Gemini 1.5}\\\textbf{Pro}} & \makecell{\textbf{GPT-3.5}\\\textbf{Turbo}} & \makecell{\textbf{GPT-4}\\\textbf{Turbo}} & \makecell{\textbf{Claude 3}\\\textbf{Haiku}} & \makecell{\textbf{Claude 3}\\\textbf{Sonnet}} & \makecell{\textbf{Claude 3}\\\textbf{Opus}} \\
+\midrule
+English           & \sota{1.5}                                 & 4.3                                       & 2.6                                        & 6.8                                      & 2.2                                          & 6.2                                            & 10.5                                          \\
+Japanese          & \sota{4.3}                                 & 10.9                                      & 12.9                                       & 35.4                                     & 10.7                                         & 23.9                                           & 46.6                                          \\
+Chinese           & \sota{5.2}                                 & 14.1                                      & 18.4                                       & 53.4                                     & 12.8                                         & 30                                             & 55.3                                          \\
+French            & \sota{1.9}                                 & 4.7                                       & 4.1                                        & 10.7                                     & 3.0                                          & 6.8                                            & 13.4                                          \\
+\bottomrule
+\end{tabular}
+\caption{Time per output character (ms) of various APIs for English, Japanese, Chinese, and French responses, given inputs of 10,000 characters. \modelnameflash{} achieves the fastest output generation for all languages tested.}
+\label{tab:time_per_output_char}
+\end{table}
+
+Across all four evaluated languages, \modelnameflash{} yields the fastest output generation of all models, and \modelname{} shows faster generation than GPT-4 Turbo, Claude 3 Sonnet, and Claude 3 Opus (see Table~\ref{tab:time_per_output_char}). For English queries, \modelnameflash{} generates over 650 characters per second, more than 30\% faster than Claude 3 Haiku, the second fastest of the models evaluated.
+
+% In Figure~\ref{fig:cost_vs_performance}, we show the tradeoff between cost and benchmark performance of the Gemini 1.5 models, compared to GPT and Claude 3 models. To summarize both textual and multimodal performance, we plot the average of the MMLU and MMMU scores of the models against the public API cost of 1 million input and output tokens. Under these benchmarks, \modelname{} and \modelnameflash{} establish a new pareto frontier in cost and performance of multimodal model APIs. These results depend on the model serving configurations and reflect the APIs as measured in May, 2024.
+
+% \begin{figure}[t]
+% \centering
+%  \includegraphics[width=.85\textwidth,keepaspectratio]{figs/efficiency/performance_vs_cost.pdf}
+%  \caption{Gemini 1.5 models establish a new pareto frontier in cost and quality on standard benchmarks for multimodal models, as measured by averaging MMLU \citep{mmlu} for general text performance and MMMU \citep{mmmu} for multimodal performance.}
+%  \label{fig:cost_vs_performance}
+% \end{figure}
+

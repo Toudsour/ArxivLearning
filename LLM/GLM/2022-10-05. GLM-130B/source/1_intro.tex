@@ -1,0 +1,121 @@
+
+
+\section{Introduction}
+Large language models (LLMs), particularly those with over 100 billion (100B) parameters~\citep{brown2020language,thoppilan2022lamda,rae2021scaling,chowdhery2022palm,wang2021ernie}, have presented attractive % but mysterious
+scaling laws~\citep{wei2022emergent}, where emergent zero-shot and few-shot capabilities suddenly arose.
+%For example, GPT-3~\citep{brown2020language} with 175 billion parameters achieves better performance with 32 labeled examples than fully-supervised BERT-Large on a variety of benchmarks. 
+Among them, GPT-3~\citep{brown2020language} with 175B parameters pioneers the study of 100B-scale LLMs by strikingly generating better performance with 32 labeled examples than the fully-supervised BERT-Large model on a variety of benchmarks. 
+However, both GPT-3 (and many other closed-sourced 100B-scale ones)---the model itself---and how it can be trained, have been thus far intransparent to the public. 
+It is of critical value to train a high-quality LLM of such scale with both the model and training process shared with everyone.  %certainly with ethical concerns in mind. 
+%\jie{it is not that ``therefore''}
+
+%\jie{could highlight the goal}
+We thus \textit{aim to pre-train an open and highly-accurate 100B-scale model} with ethical concerns in mind. 
+Over the course of our attempt, we have come to realize that pre-training a dense LLM at such a scale raises numerous unexpected technical and engineering challenges compared to training 10B-scale models, in terms of pre-training efficiency, stability, and convergence.  
+Similar difficulties have also been concurrently observed in training OPT-175B~\citep{zhang2022opt} and BLOOM-176B~\citep{scao2022what}, further demonstrating the significance of GPT-3 as a pioneer study. 
+
+\input{tables/tldr_table}
+
+In this work, we introduce the pre-training of a 100B-scale model---\glm, in terms of engineering efforts, model design choices, training strategies for efficiency and stability, and quantization for affordable inference. 
+As it has been widely realized that it is computationally unaffordable to empirically enumerate all possible designs for training 100B-scale LLMs, we present not only the successful part for training \glm but also many of the failed options and lessons learned. 
+Particularly, the training stability is {the} decisive factor in the success of training models of such a scale. 
+Different from practices such as manually adjusting learning rates in OPT-175B and using embedding norm in the sacrifice of performance in BLOOM-176B, we experiment with various options and find the strategy of embedding gradient shrink can significantly stabilize the training of \glm.  
+
+Specifically, \glm is a bilingual (English and Chinese) bidirectional dense model with 130 billion parameters, pre-trained over 400 billion tokens 
+on a cluster of 96 NVIDIA DGX-A100 (8$\times$40G) GPU nodes 
+between May 6 and July 3, 2022. 
+Instead of using the GPT-style architecture, we adopt the  General Language Model (GLM) algorithm~\citep{du2022glm} to leverage its bidirectional attention advantage and autoregressive blank infilling objective. 
+Table~\ref{tab:intro} summarizes the comparison between \glm, GPT-3 and another two open-source efforts---OPT-175B and BLOOM-176B, as well as PaLM 540B~\citep{chowdhery2022palm}---a 4$\times$ larger model---as a reference. 
+% \yuxiao{xxx}
+
+Altogether, the conceptual uniqueness and engineering efforts enable \glm to exhibit performance that surpasses the level of GPT-3 on a wide range of benchmarks (in total 112 tasks) and also outperforms PaLM 540B in many cases, while outperformance over GPT-3 has not been observed in OPT-175B and BLOOM-176B (Cf. Figure ~\ref{fig:intro} left). 
+For zero-shot performance, \glm is better than GPT-3 175B (+5.0\%), OPT-175B (+6.5\%), and BLOOM-176B (+13.0\%) on LAMBADA~\citep{paperno2016lambada}, and achieves 3$\times$ better performance than GPT-3 on Big-bench-lite~\citep{srivastava2022beyond}. 
+For the 5-shot MMLU~\citep{hendrycks2021measuring} tasks, it is  better than GPT-3 175B (+0.9\%) and BLOOM-176B (+12.7\%). 
+As a bilingual LLM also in Chinese, it offers significantly better results than ERNIE TITAN 3.0 260B~\citep{wang2021ernie}---the largest Chinese LLM---on 7 zero-shot CLUE~\citep{xu2020clue} datasets (+24.26\%) and 5 zero-shot FewCLUE~\citep{xu2021fewclue} ones (+12.75\%). 
+Importantly, as summarized in Figure~\ref{fig:intro} right, \glm as an open model is associated with \textit{significantly less bias and generation toxicity than its 100B-scale counterparts}. 
+%\yuxiao{debating to make them an item list?}
+
+
+Finally, we design \glm to empower as many people as possible to conduct 100B-scale LLM studies. 
+First, instead of using 175B+ parameters as OPT and BLOOM, the 130B size is decided because such a size supports inference on a single A100 (8$\times$40G) server. 
+Second, to further lower the GPU requirements, we quantize \glm into INT4 precision without post training  while OPT and BLOOM can only reach INT8. 
+Due to a unique property of the GLM architecture, \glm's INT4 quantization introduces negligible performance degradation, e.g., -0.74\% on LAMBADA and even +0.05\% on MMLU, making it still better than the uncompressed GPT-3. 
+This enables \glm's fast inference with performance guarantee on a server of 4$\times$RTX 3090 (24G) or 8$\times$RTX 2080 Ti (11G), \textit{the most affordable GPU required for using 100B-scale LLMs to date. }
+
+We open-source the model checkpoints, code, training logs, related toolkits, and lessons learned. 
+
+%Based on which people can easily reproduce all our evaluation, and do fast offline inference on their own machines with hardwares as popularized as 4 $\times$ RTX 3090 (24G) or 8 $\times$ RTX 2080 Ti (11G).
+
+
+
+% \yuxiao{shall we add a table summarizing the difference btn 130b and gpt/bloom/opt/others on its sec 2.1, 2.2, 3, and int4/3090/2080, and even results (who is the best)?
+% I recall Aohan has one slide on part of these items. }
+% \xiao{That's a table I previously draw in 2\_TLDR.tex. But I find it maybe too large to be in an ICLR submission (max 9 pages). Need some discussion here.}
+% \yuxiao{to most people, their first thought would be: this work repeats GPT-3, opt, bloom, and ask what is the difference? a clear answer to this may be more important than other details. my 2cents. we can try to shrink the table if it is too big}
+
+% \begin{figure}[t]
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/timeline.pdf}
+%     \vspace{-8mm}
+%     \caption{Timeline of \glm's development over 9 months. }
+%     \vspace{-5mm}
+%     \label{fig:layernorm}
+% \end{figure}
+
+
+
+
+\hide{%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+
+\section{Introduction}
+Large Language Models (LLMs), which refers to transformer-based~\citep{vaswani2017attention} statistical language models with an enormous quantity of parameters trained on web-scale text contents, have experienced a surge in the past few years.
+Particularly, those who exceed 100 billion parameters, to which we use ``LLMs'' to refer to in a narrow sense~\citep{brown2020language,thoppilan2022lamda,rae2021scaling,chowdhery2022palm,wang2021ernie},  have presented attractive but mysterious scaling laws, where emergent zero-shot and few-shot capabilities suddenly arise~\citep{wei2022emergent}.
+Despite much controversy on whether merely scaling LLMs leads to general machine intelligence, now it is generally accepted that we shall look into LLMs.
+
+Nevertheless, academic  researchers and individual developers have been suffered from limited access and poor usability of LLMs.
+For accessibility, most LLMs are unavailable to public and a few of them~\citep{brown2020language,lieber2021jurassic} provide intransparent limited APIs with fees.
+For usability, even if these LLMs are open-sourced, most individuals and academic institutions can hardly afford the outrageous cost for inference, let alone further tuning.
+``LLM Monopoly'' does no good to LLM's development, as it requires the whole community's exertion, including big companies, academia, and individuals, to push LLM's boundary and realize its promised welfare to people.
+
+In this work, we introduce \glm as an initial step to fulfill our commitment of ``LLM Inclusivity''.
+It is a GLM~\citep{du2022glm} language model possessing 130 billion parameters and is pre-trained over both English and Chinese corpora for 400 billion tokens.
+\glm's effort is in concurrence with recent OPT-175B~\citep{zhang2022opt} and BLOOM-176B~\citep{scao2022what} to open-source and popularize the research and use of LLMs.
+However, compared to them \glm is uniquely focusing on offering our community a powerful and high-usability LLM, from the very beginning of its conception and design.
+Specifically, our elaboration covers the four main aspects concerning an LLM's architecture, objective, training, and inference. For the first time, 
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Architecture}: we adopt bidirectional GLM instead of unidirectional GPT in an LLM and demonstrate its superiority in downstream evaluation. Other necessary components are also identified.
+    \item \textbf{Objective}: we include Multitask Instruction Pre-training (MIP), along with the autoregressive blank infilling objective of GLM, as the LLM's objective.
+    \item \textbf{Training Strategy}: we unveil part of hidden reasons behind the extreme instability in LLM's pre-training, and propose effective strategies to stabilize its training without harming performance.
+    \item \textbf{Inference}: we quantize \glm, a 130B LLM, into INT4 precision with little performance loss to allow its fast inference on even 4 $\times$ RTX 3090 Ti (24G) or 8 $\times$ RTX 2080 Ti (11G).
+\end{itemize}
+
+% \du{Move this sentence to acknowledge}
+% \glm's training is sponsored by an AI startup and it lasts 60 days to train over 400 billion English and Chinese tokens, together with 5\% of which are for Multitask Instruction Pre-training (MIP) enlightened by recent literature~\citep{wei2022finetuned,sanh2022multitask}.
+In the end, it turns out that our design and training enable \glm, a bilingual language model, to outperform similar-sized LLMs such as GPT-3 175B~\citep{brown2020language}, BLOOM-176B~\citep{scao2022what}, and ERNIE Titan 3.0 (260B)~\citep{wang2021ernie} over a wide range of zero-shot and few-shot benchmarks, including language modeling~\citep{paperno2016lambada,marcinkiewicz1994building}, multiple-choice question answering~\citep{hendrycks2021measuring}, and versatile reasoning challenges~\citep{srivastava2022beyond} and Chinese language tasks~\citep{xu2020clue,xu2021fewclue}.
+It even outstrips PaLM-540B~\citep{chowdhery2022palm}, a 4$\times$ larger language model, on zero-shot language modeling dataset LAMBADA~\citep{paperno2016lambada} and zero-shot BIG-bench-lite~\citep{srivastava2022beyond} to set up new records.
+
+To sum up, we introduce our following contributions regarding LLMs and \glm in this work 
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item We demonstrate our long-term commitment towards ``LLM Inclusivity'' technically and economically. It cares about the participation of all community members in LLMs' research and application. We appeal to all individuals and organizations in this field for joint efforts in this commission.
+    \item We introduce \glm, an open and inclusive bilingual LLM. It is fully optimized for high quality and popularization on its architecture, training and inference strategies. Our experiments on extensive zero-shot and few-shot benchmarks shows that \glm can be competent and even better than its counterparts such as GPT-3 175B, OPT-175B, and BLOOM 176B.
+    \item We open-source model checkpoints, code, training logs, and toolkit related to \glm. Based on which people can easily reproduce all our evaluation, and do fast offline inference on their own machines with hardwares as popularized as 4 $\times$ RTX 3090 (24G) or 8 $\times$ RTX 2080 Ti (11G).
+\end{itemize}
+
+
+% \yuxiao{shall we add a table summarizing the difference btn 130b and gpt/bloom/opt/others on its sec 2.1, 2.2, 3, and int4/3090/2080, and even results (who is the best)?
+% I recall Aohan has one slide on part of these items. }
+% \xiao{That's a table I previously draw in 2\_TLDR.tex. But I find it maybe too large to be in an ICLR submission (max 9 pages). Need some discussion here.}
+% \yuxiao{to most people, their first thought would be: this work repeats GPT-3, opt, bloom, and ask what is the difference? a clear answer to this may be more important than other details. my 2cents. we can try to shrink the table if it is too big}
+
+% \begin{figure}[t]
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/timeline.pdf}
+%     \vspace{-8mm}
+%     \caption{Timeline of \glm's development over 9 months. }
+%     \vspace{-5mm}
+%     \label{fig:layernorm}
+% \end{figure}
+
+}%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

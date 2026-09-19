@@ -1,0 +1,22 @@
+\begin{table}[t]
+    \footnotesize
+    \centering
+    \caption{Decoding speed in our real trials between BLOOM-176B~\citep{scao2022what} (from Huggingface Transformers) and \glm's implementation in 16-bit precision with 8 $\times$ A100 (80G).}
+    \vspace{-1mm}
+    \begin{threeparttable}
+    \centering
+    \renewcommand\tabcolsep{8pt}
+    % \renewcommand\arraystretch{0.92}
+    \begin{tabular}{@{}lcccc@{}}
+    \toprule[1.2pt]
+    Decode Tokens & 128                                  & 512                                   & 1024                                  & 2048                                  \\ \midrule
+    BLOOM-176B    & 36.76s                               & 137.91s                               & 287.93s                               & 631.81s                               \\
+    \glm          & 4.40s \textcolor{red}{($\times$8.4)} & 18.77s \textcolor{red}{($\times$7.3)} & 39.81s \textcolor{red}{($\times$7.2)} & 89.88s \textcolor{red}{($\times$7.0)} \\ \bottomrule[1.2pt]
+    \end{tabular}
+    % \begin{tablenotes}
+    %     \item[*] 
+    % \end{tablenotes}
+    \end{threeparttable}
+    \label{tab:fastertransformer}
+    \vspace{-3mm}
+\end{table}

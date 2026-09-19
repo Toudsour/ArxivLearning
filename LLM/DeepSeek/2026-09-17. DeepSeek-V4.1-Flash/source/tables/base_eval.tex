@@ -1,0 +1,56 @@
+\begin{table}[!h]
+    \centering
+    \footnotesize
+    \caption{
+        Comparison among DeepSeek-V4-Flash-Base, DeepSeek-V4-Pro-Base, and DeepSeek-V4.1-Flash-Base.
+        All models are evaluated in our internal framework and share the same evaluation setting.
+        Scores with a gap not exceeding 0.3 are considered to be at the same level.
+        The highest score in each row is in \textbf{bold font}, and the second is \underline{underlined}. 
+    }
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{@{}c l c | c c c@{}}
+    \toprule
+    & \multirow{2}{*}{\centering \textbf{Benchmark {\tiny (Metric)}}}
+    & \multirow{2}{*}{\textbf{\# Shots}}
+    & \textbf{DeepSeek-V4-Flash}
+    & \textbf{DeepSeek-V4-Pro}
+    & \textbf{DeepSeek-V4.1-Flash} \\
+    & & & \textbf{Base} & \textbf{Base} & \textbf{Base} \\
+    \midrule
+    & Architecture & - & MoE & MoE & MoE\\
+    & \# Activated Params & - & 13B & 49B & 8B/16B \\
+    & \# Backbone Params & - & 284B & 1.6T & 552B \\
+    \midrule
+    \multirow{6}{*}{World Knowl.}
+    & AGIEval {\tiny (EM)} & 3-5-shot & \underline{83.9} & \textbf{84.4} & 83.4 \\
+    & MMLU-Pro {\tiny (EM)} & 5-shot & 68.3 & \underline{73.5} & \textbf{74.1} \\
+    & C-Eval {\tiny (EM)} & 5-shot & \underline{92.1} & \textbf{93.1} & \underline{92.1} \\
+    & MultiLoKo {\tiny (LLM-Judge)} & 5-shot & 42.6 & \textbf{50.9} & \underline{45.5}\\
+    & Simple-QA verified {\tiny (EM)} & 25-shot & 30.1 & \textbf{55.2} & \underline{42.3} \\
+    & SuperGPQA {\tiny (EM)} & 5-shot & 46.5 & \textbf{53.9} & \underline{53.1} \\
+    \midrule
+    \multirow{4}{*}{Lang. \& Reas.}
+    & BBH {\tiny (EM)} & 3-shot & \underline{86.9} & \textbf{87.5} & 86.1 \\
+    & BBEH {\tiny (EM)} & 1-shot & 25.4 & \textbf{29.8} & \underline{27.2} \\
+    & DROP {\tiny (F1)} & 1-shot & \textbf{88.6} & \textbf{88.7} & 87.9 \\
+    & HellaSwag {\tiny (EM)} & 0-shot & 85.7 & \textbf{88.0} & \underline{87.2} \\
+    \midrule
+    \multirow{5}{*}{Code \& Math}
+    & BigCodeBench {\tiny (Pass@1)} & 3-shot & 56.8 & \underline{59.2} & \textbf{60.6} \\
+    & HumanEval {\tiny (Pass@1)} & 0-shot & 69.5 & \underline{76.8} & \textbf{79.4} \\
+    & GSM8K {\tiny (EM)} & 8-shot & 90.8 & \underline{92.6} & \textbf{93.0} \\
+    & MATH {\tiny (EM)} & 4-shot & 57.4 & \textbf{64.5} & \underline{61.1} \\
+    & MGSM {\tiny (EM)} & 8-shot & \textbf{85.7} & \underline{84.4} & 80.2 \\
+    \midrule
+    \multirow{1}{*}{Long Context}
+    & LongBench-V2 {\tiny (EM)} & 1-shot & 44.7 & \textbf{51.5} & \underline{45.2}\\
+    \midrule
+    \multirow{4}{*}{Multimodal}
+    & MMMU-Pro {\tiny (EM)}  & 4-shot & - & - & 56.5 \\
+    & CVBench {\tiny (EM)}  & 4-shot & - & - & 77.9 \\
+    & DocVQA {\tiny (LLM-Judge)} & 4-shot & - & - & 95.6 \\
+    & RefCOCO-avg {\tiny (Acc@0.5)} & 0-shot & - & - &86.0 \\
+    \bottomrule
+    \end{tabular}
+    \label{tab:base}
+\end{table}

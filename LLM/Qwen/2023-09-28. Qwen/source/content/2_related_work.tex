@@ -1,0 +1,45 @@
+\section{Related Work}
+\label{sec:related-work}
+
+\subsection{Large Language Models}
+The excitement of LLM began with the introduction of the Transformer architecture~\citep{transformer}, which was then applied to pretraining large-scale data by researchers such as \citet{gpt, bert, roberta}. These efforts led to significant success in transfer learning, with model sizes growing from \num{100} million to over \num{10} billion parameters~\citep{t5, megatron}. 
+
+In 2020, the release of GPT-3, a massive language model that is \num{10} times larger than T5, demonstrated the incredible potential of few-shot and zero-shot learning through prompt engineering and in-context learning, and later chain-of-thought prompting~\citep{cot}. This success has led to a number of studies exploring the possibilities of further scaling these models~\citep{bloom, opt,  glm, glm-130b, gshard, switch_transformer, glam, gpt-neo, gopher, chinchilla, palm, LaMDA}. As a result, the community has come to view these large language models as essential foundations for downstream models~\citep{foundation_models}. 
+
+The birth of ChatGPT~\citep{chatgpt} and the subsequent launch of GPT-4~\citep{gpt4} marked two historic moments in the field of artificial intelligence, demonstrating that large language models (LLMs) can serve as effective AI assistants capable of communicating with humans. These events have sparked interests among researchers and developers in building language models that are aligned with human values and potentially even capable of achieving artificial general intelligence (AGI)~\citep{palm2, claude, claude2}.
+
+One notable development in this area is the emergence of open-source LLMs, specifically LLaMA~\citep{llama} and \llamatwo{}~\citep{llama2}, which have been recognized as the most powerful open-source language models ever created. This has led to a surge of activity in the open-source community~\citep{huggingface}, with a series of large language models being developed collaboratively to build upon this progress~\citep{mpt, falcon, chatglm2, baichuan2, internlm}. 
+
+
+\subsection{Alignment}
+
+The community was impressed by the surprising effectiveness of alignment on LLMs. Previously, LLMs without alignment often struggle with issues such as repetitive generation, hallucination, and deviation from human preferences. Since 2021, researchers have been diligently working on developing methods to enhance the performance of LLMs in downstream tasks~\citep{flan, t0, flan-collection, flanv2, bloomz}. Furthermore, researchers have been actively exploring ways to align LLMs with human instructions~\citep{instructgpt, askell2021general, PMP, cai}. 
+One major challenge in alignment research is the difficulty of collecting data. While OpenAI has utilized its platform to gather human prompts or instructions, it is not feasible for others to collect such data. 
+
+However, there has been some progress in this area, such as the self-instruct approach proposed in~\cite {self_instruct}. This innovative work offers a potential solution to the data collection problem in alignment research. As a result, there has been a surge in open-source chat data, including Alpaca~\citep{alpaca}, MOSS~\citep{moss}, Dolly~\citep{dolly}, Evol-Instruct~\citep{wizardlm}, and others~\citep{self_align, expertprompting, baize, phoenix, ultrachat, belle, firefly}. Similarly, there has been an increase in open-source chat models, such as Alpaca~\citep{alpaca}, Vicuna~\citep{vicuna}, Guanaco~\citep{qlora}, MOSS~\citep{moss},  WizardLM~\citep{wizardlm}, and others~\citep{baize, phoenix, ultrachat, tulu}.
+
+To train an effective chat model, available solutions are mostly based on SFT and RLHF~\citep{instructgpt}. 
+While SFT is similar to pretraining, it focuses on instruction following using the aforementioned data. However, for many developers, the limited memory capacity is a major obstacle to further research in SFT. As a result, parameter-efficient tuning methods, such as LoRA~\citep{lora} and Q-LoRA~\citep{qlora}, have gained popularity in the community. LoRA tunes only low-rank adapters, while Q-LoRA builds on LoRA and utilizes 4-bit quantized LLMs and paged attention~\citep{bnb, gptq, pageattention}. In terms of RLHF, recent methods such as PPO~\citep{ppo, llama2} have been adopted, but there are also alternative techniques aimed at addressing the complexity of optimization, such as RRHF~\citep{yuan2023rrhf}, DPO~\citep{dpo}, and PRO~\citep{pro}. Despite the ongoing debate about the effectiveness of RLHF, more evidence is needed to understand how it enhances the intelligence of LLMs and what potential drawbacks it may have.
+
+
+\subsection{Tool Use and Agents} 
+
+LLM's planning function allows for the invocation of tools, such as APIs or agent capabilities, through in-context learning, as demonstrated by \citet{toolformer}. \citet{yao2022react} introduced ReAct, a generation format that enables the model to generate thoughts on which tool to use, accept input from API observations, and generate a response. GPT-3.5 and GPT-4, when prompted with few shots, have shown consistent and impressive performance.
+In addition to tool usage, LLMs can utilize external memory sources like knowledge bases~\citep{chatdb, memorybank} or search engines~\citep{webgpt, webglm} to generate more accurate and informative answers. This has led to the popularity of frameworks like LangChain~\citep{langchain}.
+The research on LLMs for tool use has also sparked interest in building agents with LLM capabilities, such as agents that can call different AI models~\citep{hugginggpt, modelscope_agent}, embodied lifelong learning or multimodal agents~\citep{voyager, palm-e}, and multiple agents interacting with each other and even building a micro-society~\citep{agentverse, camel, werewolf, metagpt}.
+
+
+\subsection{LLM for Coding}
+
+Previous research has demonstrated that LLMs possess remarkable capabilities in code understanding and generation, particularly those with massive numbers of parameters~\citep{palm, palm2, gopher, chinchilla}. 
+Moreover, several LLMs have been pre-trained, continued pre-trained, or fine-tuned on coding-related data, which has resulted in significantly improved performance compared to general-purpose LLMs. These models include Codex~\cite{codex}, AlphaCode~\citep{AlphaCode}, SantaCoder~\citep{santacoder}, Starcoder-Base~\citep{starcoder}, InCoder~\citep{incoder}, CodeT5~\citep{codet5}, CodeGeeX~\citep{CodeGeeX}, and \codellama{}~\citep{code_llama}.
+In addition to these models, recent studies have focused on developing specialized alignment techniques for coding, such as Code Llama-Instruct~\citep{code_llama} and StarCoder~\citep{starcoder}. These models can assist developers in various code-related tasks, including code generation~\citep{codex,mbpp}, code completion~\citep{repocoder}, code translation~\citep{code_translation_compiler}, bug fixing~\citep{octopack}, code refinement~\citep{code_refinement}, and code question answering~\citep{code_qa}.
+In a word, LLMs have the potential to revolutionize the field of coding by providing developers with powerful tools for code comprehension, generation, and related tasks.
+
+
+\subsection{LLM for Mathematics}
+
+LLMs with a certain model scale have been found to possess the ability to perform mathematical reasoning~\citep{Wei2022EmergentAO, bbh}. In order to encourage LLMs to achieve better performance on math-related tasks, researchers have employed techniques such as chain-of-thought prompting~\citep{cot} and scratchpad~\citep{scratchpad}, which have shown promising results. Additionally, self-consistency~\citep{self_consistency} and least-to-most prompting~\citep{least_to_most} have further improved the performance of these models on these tasks.
+However, prompt engineering is a time-consuming process that requires a lot of trial and error, and it is still difficult for LLMs to consistently perform well or achieve satisfactory results in solving mathematical problems. Moreover, simply scaling the data and model size is not an efficient way to improve a model's mathematical reasoning abilities. 
+Instead, pretraining on math-related corpora has been shown to consistently enhance these capabilities~\citep{hendrycks2021measuring,lewkowycz2022solving,taylor2022galactica,lightman2023lets}. Additionally, fine-tuning on math-related instruction-following datasets~\citep{alpaca-cot, rft, wizardmath, yue2023mammoth,abel,yu2023metamath}, has also been effective and more cost-effective than math-specific pretraining. 
+Despite their limitations in terms of accuracy, LLMs still have significant potential to assist users with practical mathematical problems. There is ample scope for further development in this area.

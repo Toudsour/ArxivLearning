@@ -1,0 +1,135 @@
+\pdfoutput=1
+% This must be in the first 5 lines to tell arXiv to use pdfLaTeX, which is strongly recommended.
+% In particular, the hyperref package requires pdfLaTeX in order to break URLs across lines.
+
+\documentclass[11pt]{article}
+
+% Remove the "review" option to generate the final version.
+\usepackage{acl}
+
+% Standard package includes
+\usepackage{times}
+\usepackage{latexsym}
+
+% For proper rendering and hyphenation of words containing Latin characters (including in bib files)
+\usepackage[T1]{fontenc}
+% For Vietnamese characters
+% \usepackage[T5]{fontenc}
+% See https://www.latex-project.org/help/documentation/encguide.pdf for other character sets
+
+% This assumes your files are encoded as UTF8
+\usepackage[utf8]{inputenc}
+
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{booktabs} % for professional tables
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}
+\usepackage{xcolor}         % colors
+
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{url}            % simple URL typesetting
+
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+
+\usepackage{amsthm}
+\theoremstyle{definition}
+\newtheorem{example}{Example}[section]
+
+% If the title and author information does not fit in the area allocated, uncomment the following
+%
+%\setlength\titlebox{<dim>}
+%
+% and set <dim> to something 5cm or larger.
+
+\input{symbols.tex}
+
+\newcommand{\jie}[1]{\textbf{\color{red}[(JT: #1 )]}}  % to fix
+\newcommand\todo[1]{\textbf{\textcolor{red}{[#1]}}}
+\newcommand{\zy}[1]{\textbf{\color{red}[(zhiliny: #1)]}}
+
+\title{GLM: General Language Model Pretraining \\ with Autoregressive Blank Infilling}
+
+% Author information can be set in various styles:
+% For several authors from the same institution:
+% \author{Author 1 \and ... \and Author n \\
+%         Address line \\ ... \\ Address line}
+% if the names do not fit well on one line use
+%         Author 1 \\ {\bf Author 2} \\ ... \\ {\bf Author n} \\
+% For authors from different institutions:
+% \author{Author 1 \\ Address line \\  ... \\ Address line
+%         \And  ... \And
+%         Author n \\ Address line \\ ... \\ Address line}
+% To start a seperate ``row'' of authors use \AND, as in
+% \author{Author 1 \\ Address line \\  ... \\ Address line
+%         \AND
+%         Author 2 \\ Address line \\ ... \\ Address line \And
+%         Author 3 \\ Address line \\ ... \\ Address line}
+
+\author{
+  Zhengxiao Du$^{*1,2}$ \quad Yujie Qian$^{*3}$ \quad Xiao Liu$^{1,2}$ \quad Ming Ding$^{1,2}$ \quad Jiezhong Qiu$^{1,2}$\\ \bf Zhilin Yang\footnotemark[2]$\;^{1,4}$ \quad Jie Tang\footnotemark[2]$\;^{1,2}$\\
+  $^1$Tsinghua University \quad $^2$Beijing Academy of Artificial Intelligence (BAAI)\\
+  $^3$MIT CSAIL \quad $^4$Shanghai Qi Zhi Institute\\
+  \texttt{zx-du20@mails.tsinghua.edu.cn}\quad \texttt{yujieq@csail.mit.edu}\\
+  \texttt{\{zhiliny,jietang\}@tsinghua.edu.cn}
+}
+
+\begin{document}
+\maketitle
+\renewcommand{\thefootnote}{\fnsymbol{footnote}}
+\footnotetext[1]{The first two authors contributed equally.}
+\footnotetext[2]{Corresponding authors.}
+\renewcommand{\thefootnote}{\arabic{footnote}}
+
+\begin{abstract}
+  There have been various types of pretraining architectures including autoencoding models (e.g., BERT), autoregressive models (e.g., GPT), and encoder-decoder models (e.g., T5). However, none of the pretraining frameworks performs the best for all tasks of three main categories including natural language understanding (NLU), unconditional generation, and conditional generation. We propose a General Language Model (\model)  based on autoregressive blank infilling to address this challenge.
+  \model improves blank filling pretraining by adding 2D positional encodings and allowing an arbitrary order to predict spans, which results in performance gains over BERT and T5 on NLU tasks. 
+%   Empirically, \model is flexible enough to perform competetively on various NLP tasks with a single pretrained model. 
+%   The proposed architecture has two major benefits: (1) It improves pretrain-finetune consistency via cloze-style finetuning and naturally handles variable-length blank infilling which is crucial for many downstream tasks. Empirically, \model substantially outperforms BERT on the SuperGLUE natural language understanding benchmark with the same amount of pretraining data and steps. (2) It is flexible enough to handle various NLP tasks with a single pretrained model. 
+Meanwhile, \model can be pretrained for different types of tasks by varying the number and lengths of blanks.
+On a wide range of tasks across NLU, conditional and unconditional generation, \model outperforms BERT, T5, and GPT given the same model sizes and data, and achieves the best performance from a single pretrained model with 1.25$\times$ parameters of BERT\largem, demonstrating its generalizability to different downstream tasks.\footnote{The code and pre-trained models are available at \url{https://github.com/THUDM/GLM}}
+\end{abstract}
+
+\input{1.introduction.tex}
+\input{2.approach.tex}
+\input{3.experiment.tex}
+\input{4.related_work.tex}
+\input{5.conclusion.tex}
+
+\section*{Acknowledgements}
+The work is supported by the NSFC for Distinguished Young Scholar(61825602), and Beijing Academy of Artificial Intelligence (BAAI).
+% This document has been adapted
+% by Steven Bethard, Ryan Cotterell and Rui Yan
+% from the instructions for earlier ACL and NAACL proceedings, including those for 
+% ACL 2019 by Douwe Kiela and Ivan Vuli\'{c},
+% NAACL 2019 by Stephanie Lukin and Alla Roskovskaya, 
+% ACL 2018 by Shay Cohen, Kevin Gimpel, and Wei Lu, 
+% NAACL 2018 by Margaret Mitchell and Stephanie Lukin,
+% Bib\TeX{} suggestions for (NA)ACL 2017/2018 from Jason Eisner,
+% ACL 2017 by Dan Gildea and Min-Yen Kan, 
+% NAACL 2017 by Margaret Mitchell, 
+% ACL 2012 by Maggie Li and Michael White, 
+% ACL 2010 by Jing-Shin Chang and Philipp Koehn, 
+% ACL 2008 by Johanna D. Moore, Simone Teufel, James Allan, and Sadaoki Furui, 
+% ACL 2005 by Hwee Tou Ng and Kemal Oflazer, 
+% ACL 2002 by Eugene Charniak and Dekang Lin, 
+% and earlier ACL and EACL formats written by several people, including
+% John Chen, Henry S. Thompson and Donald Walker.
+% Additional elements were taken from the formatting instructions of the \emph{International Joint Conference on Artificial Intelligence} and the \emph{Conference on Computer Vision and Pattern Recognition}.
+
+% Entries for the entire Anthology, followed by custom entries
+\bibliography{main}
+\bibliographystyle{acl_natbib}
+
+\appendix
+\input{appendix.tex}
+
+\end{document}

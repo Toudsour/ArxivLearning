@@ -1,0 +1,266 @@
+\newpage
+
+\begin{figure}[hbp]
+    \centering
+    \includegraphics[width=0.99\textwidth, trim=0 60 0 10,clip]{figures/HunyuanTurboS_posttrain_v1.pdf}
+    \caption{A diagram illustrating the four steps of Hunyuan-TurboS post-training.}
+    \label{fig:post_train}
+\end{figure}
+
+\section{Post-training}
+
+\label{sec:post}
+
+As shown in the Figure~\ref{fig:post_train}, our approach to post-train Hunyuan-TurboS encompasses four critical modules:
+
+\begin{enumerate}[label=(\arabic*)]
+
+    \item \textbf{Supervised Fine-Tuning}: We categorize instruction data collection by comprehensively delineated topics across diverse domains. This methodical approach facilitates specialized data curation while implementing multi-dimensional metrics for rigorous filtering and quality assurance, establishing a robust foundation for the model's fundamental capabilities.
+    
+    \item \textbf{Adaptive Long-short Chain-of-Thought Fusion}: We propose a novel method to enable the model to autonomously select optimal reasoning strategies and efficiently allocate computational resources based on task requirements. This approach also enhances the readability of responses through lossless compression and reformatting of lengthy chains of thoughts.
+    
+    \item \textbf{Multi-round Deliberation Learning}: The SFT model will compete with other cutting-edge Hunyuan models across an extensive instruction collection, with a strategic focus on identifying and addressing capability gaps between Hunyuan-TurboS and other top-tier Hunyuan models.
+    
+    \item \textbf{Two-stage Large-scale Reinforcement Learning}: Our reinforcement learning begins with STEM-focused GRPO training to enhance reasoning capabilities, followed by general domain GRPO to improve instruction-following proficiency across all areas.
+    
+\end{enumerate}
+
+
+
+\subsection{Supervised Fine-tuning}
+
+This section details the supervised fine-tuning (SFT) phase of Hunyuan-TurboS. Quality and diversity of SFT data are critical for LLM performance across diverse tasks. We categorize SFT data into fine-grained topics, curating high-quality samples for each and integrating them into a unified dataset. The data construction for each topic is detailed below.
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{Math:} 
+    We collect math problems from diverse educational sources (textbooks, exams, competitions), spanning difficulties from elementary to academic competitions. Generative reward models and verifiers ensure CoT quality through evaluation and iterative refinement.
+
+    \item \textbf{Coding:} 
+    A pipeline creates high-quality instruction data from source code. Code snippets from open-source repositories (e.g., GitHub) are transformed into instructional pairs~\citep{magicoder}, categorized and optimized for diverse task types, languages, and knowledge. Data quality is ensured by multi-stage filtering with critic models and sandbox execution.
+
+    \item \textbf{Logic:} 
+    We extract data from public/licensed sources and use an automated synthesis pipeline (akin to ZebraLogic~\citep{zebralogic}) to scale volume. Data is categorized by question type and difficulty. Quality is ensured by tiered validation: models for standard cases, human experts for complex ones, balancing accuracy and efficiency.
+
+    \item \textbf{Science:} 
+    We collected diverse data (physics, chemistry, biology) from middle school to graduate level. LLMs mark difficulty/quality; difficult questions (e.g., Olympiads, university-level) are selected for post-training. An LLM-based Verifier with CoT checks if generated answers match references, handling complex checks like unit conversion, approximations, and equivalent forms (e.g., chemical names, equations).
+
+    \item \textbf{Language-Centric Tasks:}
+    Focuses on language understanding, translation, and generation. Strict filtering and rewriting ensure data quality; model verification removes meaningless/ambiguous instructions. Generative reward models score responses via joint evaluation of paired responses, mitigating reward hacking. Expert rewriting and iterative refinement further optimize outputs.
+
+    \item \textbf{Creative Writing:}
+    Multi-dimensional labels (genre, style, etc.) ensure instruction set richness and diversity. A discriminant RM filters samples with low scores/high variance to retain valuable instructions. Expert rewriting and model self-refinement build high-quality responses.
+
+    \item \textbf{English and Multilingual:}
+    Diverse instruction data are created through document augmentation, instruction evolution~\citep{xu2024wizardlm}, and back-translation~\citep{li2023self}. A well-trained team of human experts will annotate high-quality responses.
+    
+    \item \textbf{Complex Instruction:} 
+    For complex instructions, we vary constraint numbers/types for difficulty, with rule-based filters checking satisfaction. For long-context, questions require integrating multiple context segments. For agent, diverse scenarios are created by combining tool usage, decision types, and multi-turn dynamics.
+
+    \item \textbf{Role Play:} Diverse character profiles are created from typical personality traits. Conversational data is generated via prompt engineering, with responses assessed for instruction comprehension, trait representation, and emotional empathy.
+    
+    \item \textbf{Knowledge QA:} To reduce hallucinations, we optimize performance on knowledge-intensive tasks. For general knowledge, cross-validation and critic models filter errors and select best answers ~\citep{ke2024critiquellminformativecritiquegeneration,wang2024halujcritiquebasedhallucinationjudge}.
+
+    \item \textbf{Multi-turn:} 
+    Multi-turn dialogues are divided into 6 categories. For each, diverse data is constructed via open-source collection, procurement, synthesis, instruction evolution, and pseudo-multi-turn synthesis. 
+
+    \item \textbf{Finance/Legal/Medical:} Experts in legal, financial, and medical fields label data for high-quality training sets.
+    
+    \item \textbf{Safety:} Nearly 1,000 safety categories measure diversity and coverage to address vulnerabilities. A classification model continuously identifies risky data. A red team conducts adversarial testing to uncover security flaws.
+\end{enumerate}
+
+Based on above topics, we create an SFT dataset of 3 million samples (reasoning and non-reasoning). Complex reasoning tasks requiring longer CoT undergo additional processing:
+\begin{enumerate}[label=(\arabic*)]
+\item \textbf{Reasoning Data.} Math, coding, science and logic are categorized as reasoning data. While models like DeepSeek-R1~\citep{deepseek_r1} and OpenAI-o1~\citep{o1} improve on such tasks, they can overthink simple questions. We create adaptive long-short CoT responses using an internal teacher model (Section~\ref{subsec:long_shot_fusion}) to address this. Unlike prior work~\citep{deepseek_v3, yang2025qwen3} using system prompts, our reasoning data is uniformly structured as \(<\)problem, response\(>\), with responses potentially including detailed reasoning. This allows the model to dynamically activate thinking mode based on problem difficulty.
+
+\item \textbf{Non-Reasoning Data.} For non-reasoning data, original responses from diverse topics are used directly in SFT.
+\end{enumerate}
+
+\subsection{Adaptive Long-short Chain-of-Thought Fusion}
+\label{subsec:long_shot_fusion}
+
+The short chain-of-thought mode excels at quick, heuristic decision-making and is suitable for solving simple problems. The long chain-of-thought mode relies on deep reasoning to make more accurate judgments and reduce biases, making it appropriate for complex problems. If an LLM operates solely in the short CoT mode, it struggles with complex and difficult problems. Conversely, if it operates only in the long CoT mode, many everyday problems requiring quick responses would consume excessive inference resources. We propose an adaptive long-short CoT fusion method that creatively integrates these two reasoning modes into a single model, allowing the LLM to autonomously decide whether to use long or short CoT and determine the depth of reasoning based on the complexity of the problem. Previous studies~\citep{deepseek_r1,o1} have revealed that long CoT is particularly effective in reasoning fields such as mathematics. Therefore, we apply adaptive long-short CoT fusion for reasoning data (e.g., mathematics, STEM), while primarily utilizing the short CoT mode for non-reasoning data. We trained an adaptive long-short CoT fusion teacher model to generate training data for the first SFT stage of Hunyuan-TurboS. The training of this teacher model includes two stages: supervised fine-tuning and reinforcement learning.
+
+\subsubsection{Adaptive Long-Short CoT SFT Training}
+
+First, we train Hunyuan-Base to obtain a short CoT model using reasoning data. Then, we use this model to infer answers on all reasoning data and perform consistency checks. For one data sample, if the short CoT model gives a correct answer, it will be directly added as a training sample. If the short CoT model gets it wrong on the first attempt, we will feed the question and the short CoT's incorrect response into Hunyuan-T1 to continue generating the subsequent reasoning process and answer, and then convert this extended reasoning process and answer into the short CoT response style. We will repeatedly apply this Hunyuan-T1 generation process until a correct answer is obtained for the given question. Then, we will concatenate all failed attempts along with the correct response to serve as the training response for our adaptive long-short fusion teacher model.Finally, we use the adaptive short-long CoT data generated through the process described above to train Hunyuan-Base, thereby obtaining an adaptive SFT model.
+
+
+\subsubsection{Reinforcement Learning for Adaptive Long-Short CoT}
+
+Our long-short adaptive reward framework enables LLMs to choose appropriate thinking modes based on problem difficulty:
+
+\begin{enumerate}[label=(\arabic*)]
+
+    \item \textbf{Difficulty-Adaptive Reward:} During GRPO sampling, we generate responses with varying depths of reasoning for each prompt. An online rejection sampling mechanism evaluates prompt difficulty and selects the appropriate mode—assigning long CoT to complex problems and short CoT to simpler ones.
+
+    \item \textbf{Long CoT Compression Reward:} For long reasoning chains, we apply a length penalty during the calculation of the reward. When multiple reasoning paths achieve equal correctness, shorter traces receive higher rewards, minimizing redundancy while maintaining accuracy.
+
+\end{enumerate}
+
+The proposed reinforce framework generates significantly adaptive CoTs, achieving a balance between reasoning quality and computational efficiency.
+
+
+\subsection{Deliberation Learning}
+
+
+To enhance the capabilities of our Hunyuan-TurboS after its initial pre-training and foundational SFT, and inspired by~\cite{luo2024wizardarena}, we propose a new iterative refinement strategy of human-LLM collaboration grounded in the principles of Deliberation Learning. This approach leverages a data flywheel, where models progressively improve by competing with each other, with weakness profiles identified by powerful LLM-based judges and human experts to inform subsequent SFT iterations. 
+
+
+\subsubsection{Training Powerful Judge LLMs to Simulate Human Annotators}
+ 
+
+
+To effectively simulate human annotators and mitigate individual LLM biases, we developed and trained a panel of Judge Models based on Hunyuan-TurboS. Instead of relying on a single holistic score, model responses were assessed across multiple predefined dimensions: accuracy, helpfulness, harmlessness, coherence, conciseness, and adherence to instructions. For each pairwise comparison, each judge provided scores along these dimensions, often supplementing them with textual rationales. A consensus mechanism, such as majority voting or a weighted scoring system, aggregated these multi-dimensional judgments. This multi-judge, multi-dimensional approach was designed to bolster the robustness of our evaluations and more closely align automated judgments with human preferences. Furthermore, the judging protocol underwent regular calibration against evaluations from human experts to ensure its continuous refinement.
+
+
+
+
+
+
+
+
+
+\subsubsection{Build a Data Flywheel to Post-train Hunyuan-TurboS}
+\label{subsec:data_flywheel_hunyuan}
+
+Our core innovation lies in an iterative improvement cycle that continuously enhances Hunyuan-TurboS' capabilities through competitive evaluation and targeted Supervised Fine-Tuning (SFT). This cyclical process encompasses three key phases:
+
+\begin{enumerate}[label=(\arabic*)]
+
+    \item \textbf{Judging:} We initialize a competitive environment with our Hunyuan-TurboS SFT model and our cutting-edge Hunyuan models, such as Hunyuan Large, Hunyuan Turbo, and Hunyuan T1.  In each pair-wise comparison, all models generate responses to identical prompts from our curated training split. These responses are then meticulously assessed by our multi-LLM judge ensemble.
+
+    \item \textbf{Weakness Deliberation:} We identify model weaknesses using human expert and LLM oversight. While automated metrics offer initial indicators, domain experts review intricate comparison outcomes and nuanced model failures missed by automated systems. Experts compare Hunyuan-TurboS with competitors, using deep contextual understanding to find capability gaps across diverse domains, tasks, and challenging prompts. This expert analysis, often with collaborative adjudication, creates a detailed "weakness profile" informing data selection and augmentation.
+
+    \item \textbf{Iterative SFT:} Guided by this profile, we develop tailored training batches for identified deficiencies frequently incorporating "loss data". These training batches will be carefully annotated by human experts with high-quality outputs, which will be added incrementally to the training process. Our approach uses curriculum learning, progressively increasing task complexity and skill subtlety as the model shows mastery. After each SFT iteration, the updated model is re-evaluated, closing the loop and perpetuating the data flywheel. This cyclical refinement yields incremental enhancements for identified weaknesses. Our methodology aims to preserve strengths while addressing deficiencies, fostering robust and well-rounded performance.
+
+\end{enumerate}
+
+
+
+
+\subsection{General Reward System}
+
+To facilitate effective reinforcement learning, we design a general reward system organized around three key components: a \emph{Generative Reward Model} with reference answers that covers most scenarios, an \emph{Answer Consistency Model} for tasks such as mathematics where ground-truth answers exist, a code \emph{Sandbox} that executes unit tests for programming problems. Finally, a \emph{Reward Aggregation} module incorporates domain-specific rules to produce a unified score. Overall, the system spans 16 sub-topics and more than 30 scoring services, each of which relies on specialized models or rule-based heuristics tailored to its specific evaluation scenario.
+
+\textbf{Generative Reward Model with Reference Answer.} 
+Following \citep{zhang2024generative, mahan2024generative, xu2025unifiedpairwiseframeworkrlhf}, we employ a generative reward model (GRM) that compares candidate answers against a \emph{reference answer}. For tasks with a single deterministic solution, such as closed-book factual QA, the reference is the ground-truth answer. For open-ended tasks (e.g., creative writing or open-domain dialogue) we still provide a carefully curated reference; however, the GRM treats it only as a semantic anchor rather than expecting an exact match.  
+
+We train the GRM using a \emph{pairwise} preference scheme: given two candidate answers to the same prompt, it predicts which one is better. To construct the training corpus, we sample diverse responses from multiple Hunyuan-TurboS checkpoints, ensuring broad coverage. Human annotators then label these pairs, achieving inter-annotator agreement above 93\%. In total, we collect about 200K high-confidence annotations. To mitigate the well-known \emph{position bias}, we swap the left/right order of the candidates to augment the training data.
+
+The GRM can optionally ingest Chain-of-Thought (CoT) reasoning traces, yielding a variant we call \emph{GRM-CoT}. Supplying rationales markedly improves judgment accuracy on multi-step reasoning tasks, albeit at increased computational cost. We also employ a \emph{critic model} capable of invoking external tools for verification. The critic reports explicit length statistics and checks outputs against task-specific constraints. Leveraging the GRM-CoT approach together with carefully crafted prompts, the critic assesses answer correctness. 
+
+\textbf{Answer Consistency Model.}
+This lightweight classifier verifies if the generated final answer matches the reference, providing a binary reward (1 for a match, 0 otherwise). It is designed to normalize superficial differences, such as variations in whitespace, unit formats, or synonyms, to minimize false negatives. Due to its speed and robustness, this model serves as both a hard filter during data curation and a complementary reward signal during RL training.
+
+
+\textbf{Sandbox.}
+We have built a multilingual code sandbox that supports 36 programming languages. These include, but are not limited to, Python, C, C++, Java, Go, JavaScript, C\#, CoffeeScript, Common Lisp, Dart, Elixir, Emacs Lisp, Erlang, F\#, Fortran, Groovy, Haskell, Julia, Kotlin, Lua, Pascal, Perl, PHP, PowerShell, Racket, R, Ruby, Rust, Scala, Scheme, Shell, Swift, Tcl, TypeScript, VimScript, and Visual Basic. The code sandbox is deployed on a distributed CPU cluster capable of handling over 1000 concurrent executions. Strict security measures such as file and network isolation are in place to prevent the execution of harmful code.
+
+To address imbalances and insufficient diversity in the post-training data such as skewed distributions and a lack of challenging cases, we have developed a multi-level knowledge classification framework that covers over 400 categories and 13K tags. This system ensures diverse prompt generation through data distribution adjustments and incorporates a difficulty grading mechanism based on the number and complexity of instructions. 
+
+By leveraging high-quality open-source seed code fragments and pre-training data, we synthesize executable code complete with unit tests. Our approach considers boundary cases in inputs to yield verified outputs via sandbox execution. In total, over 800K executable, unit-tested data samples have been created, with mainstream programming languages (Python, C, C++, Java, Go, and JavaScript) contributing 100K samples each and long-tail languages contributing 10K samples each. 
+
+
+
+\textbf{Reward Aggregation.}
+A single prompt may trigger multiple scoring services. The outputs from these services are  applied with domain-specific custom rules and then combined by scoring fusion. We aggregate complementary scores, for example, by merging reward scores with repetition penalties, or by combining scores from creative evaluation models with those from critic models. During RL training, directly using raw reward values can lead to instability in advantage estimation. We therefore introduce group-level normalization. For each prompt, rewards within a group of generated responses are rescaled such that poorly performing answers receive negative advantages and well-performing answers receive positive advantages. This ensures more stable policy updates during RL training.
+
+
+
+\subsection{RL Training}
+
+To align and optimize our language models for diverse, domain-specific requirements, we adopt an incremental, domain-focused reinforcement learning (RL) pipeline based on the Generative Reward Preference Optimization (GRPO) framework \citep{shao2024deepseekmath}. Our GRPO training involves a two-stage strategy, detailed below, alongside key implementation choices. 
+
+\subsubsection{Two-Stage GRPO Training Strategy}
+
+Our GRPO training incrementally integrates knowledge and optimization objectives from multiple domains. For each domain, we curate specific datasets and define training recipes. The reward signals for these domains are derived from our General Reward System, and the resulting optimization tasks are merged into the main GRPO curriculum.
+
+In Stage I, we enhance reasoning abilities (e.g., in domains such as Logic, Coding, Mathematics, and Science). In Stage II, we boost general performance (e.g., in domains such as Text Understanding, Translation, Long Context processing, and Creative Writing). We present the details of the two-stage GRPO with corresponding topic domains.
+
+\textbf{Stage I: Reasoning GRPO.}
+This stage targets Logic, Coding, Mathematics, and Science domains. 300K training data are mixed with a ratio of Code : Mathematics : Logic\&Science = 2 : 2 : 1. Given that the Supervised Fine-Tuned (SFT) backbone model already demonstrates strong performance on these tasks and exhibits low output entropy, we apply a relatively small Kullback-Leibler (KL) divergence constraint to encourage broader exploration during this stage.
+
+Each of the following reasoning domains is backed by its own reward service, dedicated preference data and evaluation rules, as well as domain-specific prompt construction.
+
+
+\begin{enumerate}[label=(\arabic*)]
+
+\item \textbf{Logic.}
+Prompts exhibiting instability, identified through high variance in accuracy across multiple generated samples, are targeted. A curated set of short-answer, validated items is used to strengthen the model's logical robustness.
+
+\item \textbf{Coding.}
+Challenging programming prompts are selected and paired with automated evaluation systems. Rejection sampling and difficulty-aware filtering techniques are employed to curate high-quality data for RL.
+
+\item \textbf{Mathematics.}
+We collect challenging mathematical problems, excluding proof-based questions, multiple-choice, and true/false formats. Edge cases are converted into more tractable forms. Model-based rejection sampling is used to refine this corpus.
+
+
+\item \textbf{Science.}
+A generative verifier is trained to assess the consistency of answers against reference solutions. This model is capable of handling multi-step reasoning, unit conversions, approximations, formula equivalence, and chemical notations, thereby generating reward signals used for both rejection sampling and RL. 
+
+
+\end{enumerate}
+
+\textbf{Stage II: General GRPO.}
+In this stage, optimization is extended to general tasks, with a focus on balancing performance across various domains. We continue to include 10\% reasoning data from Stage I in the training mix. Hyperparameters from Stage I (e.g., clipping range, learning rate) are largely retained, but the KL divergence penalty coefficient is increased to mitigate issues like catastrophic forgetting or performance collapse during training on 160k general RL instructions.
+
+To ensure balanced general capabilities, every subsequent track is supported by a dedicated reward service, corresponding preference datasets and rules, and specially designed  data construction pipelines.
+
+
+\begin{enumerate}[label=(\arabic*)]
+
+\item \textbf{Text Understanding.}
+Two reward models are utilized: a consistency model for objective Q\&A and a comparative GRM for subjective or open-ended tasks.
+
+\item \textbf{Translation.}
+Domain experts annotate parallel corpora; GRMs trained on these annotations provide faithful reward signals.
+
+\item \textbf{Long Context.}
+For long-context tasks, an additional hallucination-focused critic model and online RL further enhance stability.
+
+\item \textbf{Creative Writing.}
+For creative writing, paired GRMs based on relative preference judgments are used to mitigate reward hacking. During RL, creative rewards are blended with automated checks for instruction adherence, balancing creativity, fluency, and compliance.
+
+\item \textbf{Agents.}
+Action-level rule-based rewards and extensive step-wise data markedly improve multi-step reasoning capabilities.
+
+\item \textbf{Multi-Turn Dialogue.}  
+We refine dialogue-specific critic models and general rewards, mining unstable conversations.
+
+\item \textbf{Complex Instructions.}
+We utilize constraint-extraction and satisfaction tools, complemented by general critic and reward models.
+
+\item \textbf{Role-Playing.}
+We evaluate instruction comprehension, character consistency, and empathy, then generate corresponding data using generalized critic and reward models.
+
+\item \textbf{Safety.}
+For safety alignment, safe response pairs are identified using classifiers and refusal heuristics, then incorporated into preference datasets.
+
+\item \textbf{Knowledge QA.}
+For knowledge question-answering, rewards from hallucination detection models (both with and without access to references) and user-experience-focused models are jointly optimized to reduce hallucination risk.
+
+\item \textbf{Multilingual.}
+For multilingual capabilities, SFT answers are sampled and scored using GRMs. A prompt is kept if it has high diversity, high answer variance and high quality.
+
+\item \textbf{Finance, Legal, and Medical Domains.}
+For specialized domains like Finance, Legal, and Medical, consistency-based rewards identify unstable items from professional exams, which then supply preference data for targeted domain-specific improvements.
+
+\end{enumerate}
+
+\subsubsection{More Details on GRPO Implementation}
+
+Practical experience indicates that several engineering choices are decisive for achieving GRPO training that is both \emph{stable} and \emph{sample-efficient}. Following \citep{liu2024deepseek, yu2503dapo}, we mention some additional details applied, unless otherwise noted, across all domains and training stages. 
+
+\textbf{GRPO Loss.}
+We reformulate the GRPO loss at the token level, which markedly improves KL-stability during training. An approximate K3 KL loss term is clipped to the range [0, 10] to prevent issues arising from extreme log-probability spikes and potential divergence or model collapse.
+Best-of-N (BON) loss is applied selectively only to samples exhibiting positive advantage. This strategy helps preserve policy entropy, prevent premature convergence, and encourage continued exploration.
+
+
+\textbf{Prompt Filtering.}
+We filter prompts by excluding \emph{extreme} cases where the model consistently succeeds or fails. Conversely, we retain \emph{unstable} prompts, for which the model's sampled outputs show substantial disagreement, as these provide ideal adversarial examples for RL.
+
+\textbf{Sampling.}
+The sampling temperature for generating responses during RL is set to 1.0. Experiments with lower temperatures indicated that they led to rapid entropy decay, which hindered exploration and ultimately capped performance improvements. As model capabilities evolve during training, prompts that were once difficult may become trivial. Inspired by \citep{yu2503dapo}, we implement a dynamic sampling strategy. Samples yielding zero advantage are dropped during batch formation, which helps accelerate convergence and improve overall training stability.
+
+\textbf{Group Reward Adjustment.}
+Standard relative normalization can sometimes assign unintended positive advantages to poor-quality answers. Our \textit{group reward adjustment} scheme addresses this by rescaling rewards within each prompt's response group, ensuring that undesirable responses receive negative advantages and desirable ones receive positive advantages, thereby promoting stable policy updates.

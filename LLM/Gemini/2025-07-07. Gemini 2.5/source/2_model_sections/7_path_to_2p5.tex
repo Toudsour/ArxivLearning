@@ -1,0 +1,25 @@
+\subsection{The path to Gemini 2.5}
+\label{sub:path_to_2p5}
+
+
+On the way to Gemini 2.5 Pro, we experimented with our training recipe, and tested a small number of these experimental models with  users. We have already discussed Gemini 2.0 Flash Thinking (see Section~\ref{sub:thinking}). We will now discuss some of the other models briefly. 
+
+
+\subsubsection*{Gemini 2.0 Pro}
+In February 2025, we released an experimental version of Gemini 2.0 Pro. At the time, it had the strongest coding performance of any model in the Gemini model family, as well as the best understanding and world knowledge. It also came with our largest context window at 2 million tokens, which enabled it to comprehensively analyze and understand vast amounts of information. For further information about Gemini 2.0 Pro, please see our earlier blog posts \cite{gemini_2_family_expands, gemini_2_model_updates_feb_2025}.
+
+\subsubsection*{Gemini 2.0 Flash Native Image Generation Model}
+In March 2025, we released an experimental version of Gemini 2.0 Flash Native Image Generation. It has brought to the users new capabilities as a result of a strong integration between the Gemini model and image-generation capabilities, enabling new experiences related to image generation \& image editing via natural-language prompting. Capabilities such as multi-step conversational editing or interleaved text-image generation are very natural in such a setting, and horizontal transfer related to multi-language coverage immediately allowed such experiences to happen across all the languages supported by the Gemini models. Native image generation turns Gemini into a multimodal creation partner and enables Gemini to express ideas through both text and images, and to seamlessly move between the two. For further information about Gemini 2.0 Flash Native Image Generation, please see our earlier blog posts \cite{gemini_2_flash_native_image_generation, gemini_image_editing}
+
+
+\subsubsection*{Gemini 2.5 Audio Generation}
+With Gemini 2.5, the Controllable TTS and Native Audio Dialog capabilities are available as separate options on AI Studio (Generate Media and Stream sections respectively). Our Gemini 2.5 Preview TTS Pro and Flash models support more than 80 languages with the speech style controlled by a free formatted prompt which can specify style, emotion, pace, etc, while also being capable of following finer-grained steering instructions specified in the transcript. Notably, Gemini 2.5 Preview TTS can generate speech with multiple speakers, which enables the creation of podcasts as used in NotebookLM Audio Overviews \cite{notebooklm_audio_overviews}. Our Gemini 2.5 Flash Preview Native Audio Dialog model uses native audio generation, which enables the same level of style, pacing and accent control as available in our controllable TTS offering. Our dialog model supports tool use and function calling, and is available in more than 24 languages. With native audio understanding and generation capabilities, it can understand and respond appropriately to the user’s tone. This model is also capable of understanding when to respond to the user, and when not to respond, ignoring background and non-device directed audio. Finally, we also offer an advanced ‘Thinking’ variant that effectively handles more complex queries and provides more robust and reasoned responses in exchange for some additional latency.
+
+
+\subsubsection*{Gemini 2.5 Flash-Lite}
+In June 2025, we released an experimental version of Gemini 2.5 Flash-Lite (\texttt{gemini-2.5-flash\-lite-preview-06-17}). It comes with the same capabilities that make Gemini 2.5 helpful, including the ability to turn thinking on at different budgets, connecting to tools like Google Search and code execution, support for multimodal inputs and a 1 million-token context length. Our goal was to provide an economical model class which provides ultra-low-latency capabilities and high throughput per dollar, echoing the initial release of 2.0 Flash-Lite \cite{gemini_2_flash_lite, gemini_2_family_expands}.
+
+\subsubsection*{Gemini 2.5 Pro Deep Think}
+To advance Gemini’s capabilities towards solving hard reasoning problems, we developed a novel reasoning approach, called Deep Think, that naturally blends in parallel thinking techniques during response generation. Deep Think enables Gemini to creatively produce multiple hypotheses and carefully critique them before arriving at the final answer, achieving state-of-the-art performances in challenging benchmarks such as Olympiad math (USAMO 2025), competitive coding (LiveCodeBench), and multimodality (MMMU), see more details at \cite{gemini_updates_io_2025}. We announced Gemini 2.5 Deep Think at Google I/O and launched an experimental version to trusted testers and advanced users in June 2025.
+
+\clearpage

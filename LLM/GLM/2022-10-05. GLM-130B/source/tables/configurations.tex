@@ -1,0 +1,95 @@
+\begin{table}[h]
+\vspace{-2em}
+\centering
+\footnotesize
+\caption{Full configurations for \glm training}
+\label{tab:config}
+\renewcommand\arraystretch{0.95}
+\scalebox{0.85}{
+\begin{tabular}{lr}
+\toprule
+Configuration Key                            & Value                        \\ \midrule
+adam\_beta1                               & 0.9                          \\
+adam\_beta2                               & 0.95                         \\
+adam\_eps                                 & 1e-08                        \\
+aggregated\_samples\_per\_sequence        & 4                            \\
+attention\_dropout                        & 0.1                          \\
+attention\_softmax\_in\_fp32              & True                         \\
+average\_block\_length                    & 3                            \\
+bias\_dropout\_fusion                     & True                         \\
+checkpoint\_activations                   & True                         \\
+checkpoint\_in\_cpu                       & False                        \\
+checkpoint\_num\_layers                   & 1                            \\
+clip\_grad                                & 1.0                          \\
+contigious\_checkpointing                 & False                        \\
+cpu\_optimizer                            & False                        \\
+data\_parallel\_size                      & 24                           \\
+deepnorm                                  & True                         \\
+distributed\_backend                      & nccl                         \\
+eval\_interval                            & 1000                         \\
+eval\_iters                               & 3                            \\
+ffn\_hidden\_size                         & 32768                        \\
+fp16                                      & True                         \\
+global\_batch\_size                       & 4224                         \\
+glu\_activation                           & geglu                        \\
+gpt\_prob                                 & 0.7                          \\
+hidden\_dropout                           & 0.1                          \\
+hidden\_size                              & 12288                        \\
+hysteresis                                & 2                            \\
+init\_method\_std                         & 0.0052                       \\
+init\_method\_xavier\_uniform             & False                        \\
+initial\_loss\_scale                      & 65536                        \\
+layernorm\_epsilon                        & 1E-05                        \\
+learnable\_rotary\_embedding              & False                        \\
+length\_per\_sample                       & 2000                         \\
+log\_interval                             & 1                            \\
+loss\_scale                               & 0                            \\
+loss\_scale\_window                       & 2000                         \\
+lr                                        & 8e-05                        \\
+lr\_decay\_iters                          & None                         \\
+lr\_decay\_samples                        & 197753905                    \\
+lr\_decay\_style                          & cosine                       \\
+lr\_warmup\_samples                       & 1098632                      \\
+make\_vocab\_size\_divisible\_by          & 768                          \\
+mask\_prob                                & 0.15                         \\
+masked\_softmax\_fusion                   & True                         \\
+micro\_batch\_size                        & 1                            \\
+min\_gmask\_ratio                         & 0.2                          \\
+min\_loss\_scale                          & 1.0                          \\
+min\_lr                                   & 8e-06                        \\
+multitask\_ratio                          & 0.05                         \\
+num\_attention\_heads                     & 96                           \\
+num\_layers                               & 70                           \\
+onnx\_safe                                & None                         \\
+optimizer                                 & adam                         \\
+partition\_activations                    & True                         \\
+pipeline\_model\_parallel\_size           & 8                            \\
+position\_embedding\_type                 & rotary                       \\
+rampup\_batch\_size                       & 192, 24, 5493164             \\
+save\_interval                            & 250                          \\
+seed                                      & 1234                         \\
+seq\_length                               & 2048                         \\
+short\_seq\_prob                          & 0.02                         \\
+shrink\_embedding\_gradient\_alpha        & 0.1                          \\
+single\_span\_prob                        & 0.02                         \\
+split                                     & 949,50,1                     \\
+tensor\_model\_parallel\_size             & 4                            \\
+tokenizer\_type                           & IceTokenizer                 \\
+weight\_decay                             & 0.1                          \\
+zero\_contigious\_gradients               & False                        \\
+zero\_reduce\_bucket\_size                & 500000000                    \\
+zero\_reduce\_scatter                     & False                        \\
+zero\_stage                               & 1                            \\
+zero-optimization.allgather\_bucket\_size & 500000000                    \\
+tokenizer\_type                           & IceTokenizer                 \\
+weight\_decay                             & 0.1                          \\
+world\_size                               & 768                          \\
+zero\_contigious\_gradients               & FALSE                        \\
+zero\_reduce\_bucket\_size                & 500000000                    \\
+zero\_reduce\_scatter                     & FALSE                        \\
+zero\_stage                               & 1                            \\
+zero-optimization.allgather\_bucket\_size & 500000000                    \\ 
+\bottomrule
+\end{tabular}
+}
+\end{table}

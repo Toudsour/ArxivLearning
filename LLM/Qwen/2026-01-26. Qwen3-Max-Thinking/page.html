@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang=en dir=auto>
+
+<head>
+    <meta charset=utf-8>
+    <meta http-equiv=X-UA-Compatible content="IE=edge">
+    <meta name=viewport content="width=device-width,initial-scale=1,shrink-to-fit=no">
+    <meta name=robots content="index, follow">
+    <title>Pushing Qwen3-Max-Thinking Beyond its Limits | Qwen</title>
+    <meta name=keywords content>
+    <meta name=description
+        content="QWEN CHAT API DISCORD
+Introduction We present Qwen3-Max-Thinking, our latest flagship reasoning model. By scaling up model parameters and leveraging substantial computational resources for reinforcement learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple dimensions, including factual knowledge, complex reasoning, instruction following, alignment with human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.
+We further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities that enable on-demand retrieval and code interpreter invocation, now available at chat.">
+    <meta name=author content="Qwen Team">
+    <link rel=canonical href=https://qwenlm.github.io/blog/qwen3-max-thinking />
+    <link crossorigin=anonymous
+        href=/assets/css/stylesheet.25451dd4678157e0fb2e84a2fba5ad7861ab458e1168319a052575d04324b785.css
+        integrity="sha256-JUUd1GeBV+D7LoSi+6WteGGrRY4RaDGaBSV10EMkt4U=" rel="preload stylesheet" as=style>
+    <link rel=icon href=https://qwenlm.github.io/favicon.png>
+    <link rel=apple-touch-icon href=https://qwenlm.github.io/favicon.png>
+    <link rel=manifest href=https://qwenlm.github.io/site.webmanifest>
+    <meta name=theme-color content="#615CED">
+    <link rel=alternate hreflang=en href=https://qwenlm.github.io/blog/qwen3-max-thinking />
+    <link rel=alternate hreflang=zh href=https://qwenlm.github.io/zh/blog/qwen3-max-thinking /><noscript>
+        <style>
+            #theme-toggle,
+            .top-link {
+                display: none
+            }
+        </style>
+    </noscript>
+    <script defer crossorigin=anonymous
+        src=/js/custom.df2a5734071a3a99040f5e88e6d16d78358fbdef9a5e7389874ac5f2aa2ca86f.js
+        integrity="sha256-3ypXNAcaOpkED16I5tFteDWPve+aXnOJh0rF8qosqG8="></script>
+    <link rel=stylesheet href=https://cdn.jsdelivr.net/npm/katex@0.16.3/dist/katex.min.css
+        integrity=sha384-Juol1FqnotbkyZUT5Z7gUPjQ9gzlwCENvUZTpQBAPxtusdwFLRy382PSDx5UUJ4/ crossorigin=anonymous>
+    <script defer src=https://cdn.jsdelivr.net/npm/katex@0.16.3/dist/katex.min.js
+        integrity=sha384-97gW6UIJxnlKemYavrqDHSX3SiygeOwIZhwyOKRfSaf0JWKRVj9hLASHgFTzT+0O crossorigin=anonymous>
+    </script>
+    <script defer src=https://cdn.jsdelivr.net/npm/katex@0.16.3/dist/contrib/auto-render.min.js
+        integrity=sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05 crossorigin=anonymous>
+    </script>
+    <script>
+        document.addEventListener("DOMContentLoaded",function(){renderMathInElement(document.body,{delimiters:[{left:"$$",right:"$$",display:!0},{left:"$",right:"$",display:!1},{left:"\\(",right:"\\)",display:!1},{left:"\\[",right:"\\]",display:!0}],throwOnError:!1})})
+    </script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-NMEMBZ8R90"></script>
+    <script>
+        var doNotTrack=!1;if(!doNotTrack){window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("js",new Date),gtag("config","G-NMEMBZ8R90",{anonymize_ip:!1})}
+    </script>
+    <meta property="og:title" content="Pushing Qwen3-Max-Thinking Beyond its Limits">
+    <meta property="og:description"
+        content="QWEN CHAT API DISCORD
+Introduction We present Qwen3-Max-Thinking, our latest flagship reasoning model. By scaling up model parameters and leveraging substantial computational resources for reinforcement learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple dimensions, including factual knowledge, complex reasoning, instruction following, alignment with human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.
+We further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities that enable on-demand retrieval and code interpreter invocation, now available at chat.">
+    <meta property="og:type" content="article">
+    <meta property="og:url" content="https://qwenlm.github.io/blog/qwen3-max-thinking/">
+    <meta property="og:image"
+        content="https://qwenlm.github.io/%3Clink%20or%20path%20of%20image%20for%20opengraph,%20twitter-cards%3E">
+    <meta property="article:section" content="blog">
+    <meta property="article:published_time" content="2026-01-23T04:00:00+08:00">
+    <meta property="article:modified_time" content="2026-01-23T04:00:00+08:00">
+    <meta property="og:site_name" content="Qwen">
+    <meta name=twitter:card content="summary_large_image">
+    <meta name=twitter:image
+        content="https://qwenlm.github.io/%3Clink%20or%20path%20of%20image%20for%20opengraph,%20twitter-cards%3E">
+    <meta name=twitter:title content="Pushing Qwen3-Max-Thinking Beyond its Limits">
+    <meta name=twitter:description
+        content="QWEN CHAT API DISCORD
+Introduction We present Qwen3-Max-Thinking, our latest flagship reasoning model. By scaling up model parameters and leveraging substantial computational resources for reinforcement learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple dimensions, including factual knowledge, complex reasoning, instruction following, alignment with human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.
+We further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities that enable on-demand retrieval and code interpreter invocation, now available at chat.">
+    <script type=application/ld+json>
+        {"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Blogs","item":"https://qwenlm.github.io/blog/"},{"@type":"ListItem","position":2,"name":"Pushing Qwen3-Max-Thinking Beyond its Limits","item":"https://qwenlm.github.io/blog/qwen3-max-thinking/"}]}
+    </script>
+    <script type=application/ld+json>
+        {"@context":"https://schema.org","@type":"BlogPosting","headline":"Pushing Qwen3-Max-Thinking Beyond its Limits","name":"Pushing Qwen3-Max-Thinking Beyond its Limits","description":"QWEN CHAT API DISCORD\nIntroduction We present Qwen3-Max-Thinking, our latest flagship reasoning model. By scaling up model parameters and leveraging substantial computational resources for reinforcement learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple dimensions, including factual knowledge, complex reasoning, instruction following, alignment with human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.\nWe further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities that enable on-demand retrieval and code interpreter invocation, now available at chat.","keywords":[],"articleBody":" QWEN CHAT API DISCORD\nIntroduction We present Qwen3-Max-Thinking, our latest flagship reasoning model. By scaling up model parameters and leveraging substantial computational resources for reinforcement learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple dimensions, including factual knowledge, complex reasoning, instruction following, alignment with human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.\nWe further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities that enable on-demand retrieval and code interpreter invocation, now available at chat.qwen.ai; and (2) advanced test-time scaling techniques that significantly boost reasoning performance, surpassing Gemini 3 Pro on key reasoning benchmarks.\nThe table below presents a more comprehensive set of evaluation scores.\nCapability Benchmark GPT-5.2-Thinking Claude-Opus-4.5 Gemini 3 Pro DeepSeek V3.2 Qwen3-Max-Thinking Knowledge MMLU-Pro 87.4 89.5 89.8 85.0 85.7 MMLU-Redux 95.0 95.6 95.9 94.5 92.8 C-Eval 90.5 92.2 93.4 92.9 93.7 STEM GPQA 92.4 87.0 91.9 82.4 87.4 HLE1 35.5 30.8 37.5 25.1 30.2 Reasoning LiveCodeBench v6 87.7 84.8 90.7 80.8 85.9 HMMT Feb 25 99.4 - 97.5 92.5 98.0 HMMT Nov 25 - - 93.3 90.2 94.7 IMOAnswerBench 86.3 84.0 83.3 78.3 83.9 Agentic Coding SWE Verified 80.0 80.9 76.2 73.1 75.3 Agentic Search HLE (w/ tools)2 45.5 43.2 45.8 40.8 49.8 Instruction Following \u0026 Alignment IFBench 75.4 58.0 70.4 60.7 70.9 MultiChallenge 57.9 54.2 64.2 47.3 63.3 Arena-Hard v23 80.6 76.7 81.7 66.5 90.2 Tool Use Tau² Bench4 80.9 85.7 85.4 80.3 82.1 BFCL-V45 63.1 77.5 72.5 61.2 67.7 Vita Bench 38.2 56.3 51.6 44.1 40.9 Deep Planning6 44.6 33.9 23.3 21.6 28.7 Long Context AA-LCR 72.7 74.0 70.7 65.0 68.7 Adaptive Tool-Use Capabilities Unlike earlier approaches that required users to manually select tools before each task, Qwen3-Max-Thinking autonomously selects and leverages its built-in Search, Memory, and Code Interpreter capabilities during conversations. This capability emerges from a focused training process: after initial fine-tuning for tool use, the model underwent further training on diverse tasks using both rule-based and model-based feedback. Empirically, we observe that the Search and Memory tools effectively mitigate hallucinations, provide access to real-time information, and enable more personalized responses. The Code Interpreter allows users to execute code snippets and apply computational reasoning to solve complex problems. Together, these features deliver a seamless and capable conversational experience.\nTest-time Scaling Strategy Test-time scaling refers to techniques that allocate additional computation during inference to improve model performance. We propose an experience-cumulative, multi-round test-time scaling strategy for the heavy mode. Instead of simply increasing parallel trajectories $N$, which often yields redundant reasoning, we limit $N$ and redirect saved computation to iterative self-reflection guided by a “take-experience” mechanism. This mechanism distills key insights from past rounds, allowing the model to avoid re-deriving known conclusions and focus on unresolved uncertainties. Crucially, it achieves higher context efficiency than naively referencing raw trajectories, enabling richer integration of historical information within the same context window. This approach consistently outperforms standard parallel sampling and aggregation with roughly the same token consumption: GPQA (90.3 → 92.8), HLE (34.1 → 36.5), LiveCodeBench v6 (88.0 → 91.4), IMO-AnswerBench (89.5 → 91.5), and HLE (w/ tools) (55.8 → 58.3).\nDevelop with Qwen3-Max-Thinking Qwen3-Max-Thinking is now available in Qwen Chat, where users can interact with the model and its adaptive tool-use capabilities. Meanwhile, the API of Qwen3-Max-Thinking (whose model name is qwen3-max-2026-01-23) is available. You can first register an Alibaba Cloud account and activate Alibaba Cloud Model Studio service, and then navigate to the console and create an API key.\nSince the APIs of Qwen are OpenAI-API compatible, we can directly follow the common practice of using OpenAI APIs. Below is an example of using Qwen3-Max-Thinking in Python:\nfrom openai import OpenAI import os client = OpenAI( api_key=os.getenv(\"API_KEY\"), base_url=\"https://dashscope-intl.aliyuncs.com/compatible-mode/v1\", ) completion = client.chat.completions.create( model=\"qwen3-max-2026-01-23\", messages=[ {'role': 'user', 'content': 'Give me a short introduction to large language model.'} ], extra_body={\"enable_thinking\": True} ) print(completion.choices[0].message) The APIs of Qwen are also compatible with the Anthropic API protocol, enabling Qwen3-Max-Thinking to work seamlessly with Claude Code. Simply use the API key created at Alibaba Cloud account and install Claude Code to elevate your coding experience. Below is the quick start script.\n# Install Claude Code npm install -g @anthropic-ai/claude-code # Configure Environment Variables export ANTHROPIC_MODEL=\"qwen3-max-2026-01-23\" export ANTHROPIC_SMALL_FAST_MODEL=\"qwen3-max-2026-01-23\" export ANTHROPIC_BASE_URL=https://dashscope.aliyuncs.com/apps/anthropic export ANTHROPIC_AUTH_TOKEN=your-dashscope-apikey # Execute claude Citation Feel free to cite the following article if you find Qwen3-Max-Thinking helpful.\n@misc{qwen3maxthinking, title = {Pushing Qwen3-Max-Thinking Beyond its Limits}, url = {https://qwen.ai/blog?id=qwen3-max-thinking}, author = {Qwen Team}, month = {January}, year = {2026} } We evaluated only on the text subset. ↩︎\nWe blocked access to Hugging Face and other HLE-related websites to prevent data leakage. ↩︎\nFor reproducibility of Arena-Hard v2, we report the win rates evaluated by GPT-4.1. ↩︎\nWe followed the official setting of Tau² Bench with no custom scaffolding. ↩︎\nBFCL-V4 is configured with a maximum of 100 interaction turns. ↩︎\nDeep Planning is a built-in agentic benchmark. ↩︎\n","wordCount":"807","inLanguage":"en","datePublished":"2026-01-23T04:00:00+08:00","dateModified":"2026-01-23T04:00:00+08:00","author":{"@type":"Person","name":"Qwen Team"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://qwenlm.github.io/blog/qwen3-max-thinking/"},"publisher":{"@type":"Organization","name":"Qwen","logo":{"@type":"ImageObject","url":"https://qwenlm.github.io/favicon.png"}}}
+    </script>
+</head>
+
+<body id=top>
+    <script>
+        const hasHeaderBg=!1
+    </script>
+    <header class=header>
+        <div class=nav-container>
+            <nav class=nav>
+                <div class=logo><a href=/ accesskey=h
+                        title="Qwen (Alt + H)"><img src=https://qwenlm.github.io/img/logo.png alt aria-label=logo height=30></a>
+                </div>
+                <ul id=menu>
+                    <li><a href=/blog/ title=Blog><span>Blog</span></a></li>
+                    <li><a href=/publication title=Publication><span>Publication</span></a></li>
+                    <li><a href=/about title=About><span>About</span></a></li>
+                    <li><a href=https://chat.qwen.ai title="Try Qwen Chat"><span>Try Qwen Chat</span>&nbsp;<svg
+                                fill="none" shape-rendering="geometricPrecision" stroke="currentcolor"
+                                stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24"
+                                height="12" width="12">
+                                <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6" />
+                                <path d="M15 3h6v6" />
+                                <path d="M10 14 21 3" />
+                            </svg></a></li>
+                </ul>
+            </nav>
+        </div>
+    </header>
+    <div class=hero-container>
+        <div class=hero>
+            <h1 class=post-title>Pushing Qwen3-Max-Thinking Beyond its Limits</h1>
+            <div class=post-meta>&lt;span title='2026-01-23 04:00:00 +0800 CST'>January 23,
+                2026&lt;/span>&amp;nbsp;·&amp;nbsp;4 min&amp;nbsp;·&amp;nbsp;807 words&amp;nbsp;·&amp;nbsp;Qwen
+                Team&nbsp;|&nbsp;Translations:<ul class=i18n_list>
+                    <li><a href=https://qwenlm.github.io/zh/blog/qwen3-max-thinking />简体中文</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <main class=main>
+        <article class=post-single>
+            <div class=post-content>
+                <figure><img src=https://qianwen-res.oss-accelerate-overseas.aliyuncs.com/Qwen3-Max-Thinking/banner.png alt="Qwen3 Main Image" width=100%>
+                </figure>
+                <p><a href=https://chat.qwen.ai class="btn external" target=_blank>QWEN CHAT</a>
+                    <a href=https://www.alibabacloud.com/help/en/model-studio/models#c2d5833ae4jmo class="btn external"
+                        target=_blank>API</a>
+                    <a href=https://discord.gg/yPEP2vHTu4 class="btn external" target=_blank>DISCORD</a>
+                </p>
+                <h2 id=introduction>Introduction<a hidden class=anchor aria-hidden=true href=#introduction>#</a></h2>
+                <p>We present <strong>Qwen3-Max-Thinking</strong>, our latest flagship reasoning model.
+                    By scaling up model parameters and leveraging substantial computational resources for reinforcement
+                    learning, Qwen3-Max-Thinking achieves significant performance improvements across multiple
+                    dimensions, including factual knowledge, complex reasoning, instruction following, alignment with
+                    human preferences, and agent capabilities. On 19 established benchmarks, it demonstrates performance
+                    comparable to leading models such as GPT-5.2-Thinking, Claude-Opus-4.5, and Gemini 3 Pro.</p>
+                <p>We further enhance Qwen3-Max-Thinking with two key innovations: (1) adaptive tool-use capabilities
+                    that enable on-demand retrieval and code interpreter invocation, now available at <a
+                        href=https://chat.qwen.ai />chat.qwen.ai</a>; and (2) advanced test-time scaling techniques that
+                    significantly boost reasoning performance, surpassing Gemini 3 Pro on key reasoning benchmarks.</p>
+                <figure><img src=https://qianwen-res.oss-accelerate-overseas.aliyuncs.com/Qwen3-Max-Thinking/score.png width=100%>
+                </figure>
+                <p>The table below presents a more comprehensive set of evaluation scores.</p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Capability</th>
+                            <th>Benchmark</th>
+                            <th>GPT-5.2<br>-Thinking</th>
+                            <th>Claude-Opus<br>-4.5</th>
+                            <th>Gemini 3 Pro</th>
+                            <th>DeepSeek V3.2</th>
+                            <th>Qwen3-Max<br>-Thinking</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>Knowledge</strong></td>
+                            <td>MMLU-Pro</td>
+                            <td>87.4</td>
+                            <td>89.5</td>
+                            <td>89.8</td>
+                            <td>85.0</td>
+                            <td>85.7</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>MMLU-Redux</td>
+                            <td>95.0</td>
+                            <td>95.6</td>
+                            <td>95.9</td>
+                            <td>94.5</td>
+                            <td>92.8</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>C-Eval</td>
+                            <td>90.5</td>
+                            <td>92.2</td>
+                            <td>93.4</td>
+                            <td>92.9</td>
+                            <td>93.7</td>
+                        </tr>
+                        <tr>
+                            <td><strong>STEM</strong></td>
+                            <td>GPQA</td>
+                            <td>92.4</td>
+                            <td>87.0</td>
+                            <td>91.9</td>
+                            <td>82.4</td>
+                            <td>87.4</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>HLE<sup id=fnref:1><a href=#fn:1 class=footnote-ref role=doc-noteref>1</a></sup></td>
+                            <td>35.5</td>
+                            <td>30.8</td>
+                            <td>37.5</td>
+                            <td>25.1</td>
+                            <td>30.2</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Reasoning</strong></td>
+                            <td>LiveCodeBench v6</td>
+                            <td>87.7</td>
+                            <td>84.8</td>
+                            <td>90.7</td>
+                            <td>80.8</td>
+                            <td>85.9</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>HMMT Feb 25</td>
+                            <td>99.4</td>
+                            <td>-</td>
+                            <td>97.5</td>
+                            <td>92.5</td>
+                            <td>98.0</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>HMMT Nov 25</td>
+                            <td>-</td>
+                            <td>-</td>
+                            <td>93.3</td>
+                            <td>90.2</td>
+                            <td>94.7</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>IMOAnswerBench</td>
+                            <td>86.3</td>
+                            <td>84.0</td>
+                            <td>83.3</td>
+                            <td>78.3</td>
+                            <td>83.9</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Agentic Coding</strong></td>
+                            <td>SWE Verified</td>
+                            <td>80.0</td>
+                            <td>80.9</td>
+                            <td>76.2</td>
+                            <td>73.1</td>
+                            <td>75.3</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Agentic Search</strong></td>
+                            <td>HLE (w/
+                                tools)<sup id=fnref:2><a href=#fn:2 class=footnote-ref role=doc-noteref>2</a></sup></td>
+                            <td>45.5</td>
+                            <td>43.2</td>
+                            <td>45.8</td>
+                            <td>40.8</td>
+                            <td>49.8</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Instruction Following & Alignment</strong></td>
+                            <td>IFBench</td>
+                            <td>75.4</td>
+                            <td>58.0</td>
+                            <td>70.4</td>
+                            <td>60.7</td>
+                            <td>70.9</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>MultiChallenge</td>
+                            <td>57.9</td>
+                            <td>54.2</td>
+                            <td>64.2</td>
+                            <td>47.3</td>
+                            <td>63.3</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>Arena-Hard
+                                v2<sup id=fnref:3><a href=#fn:3 class=footnote-ref role=doc-noteref>3</a></sup></td>
+                            <td>80.6</td>
+                            <td>76.7</td>
+                            <td>81.7</td>
+                            <td>66.5</td>
+                            <td>90.2</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Tool Use</strong></td>
+                            <td>Tau² Bench<sup id=fnref:4><a href=#fn:4 class=footnote-ref role=doc-noteref>4</a></sup>
+                            </td>
+                            <td>80.9</td>
+                            <td>85.7</td>
+                            <td>85.4</td>
+                            <td>80.3</td>
+                            <td>82.1</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>BFCL-V4<sup id=fnref:5><a href=#fn:5 class=footnote-ref role=doc-noteref>5</a></sup>
+                            </td>
+                            <td>63.1</td>
+                            <td>77.5</td>
+                            <td>72.5</td>
+                            <td>61.2</td>
+                            <td>67.7</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>Vita Bench</td>
+                            <td>38.2</td>
+                            <td>56.3</td>
+                            <td>51.6</td>
+                            <td>44.1</td>
+                            <td>40.9</td>
+                        </tr>
+                        <tr>
+                            <td></td>
+                            <td>Deep
+                                Planning<sup id=fnref:6><a href=#fn:6 class=footnote-ref role=doc-noteref>6</a></sup>
+                            </td>
+                            <td>44.6</td>
+                            <td>33.9</td>
+                            <td>23.3</td>
+                            <td>21.6</td>
+                            <td>28.7</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Long Context</strong></td>
+                            <td>AA-LCR</td>
+                            <td>72.7</td>
+                            <td>74.0</td>
+                            <td>70.7</td>
+                            <td>65.0</td>
+                            <td>68.7</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class=footnotes role=doc-endnotes >
+                    <hr>
+                    <ol>
+                        <li id=fn:1>
+                            <p>We evaluated only on the text subset.&#160;<a href=#fnref:1 class=footnote-backref
+                                    role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                        <li id=fn:2>
+                            <p>We blocked access to Hugging Face and other HLE-related websites to prevent data
+                                leakage.&#160;<a href=#fnref:2 class=footnote-backref
+                                    role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                        <li id=fn:3>
+                            <p>For reproducibility of Arena-Hard v2, we report the win rates evaluated by
+                                GPT-4.1.&#160;<a href=#fnref:3 class=footnote-backref
+                                    role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                        <li id=fn:4>
+                            <p>We followed the official setting of Tau² Bench with no custom scaffolding.&#160;<a
+                                    href=#fnref:4 class=footnote-backref role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                        <li id=fn:5>
+                            <p>BFCL-V4 is configured with a maximum of 100 interaction turns.&#160;<a href=#fnref:5
+                                    class=footnote-backref role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                        <li id=fn:6>
+                            <p>Deep Planning is a built-in agentic benchmark.&#160;<a href=#fnref:6
+                                    class=footnote-backref role=doc-backlink>&#8617;&#xfe0e;</a></p>
+                        </li>
+                    </ol>
+                </div>
+                <h2 id=adaptive-tool-use-capabilities>Adaptive Tool-Use Capabilities<a hidden class=anchor
+                        aria-hidden=true href=#adaptive-tool-use-capabilities>#</a></h2>
+                <p>Unlike earlier approaches that required users to manually select tools before each task,
+                    Qwen3-Max-Thinking autonomously selects and leverages its built-in Search, Memory, and Code
+                    Interpreter capabilities during conversations. This capability emerges from a focused training
+                    process: after initial fine-tuning for tool use, the model underwent further training on diverse
+                    tasks using both rule-based and model-based feedback. Empirically, we observe that the Search and
+                    Memory tools effectively mitigate hallucinations, provide access to real-time information, and
+                    enable more personalized responses. The Code Interpreter allows users to execute code snippets and
+                    apply computational reasoning to solve complex problems. Together, these features deliver a seamless
+                    and capable conversational experience.</p>
+                <h2 id=test-time-scaling-strategy>Test-time Scaling Strategy<a hidden class=anchor aria-hidden=true
+                        href=#test-time-scaling-strategy>#</a></h2>
+                <p>Test-time scaling refers to techniques that allocate additional computation during inference to
+                    improve model performance. We propose an experience-cumulative, multi-round test-time scaling
+                    strategy for the heavy mode. Instead of simply increasing parallel trajectories $N$, which often
+                    yields redundant reasoning, we limit $N$ and redirect saved computation to iterative self-reflection
+                    guided by a “take-experience” mechanism. This mechanism distills key insights from past rounds,
+                    allowing the model to avoid re-deriving known conclusions and focus on unresolved uncertainties.
+                    Crucially, it achieves higher context efficiency than naively referencing raw trajectories, enabling
+                    richer integration of historical information within the same context window. This approach
+                    consistently outperforms standard parallel sampling and aggregation with roughly the same token
+                    consumption: GPQA (90.3 → 92.8), HLE (34.1 → 36.5), LiveCodeBench v6 (88.0 → 91.4), IMO-AnswerBench
+                    (89.5 → 91.5), and HLE (w/ tools) (55.8 → 58.3).</p>
+                <h2 id=develop-with-qwen3-max-thinking>Develop with Qwen3-Max-Thinking<a hidden class=anchor
+                        aria-hidden=true href=#develop-with-qwen3-max-thinking>#</a></h2>
+                <p>Qwen3-Max-Thinking is now available in <a href=https://chat.qwen.ai>Qwen Chat</a>, where users can
+                    interact with the model and its adaptive tool-use capabilities. Meanwhile, the API of
+                    Qwen3-Max-Thinking (whose model name is <code>qwen3-max-2026-01-23</code>) is available. You can
+                    first <a href=https://account.alibabacloud.com/register/intl_register.htm>register an Alibaba Cloud
+                        account</a> and activate Alibaba Cloud Model Studio service, and then navigate to the console
+                    and create an API key.</p>
+                <p>Since the APIs of Qwen are OpenAI-API compatible, we can directly follow the common practice of using
+                    OpenAI APIs. Below is an example of using Qwen3-Max-Thinking in Python:</p>
+                <div class=highlight>
+                    <pre tabindex=0 class=chroma><code class=language-python data-lang=python><span class=line><span class=cl><span class=kn>from</span> <span class=nn>openai</span> <span class=kn>import</span> <span class=n>OpenAI</span>
+</span></span><span class=line><span class=cl><span class=kn>import</span> <span class=nn>os</span>
+</span></span><span class=line><span class=cl>
+</span></span><span class=line><span class=cl><span class=n>client</span> <span class=o>=</span> <span class=n>OpenAI</span><span class=p>(</span>
+</span></span><span class=line><span class=cl>    <span class=n>api_key</span><span class=o>=</span><span class=n>os</span><span class=o>.</span><span class=n>getenv</span><span class=p>(</span><span class=s2>&#34;API_KEY&#34;</span><span class=p>),</span>
+</span></span><span class=line><span class=cl>    <span class=n>base_url</span><span class=o>=</span><span class=s2>&#34;https://dashscope-intl.aliyuncs.com/compatible-mode/v1&#34;</span><span class=p>,</span>
+</span></span><span class=line><span class=cl><span class=p>)</span>
+</span></span><span class=line><span class=cl>
+</span></span><span class=line><span class=cl><span class=n>completion</span> <span class=o>=</span> <span class=n>client</span><span class=o>.</span><span class=n>chat</span><span class=o>.</span><span class=n>completions</span><span class=o>.</span><span class=n>create</span><span class=p>(</span>
+</span></span><span class=line><span class=cl>    <span class=n>model</span><span class=o>=</span><span class=s2>&#34;qwen3-max-2026-01-23&#34;</span><span class=p>,</span>
+</span></span><span class=line><span class=cl>    <span class=n>messages</span><span class=o>=</span><span class=p>[</span>
+</span></span><span class=line><span class=cl>      <span class=p>{</span><span class=s1>&#39;role&#39;</span><span class=p>:</span> <span class=s1>&#39;user&#39;</span><span class=p>,</span> <span class=s1>&#39;content&#39;</span><span class=p>:</span> <span class=s1>&#39;Give me a short introduction to large language model.&#39;</span><span class=p>}</span>
+</span></span><span class=line><span class=cl>    <span class=p>],</span>
+</span></span><span class=line><span class=cl>    <span class=n>extra_body</span><span class=o>=</span><span class=p>{</span><span class=s2>&#34;enable_thinking&#34;</span><span class=p>:</span> <span class=kc>True</span><span class=p>}</span>
+</span></span><span class=line><span class=cl><span class=p>)</span>
+</span></span><span class=line><span class=cl>
+</span></span><span class=line><span class=cl><span class=nb>print</span><span class=p>(</span><span class=n>completion</span><span class=o>.</span><span class=n>choices</span><span class=p>[</span><span class=mi>0</span><span class=p>]</span><span class=o>.</span><span class=n>message</span><span class=p>)</span>
+</span></span></code></pre>
+                </div>
+                <p>The APIs of Qwen are also compatible with the Anthropic API protocol, enabling Qwen3-Max-Thinking to
+                    work seamlessly with Claude Code. Simply use the API key created at <a
+                        href=https://account.alibabacloud.com/register/intl_register.htm>Alibaba Cloud account</a> and
+                    install Claude Code to elevate your coding experience. Below is the quick start script.</p>
+                <pre tabindex=0><code># Install Claude Code
+npm install -g @anthropic-ai/claude-code
+
+# Configure Environment Variables
+export ANTHROPIC_MODEL=&#34;qwen3-max-2026-01-23&#34; 
+export ANTHROPIC_SMALL_FAST_MODEL=&#34;qwen3-max-2026-01-23&#34;
+export ANTHROPIC_BASE_URL=https://dashscope.aliyuncs.com/apps/anthropic
+export ANTHROPIC_AUTH_TOKEN=your-dashscope-apikey
+
+# Execute
+claude
+</code></pre>
+                <h2 id=citation>Citation<a hidden class=anchor aria-hidden=true href=#citation>#</a></h2>
+                <p>Feel free to cite the following article if you find Qwen3-Max-Thinking helpful.</p>
+                <pre tabindex=0><code>@misc{qwen3maxthinking,
+    title = {Pushing Qwen3-Max-Thinking Beyond its Limits},
+    url = {https://qwen.ai/blog?id=qwen3-max-thinking},
+    author = {Qwen Team},
+    month = {January},
+    year = {2026}
+}
+</code></pre>
+
+            </div>
+        </article>
+    </main>
+    <footer class=footer><span>&copy; 2026 <a href=https://qwenlm.github.io/>Qwen</a></span>
+        <span>Powered by
+<a href=https://gohugo.io/ rel="noopener noreferrer" target=_blank>Hugo</a></span>
+    </footer><a href=#top aria-label="go to top" title="Go to Top (Alt + G)" class=top-link id=top-link accesskey=g><svg
+            xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 8" fill="currentcolor">
+            <path d="M12 8H0l6-8z" />
+        </svg>
+    </a>
+    <script>
+        let menu=document.getElementById("menu");menu&&(menu.scrollLeft=localStorage.getItem("menu-scroll-position"),menu.onscroll=function(){localStorage.setItem("menu-scroll-position",menu.scrollLeft)}),document.querySelectorAll('a[href^="#"]').forEach(e=>{e.addEventListener("click",function(e){e.preventDefault();var t=this.getAttribute("href").substr(1);window.matchMedia("(prefers-reduced-motion: reduce)").matches?document.querySelector(`[id='${decodeURIComponent(t)}']`).scrollIntoView():document.querySelector(`[id='${decodeURIComponent(t)}']`).scrollIntoView({behavior:"smooth"}),t==="top"?history.replaceState(null,null," "):history.pushState(null,null,`#${t}`)})})
+    </script>
+    <script>
+        var mybutton=document.getElementById("top-link");window.onscroll=function(){document.body.scrollTop>800||document.documentElement.scrollTop>800?(mybutton.style.visibility="visible",mybutton.style.opacity="1"):(mybutton.style.visibility="hidden",mybutton.style.opacity="0")},mybutton.oncontextmenu=e=>{e.preventDefault(),document.querySelectorAll(".example-container").forEach(e=>{e.style.backgroundColor="unset"}),document.querySelectorAll(".example-content").forEach(e=>{e.style.display="block",e.style.backgroundColor="var(--code-bg)",e.style.marginBottom="var(--modal-gap)"}),document.querySelectorAll(".next-button").forEach(e=>{e.style.display="none"})}
+    </script>
+    <script>
+        document.querySelectorAll("pre > code").forEach(e=>{const n=e.parentNode.parentNode,t=document.createElement("button");t.classList.add("copy-code"),t.innerHTML="copy";function s(){t.innerHTML="copied!",setTimeout(()=>{t.innerHTML="copy"},2e3)}t.addEventListener("click",t=>{if("clipboard"in navigator){navigator.clipboard.writeText(e.textContent),s();return}const n=document.createRange();n.selectNodeContents(e);const o=window.getSelection();o.removeAllRanges(),o.addRange(n);try{document.execCommand("copy"),s()}catch{}o.removeRange(n)}),n.classList.contains("highlight")?n.appendChild(t):n.parentNode.firstChild==n||(e.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName=="TABLE"?e.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(t):e.parentNode.appendChild(t))})
+    </script>
+</body>
+
+</html>

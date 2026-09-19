@@ -1,0 +1,22 @@
+\subsection{Thinking}
+\label{sub:thinking}
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=0.95\linewidth]{2_model_sections/figures/gemini_thinking_comparison.pdf}
+    \caption{Impact of ``Thinking'' on Gemini's performance on AIME 2025 \cite{balunovic2025matharenaevaluatingllmsuncontaminated}, LiveCodeBench (corresponding to 10/05/2024 - 01/04/2025 in the UI) \cite{jain2024livecodebenchholisticcontaminationfree} and GPQA diamond \cite{rein2024gpqa} benchmarks.}
+    \label{fig:thinking_budget_model}
+\end{figure}
+
+Past Gemini models produce an answer immediately following a user query. This constrains the amount of inference-time compute (Thinking) that our models can spend reasoning over a problem. Gemini Thinking models are trained with Reinforcement Learning to use additional compute at inference time to arrive at more accurate answers. The resulting models are able to spend tens of thousands of forward passes during a ``thinking'' stage, before responding to a question or query. 
+
+Our training recipe has evolved from the original experimental thinking model, Gemini 2.0 Flash Thinking (launched in December 2024), to the Gemini 2.5 Thinking series, which incorporates Thinking natively across all domains. The result is a single model that can achieve stronger reasoning performance across the board, and is able to scale up its performance further as a function of inference time (see Figure~\ref{fig:thinking_budget_model} for an example of the impact of Thinking).
+
+We integrated Thinking with other Gemini capabilities, including native multimodal inputs (images, text, video, audio) and long context (1M+ tokens). For any of these capabilities, the model decides for itself how long to think before providing an answer. We also provide the ability to set a Thinking budget, constraining the model to respond within a desired number of tokens. This allows users to trade off performance with cost. To demonstrate this capability, we conducted experiments where we systematically varied the thinking budget, measured in the number of tokens the model is allowed to use for internal computation. As shown in Figure~\ref{fig:thinking_budget}, increasing this budget allows the model to scale its performance and achieve significantly higher accuracy.
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=\linewidth]{2_model_sections/figures/gemini_benchmark_thinking_budget_length.pdf}
+    \caption{Impact of thinking budget on performance on AIME 2025 \cite{balunovic2025matharenaevaluatingllmsuncontaminated}, LiveCodeBench (corresponding to 10/05/2024 - 01/04/2025 in the UI) \cite{jain2024livecodebenchholisticcontaminationfree} and GPQA diamond \cite{rein2024gpqa} benchmarks.}
+    \label{fig:thinking_budget}
+\end{figure}

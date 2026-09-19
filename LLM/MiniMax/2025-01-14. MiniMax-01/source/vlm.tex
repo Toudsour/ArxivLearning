@@ -1,0 +1,169 @@
+By integrating an image encoder and an image adapter into our MiniMax-Text-01 model, we develop MiniMax-VL-01, which extends the capabilities of the model to visual understanding tasks.
+To ensure robust visual understanding, we design a proprietary dataset and implement a multi-stage training strategy, where the newly introduced image encoder and adapter first undergo large-scale visual pre-training, followed by comprehensive fine-tuning of the entire pipeline.
+
+In the following section, we begin with a comprehensive description of the dataset used for training our image encoder and vision-language model. Subsequently, we provide an in-depth overview of the model architecture, followed by an exposition of our four-stage training regimen. We conclude the section by presenting our benchmark results.
+
+\subsection{Multimodal Data}
+\subsubsection{Caption Data}
+    To pre-train the vision encoder, we curate a substantial image-caption dataset by aggregating and filtering data from internet sources. Our Vision Transformer (ViT) is trained using 694 million unique image-caption pairs. To enhance data quality, we acquire refined captions for 180 million images within these pairs. During the training process, we employ an augmentation strategy by randomly sampling raw and refined captions with equal probability ($p=0.5$).
+
+\subsubsection{Description Data}
+In existing vision-language models, the utility of descriptive imagery for model training has been well-documented~\cite{schuhmann2021laion, li2022blip, li2023blip2, aria}. To further explore this avenue, we have compiled a dataset consisting of 100 million images sourced from open resources such as Common Crawl. Each image in this dataset is paired with a fine-grained description, which is initially synthesized by a caption model and subsequently refined through humans. On average, these descriptions comprise approximately 300 text tokens per image. Description data serves as a robust resource for modal alignment and enhancing understanding in further training.
+
+\subsubsection{Instruction Data}
+To train MiniMax-VL-01, we construct a comprehensive and diverse instruction-based dataset by synthesizing an extensive range of question-answer (QA) pairs involving visual inputs. These QA pairs are meticulously designed to cover a wide array of image-related tasks, such as text extraction, object localization, and geometry problem solving. The dataset generation process prioritizes both diversity and realism, ensuring that the instructions capture varying degrees of complexity and linguistic styles. During training, we apply an augmentation strategy by randomly sampling different types of QA prompts with balanced probabilities, thereby enabling the model to generalize effectively across diverse instructional formats and interaction patterns.
+
+
+
+\subsubsection{Data Distribution}
+% \clearpage
+% \vspace{-10pt}
+\begin{wrapfigure}[22]{tr}{0.5\textwidth} 
+  \centering
+  \includegraphics[width=\linewidth]{figures/stage2_instag_clustered.pdf}
+  \caption{\textbf{Visualization of top tags of sampled instruction data.} The category and percentage for each group of clustered tags are displayed in the inner layer, only top-10 tags of each group are displayed for clarity.} 
+  \label{fig:stage_ii_data_dist}
+\end{wrapfigure}
+To demonstrate the diversity of our VLM data, we uniformly sample 1 million image-instruction pairs from the instruction data and use another VLM to assign a concise tag (e.g., object localization) that represents the primary capability required for each pair. 
+This analysis yielded around 50,000 unique tags, and the top 2,817 tags appeared more than 10 times. The distribution of these prominent tags is visualized in Figure~\ref{fig:stage_ii_data_dist}, where we further group these top tags into 14 major categories.
+
+
+
+
+
+\subsection{Architecture}
+\subsubsection{Overall Architecture}
+Our MiniMax-VL-01 architecture adheres to the ``ViT-MLP-LLM'' paradigm, which has been widely embraced in numerous multimodal large language models (MLLMs). 
+The architecture consists of three main components: a Vision Transformer (ViT) with 303 million parameters for visual encoding, a two-layer MLP projector initialized randomly for image adaptation, and the MiniMax-Text-01 model serving as the foundational large language model (LLM).
+
+We implement a dynamic resolution strategy by resizing the input image according to a predefined grid configuration list, ranging from $336\times336$ to $2016\times2016$, while maintaining a standard thumbnail at a resolution of $336\times336$. The resized images are subsequently partitioned into non-overlapping patches, each measuring $336\times336$. Both the image patches and the thumbnail are independently encoded, and their encoded features are concatenated to construct a comprehensive image feature representation.
+
+In contrast to traditional approaches that rely on pooling or other downsampling techniques to compress feature representations, our model leverages its powerful capacity for processing long sequences, allowing for the direct utilization of raw high-dimensional features during training. This strategy mitigates potential information loss and substantially improves the model's adaptability to multi-scale inputs. Moreover, by projecting both image patches and thumbnails into a unified feature space, our method significantly enhances the model's robustness and representational expressiveness when handling diverse and complex visual inputs.
+
+\subsubsection{Vision Encoder}
+We employ a lightweight ViT-L/14~\cite{DBLP:conf/iclr/DosovitskiyB0WZ21} as the foundational structure for our vision encoder and train it from scratch. Following a standard pipeline, the input image tensor is initially processed through a convolutional layer to extract discrete patches, to which absolute positional embeddings are subsequently appended. The resulting tensors are then passed through a series of multi-head residual attention blocks. This architecture is particularly effective in capturing intricate visual details and the complex interrelationships within images.
+
+We utilize contrastive learning to enhance the alignment between corresponding image-caption pairs while diminishing the alignment between non-corresponding pairs. Specifically, we follow the approach introduced in CoCa~\cite{yu2022coca}, which augments image-text contrastive learning with an additional decoder and image-text cross-attention mechanisms. The network is jointly optimized using a combination of contrastive loss and cross-entropy loss.
+
+Our ViT-L/14 model is initially trained at a resolution of $224\times224$ for 37 billion image-caption pairs and subsequently fine-tuned at $336\times336$ for 1.2 billion pairs. For both resolutions, the captions are truncated to 76 tokens.
+Our ViT-L/14 encoder achieves a zero-shot classification accuracy of 80.55\% at $336\times336$ resolution on the ImageNet-1K dataset.
+
+\subsection{Training Recipes}
+We employ a four-stage training strategy to enable the model to progressively develop comprehensive multimodal understanding capabilities while retaining its language understanding skills. Additionally, the model's question-answering and instruction-following abilities, as well as its alignment with human preferences, are methodically refined throughout these stages.
+
+\noindent\textbf{Stage \uppercase\expandafter{\romannumeral 1}: Modality alignment.}
+In this stage, our primary objective is to achieve alignment between visual and text tokens by enabling the model to accurately generate appropriate captions for given images. To this end, we update the weights of both the image adapter and the vision encoder to optimize their performance in this multimodal task. During this phase, we utilize a total of 80 billion tokens sampled from our image description dataset. Empirically, we have found that increasing the image resolution does not yield improvements in downstream task accuracy. Therefore, all images are processed at a fixed resolution of \(336 \times 336\) to reduce computational costs.
+
+\noindent\textbf{Stage \uppercase\expandafter{\romannumeral 2}: Enhancement of Vision Understanding.}
+This stage can be regarded as a standard instruction tuning phase, during which all model parameters are open to updates. The primary goal is to align the model's output with human instructions and enhance its ability to perform a diverse range of vision understanding tasks. To achieve this, the model is trained using 420 billion multimodal tokens sampled from our instruction datasets, combined with MiniMax-Text-01 post-training data in a ratio of 20:1. This approach ensures that the language modeling capability is maintained while the model acquires new multimodal capabilities.
+
+\noindent\textbf{Stage \uppercase\expandafter{\romannumeral 3}: Enhancement of User Experience.}
+This stage is designed to further enhance the model's capabilities in real-world scenarios and when handling challenging user inputs. We curate sophisticated multimodal data using images sourced from applications that people commonly interact with. Conversations are meticulously labeled to emulate authentic user input and to ensure the provision of accurate, helpful, and diverse responses across multiple conversational turns. The data construction for this stage is guided by an independent human-labeled test set that prioritizes not only accuracy but also the overall quality in terms of user experience. The resulting dataset comprises 44.8 billion multimodal tokens and is trained for one epoch.
+
+
+\noindent\textbf{Stage \uppercase\expandafter{\romannumeral 4}: Enhancement of Preference.} 
+In the final stage, we utilize Direct Preference Optimization (DPO) to further enhance model performance and user experience. We construct a training dataset consisting of 40,000 image-text pairs through the following process:
+\begin{itemize}
+\item \textit{Prompt Selection.} Prompts are curated from both instruction data and real user interaction data. These prompts are selected to cover a wide range of general scenarios and to specifically address persistent issues identified after \textit{Stage III}, such as occasional repetitive outputs in complex OCR scenarios.
+\item \textit{Response Generation.} We employ diverse strategies, including: generating multiple candidate responses by varying sampling temperature parameters; creating response variants through image weakening in specific scenarios; and using MiniMax-Text-01 to deliberately introduce hallucinations or errors into high-quality responses to generate contrastive samples in specific scenarios.
+\item \textit{Reward Assignment.} Large language models, particularly MiniMax-Text-01, are utilized as evaluators in this stage. Multi-dimensional evaluation criteria are designed to enable a systematic and comprehensive assessment of the relationships among prompts, ground truth answers, and generated responses.
+\item \textit{Pair Construction.} Based on the evaluation results, we select the highest-scoring responses as positive samples and the lowest-scoring ones as negative samples, while discarding pairs with insignificant score differences.
+\end{itemize}
+In addition to incorporating image-text pairs, we also include a significant proportion of pure text pairs, as elaborated in Section~\ref{subsec:offline_reinforcement_learning}. It is noteworthy that when Direct Preference Optimization (DPO) is applied to highly capable foundation models, there is a propensity for overfitting. To counteract this issue, we adopt an early stopping strategy, which involves terminating the training process prior to the completion of a full epoch. This approach is designed to preserve the model's generalization capabilities.
+
+By following this multi-stage training strategy, we ensure that our model not only demonstrates proficiency in understanding and generating high-quality text but also aligns with human values and safety standards. This comprehensive approach to training allows us to strike a balance between model performance and ethical considerations, thereby producing a model that is both effective and responsible.
+
+
+\subsection{Benchmarks}
+To assess the performance of our vision-language model, we maintain a diverse set of benchmarks, including MMMU~\cite{yue2024mmmu}, MMMU-Pro~\cite{yue2024mmmupro}, ChartQA~\cite{masry2022chartqa}, DocVQA~\cite{mathew2021docvqa}, OCRBench~\cite{liu2024ocrbench}, AI2D~\cite{kembhavi2016diagram}, MathVista~\cite{lu2023mathvista}, OlympiadBench~\cite{he2024olympiadbench}, MMLongBench-Doc~\cite{ma2024mmlongbench}, MEGA-Bench~\cite{chen2024mega} and an in-house benchmark. These benchmarks help evaluate the model’s abilities in various areas, including knowledge, visual reasoning, mathematics, science, long context handling, and user experience. We detail our evaluation configuration for each benchmark in Appendix~\ref{vlm_evaluation_details}. 
+As shown in Table~\ref{tab:vl-results}, MiniMax-VL-01 achieves competitive performance across various vision-language tasks, demonstrating the following key strengths and limitations:
+
+\begin{table}[t]
+\small
+\renewcommand{\arraystretch}{1.5}
+\centering
+\caption{\textbf{Performance of MiniMax-VL-01 on academic and in-house benchmarks.}}
+\setlength{\tabcolsep}{0.8mm}
+\scalebox{0.88}{
+\begin{tabular}{cccccccc>{\columncolor{myhailuo2light!35}}c}
+\toprule
+    \textbf{Tasks}
+  & \makecell{\textbf{GPT-4o}\\\textbf{(11-20)}} 
+  & \makecell{\textbf{Claude-3.5-}\\\textbf{Sonnet (10-22)}} 
+  & \makecell{\textbf{Gemini-1.5-}\\\textbf{Pro (002)}}
+  & \makecell{\textbf{Gemini-2.0-}\\\textbf{Flash (exp)}} 
+  & \makecell{\textbf{Qwen2-VL-}\\\textbf{72B-Inst.}} 
+  & \makecell{\textbf{InternVL}\\\textbf{2.5-78B}}
+  & \makecell{\textbf{LLama-}\\\textbf{3.2-90B}} 
+  & \makecell{\textbf{MiniMax-}\\\textbf{VL-01}} \\ \hline
+\multicolumn{9}{c}{\emph{Knowledge}} \\
+\hline
+
+\makecell{MMMU$^*_\emph{val+dev}$
+} 
+& 63.5 & \textbf{72.0} & 68.4  & 70.6  & 64.5 & 66.5 &62.1 & 68.5 \\
+\makecell{MMMU-Pro$^*_\emph{full}$
+} 
+&  54.5 & 54.7 & 50.9 & \textbf{57.0}  & 43.2 & 47.3&36.0& 52.7 \\
+\hline 
+\multicolumn{9}{c}{\emph{Visual Q\&A}} \\
+\hline 
+\makecell{ChartQA$^*_\emph{relaxed}$} 
+ & 88.1 & 90.8 & 88.7 & 88.3 & 91.2 & 91.5 & 85.5 & \textbf{91.7} \\ 
+ 
+\makecell{DocVQA$^*$ \\ 
+}  
+& 91.1 & 94.2 & 91.5 & 92.9 & \textbf{97.1} & 96.1 &90.1 & 96.4 \\ 
+
+\makecell{OCRBench} 
+ & 806 & 790 & 800 & 846  & 856 & 847 & 805 & \textbf{865}
+\\ 
+
+\hline 
+\multicolumn{9}{c}{\emph{Mathematics \& Sciences}} \\
+\hline 
+
+\makecell{AI2D$^*$ 
+}  
+& 83.1 & 82.0 & 80.9 & 85.1 & 84.4 & \textbf{86.8} & 78.9 & 83.3 \\ 
+
+\makecell{MathVista$^*_\text{testmini}$} & 
+62.1 & 65.4 & 70.6 & \textbf{73.1} & 69.6 & 68.4 &57.3& 68.6 \\
+
+\makecell{$\text{OlympiadBench}_\emph{full}$
+} 
+& 25.2 & 28.4 & 32.1 & \textbf{46.1} & 21.9 & 25.1 &19.3 & 24.2 \\ 
+
+\hline 
+\multicolumn{9}{c}{\emph{Long Context}} \\
+\hline 
+
+\makecell{M-LongDoc$_\emph{acc}$} 
+& \textbf{41.4} & 31.4 & 26.2 & 31.4 & 11.6 & 19.7 &13.9& 32.5 \\ 
+\hline 
+\multicolumn{9}{c}{\emph{Comprehensive}} \\
+\hline 
+\makecell{MEGA-Bench$_\emph{macro}$
+} 
+& 49.4 & 51.4 & 45.9 & \textbf{53.9} & 46.8 & 45.3 & 19.9 & 47.4 \\ 
+\hline
+\multicolumn{9}{c}{\emph{User Experience}} \\
+\hline 
+\makecell{In-house Benchmark} & 62.3 & 47.0 & 49.2 & \textbf{72.1} & 40.6
+& 34.8 &13.6& 56.6 \\ 
+\hline
+\multicolumn{9}{l}{$^*$ Evaluated following a \emph{0-shot CoT} setting.} \\ 
+\bottomrule
+\end{tabular}
+}
+\label{tab:vl-results}
+\end{table}
+\textbf{Common Downstream Tasks.} In standard vision-language downstream tasks, MiniMax-VL-01 exhibits performance on par with GPT-4o, particularly excelling in visual question answering. This strong performance is attributed to its extensive multi-stage training process, enabling the model to effectively understand and reason across visual and textual inputs. However, MiniMax-VL-01 still struggles with advanced mathematical reasoning tasks, as assessed by OlympiadBench~\cite{he2024olympiadbench}.
+    
+\textbf{Long Context.} We assess MiniMax-VL-01’s capability for long-context comprehension and retrieval using MMLongBench-Doc~\cite{ma2024mmlongbench}. The results show that our model outperforms most counterparts, except GPT-4o-11-20. Despite its strong performance overall, MiniMax-VL-01 demonstrates a noticeable gap in both single-page (acc: 47.3\%) and cross-page (acc: 28.4\%) subsets.
+
+\textbf{Comprehensive Benchmark.} On the recently introduced MEGA-Bench~\cite{chen2024mega}, a realistic and comprehensive evaluation suite, MiniMax-VL-01 shows competitive overall capabilities, surpassing existing open-source vision LLMs. While it excels in diverse sub-tasks such as knowledge and coding, the model faces challenges in more complex tasks, including planning and metric assessments.
+    
+\textbf{In-house User Experience Benchmark.} While academic benchmarks often focus on problem-solving, they frequently fail to capture the nuances of real-world user interactions with models. To bridge this gap, we develop an in-house benchmark comprising 90 diverse image-related tasks, each designed with tailored and challenging instructions. The images and instructions in the benchmark are strictly deduplicated to not overlap with the training set at any stage. 
+Task relevance is manually verified, with a detailed checklist annotated for each sample to ensure precise evaluation. The final test set consists of 524 meticulously annotated samples in both Chinese and English, but Chinese is primarily used. We illustrate some samples in Appendix \ref{vlm_examples}.
+In a win-rate comparison against a top-leading vision-language model, our model outperforms all open-source models and approaches the performance of GPT-4o-11-20 with a narrow margin. 

@@ -1,0 +1,62 @@
+\section{\mathqwen{}: Specialized Model for Mathematics Reasoning}
+
+
+\label{sec:math}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{\textbf{Results of models on mathematical reasoning}. We report the accuracy of \qwen{} for all benchmarks using greedy decoding. For MATH, we are reporting \qwen{}'s performances on the test set from \cite{lightman2023lets}.}
+\label{tab:res-math}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Model} & \textbf{Params} & \textbf{GSM8K} & \textbf{MATH} & \textbf{Math401} & \textbf{Math23K} \\ 
+\midrule
+\multicolumn{6}{c}{\textit{Proprietary models}}\\
+\arrayrulecolor{black}\midrule
+GPT-4 & - &  \textbf{92.0} & \textbf{42.5} & 83.5 &  74.0 \\
+\arrayrulecolor{lightgray}\midrule
+GPT-3.5 & - & 80.8 & 34.1 & 75.1  & 60.0\\
+\arrayrulecolor{lightgray}\midrule
+\multirow{3}{*}{Minerva} & 8B & 16.2 & 14.1 & -& -    \\ 
+ & 62B & 52.4 & 27.6 & - & -\\
+ & 540B & 58.8 & 33.6 & -  & -\\
+\arrayrulecolor{black}\midrule
+\multicolumn{6}{c}{\textit{Open-source models}}\\
+\arrayrulecolor{black}\midrule
+\multirow{2}{*}{LLaMA-1 RFT} & 7B & 46.5 & 5.2 & -& -   \\
+ & 13B & 52.1 & 5.1 & - & -   \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{3}{*}{WizardMath} & 7B & 54.9 & 10.7  & - & -   \\
+ & 13B & 63.9 & 14.0  & - & - \\
+ & \textcolor{gray}{70B} & \textcolor{gray}{81.6} & \textcolor{gray}{22.7}   & \textcolor{gray}-& \textcolor{gray}-\\
+ \arrayrulecolor{lightgray}\midrule
+ \multirow{3}{*}{GAIRMath-Abel} & 7B & 59.7 & 13.0  & - & -   \\
+ & 13B & 66.4 & 17.3   & -& -  \\
+ & \textcolor{gray}{70B} & \textcolor{gray}{83.6} & \textcolor{gray}{28.3}   & \textcolor{gray}-& \textcolor{gray}-\\
+\arrayrulecolor{black}\midrule
+\multirow{2}{*}{\qwenchat{}} & 7B & 50.3 & 6.8 & 57.4  & 51.2 \\ 
+ & 14B & 60.1 & 18.4 & 70.1 &67.0  \\ 
+ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\mathqwenchat{}} & 7B & 62.5 & 17.2 & 80.8 & 75.4 \\ 
+  & 14B & 69.8  & 24.2  & \textbf{85.0}  & \textbf{78.4}  \\ 
+\arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+We have created a mathematics-specialized model series called \mathqwenchat{}, which is built on top of the \qwen{} pretrained language models. Specifically, we have developed assistant models that are specifically designed to excel in arithmetic and mathematics and are aligned with human behavior.
+We are releasing two versions of this model series, \mathqwenfourteenbchat{} and \mathqwensevenbchat{}, which have \num{14} billion and \num{7} billion parameters, respectively.
+
+
+\subsection{Training}
+We carry out math SFT on our augmented math instructional dataset for mathematics reasoning, and therefore we obtain the chat model, \mathqwenchat{}, directly. 
+Owing to shorter average lengths of the math SFT data, we use a sequence length of \num{1024} for faster training. 
+Most user inputs in the math SFT dataset are examination questions, and it is easy for the model to predict the input format and it is meaningless for the model to predict the input condition and numbers which could be random.
+Thus, we mask the inputs of the system and user to avoid loss computation on them and find masking them accelerates the convergence during our preliminary experiments.
+For optimization, we use the AdamW optimizer with the same hyperparameters of SFT except that we use a peak learning rate of $2 \times 10^{-5}$ and a training step of \num{50000}. 
+
+\subsection{Evaluation}
+We evaluate models on the test sets of GSM8K (Grade school math)~\citep{gsm8k}, MATH (Challenging competition math problems)~\citep{hendrycks2021measuring}, Math401 (Arithmetic ability)~\citep{math401}, and Math23K (Chinese grade school math)~\citep{Wang2017DeepNS}. We compare \mathqwenchat{} with proprietary models ChatGPT and Minerva~\citep{lewkowycz2022solving} and open-sourced math-specialized model RFT~\citep{rft}, WizardMath~\citep{wizardmath}, and GAIRMath-Abel~\citep{abel} in Table~\ref{tab:res-math}.
+\mathqwenchat{} models show better math reasoning and arithmetic abilities compared to open-sourced models and \qwenchat{} models of similar sizes. 
+Compared to proprietary models, \mathqwensevenbchat{} outperforms Minerva-8B in MATH.
+\mathqwenfourteenbchat{} is chasing Minerva-62B and GPT-3.5 in GSM8K and MATH and delivers better performance on arithmetic ability and Chinese math problems.

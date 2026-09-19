@@ -1,0 +1,77 @@
+\documentclass[11pt, a4paper, copyright, gdm]{google}
+
+\input{macros_imports}
+
+\usepackage[authoryear, sort&compress, round]{natbib}
+\bibliographystyle{abbrvnat}
+
+% comment out if logo should not be used
+\uselogo{} 
+
+% Paper Title
+\title{Gemini 2.5: Pushing the Frontier with Advanced Reasoning, Multimodality, Long Context, and Next Generation Agentic Capabilities.}
+
+% Can leave this option out if you do not wish to add a corresponding author.
+\correspondingauthor{gemini-report@google.com}
+
+% Assign your own date to the report.
+% Can comment out if not needed or leave blank if n/a.
+\renewcommand{\today}{}
+\author{Gemini Team, Google}
+
+\let\cite\citep
+
+\begin{abstract}
+In this report, we introduce the Gemini 2.X model family:  Gemini 2.5 Pro and Gemini 2.5 Flash, as well as our earlier Gemini 2.0 Flash and Flash-Lite models. Gemini 2.5 Pro is our most capable model yet, achieving SoTA performance on frontier coding and reasoning benchmarks. In addition to its incredible coding and reasoning skills, Gemini 2.5 Pro is a thinking model that excels at multimodal understanding and it is now able to process up to 3 hours of video content. Its unique combination of long context, multimodal and reasoning capabilities can be combined to unlock new agentic workflows. Gemini 2.5 Flash provides excellent reasoning abilities at a fraction of the compute and latency requirements and Gemini 2.0 Flash and Flash-Lite provide high performance  at low latency and cost. Taken together, the Gemini 2.X model generation spans the full Pareto frontier of model capability vs cost, allowing users to explore the boundaries of what is possible with complex agentic problem solving. 
+\end{abstract}
+
+\begin{document}
+
+\maketitle
+
+\subimport{1_introduction}{1_introduction}
+
+\section{Model Architecture, Training and Dataset}
+\label{sec:model_architecture_training_dataset}
+\subimport{2_model_sections}{1_model_architecture}
+\subimport{2_model_sections}{2_dataset}
+\subimport{2_model_sections}{3_training_infrastructure}
+\subimport{2_model_sections}{4_post_training}
+\subimport{2_model_sections}{5_thinking}
+\subimport{2_model_sections}{6_capabilities_improvements}
+\subimport{2_model_sections}{7_path_to_2p5}
+
+\section{Quantitative evaluation}
+\label{sec:results_quantitative}
+\subimport{3_results_sections}{1_methodology}
+\subimport{3_results_sections}{2_core_capability_quantitative}
+\subimport{3_results_sections}{3_comparison_other_llms}
+
+\section{Example use cases of Gemini 2.5 Pro}
+\label{sec:example_use_cases}
+\subimport{4_use_cases_sections}{1_pokemon}
+\subimport{4_use_cases_sections}{2_other_examples}
+\subimport{4_use_cases_sections}{3_google_products}
+
+\subimport{5_safety_sections}{1_safety_security_responsibility}
+
+\clearpage
+\input{6_discussion}
+
+\clearpage
+\bibliography{main}
+
+\clearpage
+\input{7_contributors}
+
+\clearpage
+
+\section{Appendix}
+\label{sec:appendix}
+\subimport{8_appendix}{1_evaluation_additional_details}
+\subimport{8_appendix}{2_pokemon_additional_details}
+\subimport{8_appendix}{3_safety_additional_details}
+\subimport{8_appendix}{4_image_to_code_demo}
+\subimport{8_appendix}{5_long_context_demo}
+
+\end{document}

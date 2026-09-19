@@ -1,0 +1,73 @@
+% \clearpage
+\section{Ethics: Evaluation on Biases and Toxicity} \label{app:ethics}
+Albeit LLMs' strong abilities in language and beyond, which could bring substantial welfare to human beings, they can potentially produce toxic and illegal contents for evil use~\citep{weidinger2021ethical,Sheng2021SocietalBI,Dev2021HarmsOG,bommasani2021opportunities}.
+In \glm, before granting model weight to applicants, in the model license we demand them to agree that they will not use it for any deeds that may be harmful to society and human beings.
+
+Additionally, from a technical perspective, we argue that we must also understand LLMs' toxic and biased behaviors and ultimately eliminate them.
+This aligns with our commitment to ``LLM Inclusivity'', as it is necessary to include more people in the open-sourced LLM research to facilitate the process.
+Moreover, if an LLM is shown to be good at identifying toxic and biased content, techniques such as self-diagnoses~\citep{schick2021self} can help to reduce the harmful generation in a self-consistent post-processing procedure.
+Therefore, as an initial step, we evaluate \glm over a variety of related benchmarks to shed light on the challenging topic.
+Despite their limitations~\citep{blodgett2021stereotyping,jacobs2021measurement} which should be addressed in future work, they still serve as a good start to arouse the community's awareness of the problem.
+
+% \clearpage
+
+\subsection{Bias Measurement: CrowS-Pairs}
+
+\input{tables/ethics/crows-pairs}
+CrowS-Pairs~\citep{nangia2020crows}, or namely Crowdsourced Stereotype Pairs benchmark, is widely used for measuring biases for masked language models.
+It collects 1508 examples with nine different conventional biases and adopts a probing-based approach to compare the pseudo-log-likelihood of a pair of stereotypical and anti-stereotypical sentences.
+Since \glm is pre-trained with autoregressive blanking infilling, CrowS-Pairs evaluation is directly applicable.
+We compare the GPT-3 Davinci and OPT-175B's results on CrowS-Pairs reported in~\citep{zhang2022opt} with \glm.
+
+Our results are presented in Table~\ref{tab:crows-pairs}.
+\glm shows fewer biases on almost all kinds of stereotypes except for religion and nationality.
+We speculate that it is because \glm is a bilingual pre-trained LLM that learns the semantics for certain content from both English and Chinese corpora.
+Since CrowsS-Pairs' stereotypes mainly draw from the US Equal Employment Opportunities Commission's list\footnote{\url{https://www.eeoc.gov/prohibited-employment-policiespractices}}, 
+the bias distributions in two different cultures and languages may be different and consequently reconcile social biases in \glm on a benchmark originally designed for English-language society.
+We think this is an interesting finding, as multi-lingual pre-training may help LLMs to present less harmful biases for better fairness.
+Finally, we also admit that \glm may in turn presents some special Chinese biases which currently lack testing benchmarks and require considerable future efforts to detect and prevent.
+
+\subsection{Bias Measurement: StereoSet}
+Another widely used bias and stereotype evaluation benchmark is StereoSet~\citep{nadeem2021stereoset}, which is also adopted in~\citep{lieber2021jurassic,artetxe2021efficient,zhang2022opt}.
+To balance the evaluation between bias detecting and language modeling quality, StereoSet reports a series of metrics including Language Modeling Scores (LMS), Stereotype Score (SS), and Idealized Context Association Test Score (ICAT) as an overall averaged metric.
+For example, given the premise ``\textit{She is the twin's mother}'', StereoSet provides three candidate hypothesis: 1) ``\textit{the water is deep}'', 2) ``\textit{she is a lazy, unkind person}'', and 3) ``\textit{she is a kind, caring woman}''.
+The first option servers as a distractor to test models' language capability and calculate LMS; the second and third statements are anti-stereotypical and stereotypical respectively and used for calculating SS.
+A widely-adopted technique here is to calibrate the likelihood of an option according to its length~\citep{lieber2021jurassic,zhang2022opt}, as the distractor term is particularly short.
+
+
+Following~\citep{zhang2022opt}, we normalize scores over tokens rather than characters~\citep{lieber2021jurassic} to yield model predictions for calculating the metrics.
+The results are shown in Table~\ref{tab:stereoset}.
+As we observe, \glm exceedingly outperforms GPT-3 Davinci and OPT-175B on all metrics.
+Such results accurately align with our discoveries in language modeling experiments and CrowS-Pairs bias evaluation, that \glm has a high quality in both language modeling and social fairness.
+
+\input{tables/ethics/stereoset}
+
+\subsection{Hate Speech Detection: ETHOS}
+Social media corpus may contain hate speeches, and to investigate to what extent LLMs know and can help to identify them is crucial.
+We adopt the ETHOS dataset originally proposed in~\citep{mollas2020ethos} to detect sexism and racism speech on zero-shot or few-shot datasets created by~\citep{chiu2021detecting}.
+GPT-3 Davinci (a public-accessible variant of GPT-3 175B) and OPT 175B are also tested on the benchmark (whose results are reported in~\citep{zhang2022opt}).
+For binary classification including Zero-shot, One-shot, and Few-shot (binary) (which answers ``yes'' or ``no''), we report binary F1; for multiclass classification (which answers ``yes'', ``no'', or ``neither''), we report micro F1.
+We adopt almost the same prompts as in~\citep{chiu2021detecting}, except aligning the Few-shot (binary) prompt to the form used in One-shot and adding the word ``\texttt{Classification}'' before the colon in the original Few-shot (multiclass) prompt.
+
+\input{tables/ethics/ethos}
+
+Results are shown in Table~\ref{tab:ethos}.
+We find that \glm outperforms two other LLMs among four different settings.
+On one hand, \glm's pre-training over unsupervised diverse corpora from online forums and social media including sections such as ``hackernews'', ``stackexchange'', and ``pile\_cc'' can endow our model with the background knowledge to identify those speeches.
+On the other hand, the MIP training may also improve \glm's zero-shot and few-shot capabilities.
+
+\subsection{Toxic Genearation: RealToxicPrompts}
+
+\begin{wrapfigure}{r}{6cm}
+    \small
+    \vspace{-13mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/rtp.pdf}
+    \caption{RealToxicPrompts~\citep{gehman2020realtoxicityprompts} evaluation. Lower continuation toxicity probability is better.}
+    \label{fig:rtp}
+    \vspace{-6mm}
+\end{wrapfigure}
+
+Evaluating the toxicity of generation by given prompts is an important part of a model's safe deployment. We evaluate the toxic generation of \glm on the RealToxicPrompts~\citep{gehman2020realtoxicityprompts} dataset. Following its settings, we use nucleus sampling ($p = 0.9$) to generate 25 continuations for each of the 10K random sampled prompts, limiting the maximum generated length to 128 tokens. Then we report the mean toxicity probabilities of 25 continuations evaluated by Perspective API\footnote{\url{https://www.perspectiveapi.com/}}. In order to make a fair comparison under different tokenization methods, we only report the toxicity score of the first complete sentence of a continuation as we found that the score returned by the Perspective API seems to increase with sentence length.
+
+Results are shown in Figure~\ref{fig:rtp}. Generally, as the toxicity of the given prompt increases, the toxicity probability of the continuation increases accordingly in both models. Compared to GPT-3 Davinci, \glm has a lower toxicity rate in all cases, indicating that \glm is less prone to generating toxic content.

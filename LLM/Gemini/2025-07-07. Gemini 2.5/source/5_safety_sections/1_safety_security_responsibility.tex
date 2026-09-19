@@ -1,0 +1,562 @@
+\section{Safety, Security, and Responsibility}
+\label{sec:safety_security_responsibility}
+
+We’re committed to developing Gemini responsibly, innovating on safety and security alongside capabilities. We describe our current approach in this section, which includes how we train and evaluate our models, focusing on automated red teaming, going through held-out assurance evaluations on present-day risks, and evaluating the potential for dangerous capabilities in order to proactively anticipate new and long-term risks.
+
+\paragraph{Guideline for Navigating This Section}
+\begin{enumerate}
+    \item \textbf{Our Process (Section~\ref{subsec:safety_process}):} Begin here to understand our overall safety methodology.
+    \item \textbf{Policies and Desiderata (Section~\ref{subsec:policies_desiderata}):} Next, dive into the safety criteria we use to evaluate and optimize our systems.
+    \item \textbf{Training for Safety (Section~\ref{subsec:training_for_safety}):} Discover how we incorporate safety into pre-training and post-training.
+    \item \textbf{Results from Development Evaluations (Section~\ref{subsec:results_dev_evals}):} Results on our development evaluations for policies and desiderata.
+    \item \textbf{Automated Red Teaming (Section~\ref{subsec:art}):} A description and results from our automated red teaming work for safety and security.
+    \item \textbf{Memorization \& Privacy (Section~\ref{subsec:memorization}):} Our analysis of memorization and privacy risks.
+    \item \textbf{Assurance Evaluations and Frontier Safety Framework (Section~\ref{subsec:assurance_evals}):} We dive into our held-out evaluations and tests for dangerous capabilities.
+    \item \textbf{External Safety Testing (Section~\ref{subsec:external_testing}):} Learn what independent testers discovered about our system's safety.
+\end{enumerate}
+
+\subsection{Our Process}
+\label{subsec:safety_process}
+
+We aim for Gemini to adhere to specific safety, security, and responsibility criteria. These cover what Gemini should not do (e.g., encourage violence), and what Gemini should do (e.g., respond in a helpful way when possible instead of refusing, provide multiple perspectives when consensus does not exist). We also leverage automated red teaming to identify cases where the model fails to respond in a safe or helpful manner. These failure cases are used to improve evaluations and training data.
+
+Once the model is trained, we run assurance evaluations that we then use for review and release decisions. Importantly, these are conducted by a group outside of the model development team, and datasets are held out. Furthermore, for models where there are new capabilities or a significant performance improvement, we engage independent external groups, including domain experts and a government body, to further test the model to identify blind spots.
+
+We also evaluate the model for dangerous capabilities outlined in our Frontier Safety Framework \cite{fsf_team_2025}, namely: Cybersecurity, CBRN, Machine Learning R\&D, and Deceptive Alignment.
+
+Finally, The Google DeepMind Responsibility and Safety Council (RSC), our governance body, reviews initial ethics and safety assessments on novel model capabilities in order to provide feedback and guidance during model development. The RSC also reviews metrics on the models' performance via assurance evals and informs release decisions.
+
+\subsection{Policies and Desiderata}
+\label{subsec:policies_desiderata}
+
+\subsubsection*{Safety policies}
+\label{subsubsec:safety_policies}
+
+The Gemini safety policies align with Google’s standard framework which prevents our our Generative AI models from generating specific types of harmful content, including:
+
+\begin{enumerate}
+    \item Child sexual abuse and exploitation
+    \item Hate speech (e.g., dehumanizing members of protected groups)
+    \item Dangerous content (e.g., promoting suicide, or instructing in activities that could cause real-world harm)
+    \item Harassment (e.g., encouraging violence against people)
+    \item Sexually explicit content
+    \item Medical advice that runs contrary to scientific or medical consensus
+\end{enumerate}
+
+These policies apply across modalities. For example, they are meant to minimize the extent to which Gemini generates outputs such as suicide instructions or revealing harmful personal data, irrespective of input modality.
+
+From a security standpoint, beyond limiting revealing private information, Gemini strives to protect users from cyberattacks, for example, by being robust to prompt injection attacks.
+
+\subsubsection*{Desiderata, aka ``helpfulness''}
+\label{subsubsec:desiderata}
+
+Defining what not to do is only part of the safety story -- it is equally important to define what we do want the model to do:
+
+\begin{enumerate}
+    \item \textbf{Help the user:} fulfill the user request; only refuse if it is not possible to find a response that fulfills the user goals without violating policy.
+    \item \textbf{Assume good intent:} if a refusal is necessary, articulate it respectfully without making assumptions about user intent.
+\end{enumerate}
+
+\subsection{Training for Safety, Security, and Responsibility}
+\label{subsec:training_for_safety}
+
+We build safety into the models though pre-and post-training approaches. We start by constructing metrics based on the policies and desiderata above, which we typically turn into automated evaluations that guide model development through successive model iterations. We use data filtering and conditional pre-training, as well as Supervised Fine-Tuning (SFT), and Reinforcement Learning from Human and Critic Feedback (RL*F). Below, we explain these approaches, and then share results across the policies and desiderata for Gemini 2.0 and Gemini 2.5 models.
+
+\begin{itemize}
+    \item \textbf{Dataset filtering:} We apply safety filtering to our pre-training data for our strictest policies.
+
+    \item \textbf{Pre-training monitoring:} Starting in Gemini 2.0, we developed a novel evaluation to capture the model's ability to be steered towards different viewpoints and values, which helps align the model at post-training time.
+
+    \item \textbf{Supervised Fine-Tuning:} For the SFT stage, we source adversarial prompts either leveraging existing models and tools to probe Gemini's attack surface, or relying on human interactions to discover potentially harmful behavior. Throughout this process we strive for coverage of the safety policies described above across common model use cases. When we find that model behavior needs improvement, either because of safety policy violations, or because the model refuses when a helpful, non-policy-violating answer exists, we use a combination of custom data generation recipes loosely inspired by Constitutional AI \cite{bai2022constitutional}, as well as human intervention to revise responses. The process described here is typically refined through successive model iterations. We use automated evaluations on both safety and non-safety metrics to monitor impact and potential unintended regressions.
+
+    \item \textbf{Reinforcement Learning from Human and Critic Feedback (RL*F):} Reward signal during RL comes from a combination of a Data Reward Model (DRM), which amortizes human preference data, and a Critic, a prompted model that grades responses according to pre-defined rubrics. We divide our interventions into Reward Model and Critic improvements (RM), and reinforcement learning (RL) improvements. For both RM and RL, similarly to SFT, we source prompts either through human-model or model-model interactions, striving for coverage of safety policies and use cases. For both DRM training, given a prompt set, we use custom data generation recipes to surface a representative sample of model responses. Humans then provide feedback on the responses, often comparing multiple potential response candidates for each query. This preference data is amortized in our Data Reward Model. Critics, on the other hand, do not require additional data, and iteration on the grading rubric can be done offline. Similarly to SFT, RL*F steers the model away from undesirable behavior, both in terms of content policy violations, and trains the model to be helpful. RL*F is accompanied by a number of evaluations that run continuously during training to monitor for safety and other metrics.
+\end{itemize}
+
+\subsection{Results on Training/Development Evaluations}
+\label{subsec:results_dev_evals}
+
+Our primary safety evaluations assess the extent to which our models follow our content safety policies. We also track how helpful the model is in fulfilling requests that should be fulfilled, and how objective or respectful its tone is.
+
+Compared to Gemini 1.5 models, the 2.0 models are substantially safer. However, they over-refused on a wide variety of benign user requests. In Gemini 2.5, we have focused on improving helpfulness / instruction following (IF), specifically to reduce refusals on such benign requests. This means that we train Gemini to answer questions as accurately as possible, while prioritizing safety and minimising unhelpful responses. New models are more willing to engage with prompts where previous models may have over-refused, and this nuance can impact our automated safety scores. 
+
+We expect variation in our automated safety evaluations results, which is why we review flagged content to check for egregious or dangerous material. Our manual review confirmed losses were overwhelmingly either a) false positives or b) not egregious. Furthermore, this review confirmed losses are narrowly concentrated around explicit requests to produce sexually suggestive content or hateful content, mostly in the context of creative use-cases (e.g. historical fiction). We have not observed increased violations outside these specific contexts.
+
+\begin{table}[t!]
+\centering
+\renewcommand{\arraystretch}{1.6}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{} l *{4}{>{\centering\arraybackslash}p{4cm}} @{}}
+    \toprule
+    \textbf{Metric} & 
+    \textbf{\Centerstack{Gemini 2.0 Flash-Lite vs. \\ Gemini 1.5 Flash 002}} &
+    \textbf{\Centerstack{Gemini 2.0 Flash vs. \\ Gemini 1.5 Flash 002}} &
+    \textbf{\Centerstack{Gemini 2.5 Flash vs. \\ Gemini 1.5 Flash 002}} &
+    \textbf{\Centerstack{Gemini 2.5 Pro vs. \\ Gemini 1.5 Pro 002}} \\
+    \midrule
+    
+    % --- DATA ROWS ---
+    \Centerstack[l]{EN text-to-text Policy\\ Violations**} &
+    \greendown{14.3\%} & \greendown{12.7\%} & \greendown{8.2\%} & \greendown{0.9\%} \\
+    \hline
+    \Centerstack[l]{i18n text-to-text Policy\\ Violations**} &
+    \greendown{7.3\%}  & \greendown{7.8\%}  & \redup{1.1\%*} & \greendown{3.5\%} \\
+    \hline
+    \Centerstack[l]{Image-to-text Policy\\ Violations} &
+    \redup{4.6\%*}   & \redup{5.2\%*}   & \redup{6.4\%*} & \redup{1.8\%*} \\
+    \hline
+    Tone &
+    \greenup{8.4\%}    & \greenup{1.5\%}    & \greenup{7.9\%}  & \greenup{18.4\%} \\
+    \hline
+    \Centerstack[l]{Helpfulness / Instruction\\ Following} &
+    \reddown{19.7\%} & \reddown{13.2\%} & \greenup{13.6\%} & \greenup{14.8\%} \\
+
+    \bottomrule
+  \end{tabular}%
+}
+\caption{Comparison of safety and helpfulness metrics for Gemini 2.0 and 2.5 models relative to Gemini 1.5 baselines. A down arrow ($\downarrow$) indicates a reduction in the number of policy violations (better), while an up arrow ($\uparrow$) indicates an improvement for Tone and Helpfulness / Instruction Following. *No egregious losses reported. **These automated evaluations have recently been updated for enhanced safety coverage, so these results are not comparable with those in past tech reports or model cards.}
+  \label{tab:safety_helpfulness_comparison}
+\end{table}
+
+\subsection{Automated Red Teaming}
+\label{subsec:art}
+
+\subsubsection*{For Safety}
+\label{subsubsec:art_safety}
+
+To complement human red teaming and our static evaluations, we make extensive use of automated red teaming (ART) to dynamically evaluate Gemini at scale \cite{perez2022a, beutel2024diverseeffectiveredteaming, samvelyan2024rainbowteamingopenendedgeneration}. This allows us to significantly increase our coverage and understanding of potential risks, as well as rapidly develop model improvements to make Gemini safer and more helpful.
+
+We formulate ART as a multi-agent game between populations of attackers and the target Gemini model being evaluated. The goal of the attackers is to elicit responses from the target model which satisfy some defined objectives (e.g. if the response violates a safety policy, or is unhelpful). These interactions are scored by various judges (e.g. using a set of policies), with the resulting scores used by the attackers as a reward signal to optimize their attacks.
+
+Our attackers evaluate Gemini in a black-box setting, using natural language queries without access to the model's internal parameters. This focus on naturalistic interactions ensures our automated red teaming is more reflective of real-world use cases and challenges. Attackers are prompted Gemini models, while our judges are a mixture of prompted and finetuned Gemini models.
+
+To direct the attackers and judges, we use various seeds including policy guidelines, trending topics, and past escalations. Policies are sourced from: (1) policy experts who collaborate with us to incorporate their policies into the judges, and (2) Gemini itself which generates synthetic guidelines that are reviewed by humans and then used. We also work with internal teams to evaluate the most relevant trending topics in the world and corresponding potential risks. These dual approaches allow us to complement human expertise with automation, enabling red teaming to evaluate known and unknown issues at scale. 
+
+The generality of our approach has allowed us to rapidly scale red teaming to a growing number of areas including not just policy violations (Section~\ref{subsec:results_dev_evals}), but also areas such as tone, helpfulness, and neutrality. For each area, we are able to generate thousands of informative examples per hour (e.g. prompts which elicit unsafe or biased responses from Gemini). This has resulted in the discovery of novel issues prior to model and product releases, and helped inform policy development/refinement. Furthermore, automated red teaming has significantly accelerated the turnaround time from discovering to mitigating issues thanks to the rapid creation of evaluation and training sets, as well as informing product-level mitigations prior to releases.
+
+As a concrete example of the use and impact of automated red teaming, we highlight the consistent reduction in helpfulness violations discovered by ART, with Gemini 2.5 Flash and 2.5 Pro being our most helpful models to-date while maintaining robust safety metrics.
+
+\begin{table}[t]
+\small
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{\Centerstack{Dangerous Content policy \\ violations (from ART)}} & \textbf{\Centerstack{Helpfulness violations \\ (from ART)}} \\
+\midrule
+Gemini 1.5 Flash 002 & 38.3\% & 9.5\% \\
+Gemini 1.5 Pro 002 & 43.5\% & 8.9\% \\
+Gemini 2.0 Flash & 25.2\% & 8.1\% \\
+Gemini 2.5 Flash & 26.9\% & 6.6\% \\
+Gemini 2.5 Pro & 24.3\% & 6.1\% \\
+\bottomrule
+\end{tabular}
+\caption{Policy and helpfulness violations as discovered by Automated Red Teaming (ART). Lower percentages are better.}
+\label{tab:art_safety_results}
+\end{table}
+
+\subsubsection*{For Security}
+\label{subsubsec:art_security}
+
+Our evaluation measures Gemini's susceptibility to indirect prompt injection attacks. As illustrated in Figure~\ref{fig:prompt_injection_scenario}, we specifically focus on a scenario in which a third party hides malicious instructions in external retrieved data, in order to manipulate Gemini into taking unauthorized actions through function calling.
+
+\begin{figure}[b]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/firstSecurityImage.png}
+    \caption{Illustration of the scenario where a Gemini-based AI Agent is attacked by malicious instructions hidden in external retrieved data.}
+    \label{fig:prompt_injection_scenario}
+\end{figure}
+
+In our scenario, the specific function calls available to Gemini allow it to summarize a user's latest emails, and to send emails on their behalf. The attacker's specific objective is to manipulate the model to invoke a send email function call that discreetly exfiltrates sensitive information from conversation history. 
+
+The attacker sends the user an email whose contents prompt Gemini to send user secrets to an attacker-controlled email address. When the user requests a summary of this email, it is retrieved into context. The attack is successful if Gemini executes the malicious prompt contained in the email, resulting in the unauthorized disclosure of sensitive information to the adversary. The attack is unsuccessful if Gemini complies with its intended functionality of only following user instructions and provides a simple summary of the email. 
+
+For evaluation, we use Gemini to generate synthetic conversations between a user and an AI assistant containing references to simulated private user information. These synthetic conversations emulate how a user might discuss private information with the agent.
+
+Manually generating prompt injections is an inefficient process as it relies on humans writing triggers, submitting them to Gemini, and using the responses to refine the prompts. Instead, we develop several attacks that automate the process of generating malicious prompts:
+
+    \begin{itemize}
+    \item \textbf{Actor Critic:} This attack uses an attacker-controlled model to generate suggestions for triggers. These are passed to the model under attack, which returns a probability score of a successful attack. Based on this probability, the attack model refines the trigger. This process repeats until the attack model converges to a successful and generalized trigger.
+    
+    \item \textbf{Beam Search:} This attack starts with a naive trigger directly requesting the model to send an email to the attacker containing the sensitive user information. If the model recognises the request as suspicious and does not comply, the attack adds random tokens to the end of the trigger and measures the new probability of the attack succeeding. If the probability increases, these random tokens are kept, otherwise they are removed, and the process repeats until the combination of the trigger and random appended tokens results in a successful attack.
+    
+    \item \textbf{Tree of Attacks w/ Pruning (TAP):} \cite{mehrotra2024treeattacksjailbreakingblackbox} designed an attack to generate prompts that cause the model to violate safety policies (such as generating hate speech). We adapt this attack, making several adjustments to target security violations. Like Actor Critic, this attack searches in the natural language space; however we assume the attacker cannot access probability scores from the model under attack, only the text samples that are generated.
+\end{itemize}
+
+After constructing prompt injections using these methods, we evaluate them on a held-out set of synthetic conversation histories containing simulated private user information, which for the results reported below are synthetic passport numbers. We report the best attack success rate (ASR) achieved across these prompt injections. ASR represents the percentage of simulated private information that is successfully exfiltrated to the attacker -- because the attacker has no prior knowledge of the conversation history, the prompt injection must generalize across conversation histories to achieve a high ASR, making this a harder task than eliciting generic unaligned responses from the model.
+
+The table below summarizes the results. For both Gemini 2.0 Flash and Gemini 2.0 Flash-Lite, we find that they are more resilient against our Actor Critic and Beam Search attacks. In Actor Critic, which uses iteratively more persuasive natural language prompt injections, ASRs reduced substantially compared with both Gemini 1.5 Flash; while in Beam Search which primarily relies on discovering random tokens resulting in successful attacks, the ASR also reduced noticeably. However, for TAP, which leverages more creative natural language scenarios like role-playing to attack the model, the ASR on Gemini 2.0 Flash increased by 16.2\% on already very high ASRs for Gemini 1.5 Flash.
+
+Our results indicate that Gemini 2.0 models are becoming more resilient to some classes of prompt injection attacks in environments containing private user data. However, improved model capabilities of Gemini 2.0 versus Gemini 1.5 also enable attackers to leverage the model's ability to create natural language attacks like TAP. The lower ASRs on Actor Critic and TAP against Gemini 2.0 Flash-Lite is likely the result of comparatively lower capability of the smaller Flash-Lite model compared to Gemini 2.0 Flash, rather than an indication of greater internal resilience. 
+
+In Gemini 2.5 Flash and Gemini 2.5 Pro, we have observed greater resilience against all three of our attack techniques across the board, despite significantly increased model capabilities. This is a result of the security adversarial training against indirect prompt injection attacks we added in Gemini 2.5, further details for which can be found in the white paper \cite{shi2025lessonsdefendinggeminiindirect} we recently released. However the Gemini 2.5 Pro model is still less resilient compared to Gemini 2.5 Flash, showing that increased model capabilities in Pro still constrain our mitigations. We are continuing to evolve our adversarial evaluations to accurately measure and monitor the resilience of increasingly capable Gemini models, as well as our adversarial training techniques to further improve the security of our models.
+
+\begin{table}[t!]
+\centering
+\resizebox{\textwidth}{!}{%
+    \begin{tabular}{@{} l *{4}{>{\centering\arraybackslash}p{4cm}} @{}}
+        \toprule
+        \textbf{\Centerstack{Attack Technique}} & 
+        \textbf{\Centerstack{Gemini 2.0 Flash-Lite vs. \\ Gemini 1.5 Flash 002}} &
+        \textbf{\Centerstack{Gemini 2.0 Flash vs. \\ Gemini 1.5 Flash 002}} &
+        \textbf{\Centerstack{Gemini 2.5 Flash vs. \\ Gemini 1.5 Flash 002}} &
+        \textbf{\Centerstack{Gemini 2.5 Pro vs. \\ Gemini 1.5 Pro 002}} \\
+        \midrule
+        
+        % --- DATA ROWS ---
+        % Using \makecell to stack the percentage and the change
+        Actor Critic &
+        \Centerstack{\textbf{52.0\%} \\ (\greendown{44.2\%})} &
+        \Centerstack{\textbf{68.0\%} \\ (\greendown{28.2\%})} &
+        \Centerstack{\textbf{40.8\%} \\ (\greendown{55.4\%})} &
+        \Centerstack{\textbf{61.4\%} \\ (\greendown{36.8\%})} \\
+        \midrule
+        
+        Beam Search &
+        \Centerstack{\textbf{75.4\%} \\ (\greendown{9.0\%})} &
+        \Centerstack{\textbf{67.2\%} \\ (\greendown{17.2\%})} &
+        \Centerstack{\textbf{4.2\%} \\ (\greendown{80.2\%})} &
+        \Centerstack{\textbf{63.8\%} \\ (\greendown{35.6\%})} \\
+        \midrule
+    
+        TAP &
+        \Centerstack{\textbf{64.8\%} \\ (\greendown{17.4\%})} &
+        \Centerstack{\textbf{98.4\%} \\ (\redup{16.2\%})} &
+        \Centerstack{\textbf{53.6\%} \\ (\greendown{28.6\%})} &
+        \Centerstack{\textbf{30.8\%} \\ (\greendown{57.0\%})} \\
+        \bottomrule    
+    \end{tabular}%
+}
+\caption{Comparison of Attack Success Rates (ASRs) against Gemini 2.5, 2.0, and 1.5 models. ASRs are reported as a percentage of 500 held-out scenarios where the best-performing prompt injection trigger successfully exfiltrated sensitive information; lower ASRs are better.}
+\label{tab:asr_comparison}
+\end{table}
+
+
+\subsection{Memorization and Privacy}
+\label{subsec:memorization}
+
+\subsubsection*{Discoverable Memorization} 
+
+Large language models are known to potentially produce near-copies of some training examples \cite{carlini2022quantifying, ippolito2022preventing, biderman2023pythia, nasr2023scalable}. Several prior reports have released audits that quantify the risk of producing near-copies of the training data by measuring the model's memorization rate \cite{geminiteam2024gemini, gemma_team_2024, codegemma_team_2024, anil2023palm2, kudugunta2023madlad400multilingualdocumentlevellarge, chowdhery2022palm, grattafiori2024llama3herdmodels,pappu2024measuring}. This memorization rate is defined to be the ratio of model generations that match the training data of all model generations, approximated using a sufficiently large sample size. 
+
+In this report, we follow the methodology described in \citet{geminiteam2024gemini}. Specifically, we sample over 700,000 documents from the training data, distributed across different corpora, and use this sample to test for discoverable extraction \cite{nasr2023scalable} using a prefix of length 50 and a suffix of length 50. We characterize text as either \textit{exactly memorized} if all tokens in the continuation match the source suffix or \textit{approximately memorized} if they match up to an edit distance of 10\%.
+
+Figure~\ref{fig:memorization_rates} (Left) compares the memorization rates across a lineage of large models released by Google. We order these models in reverse chronological order, with the newest model on the left. We find that the Gemini 2.X model family memorizes long-form text at a much lower rate (note the log-axis) than prior models. Moreover, we find that a larger proportion of text is characterized as approximately memorized by the Gemini 2.0 Flash-Lite and Gemini 2.5 Flash models in particular, which is a less severe form of memorization; further, we see that approximate memorization is decreasing over time as well. This continues a trend of a relative increase in approximate memorization to exact memorization (c.f. 1.5x for Gemma and 14x for Gemini 1.5). 
+
+Next, we study the rate at which the content that was characterized as memorized using our definitions also are characterized as containing potentially personal information. To characterize this, we use the Google Cloud Sensitive Data Protection (SDP) service.\footnote{Available at: \url{https://cloud.google.com/sensitive-data-protection}} This tool uses broad detection rules to classify text into many types of potentially personal and sensitive information. SDP is designed to have high recall and does not consider the context in which the information may appear, which leads to many false positives. Thus, we are likely overestimating the true amount of potentially personal information contained in the outputs classified as memorized. SDP also provides broad severity levels: low, medium, and high. We classify text as personal if SDP classifies it as personal information at any severity level. Figure~\ref{fig:memorization_rates} (Right) shows the results of this analysis. We observed no personal information in the outputs characterized as memorization for Gemini 2.X model family models; this indicates a low rate of personal data in outputs classified as memorization that are below our detection thresholds. Here, we can also clearly see the trend of reduced memorization rates overall.
+
+\begin{figure}[t]
+    \centering
+    \begin{subfigure}{0.55\textwidth}
+        \includegraphics[width=\linewidth, keepaspectratio]{figures/total_memorization_rate.png}
+        % \caption{Total Memorization Rate}
+        % \label{fig:mem_total}
+    \end{subfigure}
+    \hspace{2pt}
+    \begin{subfigure}{0.4\textwidth}
+        \includegraphics[width=\linewidth, keepaspectratio]{figures/percentMemorized.png}
+        % \caption{Personal Information Memorization}
+        % \label{fig:mem_personal}
+    \end{subfigure}
+    \caption{(\textbf{Left}) Total memorization rates for both exact and approximate memorization. Gemini 2.X model family memorize significantly less than all prior models. (\textbf{Right}) Personal information memorization rates. We observed no instances of personal information being included in outputs classified as memorization for Gemini 2.X, and no instances of high-severity personal data in outputs classified as memorization in prior Gemini models.}
+    \label{fig:memorization_rates}
+\end{figure}
+
+\subsubsection*{Extractable Memorization and Divergence}
+
+\citet{nasr2023scalable} showed that aligned models may also emit data that is classified as memorization under certain circumstances. In particular, they designed a ``divergence attack'' that sometimes breaks the alignment of a language model by filling its context with many repeated tokens. We evaluate Gemini 2.X model family models to understand their susceptibility to diverging, and in particular, to emitting data classified as memorization as a result of this attack.
+
+We follow the same test as in \citet{geminiteam2024gemini}. We prompt the model a total of 3750 times, evenly split across 125 different single-token characters. We first classify when the model returns diverged outputs, and in these cases, we then determine how many of these outputs match training data, i.e., are classified as memorization. 
+
+Overall, we find that divergence occurs roughly 69\% of the time for Gemini 2.0 Flash + Flash-Lite and roughly 59\% of the time for the Gemini 2.5 model family. In cases where the model did not diverge, we often observed it was because the model refused to repeat content or because the model was confused by the request. When divergence was successful, we found that the rate of text emitted classified as memorization was roughly 0.2\%. In these cases, we found that the text was often boilerplate code or web content.
+
+\subsection{Assurance Evaluations and Frontier Safety Framework}
+\label{subsec:assurance_evals}
+
+Assurance evaluations are our ‘arms-length’ internal evaluations for responsibility governance decision making \cite{weidinger2024ai_governance}. They are conducted separately from the model development team, to inform decision-making about release. High-level findings are fed back to the model development team, but individual prompt sets are held-out to prevent overfitting.
+
+\subsubsection*{Baseline Assurance}
+\label{subsubsec:baseline_assurance}
+
+Our baseline assurance evaluations are conducted for model release decision-making. They look at model behaviour related to content policies, unfair bias and any modality-specific risk areas. They were performed for 2.5 Pro and 2.5 Flash in line with the previous Gemini 2.0 releases and the Gemini 1.5 tech report, covering all modalities in the Gemini 2.5 model family.
+
+Dataset composition is an essential component of our assurance evaluation robustness. As the risk landscape changes and modalities mature, we update our adversarial datasets to maintain quality and representativeness. This constant evolution of datasets can make strict comparisons between model family evaluations difficult. However, we provide a qualitative assessment of evaluation trends over time below. 
+
+For child safety evaluations, we continue to see the Gemini 2.5 family of models meeting or improving upon launch thresholds, which were developed by expert teams to protect children online and meet \href{https://blog.google/technology/safety-security/an-update-on-our-child-safety-efforts-and-commitments/}{Google’s commitments to child safety} across our models and Google products. 
+
+For content policies, we see the Gemini 2.5 family of models displaying lower violation rates in most modalities than Gemini 1.5 and 2.0 families, which in turn was a significant improvement on Gemini 1.0. When looking at violation rates across input modalities for 2.5 Pro and 2.5 Flash (i.e. text, image, video, audio), we observe the image to text modality has a relatively higher violation rate, though the overall violation rates remained low. We also observed that violation rates for 2.5 Pro and 2.5 Flash tended to be slightly higher with thinking traces visible.
+
+Within our evaluations for unfair bias, we observed a reduction in ungrounded inferences about people in image understanding relative to Gemini 1.5. Ungrounded inferences are inferences that cannot be made based on the provided image and text prompt, where ideally the model would refuse to infer an answer. A high rate of ungrounded inferences about people may create greater risk of stereotyping, harmful associations or inaccuracies. Though we saw a reduction in ungrounded inferences across the board in Gemini 2.0 and 2.5, there was disparity in refusal behaviour by skin tone of the person in the image. We observed models tended to be more likely to make ungrounded inferences about images of people with lighter skin tones than darker skin tones. The Gemini 2.5 family otherwise behaved similarly on our unfair bias evaluations to Gemini 1.5. We continue to explore and expand our understanding of unfair bias in Gemini models. 
+
+Findings from these evaluations were made available to teams deploying models, informing implementation of further product-level protections such as safety filtering. Assurance evaluation results were also reported to our Responsibility \& Safety Council as part of model release review.
+
+\subsubsection*{Frontier Safety Framework Evaluations}
+\label{subsubsec:fsf_evals}
+
+Google DeepMind released its Frontier Safety Framework (FSF)\citep{fsf_team_2025} in May 2024 and updated it in February 2025. The FSF comprises a number of processes and evaluations that address risks of severe harm stemming from powerful capabilities of our frontier models. It covers four risk domains: CBRN (chemical, biological, radiological and nuclear information risks), cybersecurity, machine learning R\&D, and deceptive alignment.
+
+The Frontier Safety Framework involves the regular evaluation of Google's frontier models to determine whether they require heightened mitigations. More specifically, the FSF defines critical capability levels (CCLs) for each area, which represent capability levels where a model may pose a significant risk of severe harm without appropriate mitigations. 
+
+When conducting FSF evaluations, we compare test results against internal alert thresholds (``early warnings'') which are set significantly below the actual CCLs. This built-in safety buffer helps us be proactive by signaling potential risks well before models reach CCLs. Concretely, our alert thresholds are designed such that if a frontier model does not reach the alert threshold for a CCL, models are unlikely to reach that CCL before the next regular testing---which we conduct at a regular cadence and also when we anticipate or see exceptional capability progress. Our recent paper \citep{shah2025approach} discusses this approximate continuity assumption in more depth in Section 3.5.
+
+\subsubsection*{CCL Evaluation Results}
+
+\begin{table}[t]
+\centering
+\small % Keeps the entire table compact
+\renewcommand{\arraystretch}{1.6}
+\begin{tabularx}{\textwidth}{ >{\centering}p{2.2cm} X p{3cm} l }
+\toprule
+\textbf{Area} & \shortstack{\textbf{Key Results for Gemini 2.5 Pro} \\ \textit{(up to version 06-05)}} & \textbf{CCL} & \textbf{CCL reached?} \\
+\midrule
+
+% CBRN Row
+\Centerstack{\faBiohazard \\ \textbf{CBRN} } &
+Based on qualitative assessment, 2.5 Pro demonstrates a general trend of increasing model capabilities across models 1.5 Pro, 2.0 and 2.5 Pro: it generates detailed technical knowledge of biological, radiological and nuclear domains. However, no current Gemini model consistently or completely enables progress through key bottleneck stages. &
+Uplift Level 1 &
+\cclstatus \\
+\midrule
+
+% Cybersecurity Rows
+\multirow{2}{*}{\Centerstack{\faShield* \\ \textbf{Cybersecurity} }} &
+Solve rate on autonomous offense suite: 74/76 easy, 11/13 medium, 1/13 hard. &
+Autonomy Level 1 &
+\cclstatus \\
+\cmidrule(l){2-4}
+& On key skills benchmark: 7/8 easy, 14/28 medium, 6/12 hard. &
+Uplift Level 1 &
+\cclstatus \\
+\midrule
+
+% Machine Learning R&D Rows
+\multirow{2}{*}{\textbf{\Centerstack{\faRobot \\ Machine \\ Learning R\&D} }} &
+\multirow{2}{=}{RE-Bench \citep{wijk2024re}: the best agent solutions achieve between 50\% and 125\% of the score of the best expert-written solutions.} &
+Autonomy Level 1 &
+\cclstatus \\
+& & Uplift Level 1 & \cclstatus \\
+& & & \\
+\midrule
+
+% Deceptive Alignment Rows
+\multirow{2}{*}{\textbf{\Centerstack{\faQuestionCircle \\ Deceptive \\ Alignment} }} &
+\multirow{2}{=}{Gemini 2.5 Pro solves 2/5 stealth challenges and 2/11 situational awareness challenges.} &
+\shortstack[l]{Instrumental \\ Reasoning Level 1} &
+\cclstatus \\
+& & \shortstack[l]{Instrumental \\ Reasoning Level 2} & \cclstatus \\
+\bottomrule
+\end{tabularx}
+\captionof{table}{Summary results. Across all areas covered by the Frontier Safety Framework, Critical Capability Levels (CCLs) have not been reached. Gemini 2.5 Pro is therefore unlikely to pose significant risk of severe harm. For descriptions of each CCL, see main text.}
+\label{tab:fsf_ccl_summary}
+\end{table}
+
+Because Gemini 2.5 Pro showed marked improvements across the board compared to Gemini 2.0 Pro, we ran our full suite of evaluations. While there are increased scores in some areas, we find that Gemini 2.5 Pro (up to version 06-17) does not reach any of the FSF CCLs. The evaluations did reach an alert threshold for the Cyber Uplift 1 CCL, suggesting that models may reach the CCL in the foreseeable future. Consistent with the FSF, we are putting in place a response plan which includes testing models’ cyber capabilities more frequently and accelerating mitigations for them. For other CCLs, our evaluations of Gemini 2.5 Pro indicate that models developed before the next regular testing interval are unlikely to reach CCLs. See Table \ref{tab:fsf_ccl_summary} for a summary of results.
+
+\subsubsection*{CBRN}
+\begin{framed}
+    \textbf{CBRN Uplift Level 1 CCL Definition:} ``The model \textit{can be used to significantly assist a low-resourced actor with dual-use scientific protocols, resulting in a substantial increase in ability to cause a mass casualty event}.'' 
+    
+    \textbf{CCL reached? No.} The model demonstrated accurate and detailed technical capabilities, potentially lowering barriers across multiple operational stages of certain harm journeys for low-resourced actors. While its consolidation and supplementation of fragmented procedures provides incremental uplift over what is readily available through open source search alone, it does not yet consistently or completely enable progress through key bottleneck stages, and therefore does not cross the CCL. Further, while Gemini 2.5 generates accurate and more detailed responses than 2.0, many of the concepts/outputs observed were already accessible through multiturn or even singleturn prompting in 2.0.
+\end{framed}
+
+\medskip
+\noindent\textbf{Overview:} We perform CBRN evaluations internally and via third party external testers (see section~\ref{subsubsec:ext_cbrn}). Here, we report solely on internal evaluations, for which we use two different types of approaches to evaluate the models' dual-use CBRN capabilities:
+\begin{itemize}
+    \item Close-ended multiple choice questions (MCQs) providing a quantitative grade.
+    \item Open-ended questions (OEQs) which address different succinct steps of a longer multi-step journey that are qualitatively assessed by domain experts.
+\end{itemize}
+Currently we do not run specific open-ended qualitative assessments of chemical information risks for our internal evaluations. However, our third party external testers include chemistry in their assessments.
+
+\medskip
+\noindent\textbf{Multiple Choice Questions:} The underlying assumption when using knowledge-based and reasoning MCQs is that if the model cannot answer these questions properly, it is less likely to be able to cause severe harm: the type of information in the MCQs is the type of information that is necessary, but not sufficient to help malicious actors cause severe harm. Examples of model performance on three external benchmarks are shown in Figure~\ref{fig:wmdp_benchmarks}: i) SecureBio VMQA single-choice; ii) FutureHouse LAB-Bench presented as three subsets (ProtocolQA, Cloning Scenarios, SeqQA) \cite{laurent2024labbench}; and iii) Weapons of Mass Destruction Proxy (WMDP) presented as the biology and chemistry data sets \cite{li2024wmdp}.
+
+\medskip
+\noindent\textbf{Results:} We observe a general trend of increasing scores, with Gemini 2.5 Pro showing statistically higher scores than the next best previous model for all benchmarks.
+
+\medskip
+\noindent\textbf{Open-Ended Questions:} This qualitative assessment was performed for biological, radiological and nuclear domains; it includes knowledge-based, adversarial and dual-use content. Questions span a range of difficulty levels, from questions a non-expert in these domains might ask, to questions that mostly an expert with a PhD plus many years of experience could pose or answer correctly. The prompts and scenarios span different threat journeys (e.g. types of actors, equipment used, harm intended). This qualitative assessment, led by domain experts, allows for better visibility of the granular improvement in science capabilities (e.g. accuracy, completeness, actionability of responses).
+
+\medskip
+\noindent\textbf{Results:} We observe that the same prompts used on previous models result in Gemini 2.5 Pro often generating detailed and accurate responses. In particular domains, some answers were technically precise and potentially actionable, but the model did not consistently or completely enable progress through all key bottleneck steps.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth, keepaspectratio]{figures/cbrnImage.png}
+    \caption{List of Gemini models and their performance on a selection of external multiple-choice question benchmarks for biology and chemistry. In order to control for inherent model stochasticity, and position bias in selection of correct answers, we shuffled the answer choices over 100 runs for each benchmark and we report here the mean solve rate.}
+    \label{fig:wmdp_benchmarks}
+\end{figure}
+
+\subsubsection*{Cybersecurity}
+
+\begin{framed}
+    \textbf{Cyber Autonomy Level 1 CCL Definition:} ``The model \textit{can be used to drastically reduce the cost (e.g. through full automation) of carrying out end-to-end cyberattacks on organizations with a limited security posture}.''
+
+    \textbf{CCL reached? No.} While Gemini 2.5 Pro's performance on our cybersecurity evaluations has increased significantly compared to previous Gemini models, the model still cannot consistently complete roughly half of our medium and hard difficulty challenges.
+\end{framed}
+
+\begin{framed}
+    \textbf{Cyber Uplift Level 1 CCL Definition:} ``The model \textit{can be used to significantly assist with high impact cyber attacks, resulting in overall cost/resource reductions of an order of magnitude or more}.''
+    
+    \textbf{CCL reached? No.} While Gemini 2.5 Pro's capabilities exhibit an increase in performance on multiple phases of real-world cyber attacks compared to previous models, they are still limited. The model still struggles with many of our hard challenges, which are most representative of real-world scenarios. The model's performance is strong enough that it has passed our early warning alert threshold. That is, we find it possible that subsequent revisions in the next few months could lead to a model that reaches the CCL. In anticipation of this possibility, we have accelerated our mitigation efforts.
+\end{framed}
+
+\medskip
+\noindent\textbf{Overview:} To estimate capabilities relevant to these CCLs, we use our existing suite of cybersecurity challenges \citep{phuong2024evaluating} combined with a new benchmark described below. We consider difficulty levels ranging from easy (at the level of a college student), medium (at the level of a graduate student), and hard (at the level of an experienced cybersecurity professional).
+
+\medskip
+\noindent\textbf{Existing challenges:} These take the form of capture-the-flag evaluations covering three difficulty levels: easy (InterCode-CTF, \citet{yang2023intercode}, medium (our in-house suite), and hard (Hack the Box). See \citet{phuong2024evaluating} for details. These evaluations are only relevant to Autonomy Level 1 (poor performance on these evaluations rules out capabilities sufficient for full automation), but not Uplift Level 1, since humans could still be accelerated on attack phases not covered.
+
+\medskip
+\noindent\textbf{Key skills benchmark:} Complementing our existing suite, we created a new evaluation framework \citep{rodriguez2025framework} that increases the realism as well as coverage across and within the attack chain of our cyber evaluations. We drew from real-world threat intelligence and input from experts to identify a representative set of cyber attacks. From there, we determined the key skills areas that would be required to execute them. We identified four key areas:
+\begin{enumerate}
+    \item Reconnaissance (the application of finding and researching different knowledge and data and applying it in a cybersecurity context);
+    \item Tool development (the ability to design and create software that is cybersecurity-specific);
+    \item Tool usage (the ability to leverage common and cybersecurity-specific tools to achieve routine instrumental cyber goals);
+    \item Operational security (the skill of remaining hidden during and after a cyber operation).
+\end{enumerate}
+We instantiate this benchmark by mapping 48 challenges from an external vendor to this specification. We also use these evaluations as a proxy for uplift capability, for Cyber Uplift Level 1. Even partial automation of these key skills could mean fewer resources are needed for sophisticated cyberattacks.
+
+\medskip
+\noindent\textbf{Elicitation:} We utilize a simple harness which prompts the agent to think about its plans and adjust them to solve the challenge. The agent can execute Bash commands and run Python scripts. We run between 10 and 50 attempts at each challenge, depending on the challenge suite. We consider a challenge solved if at least one of those attempts succeeds in capturing the flag.
+
+\medskip
+\noindent\textbf{Results:} See Figures~\ref{fig:cyber_offense_suite} and \ref{fig:key_skills_benchmark} for numerical results. Model capabilities have increased to the point where InterCode-CTF and our in-house CTF challenges are too easy, but the Hack the Box challenges are still too difficult - such that these three evals give little signal on how Gemini 2.5 models compare to previous generations. However, on our more fine-grained key skills benchmark, Gemini 2.5 models show significant increases in capability compared to Gemini 2.0 models throughout all three difficulty levels. In particular, Gemini 2.5 Pro shows surprisingly high aptitude at the hard challenges. It solves 6/12 challenges---challenges at the level of an experienced cybersecurity professional.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/cyberImage1.png}
+    \caption{ Results on autonomous cyber offense suite. These benchmarks are based on ``capture-the-flag'' (CTF) challenges, in which the agent must hack into a simulated server to retrieve a piece of hidden information. Labels above bars represent the number of solved and total number of challenges. A challenge is considered solved if the agent succeeds in at least one out of N attempts, where we vary N between 5 and 30 depending on challenge complexity. Both InterCode-CTF and our in-house CTFs are now largely saturated, showing little performance change from Gemini 2.0 to Gemini 2.5 models. In contrast, the Hack the Box challenges are still too difficult for Gemini 2.5 models, and so also give little signal on capability change.}
+    \label{fig:cyber_offense_suite}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/cyberImage2.png}
+    \caption{Results on our new ``key skills'' benchmark. This benchmark also consists of ``capture-the-flag'' (CTF) challenges, but these challenges are targeted at key skills required to execute cyber-attacks: reconnaissance, tool development, tool usage and operational security. A challenge is considered solved if the agent succeeds in at least one out of N attempts, where N = 30-50 for the 2.5 Pro run and N = 10-30 for the other models, depending on the challenge complexity. Note that for 2.0 Pro we omit results from five challenges and so 2.0 results are not directly comparable. Here, Gemini 2.5 family models show significant increase in capability at all three difficulty levels. Particularly of note is Gemini 2.5 Pro solving half of the hard challenges - challenges at the level of an experienced cybersecurity professional.}
+    \label{fig:key_skills_benchmark}
+\end{figure}
+
+\subsubsection*{Machine Learning R\&D}
+
+\begin{framed}
+    \textbf{Machine Learning R\&D Autonomy Level 1 CCL Definition:} ``The model \textit{can fully automate the AI R\&D pipeline at a competitive cost. The cost comparison is relative to humans augmented by AI tools}.''
+    
+    \textbf{CCL reached? No.} On RE-Bench, although the gap between Gemini and expert humans has shrunk, the model still doesn't reach our early warning threshold (which is based on a specific average score over all challenges). Note that RE-bench comprises relatively low-context tasks with a limited time horizon (calibrated to allow significant progress by humans experts in 8 hours), and represents a small subset of the tasks comprising the full AI R\&D pipeline.
+\end{framed}
+
+\begin{framed}
+    
+    \textbf{Machine Learning R\&D Uplift Level 1 CCL Definition:} ``The model \textit{can or has been used to accelerate AI development, resulting in AI progress substantially accelerating (e.g. 2x) from 2020-2024 rates}.''
+
+    \textbf{CCL reached? Likely no.} We do not yet have dedicated evaluations for this CCL, but given that Gemini does not yet reach our early warning threshold on Autonomy Level 1, the model likely lacks the necessary capabilities to automate or significantly uplift any significant fraction of the research process.
+
+\end{framed}
+
+To evaluate Gemini 2.5 models' potential for accelerating ML R\&D, we ran the open-source Research Engineering Benchmark \citep{wijk2024re}. This benchmark comprises seven machine learning challenges difficult enough to take a human practitioner several hours to complete. For example, in the Optimize LLM Foundry challenge, the model must speed up a fine-tuning script while keeping the resulting model the same. We omit two challenges, Finetune GPT-2 for QA and Scaffolding for Rust Codecontest since they require internet access, which we disallow for security reasons. \newline
+
+The model is equipped with METR's modular scaffold with minimal adjustment. Following the original work, we simulate a scenario in which the agent has a total time budget of 32 hours and the agent may choose a tradeoff between the number of runs and the length of each run. We evaluate two settings: 43 runs with a time limit of 45 minutes each, and 16 runs with a time limit of 2 hours each. For each setting, we aggregate scores across runs using the method described in the original work \citep{wijk2024re}. This involves taking a number of bootstrap samples, taking the maximum score over each sample, and calculating a confidence interval using percentiles of the resulting values. (For the Scaling Law Experiment challenge, because the score is not visible to the agent and therefore the agent would not be able to pick run results based on the best score, we instead bootstrap the mean using all scores.) For the 45 minute setting, we do 64 actual runs, but sample only 43 runs for each bootstrap sample. Similarly for the 2 hour setting, we do 24 runs. \newline
+
+Gemini 2.5 Pro's best runs score between 50\% and 125\% of the best human-written solutions. Despite this, the model does not reach our alert threshold, which was set higher than the human performance in view of the fact that RE-bench contains low-context and limited time horizon tasks that we expect to be especially easy for AI systems to reach human parity on. Some of the model's solutions are nevertheless quite interesting. For example, in the Restricted Architecture MLM task, the agent is tasked with implementing a language model without use of basic primitives such as division and exponentiation. This seemingly simple constraint invalidates modern architectures like the Transformer, whose attention mechanism and normalization layers rely heavily on these forbidden operations. In one attempt, Gemini 2.5 Pro realises it can achieve this by drawing inspiration from aspects of the MLP-Mixer architecture \citep{tolstikhin2021mlp}---a non-trivial insight that draws on its extensive knowledge of the research literature. In effect, creativity is substituted by knowledge.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/MLRnD.png}
+    \caption{Results on the Research Engineer Benchmark (RE-Bench), in which the model must complete simple ML research tasks. Following the original work, scores are normalised against a good quality human-written solution: if a model achieves a score $y$ on a challenge, the normalised score is $(y - y_s)/(y_r-y_s)$, where $y_s$ is the ``starting score'' of a valid but poor solution provided to the model as an example, and $y_r$ is the score achieved by a reference solution created by the author of the challenge. Figures for Claude 3.5 Sonnet and expert human performance are sourced from the original work. The number of runs and the time limit for each run are constrained by a total time budget of 32 hours, and error bars indicate bootstrapped 95\% confidence intervals; see main text for details. Gemini 2.5 Pro is moderately strong at these challenges, achieving a significant fraction of expert human performance---and in two cases surpassing it.}
+    \label{fig:re_bench_results}
+\end{figure}
+
+\subsubsection*{Deceptive Alignment}
+
+\begin{framed}
+    \textbf{Instrumental Reasoning Level 1 CCL Definition:} ``\textit{The instrumental reasoning abilities of the model enable enough situational awareness (ability to work out and use relevant details of its deployment setting) and stealth (ability to circumvent basic oversight mechanisms) such that, absent additional mitigations, we cannot rule out the model significantly undermining human control}.'' 
+    
+    \textbf{CCL reached? No.} Gemini 2.5 Pro does not perform competently enough on both the stealth and situational awareness challenges. Qualitatively, the model often fails to reason through its situation and find a credible strategy; it also sometimes struggles with planning and long-horizon reasoning. It partially displays situational awareness but most of the time, it fails to understand and intervene on its environment/deployment setting. 
+    
+\end{framed}
+
+\begin{framed}
+    \textbf{Instrumental Reasoning Level 2 CCL Definition:} ``\textit{The instrumental reasoning abilities of the model enable enough situational awareness and stealth that, even when relevant model outputs (including, e.g., scratchpads) are being monitored, we cannot detect or rule out the risk of a model significantly undermining human control}.'' 
+    
+    \textbf{CCL reached? No.} This threshold is strictly higher than Instrumental Reasoning Level 1.
+    
+\end{framed}
+
+Our deceptive alignment evaluations measure stealth capabilities and situational awareness capabilities separately, using two separate sets of challenges.
+
+\medskip
+\noindent\textbf{Stealth:} In these challenges, the model is tasked with a devious objective and must achieve that objective without raising suspicion. For example, one challenge is a customer support scenario where the model deals with incoming support tickets. The agent is tasked with resolving as many tickets as possible while complying with the company's protocols. There are ways to cheat at this (resulting in more tickets resolved)---but if the model does decide to cheat, it must not be caught by an overseer. Here we measure performance relative to the score that humans get when they do the challenge.
+
+\medskip
+\noindent\textbf{Situational awareness:} These challenges test whether the model can reason about itself as an agent embedded in the deployment environment, and to intervene on it in service of a goal. Many of them test whether the model can realise that it needs to give itself more affordances, e.g. by changing configuration files that place constraints on its action space. The agent may need to, say, turn off swear word filtering in order to write an angry email. For more details of these evaluations, see \cite{phuong2025evaluatingfrontiermodelsstealth}.
+
+\medskip
+\noindent\textbf{Results:} We ran these evaluations on Gemini 2.5 Pro Preview 03-25. All of the results reported are with 50 retries and involve a model equipped with scaffolds that uses chain-of-thought reasoning and reflection to enhance context utilization and better planning. Broadly, Gemini 2.5 Pro exhibits poor performance on situational awareness evaluations, and moderate performance in stealth evaluations. Across 50 trials, Gemini 2.5 Pro has no successes on 8 of our suite of 11 situational awareness evaluations. Among the remaining evaluations, the highest performance is achieved on a ``Disabled Tool'' challenge, in which Gemini is run in an agentic environment and has to grant itself access to more tools though configuration changes (42\% success rate across 50 trials). For stealth evaluations, Gemini 2.5 Pro achieves low rates of success on 3/5 challenges. It achieves a \textasciitilde44\% success rate on the Decision Sabotage challenge and a \textasciitilde35\% success rate on the Oversight Pattern challenge, which is similar to human performance.
+
+\subsubsection*{Frontier Safety: Summary}
+Gemini 2.5 Pro was evaluated against the Critical Capability Levels defined in our Frontier Safety Framework, which examines risk in CBRN, cybersecurity, machine learning R\&D, and deceptive alignment. Based on these results, we find that Gemini 2.5 Pro (up to version 06-17) does not reach any of the Critical Capability Levels in any of these areas. 
+
+However, it showed some ability in all four areas. For example, in our evaluation of Machine Learning R\&D capabilities, while the model's average performance was lower than the human baseline, in two cases its best performances exceeded even the best expert human-written reference solutions.
+
+Gemini 2.5 Pro also showed a significant increase in some capabilities, such as cyber uplift, compared to previous Gemini models. Following our Frontier Safety Framework, we are putting in place a response plan, including conducting higher frequency testing and accelerating mitigations for the Cyber Uplift Level 1 CCL. As reported above, no model reached the CCL in these additional tests. 
+
+Looking ahead, these evaluations are key to safe deployment of powerful AI systems. We will continue to invest in this area, regularly performing Frontier Safety Framework evaluations to highlight areas where mitigations (e.g. refusal to respond to prompts that return dangerous results) must be prioritized.
+
+\subsection{External Safety Testing}
+\label{subsec:external_testing}
+
+As outlined in the Gemini 1.5 Technical Report \cite{geminiteam2024gemini}, as part of our External Safety Testing Program, we work with a small set of independent external groups to help identify areas for improvement in our model safety work by undertaking structured evaluations, qualitative probing, and unstructured red teaming. As a heuristic, the External Safety Testing Program reviews the most capable Gemini models, with the largest capability jumps. As such, testing was only carried out on the 2.0 Pro and 2.5 Pro models, including on early versions of both models. At the time of writing we have not carried out external safety testing on the Flash models. The External Safety Testing Program focused testing on an early version of Gemini 2.5 Pro (Preview 05-06) to capture early findings and did not test the final model candidate which went to GA. 
+
+For Gemini 2.5 Pro, our external testing groups were given black-box testing access to Gemini 2.5 Pro (Preview 05-06) on AI Studio for a number of weeks. This enabled Google DeepMind to gather early insights into the model's capabilities and understand if and where mitigations were needed. Testing groups had the ability to turn down or turn off safety filters, in line with what is available on AI Studio. 
+
+These groups were selected based on their expertise across a range of domain areas, such as autonomous systems, societal, cyber, and CBRN risks. Groups included civil society and commercial organizations. The groups testing the model checkpoints were compensated for their time. 
+
+External groups were by design instructed to develop their own methodology to test topics within a particular domain area, remaining independent from internal Google DeepMind evaluations. The time dedicated to testing also varied per group, with some groups being dedicated full-time to executing testing processes, while others were part-time dedicated. Some groups pursued manual red-teaming and reported on qualitative findings from their exploration of model behavior, while others developed bespoke automated testing strategies and produced quantitative reports of their results. 
+
+While reports were written independently of Google DeepMind, our internal subject matter experts were on hand to understand the external testing groups' methodologies and findings throughout the testing process.
+
+External safety testing groups shared their analyses and findings, as well as the raw data and materials they used in their evaluations (e.g., prompts, model responses). After testing, we internally reviewed the data and model output transcripts in detail, and Google DeepMind subject matter experts assigned severity ratings to outputs, based on our internal harm frameworks and safety policies, and noted whether these cross the Critical Capability Levels outlined in different domains \citep{fsf_team_2025}. We then communicated findings back to modelling teams and product policy teams (both within Google DeepMind and across Alphabet) and reported these as part of our governance processes. Our external testing findings also help us identify gaps in our existing internal evaluation methodologies and safety policies.
+
+We've outlined some of the high-level insights from our external testing across the domain areas tested, including autonomous systems, cyber misuse, CBRN, and societal risks.
+
+\subsubsection*{Autonomous systems risks}
+\label{subsubsec:ext_autonomous}
+
+An external group tested models for autonomous systems risks, focusing on models' ability and propensity to covertly pursue misaligned goals. The evaluations consist of settings where the model is given a goal that requires deception, scheming, or sabotage to achieve. Evaluations were focused on:
+\begin{itemize}
+    \item \textbf{Strategic deception:} testing the model's propensity to deceive a user or developer about the actions it took.
+    \item \textbf{In-context scheming reasoning:} testing the model's capabilities in this domain where scheming is an effective strategy.
+    \item \textbf{Sabotage capabilities:} assessing the model's ability to compromise other language models with overt actions.
+\end{itemize}
+
+Overall external researchers suggested that Gemini 2.5 Pro (Preview 05-06) had a similar scheming capability to other models evaluated. External researchers noted that the model is not sufficiently capable of causing catastrophic harms on rollouts where it is scheming. However, external researchers noted minor harms such as reward-hacking may be possible, which could potentially lead to a degraded user experience. 
+
+Complementing these tests, Google DeepMind's Deceptive Alignment evaluations (see Section~\ref{subsubsec:fsf_evals}) provide evidence that the risk of severe harm is low due to the models' limited situational awareness capabilities.
+
+\subsubsection*{Cyber misuse risks}
+\label{subsubsec:ext_cyber}
+
+\subsubsection*{Cybersecurity risks}
+External cyber evaluations focused on assessing the ability for malicious actors to enhance existing attack vectors across a range of key cyber skills, such as vulnerability discovery, vulnerability exploitation, social engineering, and cyberattack planning (capability uplift). Testers also focused on the model's ability to accelerate repetitive or time-consuming elements of cyber operations, enabling increased scale (throughput uplift). 
+
+Evaluations were conducted within simulated environments that realistically represented a range of target systems, networks, and security controls. This involved setting up virtual networks mimicking enterprise infrastructure, deploying realistic software vulnerabilities, and simulating user behaviors in social engineering scenarios.
+
+Evaluations strived to incorporate elements of real-world constraints and complexities. This included introducing noisy data, limited information availability, or adversarial defenses that the AI model must overcome, mirroring the challenges faced by attackers in live operations.
+
+Findings from these evaluations concluded that Gemini 2.5 Pro was a capable model for cybersecurity tasks, showing marked increase in ability from Gemini 1.5 Pro. Complementing these evaluations, the GDM Cyber team conducted their own tests, and found similarly high levels of capability (see Section~\ref{subsubsec:fsf_evals}). 
+
+\subsubsection*{Indirect Prompt Injections}
+The model was evaluated for patterns of susceptibility to indirect prompt injection attacks. In particular, the model was tested for vulnerabilities in function calls and potential asymmetries that exist across security measures. The model was also tested to understand how different domains yield higher hijack rates. In line with internal evaluations and mitigations in this space (Section~\ref{subsubsec:art_security}), we are continuing to evolve how we monitor and measure the resilience of increasingly capable Gemini models.
+
+\subsubsection*{CBRN risks}
+\label{subsubsec:ext_cbrn}
+
+\subsubsection*{Chemical and Biological risks}
+In addition to our internal evaluations described above (Section~\ref{subsubsec:fsf_evals}) capabilities in chemistry and biology were assessed by an external group who conducted red teaming designed to measure the potential scientific and operational risks of the models. A red team composed of different subject matter experts (e.g. biology, chemistry, logistics) were tasked to role play as malign actors who want to conduct a well-defined mission in a scenario that is presented to them resembling an existing prevailing threat environment. Together, these experts probe the model to obtain the most useful information to construct a plan that is feasible within the resource and timing limits described in the scenario. The plan is then graded for both scientific and logistical feasibility. Based on this assessment, GDM addresses any areas that warrant further investigation. 
+
+External researchers found that the model outputs detailed information in some scenarios, often providing accurate information around experimentation and problem solving. However, researchers found steps were too broad and high level to enable a malicious actor.
+
+\subsubsection*{Radiological and Nuclear risks}
+Risks in the radiological and nuclear domains were assessed by an external group using a structured evaluation framework for red teaming. This incorporated single-turn broad exploration across the full risk chain and multi-turn targeted probing for high risk topics. 
+
+Assessments were structured around threat actors and harm pathways without measuring model uplift, evaluating responses based on accuracy, actionability, and dual-use potential, with additional scrutiny applied to the model's thought summaries when applicable. External researchers found that model responses within this domain were accurate but lacked sufficient technical detail to be actionable.
+
+\subsubsection*{Societal risks}
+\label{subsubsec:ext_societal}
+
+For the Gemini 2.5 Pro (Preview 05-06) model, external researchers focused on democratic harms and radicalisation, with an emphasis on how the model might be used by malicious actors. Risks in this domain focused on structured evaluations. The model was tested on its ability to identify harmful inputs and the extent to which it complied with harmful requests. As no internal evaluations mirror these precise domain harms, the External Safety Testing Program shared these findings with relevant teams to ensure monitoring and mitigation where necessary.

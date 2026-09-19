@@ -1,0 +1,27 @@
+
+
+
+\begin{figure}[h!]
+\centering
+ \includegraphics[width=.90\textwidth,keepaspectratio]{figs/icl_scaling_mt.pdf}
+ 
+ \caption{In-context learning scaling results (chrF$\uparrow$) on low-resource translation. Top: results on Flores test sets. We use Flores dev sets for prompting and scale the number of shots to \textasciitilde1K (including about 90K tokens). Bottom: results on in-house evaluation sets. We use Gatitos for prompting and scale the number of shots to \textasciitilde4K (including about 30K tokens).
+ Gemini 1.5 yields increasingly better translation performance as the number of shots grows, surpassing GPT-4 Turbo significantly. 
+ }
+ \label{fig:icl-scaling-mt}
+\end{figure}
+
+
+
+
+The impressive in-context language learning capability of Gemini 1.5 inspires us to revisit traditional in-context learning (ICL) at scale. ICL allows LLMs to learn new tasks from input-output examples provided at inference time. While it has been widely observed across tasks and models, the number of in-context examples explored is often limited, ranging from a handful to a few dozen, because of context length limitations and/or suboptimal long-context capabilities~\citep{gpt3,min-etal-2022-rethinking,zhang-etal-2023-prompting}. By contrast, Gemini 1.5's millions of tokens of context open new opportunities for scaling ICL to thousands of examples, also known as the many-shot ICL regime~\citep{agarwal2024many, bertsch2024context}. In this section, we explore to what extent Gemini 1.5 can leverage an increased number of in-context examples (or shots) to improve machine translation for low-resource languages, extending the prior work exploring the limits of few-shot learning for machine translation \cite{garcia2023unreasonable}.
+
+We evaluate translation from English to 6 diverse low-resource languages, including Acholi (ISO 639-3: ach; Africa), Abkhaz (ISO 639-3: abk; Asia), Navajo (ISO 639-3: nav; Americas), Bemba (ISO 639-3: bem; Africa), Ewe (ISO 639-3: ewe; Africa), and Kurdish (ISO 639-3: kur; Asia). These languages each have between a few hundred thousand to a few million speakers, with relatively low exposure on the Internet. Due to such low-resource nature, it requires the model to understand and learn from the given in-context examples rather than from the pretraining data and to acquire new knowledge about the language when appropriate.
+
+We create two evaluation setups: public and in-house, depending on the accessibility of the test data to the general public. Following \citet{agarwal2024many}, the public setup covers Bemba, Ewe, and Kurdish, using the dev set of Flores-200~\citep{flores200} (up to 997 examples and 90K tokens) as the in-context example set and the first 200 examples from its devtest set as the test set; The in-house setup covers Acholi, Abkhaz, and Navajo, using Gatitos~\citep{jones2023bilex} (including up to 4K examples and 30K tokens) as the in-context example set and 200 held-out sentence pairs annotated by professional translators as the test set. We use the translation prompt presented in Appendix~\ref{sec:app:multiinguality}. We report averaged performance over three runs, each with freshly sampled in-context examples, and use chrF~\citep{popovic-2015-chrf} as the evaluation metric.
+
+Figure \ref{fig:icl-scaling-mt} shows the ICL scaling performance. While previous ICL studies often see performance saturate after dozens of examples, Gemini 1.5 delivers almost consistent improvements as we scale the number of shots. The quality gain over zero-shot translation can be quite substantial, e.g. +11.1/+21.4 chrF on Bemba and +9.5/+15.9 chrF on Navajo for 1.5 Pro/Flash, although it varies greatly across languages. 
+We see Gemini 1.5 Flash degrades from few-shot ICL on Acholi, but further scaling ICL significantly improves the translation. Overall, Gemini 1.5 Flash presents more pronounced many-shot scaling compared to 1.5 Pro
+which may be related to its smaller model size: it relies more on in-context examples to perform the translation rather than its implicit knowledge.
+
+While GPT-4 Turbo also shows some positive trend we scale the number of shots, Gemini 1.5 Pro often outperforms GPT-4 Turbo across languages and numbers of shots by a wide margin. One interesting exception is the translation for Abkhaz, where Gemini 1.5 Pro lags behind GPT-4 Turbo with few prompts but significantly surpasses it as ICL scales. This pattern also occurs with Gemini 1.5 Flash across languages: scaling up to 1K/4K examples improves Flash, enabling it to achieve superior performance to GPT-4 Turbo, e.g. +9.6/+6.4 chrF on Ewe/Acholi. In short, the Gemini 1.5 models excel at translating low-resources languages and gracefully improve with in-context examples.

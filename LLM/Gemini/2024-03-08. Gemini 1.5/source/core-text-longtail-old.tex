@@ -1,0 +1,55 @@
+\subsubsection{Long-tail expert tasks: applying valuable skills and finding rare knowledge}
+
+
+Gemini users rely on LLMs in various ways. In their daily lives, end users might seek information to learn or solve a practical problem. In the context of an application or a business, Gemini might drive sales or support companies' products. In a professional setting, a Gemini user can use LLMs to boost their productivity in day-to-day tasks. These users may seek expertise from the models, or they themselves might be experts in their respective fields. But no human being can be an expert at all tasks. Luckily, human performance is no longer considered a ceiling for models. Can AI Agents become universal experts? 
+Competence at a the level of an expert would supercharge performance of human experts. 
+
+The most impactful use cases of Generative AI (GenAI) require the model to operate on the long tail of human knowledge and skills. Such skills are valuable to a user because they are rare, and information and quality sparseness in training data is a challenge for GenAI models. To apply expertise, models need to balance memorization with generalization from training data to individual use cases. The model needs to have sufficient capacity and a precise enough fit to describe the long tail of the distribution (c.f., GPQA, \cite{carlini2022quantifying,rein2023gpqa,saab2024capabilities}).
+
+Concretely, consider two examples of knowledge and reasoning questions:
+{\em As films began using sound for dialogue, how did the changing use of visual metaphor affect the ways audiences expected narratives to develop in movies? How does Vygotsky’s theory of internal speech apply across multilingual language acquisition?}
+To answer such questions, even a human expert in film theory or the theory of learning may utilize available tools to look up information before responding; they might plan and revise their response several times. Thus, we also want models to be able to reliably draw from memory while applying learned reasoning schemas. The tools that enable human and AI experts alike are mature and readily available: code interpreters such as Python, search engines, and databases to help retrieve required information, for example. 
+
+
+% 6.1.2.1  Expertise QA
+% 6.1.2.2 Dolomites: Domain-Specific Long-Form Methodical Tasks
+% 6.1.2.3  Domain-Specific QA with User Provided Context
+% 6.1.2.4 Hard, Real - Use Cases
+% 6.1.2.5 Better than retrieval? TREC's task, parametric
+
+Measuring performance on the long tail in generative applications turns out to be challenging for practical reasons: without in-depth knowledge of the subject matter, model responses are difficult to judge even when golden answers are available. It is equally difficult to identify a distribution of general topics that reflects realistic, yet aspirational use cases. 
+
+Overall, this expertise can be useful in tasks of many dimensions of text generation tasks. We need to consider different types of expertise (knowledge, skills), we need to examine expertise encoded in training data as well as that which is dynamic or proprietary (and provided as part of the prompt context). Finally, we vary the provenance of eval sets: how do models perform on publicly produced hard uses cases? And can they still do well on-distribution, ensuring expert-like performance does not come at the expensive of everyday use cases. The different evaluation approaches in this area thoroughly test the model's progress in exceeding human performance.
+
+
+\paragraph{Expertise QA}
+\label{subsec:expertise_qa}
+
+In Expertise QA, we focus on hard human-interest questions, predominantly from the humanities. The models were evaluated according to their ability to answer such questions with a high degree of accuracy, but, secondarily, completeness and informativeness. This reflects the expected utility provided to users. 
+
+We surveyed a panel of in-house experts that were selected for their general ability to reason, write, read, and gauge, asking for their specific expertise. Examples of such expertise included “25 years experience as a professional classical pianist”, “Shakespearean Tragic Plays - M.A.”.
+
+These experts ($n_e=57$) were asked to formulate questions ($n_q=572$; $19.2$ words avg.) that required the specific expertise to do any necessary research, but also to select and combine the obtained information into a well-crafted response. The same experts then rated and ranked model responses to their respective questions. Experts were unaware of the origins of each model response.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.66\columnwidth]{figs/core_text_expertise_perf.pdf}
+\caption{Performance of different models on Expertise QA. 95\% confidence intervals via bootstrapping. See Table~\ref{tab:app-expertise-results} for the data, and Table~\ref{tab:app-expertise-sxs} for side-by-side comparisons.}
+\label{fig:core-expertise-results}
+
+\end{figure}
+Results show that the Gemini 1.5 models significantly and strongly outperform 1.0 Pro on the Expert QA task, both in pointwise `Accurate' and `Inaccurate' ratings, and in side-by-side rankings (see Figure~\ref{fig:core-expertise-results}), despite giving much longer, more detailed responses. The advantage also holds when comparing answers side-by-side, which takes into account not just factual accuracy, but also informativeness (see Table~\ref{tab:app-expertise-sxs} in the Appendix).
+
+\paragraph{Domain-Specific Long-Form Methodical Tasks}
+The recently introduced \textsc{Dolomites} benchmark captures methodological planning, organizing and writing tasks performed routinely by experts. It contains specifications for $519$ such tasks elicited from hundreds of experts from across 25 fields. The reference output in this dataset is 345 words long on average. Examples include: a teacher writing a lesson plan for students, a biologist developing a protocol for a toxicity assay, a linguist carrying out a short literature review of a given problem in linguistics, a chef adapting existing recipes to cater to various dietary preferences. 
+
+We prompt the models with the task description, the input sections corresponding to an example, and instruct them to generate the output sections for the example, in a zero-shot manner. We conduct LM-based Automated Evaluation with Claude 3 Opus as the judge to provide preferences over a pair of model outputs (see Appendix \ref{sec:app:dolomites} for the prompts).  The LM-based judge, especially Claude 3 Opus, is shown to have a high correlation with human preferences (see \todo{citation}). 
+For consistency, in all the comparisons, we use GPT-4 Turbo Preview as the base comparison model.
+
+The results are shown in Table \ref{tab:core_text_evals}. We see that Gemini 1.5 Pro is significantly improved at expert domain-specific writing tasks compared to both Gemini 1.0 models, both Ultra and Pro. The smaller Gemini 1.5 Flash model also outperforms the Gemini 1.0 models. Gemini 1.5 Pro has the highest win rate of 55.3\% as judged by Claude-3 Opus. 
+
+\input{evals-core-text-factuality-user-context}
+
+\input{evals-core-text-internet-use-cases}
+
+\input{evals-core-text-web-search-qa}

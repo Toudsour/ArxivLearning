@@ -1,0 +1,233 @@
+\tikzset{
+    filledmodule/.style={
+        draw, very thick, minimum width=0.6cm, minimum height=0.6cm, align=center,fill=white,
+        postaction={
+            pattern={Lines[angle=45, distance=4pt]},
+            pattern color=gray
+        }
+    }
+}
+\begin{tikzpicture}[
+    linemodule/.style={draw, very thick, minimum width=3cm, minimum height=0.6cm, align=center, 
+    pattern={Lines[angle=45,distance=4pt]}, pattern color=gray
+    },
+    module/.style={draw, very thick, minimum width=3cm, minimum height=0.6cm, align=center, 
+    fill=gray!50
+    },
+    partmodule/.style={draw, very thick, minimum width=1.2cm, minimum height=0.6cm, align=center, pattern={Lines[angle=45,distance=4pt]}, pattern color=gray},
+    smodule/.style={draw, very thick, minimum height=0.6cm, minimum width=0.6cm},
+    filledsmodule/.style={draw, very thick, minimum height=0.6cm, minimum width=0.6cm, fill=gray},
+    arrow/.style={-stealth', line width=1.8pt, rounded corners, draw=gray},
+    line/.style={very thick}, 
+    legend/.style={scale=1.17}, font=\Large\sffamily,tt/.style={scale=1.17}
+]
+
+% Legend at top
+\begin{scope}[yshift=-1.2cm]
+
+\begin{scope}[yshift=0.6cm]
+\node[module, fill=gray!25] (block_legend) at (6,16.2) {};
+\node[right=5pt of block_legend.east, scale=1.1] {block size};
+
+\node[filledmodule, fill=white, anchor=west] (pad_legend) at (12-1.5,16.2) {};
+\node[right=5pt of pad_legend.east,scale=1.1] {padding};
+
+\node[smodule, anchor=west] at (15,16.2) (init_kv_legend){};
+
+\node[right=5pt of init_kv_legend.east, text width=5.5cm, scale=1.1] {init $KV=K_0V_0$ with zeros shape $[d, d]$};
+
+\node[smodule, path picture={\draw[red] (path picture bounding box.north west) -- (path picture bounding box.south east);}, anchor=west] at (22.5,16.2) (init_diag_legend){};
+\node[right=5pt of init_diag_legend.east, text width=5cm,scale=1.1] {init diag with decay\\shape $[d, d]$};
+\end{scope}
+
+% Input sequence bar
+\node[legend,scale=1.2] at (15,14.9) {input sequence, shape $[s, h, d] \to [h, s, d]$};
+\foreach \x in {0,3,6,9,12,15} {
+    \node[module, minimum width=3cm, fill=myhailuo1light] at (6+\x,14.2) {};
+}
+\node[module, minimum width=1.2cm, fill=myhailuo1light] at (23.1,14.2) {};
+\node[partmodule, minimum width=1.8cm] at (24.6,14.2) {};
+
+\node[anchor=east] at (2.2, 14.2) {\huge \textbf{Initialize Phase}};
+
+\node[legend, scale=1.2] at (15,12.7) {$Q$,$K$,$V$ have the same shape, split sequence with CP};
+\newcounter{qcount2}
+\setcounter{qcount2}{1} 
+% Q, K, V blocks
+\foreach \x in {0,3,6.6,9.6,13.2,16.2} {
+    \node[module, fill=myhailuo2light] (q\arabic{qcount2}) at (4.2+\x,12) {\large $Q_{\arabic{qcount2}}$};
+    \node[module, fill=myhailuo3light] (k\arabic{qcount2}) at (4.2+\x,11.4) {\large $K_{\arabic{qcount2}}$};
+    \node[module, fill=myhailuo4light] (v\arabic{qcount2}) at (4.2+\x,10.8) {\large $V_{\arabic{qcount2}}$};
+    \stepcounter{qcount2}
+}
+\node[filledsmodule, fill=myhailuo2light, minimum width=1.2cm] at (19.8+4.2-0.9,12) {\large $Q_7$};
+\node[filledsmodule, fill=myhailuo3light, minimum width=1.2cm] at (19.8+4.2-0.9,11.4) {\large $K_7$};
+\node[filledsmodule, fill=myhailuo4light, minimum width=1.2cm] at (19.8+4.2-0.9,10.8) {\large $V_7$};
+\node[partmodule, minimum width=1.8cm] at (24.6,12) {};
+\node[partmodule, minimum width=1.8cm] at (24.6,11.4) {};
+\node[partmodule, minimum width=1.8cm] at (24.6,10.8) {};
+\node[linemodule] at (27,12) {};
+\node[linemodule] at (27,11.4) {};
+\node[linemodule] at (27,10.8) {};
+% 24 is the center of Q7 module
+
+\node[left=5pt of q1.west] {$Q$};
+\node[left=5pt of k1.west] {$K$};
+\node[left=5pt of v1.west] {$V$};
+
+\end{scope}
+% linebreak
+%\draw[thick, gray] (0,9.65) -- (30,9.65);
+%\draw[thick, gray] (0,9.55) -- (30,9.55);
+% =======
+%% lasp
+\newcounter{lasp_count}
+\setcounter{lasp_count}{1} 
+\foreach \x in 
+{0,3,6.6,9.6,13.2,16.2,19.8,22.8} {
+% Oi_intra
+ \node[module, fill=myyellow] (oiintra\arabic{lasp_count}) at (4.2+\x,8.4) {};
+
+% kivi
+ \node[filledsmodule, fill=myhailuo4light!40] (kivi\arabic{lasp_count}) at (3+\x,7.2) {};
+
+ \pgfmathsetmacro{\cc}{11*\arabic{lasp_count}-11}
+ \pgfmathsetmacro{\ccc}{11*\arabic{lasp_count}}
+% KV
+ \node[filledsmodule, fill=myhailuo4dark!\cc] (kv\arabic{lasp_count}) at (3+\x,6) {};
+
+% Oi_inter
+ \node[module, fill=myhailuo1light!\ccc] (oiinter\arabic{lasp_count}) at (4.2+\x,4.8) {};
+
+% Oi
+ \node[module, fill=myhailuo1dark!\ccc] (oi\arabic{lasp_count}) at (4.2+\x,3.6) {};
+
+% KV_sum
+ \node[filledsmodule, fill=myhailuo4dark!\ccc] (kvsum\arabic{lasp_count}) at (3+\x,2.4) {};
+
+\stepcounter{lasp_count}
+}
+
+% text
+\foreach \i [evaluate=\i as \j using {int(\i+1)}] in {1,...,8}{
+\ifnum\i=8
+    \node[tt, right=0.5pt of kivi8.east,anchor=west]{8 deprecate};
+    \node[right=1pt of kvsum\i.east,anchor=west]{deprecate};
+\else  
+    \node[tt, right=0.5pt of kivi\i.east,anchor=west]{\i};
+    \draw[arrow] (kvsum\i.north east) -- (kv\j.south west);
+    \node[tt,right=0.5pt of kvsum\i.east,anchor=west]{sum(0-\i)};
+\fi
+\draw[arrow] (kv\i.south east) -- (kvsum\i.north east);
+}
+\foreach \i [evaluate=\i as \j using {int(\i+1)}] in {2,4,6}{
+    \node[tt] at ([shift={(1cm,8pt)}]kvsum\i.north east){\Large send};
+    \node[tt,right=0.5pt of kv\j.east,anchor=west]{\Large recv};
+}
+\node[tt,right=0.5pt of kv1.east,anchor=west]{0};
+
+
+% equations
+\node[legend, left=5pt of oiintra1.west, text width=6.8cm, anchor=east]{ $O_i^{intra}$ = $(Q_i K_i \odot M) V_i \to [h,B,d]$};
+\node[legend, left=5pt of kivi1.west,anchor=east] {$K_iV_i = D * K_i * V_i \to [h, d, d]$};
+\node[legend, left=5pt of kv1.west,anchor=east] {$KV$};
+\node[legend, left=5pt of oiinter1.west,anchor=east] {$O_i^{inter} = D* Q_i* KV \to [h, B, d]$};
+\node[legend, left=5pt of oi1.west,anchor=east]{$O_i= O_i^{inter} + O_i^{intra}$};
+\node[legend, left=5pt of kvsum1.west,anchor=east]{$KV \mathrel{+}= K_iV_i$};
+
+% Output sequence label
+\node[legend, scale=1.2] at (15,1.45) {output sequence, shape $[h, s, d] \to [s, h, d]$};
+
+% linebreak
+\draw[thick, gray] (0,0.65) -- (28.5,0.65);
+\draw[thick, gray] (0,0.55) -- (28.5,0.55);
+
+\node at (-5, 10) {\huge\bfseries{(a)}}; 
+% =======
+%% lasp_plus
+\begin{scope}[yshift=-9cm]
+\setcounter{lasp_count}{1} 
+\foreach \x in 
+{0,3,6.6,9.6,13.2,16.2,19.8,22.8} {
+% Oi_intra
+ \node[module, fill=myyellow] (oiintraplus\arabic{lasp_count}) at (4.2+\x,8.4) {};
+
+ 
+\pgfmathsetmacro{\cc}{11*\arabic{lasp_count}-11}
+ \pgfmathsetmacro{\ccc}{11*\arabic{lasp_count}}
+
+% kvg
+\node[filledsmodule, fill=myhailuo4dark!\cc] (kvg\arabic{lasp_count}) at (3+\x,3.6) {};
+
+% Oi_inter
+ \node[module, fill=myhailuo1light!\ccc] (oiinterplus\arabic{lasp_count}) at (4.2+\x,2.4) {};
+
+% Oi
+ \node[module, fill=myhailuo1dark!\ccc] (oiplus\arabic{lasp_count}) at (4.2+\x,1.2) {};
+
+\stepcounter{lasp_count}
+}
+
+\setcounter{lasp_count}{1} 
+\foreach \x/\y in 
+{0/myhailuo1light,3/myhailuo1light,6.6/myhailuo2light,9.6/myhailuo2light, 13.2/myhailuo3light,16.2/myhailuo3light,19.8/myhailuo4light,22.8/myhailuo4light} 
+{
+% kivi
+\node[filledsmodule, fill=\y!50] (kiviplus\arabic{lasp_count}) at (3+\x,7.2) {};
+
+% local
+ \ifodd\arabic{lasp_count}
+ \else  % If i is even
+    \node[filledsmodule, fill=\y] (local\arabic{lasp_count}) at (3+\x,6) {};
+    \node[filledsmodule, fill=myhailuo1light] at (1.8+\x,4.8) {};
+    \node[filledsmodule, fill=myhailuo2light] at (2.4+\x,4.8) {};
+    \node[filledsmodule, fill=myhailuo3light] at (3+\x,4.8) {};
+    \node[filledsmodule, fill=myhailuo4light] at (3.6+\x,4.8) {};
+ \fi
+\stepcounter{lasp_count}
+}
+
+\node[filledsmodule, fill=none, draw=none] (local1) at (3,6) {};
+\node[filledsmodule, fill=none, draw=none] (allgather1) at (3,4.8) {};
+
+
+% text
+\foreach \i [evaluate=\i as \j using {int(\i-1)}] in {1,...,8}{
+% kivi
+\ifnum\i=8
+    \node[tt,right=0.5pt of kiviplus8.east,anchor=west]{8 deprecate};
+\else  
+    \node[tt,right=0.5pt of kiviplus\i.east,anchor=west]{\i};
+\fi
+% local
+\ifodd\i
+ \else  % If i is even
+    \node[tt,right=0.5pt of local\i.east,anchor=west]{sum(\j-\i)};
+ \fi
+% kvg
+\ifnum\i=1
+    \node[tt,right=1pt of kvg1.east,anchor=west]{sum(0)};
+\else
+    \node[tt,right=0.5pt of kvg\i.east,anchor=west]{sum(0-\j)};
+\fi
+
+}
+
+% equations
+\node[legend, left=5pt of oiintraplus1.west, text width=6.8cm, anchor=east]{ $O_i^{intra}$ = $(Q_i K_i \odot M) V_i \to [h,B,d]$};
+\node[legend, left=5pt of kiviplus1.west,anchor=east] (aaa) {$K_iV_i = D * K_i * V_i \to [h, d, d]$};
+\node[legend, left=5pt of local1.west,anchor=east] {local prefix sum $KV_L$};
+\node[legend, left=5pt of allgather1.west,anchor=east] {allgather across ranks};
+\node[legend, left=5pt of kvg1.west,anchor=east]{global prefix sum $KV_G$};
+\node[legend, left=5pt of oiinterplus1.west,anchor=east] {$O_i^{inter} = D* Q_i* KV_G \to [h, B, d]$};
+\node[legend, left=5pt of oiplus1.west,anchor=east]{$O_i= O_i^{inter} + O_i^{intra}$};
+
+% Output sequence label
+\node[legend, scale=1.2] at (15,0.3) {output sequence, shape $[h, s, d] \to [s, h, d]$};
+
+\node at (-5, 5) {\huge\bfseries{(b)}}; 
+\end{scope}
+
+
+
+\end{tikzpicture}

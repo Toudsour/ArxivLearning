@@ -1,0 +1,361 @@
+
+In this section, we present the design of our network architecture. To achieve optimal performance within constrained resources and better handle longer sequences, we adopt MoE approach and employ linear attention as much as possible instead of the traditional softmax attention used in standard transformers.
+
+To facilitate a more intuitive understanding, we illustrate the main architecture in Figure~\ref{fig:model_architecture}. Our design follows the Transformer-style block, with each comprises a channel mixer (an attention block) and a feature mixer (an MLP block). We employ two types of channel mixers: lightning attention and softmax attention. The feature mixer is an MoE that incorporates multiple feed-forward networks (FFNs). To ensure load balancing in the MoE blocks, we propose a novel load balancing strategy inspired by GShard~\cite{DBLP:conf/iclr/LepikhinLXCFHKS21}, which we refer to the global router. This strategy is \begin{wrapfigure}[24]{r}{0.5\textwidth}
+  \centering
+  \scalebox{0.5}{
+    \input{figures/tikz/0_model_full}
+ }
+  \caption{\textbf{The architecture of MiniMax-Text-01.}} 
+  \label{fig:model_architecture}
+\end{wrapfigure} designed to maintain training stability. Additionally, DeepNorm~\cite{wang2024deepnet} is integrated to enhance overall performance.
+
+The final MiniMax-Text-01 architecture integrates both linear attention and softmax attention mechanisms in a structured pattern. Specifically, a transformber block with softmax attention is positioned after every 7 transnormer blocks~\cite{qin2022devil} of linear attention, leading to a total of 80 layers. Each attention module is composed of 64 heads, each with a head dimension of 128. The softmax attention layers employ Group Query Attention (GQA)~\cite{ainslie2023gqa} with a group size of 8. Rotary Position Embedding (RoPE)~\cite{su2024roformer} is applied to half of the attention head dimension, with a base frequency set to 10,000. The model's hidden size is configured to 6144, and each layer incorporates 32 experts with a top-2 routing strategy. The feed-forward network within each expert has a hidden dimension of 9216. In total, MiniMax-Text-01 compromises 456 billion parameters, of which 45.9 billion are activated for each processed token.
+
+In the subsequent sections, we will delve into our considerations regarding the model architecture, i.e., the integration of different attention mechanisms, the synergy between MoE and linear attention, the rationale behind hyperparameter selection, and the methodology for determining the model's size based on scaling laws.
+
+\subsection{Mixture of Experts}
+\label{sec:moe}
+MoE provides a pathway to enhance both scalability and efficiency compared to the dense version. 
+Typically, MoE is a substitute for the feed forward networks (FFN) in feature-mixer layers ~\cite{DBLP:conf/iclr/LepikhinLXCFHKS21, fedus2022switchtransformersscalingtrillion}, which consists of multiple FFN experts, where each token is routed to one or more of these experts. 
+Specifically, for an input token \(\mathbf{x}_t\), its corresponding output hidden state \(\mathbf{h}_t\) is calculated as:
+\begin{equation}
+    \mathbf{h}_t = \sum_{i=1}^E \text{Softmax}_i\left(\text{TopK}(\mathbf{x}_t \cdot \mathbf{W}_g)\right) \cdot \text{FFN}_i(\mathbf{x}_t),
+\end{equation}
+where $E$ represents the total number of experts, $\mathbf{W}_g$ is the weight of the gate, $\text{FFN}_i$ stands for the $i$-th expert, and $\text{TopK}(\cdot)$ denotes the operation that preserves the top $k$ scores among all $E$ experts while setting the remaining scores to $-\infty$.
+
+The training of MoE based LLMs can be categorized into token-drop and dropless. We adopt the token-drop strategy to improve training efficiency. With this approach, each expert is assigned a capacity limit specifying the maximum number of tokens it can handle. Once this capacity is reached, any additional token routed to that expert is discarded.
+
+To assess the effectiveness of the MoE architecture, we conduct a comparative study between a dense model with 7 billion parameters and an MoE model with 2 billion activation parameters out of a total of 24 billion parameters. The results, as illustrated in Figure \ref{fig:moe_vs_dense}, demonstrate that the MoE model significantly outperforms the dense model under the same computational budget on various benchmarks, including HellaSwag~\cite{zellers2019hellaswag}, WinoGrande~\cite{sakaguchi2019winogrande}, Natural Questions\cite{kwiatkowski2019natural}, PIQA\cite{bisk2020piqa} and TriviaQA\cite{joshi2017triviaqa}.
+\begin{figure}
+    \centering
+    \includegraphics[width=\textwidth]{figures/eval/moe_vs_dense.pdf}
+    \caption{\textbf{Isoflop Comparison: MoE vs. Dense on various benchmarks.} Both models are trained on 1 trillion tokens. The gray dashed lines indicate the difference in the computation required for the two models to achieve the same performance.}
+\label{fig:moe_vs_dense}
+\end{figure}
+When scaling up to larger models, we encounter the challenge of routing collapse, which arises due to the concentrated distribution of tokens designated for allocation. To mitigate this issue, we incorporate a simple global routing strategy to the GShard~\cite{DBLP:conf/iclr/LepikhinLXCFHKS21} auxiliary loss for better load balancing.
+
+% \paragraph{Auxiliary Loss.}
+\noindent \textbf{Auxiliary Loss.} 
+To ensure differentiability, the auxiliary loss is defined as $L_{\text{aux}} = \alpha_{\text{aux}} \cdot \frac{1}{E} \sum_{i=1}^{E} f_i \cdot m_i$, where $\alpha_{\text{aux}}$ represents the coefficient of the auxiliary loss, $f_i$ denotes the fraction of tokens assigned to the $i$-th expert, and $m_i$ is the average routing probability of expert $i$.
+
+% \paragraph{Global Router.}
+\noindent \textbf{Global Router.} 
+The GPU memory size constrains the micro batch size in LLM training, leading to substantial fluctuations in the token distribution within individual Expert Parallel (EP) groups. Moreover, token distributions vary across different EP groups, potentially resulting in load imbalances where experts in one EP group may be overloaded while those in another are underutilized. To address this, we implement a global token dispatching strategy across EP groups. Specifically, we introduce an additional allgather communication step to synchronize the number of tokens awaiting processing by each expert before dispatching tokens across different EP groups. Under the same capacity constraints, this global routing mechanism can effectively reduce the overall token drop rate, thereby ensuring training stability.
+
+\subsection{Linear Attention}
+\label{sec:linear}
+\begin{figure}[t]
+   \begin{center}
+   {\includegraphics[width=0.95\linewidth]{figures/softmax_vs_linear.pdf}} 
+   \end{center}
+\caption{Illustration of the computations for \textbf{softmax attention} (left) and \textbf{linear attention} (right). The input length is $N$ and feature dimension is $d$, with $d\ll N$. Tensors in the same box are associated with computation. The linearized formulation allows $O(N)$ time and space complexity.
+}
+   \label{fig: linear}
+\end{figure}
+
+Linear attention utilizes the ``right product kernel trick'' to transform quadratic computational complexity into linear complexity, as illustrated in Figure~\ref{fig: linear}. By taking TransNormer~\cite{qin2022devil} as an example, the NormAttention mechanism can be written as:
+\begin{equation}
+\mathbf{O}=\mathrm{Norm}((\mathbf{Q} \mathbf{K}^{\top})\mathbf{V}),
+\label{eq: norm attention}
+\end{equation}
+where $\mathbf{Q}$, $\mathbf{K}$, and $\mathbf{V} \in \R^{n\times d}$ are the query, key, and value matrices, respectively, with $n$ for sequence length and $d$ for feature dimension. The equation can be transformed into its linear variant using right matrix multiplication:
+\begin{equation}
+\mathbf{O}=\mathrm{Norm}(\mathbf{Q} (\mathbf{K}^{\top}\mathbf{V})),
+\label{eq: norm attention 2}
+\end{equation}
+The linear formulation facilitates efficient recurrent prediction with a training complexity of \( O(nd^2) \). Furthermore, linear attention ensures a constant computational complexity of \( O(d^2) \), irrespective of the sequence length. This is accomplished by recurrently updating the term \(\mathbf{K}^{\top}\mathbf{V}\), thereby obviating the need for repetitive computation of the entire attention matrix. In contrast, softmax attention incurs a complexity of \( O(nd^2) \) during inference.
+
+When addressing causal language modeling tasks, the efficacy of the right product is compromised, necessitating the computation of \texttt{cumsum}~\cite{hua2022transformer}. This limitation impedes the realization of highly efficient parallel computation, which likely explains why, despite being proposed by Brébisson et al.~\cite{de2016cheap} nine years ago, none of the current leading open-source LLMs—including LLaMA3~\cite{dubey2024llama}, Qwen2.5~\cite{yang2024qwen2}, DeepSeekV3~\cite{deepseekai2024deepseekv3technicalreport}, and Mistral~\cite{jiang2023mistral}—have adopted this linear attention mechanism.
+
+\subsubsection{Lightning Attention}
+
+Lightning attention~\cite{qin2024various,qin2024lightning} represents an I/O-aware, optimized implementation of TransNormer~\cite{qin2022devil}. This approach identifies the primary bottleneck in the computational efficiency of existing linear attention mechanisms: the slow \texttt{cumsum} operation inherent in causal language modeling. To alleviate this problem, Lightning Attention proposes a novel tiling technique that effectively circumvents the \texttt{cumsum} operation. The key innovation lies in the strategic division of the attention calculation into two distinct components: intra-block and inter-block computations. The left product attention calculation is employed for intra-block operations, while the right product is utilized for inter-block operations. This division is crucial because the intra-blocks can be significantly reduced in size, thereby ensuring that the overall computational complexity remains linear. 
+
+Note that the lightning attention was originally proposed by our team members in~\citet{qin2024various}, we recall some of the core processes to elucidate why it can achieve theoretical linear complexity in practice for the sake of completeness.
+In the interest of analytical tractability, we deliberately omit the consideration of normalization, sigmoid linear unit (SiLU) activation, and gating mechanisms in the following derivation.
+
+
+Let us start with the forward pass in lightning attention. The left product in causal attention calculation is defined as:
+\begin{equation}
+\label{eq:rnn}
+\mathbf O=[(\mathbf Q\mathbf K^\top)\odot \mathbf M] \mathbf V
+\end{equation}
+where $\mathbf M_{ts}=1$ if $t\ge s$, otherwise 0. The right product operation can be computed in a recursive formula as:
+\begin{equation}
+\label{eq:fwd}
+\mathbf {kv}_0=\mathbf 0, \mathbf {kv}_t=\mathbf {kv}_{t-1} + \mathbf k_t\mathbf v_t^\top, \mathbf o_t^{\top} = \mathbf q_t^{\top} \mathbf {kv_t}.
+\end{equation}
+It is important to note that while Eq.~\ref{eq:fwd} exhibits linear computational complexity, it is inherently unparallelizable.
+
+ The fundamental concept underlying the implementation of lightning attention involves the utilization of a tiling technique to compute attention scores. Specifically, the matrices $\mathbf Q, \mathbf K, \mathbf V$ are partitioned into two distinct blocks along the row dimension:
+\begin{equation*}
+\begin{aligned}
+\mathbf X=\left[\begin{matrix}
+\mathbf X_1\\
+\mathbf X_2
+\end{matrix}\right], \mathbf X_1 \in \mathbb R^{m\times d}, \mathbf X_2 \in \mathbb R^{(n - m)\times d},
+\mathbf X\in \{\mathbf Q, \mathbf K, \mathbf V\}.
+\end{aligned}
+\end{equation*}
+By unfolding Eq.~\ref{eq:rnn}, we obtain the following expression (noting that \(\mathbf{kv}_0 = 0\)):
+\begin{equation}
+\mathbf {kv}_{s}=\mathbf {kv}_{0}+\sum_{j=1}^{s} \mathbf k_j\mathbf v_j^{\top},s=1,\ldots, m.\quad
+\mathbf o_{s}^{\top} =\mathbf q_{s}^{\top} \mathbf {kv}_{s}=\mathbf q_{s}^{\top}\mathbf {kv}_{0} + \mathbf q_{s}^{\top}\sum_{j=1}^{s} \mathbf k_j\mathbf v_j^{\top}. 
+\end{equation}
+Rewrite it in block form, we have:
+\begin{equation}
+\mathbf O_1  = \mathbf Q_1 \mathbf {kv}_0 + [(\mathbf Q_1 \mathbf K_1^{\top})\odot \mathbf M]\mathbf V_1  \triangleq
+\mathbf Q_1 \mathbf {KV}_0 + [(\mathbf Q_1 \mathbf K_1^{\top})\odot \mathbf M]\mathbf V_1.
+\end{equation}
+As shown, the intra-block $ [(\mathbf Q_1 \mathbf K_1^{\top})\odot \mathbf M]\mathbf V_1$ can use the left product and the inter-block $\mathbf Q_1 \mathbf {KV}_0$ can use the right product. Note that the intra-block can be further divided using the same strategy: 
+\begin{equation}
+\begin{aligned}  
+ \mathbf {kv}_{m+t}&=\mathbf  {kv}_{m}+\sum_{j=m+1}^{m+t} \mathbf k_j\mathbf v_j^{\top},t=1,\ldots,n-m, \
+ \mathbf o_{m+t}^{\top}=\mathbf q_{m+t}^{\top} \mathbf {kv}_{m+t},\\
+ \mathbf O_2 
+&= \mathbf Q_2 \mathbf {kv}_m + [(\mathbf Q_2 \mathbf K_2^{\top})\odot \mathbf M]\mathbf V_2 \triangleq
+\mathbf Q_2 \mathbf {KV}_1 + [(\mathbf Q_2 \mathbf K_2^{\top})\odot \mathbf M]\mathbf V_2.
+\end{aligned}
+\end{equation}
+To compute the second block, we use $\mathbf{KV}_1=\mathbf {kv}_m$, which can be computed by:
+\begin{equation}
+\mathbf{KV}_1 = \mathbf {KV}_0+\sum_{j=1}^{m} \mathbf k_m\mathbf v_m^{\top}= \mathbf {KV}_0+\mathbf K_1^{\top}\mathbf V_1.
+\end{equation}
+where $\mathbf {KV}_0=\mathbf {kv}_0$. By recursively applying the aforementioned strategy of partitioning the matrix into multiple blocks, the practical computational complexity can be reduced to linear. The final time complexity of lightning attention is $O(nd^2+ nBd)$, where $B$ is the block size. Algorithm~\ref{algo:Lightning Attention fw pseudo} illustrates the IO-aware implementation of lightning attention forward pass.
+\begin{algorithm}[h]
+\small
+    \caption{Lightning Attention Forward Pass}
+    \label{algo:Lightning Attention fw pseudo}
+    \begin{algorithmic}
+    \STATE{\textbf{Input:} $\mathbf Q,\mathbf K,\mathbf V \in \mathbb{R}^{n \times d}$, block sizes $B$.}
+    \STATE{Divide $\mathbf {X}$ into $T = \frac{n}{B}$ blocks $\mathbf X_1, \mathbf X_2, ...\mathbf X_{T}$ of size $B \times d$ each, where $\mathbf X\in \{\mathbf Q, \mathbf K, \mathbf V,\mathbf O \}$. }
+     \STATE{Initialize mask $\mathbf M\in \mathbb R^{B\times B}$, where $\mathbf M_{ts} = 1$, if $t\ge s$, else 0.} 
+     \STATE{Initialize $\mathbf {KV} =0\in \mathbb R^{d\times d} $.}
+    \FOR{$t=  1,\ldots ,T$}
+        \STATE{Load $\mathbf Q_t,\mathbf  K_t, \mathbf V_t \in \mathbb{R}^{B \times d}$ from HBM to on-chip SRAM.}
+        \STATE{On chip, compute $\mathbf O_{\mathrm{intra}}= [(\mathbf Q_t \mathbf K_t^{\top }) \odot \mathbf M]\mathbf V_t$.}
+        \STATE{On chip, compute $\mathbf{O}_{\mathrm{inter}} = \mathbf Q_t (\mathbf {KV}) $.}
+        \STATE{On chip, compute $\mathbf{KV} = \mathbf{KV}+ \mathbf K_t^{\top}  \mathbf V_t$.}
+      \STATE{Write $\mathbf O_t=\mathbf O_{\mathrm{intra}}+ \mathbf{O}_{\mathrm{inter}}$ to HBM as the $t$-th block of $\mathbf O$.}
+      \ENDFOR
+      \STATE{Return $\mathbf O$.}
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection{Effectiveness of Lightning Attention}
+Although lightning attention demonstrates promise and competitive performance in small-scale experiments, its scaling behavior and capability in the downstream tasks under large-scale settings remain unexplored. To mitigate the gap, we conduct a series of scaling experiments to \emph{evaluate the scalability of the lightning attention mechanism in comparison to softmax attention, meanwhile verifying the performance on the extensive downstream tasks}. It is noteworthy that during our experiments, we observed that lightning attention demonstrates limited retrieval capabilities. This finding inspired us to explore a hybrid approach (Hybrid-lightning) that takes the advantages of both lightning and softmax attention to enhance retrieval performance by substituting lightning attention with softmax attention at intervals of every eight layers.
+
+We adhere to the FLOPs calculation methodology established by~\citet{kaplan2020scaling}. For the purpose of our analysis, we define the following variables: $l$ (number of layers), $d$  (model dimension), $h$ (number of attention heads), $b$ (batch size) and $n$ (sequence length). The checklist of model parameters and FLOPs is presented in Table~\ref{model_flops}.
+% , $N $ (model parameters), and $C$ (computational budget)
+
+\begin{table}[h]
+\small
+    \centering
+     \caption{\textbf{Model Parameters and FLOPs Comparisons Across Architectures.} For scaling law calculations, embedding parameters and other subleading terms are excluded to improve alignment with fitted results.
+     } 
+    \setlength{\tabcolsep}{10mm}
+    \renewcommand{\arraystretch}{1.5}
+    \begin{tabular}{c|c|c}
+    \toprule
+        \textbf{Architecture} & \textbf{Parameter count} & \textbf{FLOPs count} \\ \midrule
+        Softmax Attention  & $12ld^2$ & $72bnld^2(1+\frac{n}{6d}+\frac{5}{18d})$  \\ \hline
+        Lightning Attention & $12ld^2 +2ld^2/h$ & $72bnld^2(1+\frac{1}{2h}+\frac{5}{18d})$  \\ \hline
+        %HGRN2  & $12ld^2+ld$ & $72bnld^2(1+\frac{1}{3h}+\frac{29}{72d})$  \\ \hline
+        %cosFormer2 & $12ld^2 +2ld^2/h+d^2/h$ & $72bnld^2(1+\frac{3}{4h}+\frac{23}{72d})$  \\ \hline
+        Hybrid-lightning & $12ld^2 +7ld^2/4h$ & $72bnld^2(1+\frac{n}{48d}+\frac{7}{16h}+\frac{5}{18d})$  \\      
+    \bottomrule
+    \end{tabular}
+    \label{model_flops}
+\end{table}
+
+\paragraph{Experimental Setup}
+% \noindent \textbf{Experimental Setup.}
+We conducted training on softmax (equipped with FlashAttention-2~\cite{dao2023flashattention2}), lightning attention, and hybrid-lightning attention models across various scales: 70 million, 160 million, 410 million, 1 billion, 3 billion, and 7 billion parameters. Each model was trained on a dataset consisting of up to 300 billion tokens, with a context length of 8192. Our training methodology follows the approach proposed by Chinchilla~\cite{hoffmann2022training}, where the training loss serves as a direct indicator of test performance. For each model architecture and training sequence length, we maintained a uniform global batch size of 4 million tokens. The Adam optimizer was employed, configured with a learning rate of 3e-4 and a weight decay of 0.1. A fixed learning rate scheduler was applied across all experiments due to constrained computational resources. 
+
+We employ a diverse set of evaluation benchmarks, including BoolQ~\cite{clark2019boolq}, PIQA~\cite{bisk2020piqa}, SIQA~\cite{sap2019social}, HellaSwag~\cite{zellers2019hellaswag}, WinoGrande~\cite{sakaguchi2019winogrande}, ARC (both easy and challenge variants)~\cite{clark2018think}, OpenBookQA~\cite{mihaylov2018suit}, Needle in A Haystack (NIAH)~\cite{shen2024scaling}, and SCROLLS~\cite{shaham2022scrolls}. Each benchmark assesses distinct capabilities of the models.
+\begin{table}
+\small
+    \centering
+     \caption{\textbf{Summary of Scaling Laws:} It shows the relationships between loss ($L$), optimal model size ($N_{opt}$), and optimal dataset size ($D_{opt}$) as functions of computational budget ($C$). It reveals that, given the same budget, the hybrid model uses more parameters and tokens but achieves lower loss. } 
+     \vspace{-3mm}
+     \setlength{\tabcolsep}{6.5mm}
+    \begin{tabular}{c|c|c|c}
+    \toprule
+    \textbf{Arch} & $L(C)$ & $N_{opt}(C)$ & $D_{opt}(C)$ \\ \midrule
+    Softmax Attention&  $3.7087C^{-0.0798}$  &  $(1.82\times 10^8)C^{0.7118}$  &  $(2.56\times 10^{10})C^{0.5102}$ \\ \midrule
+    Lightning Attention&  $3.5391C^{-0.0768}$  &  $(2.74\times 10^8)C^{0.6470}$  &  $(4.43\times 10^{10})C^{0.4684}$ \\ \midrule
+    Hybrid-lightning&  $3.4797C^{-0.0763}$  &  $(2.57\times 10^8)C^{0.6670}$  &  $(3.70\times 10^{10})C^{0.4707}$ \\ 
+    \bottomrule
+    \end{tabular}
+    \label{table:scaling_law}
+\end{table}
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{figures/eval/all-scaling-laws.pdf}
+    \caption{\textbf{Summary of Scaling Laws.} Training curves (left) span models from 70M to 7B parameters. Optimal model size (center) and training tokens (right) are derived based on a specified compute budget estimation.}
+    \label{fig:scaling_laws}
+\vspace{-10pt} 
+\end{figure}
+
+\paragraph{Scaling Laws}
+We fit the scaling curves based on our experiments over the above mentioned settings, where we alter the model size ($N$) and dataset size ($D$) for different computational budget ($C$) and observe the corresponding training loss ($L$) that serving as an estimator of test loss.
+We begin by establishing power-law relationships between $L$ and $C$, following Chinchilla's methodology~\cite{hoffmann2022training}. Using the fitted curve, we derive coefficients for optimal model size $N_{opt} \propto C^{a}$ and optimal dataset size $D_{opt} \propto C^{b}$. The original scaling laws~\cite{kaplan2020scaling} use $L(X) = (X_0/X)^{\alpha_X}$, while subsequent studies~\cite{Henighan_scaling_2020, clark_scaling_law_moe_icml_2022, hoffmann2022training, gao2024sparse} employ $L(X) = \epsilon + (X_0/X)^{\alpha_X}$ for better fitting, where $\epsilon$ denotes the irreducible loss. For simplicity, we unify these forms into $L(X) = \beta_X X^{\alpha_X}$, facilitating a direct comparison of scaling capabilities based on $\alpha_X$ and $\beta_X$. The summary of scaling laws is shown in Table~\ref{table:scaling_law} and Figure~\ref{fig:scaling_laws}. It can be intuitively understood that given the same computational budget, models with lightning attention tend to utilize more parameters and tokens, yet they achieve a lower loss compared to models with pure softmax attention. 
+\begin{figure}[t]
+    \centering  
+        \includegraphics[width=1\linewidth]{figures/eval/all_benchmarks.pdf}
+    \caption{\textbf{Larger models and hybrid-lightning attention achieve the best performance across benchmarks}. Performance is evaluated on CSR (Common Sense Reasoning), NIAH (Needle in a Haystack), and SCROLLS benchmarks using three attention mechanism models from 410M to 7B parameters.}
+    \vspace{-0.1cm}
+    \label{fig:scaling_benchmark} 
+\end{figure}
+
+\vspace{-0.2cm}
+\paragraph{Performance on Downstream Task.}
+We present the benchmark results of downstream tasks in Figure~\ref{fig:scaling_benchmark}. Lightning attention demonstrates comparable performance across most downstream tasks, with the exception of NIAH. This indicates that linear attention exhibits similar language modeling capabilities to Transformer models but falls short in retrieval tasks, rendering it unsuitable for LLMs. However, the hybrid-lightning attention not only matches but surpasses the retrieval and extrapolation capabilities of softmax attention, making it 
+ \begin{wrapfigure}[15]{r}{0.5\textwidth}
+  \vspace{-5pt}
+  \centering
+  \includegraphics[width=\linewidth]{figures/eval/speed_comparsion_3b-full.pdf}
+  \caption{The training speed of various attention mechanisms, including softmax, lightning, hybrid-lightning, HGRN2, and Mamba2, was benchmarked across sequence lengths ranging from 1,024 to 65,536. Performance was measured in terms of training speed, reported as tokens processed per GPU per second (TGS).}
+  \label{fig:speed_comoparsion}
+\end{wrapfigure}  well-suited for in-context learning in LLMs.
+\vspace{-0.15cm}
+\paragraph{Speed.}
+\vspace{-0.15cm}
+We assess the end-to-end training speed of softmax attention, lightning attention, and hybrid-lightning models with 3 billion parameters by measuring the tokens processed per GPU per second (TGS). For completeness, we also included popular linear models such as HGRN2 and Mamba2 in our evaluation.
+For the speed benchmark, the training context length was gradually increased until reaching the out-of-memory limit on a single-node H800 GPUs. As illustrated in Fig.~\ref{fig:speed_comoparsion}, lightning attention achieves a constant training speed irrespective of the sequence length and is the sole linear model that outperforms FlashAttention2. 
+
+
+\subsubsection{Hybrid Architecture}
+
+Our preliminary experiments with the hybrid architecture have yielded promising results, motivating us to delve deeper into its potential through two variants: hybrid-cosformer2 and hybrid-hgrn2. In the hybrid-cosformer2 model, we replace the linear attention layers in the cosformer2 architecture with softmax attention layers at intervals of every eight layers. This substitution strategy is similarly applied in the hybrid-hgrn2 model. We conduct experiments using consistent setups to evaluate the downstream performance of these alternatives. Our findings, as summarized in Table~\ref{tab:hylinear-comparsion}, indicate that the hybrid-lightning model achieves the best performance.
+
+\begin{table}[h]
+\small
+\centering
+\caption{\label{tab:hylinear-comparsion}\textbf{Benchmarking various hybrid-linear models with 1 Billion Parameters.} We present the average CSR score, weighted average accuracy for NIAH, and the average SCROLLS score. Higher scores indicate better performance across all tasks. Abbreviations: TGS (token per gpu per second), HS (HellaSwag), WG (WinoGrande), OBQA (OpenBookQA), NIAH, and SCR (SCROLLS).}
+\setlength{\tabcolsep}{1.5mm}
+\begin{tabular}{lc|ccccccc|cc}
+\toprule
+Hybrid-linear Arch. & TGS $\uparrow$ & PIQA$\uparrow$  & HS$\uparrow$  & WG$\uparrow$  & ARC-E$\uparrow$ & ARC-C$\uparrow$ & OBQA$\uparrow$  & CSR $\uparrow$ & NIAH $\uparrow$ & SCR $\uparrow$ \\ 
+\midrule
+Hybrid-cosformer2   & 23.3K   &70.29 &45.63 &51.46 &55.77 &26.11 &30.60  &46.64    & 43.6  & 10.9 \\
+Hybrid-hgrn2        & 29.5K   &\textbf{70.89} &\textbf{51.23} &\textbf{56.51} &59.68 &\textbf{28.50} &32.40 &\textbf{49.87}     & 91.8  & 10.8 \\
+Hybrid-lightning    & \textbf{33.4K} & 70.73 & 50.41 & 55.80 & \textbf{59.93} & 27.65 & \textbf{32.80} & 49.55 & \textbf{95.7} & \textbf{13.3}  \\ 
+
+\bottomrule
+\end{tabular}
+\end{table}
+
+In addition to linear models, sliding window attention can also achieve linear computational complexity by appropriately adjusting the window size. As it is grounded in softmax attention, it serves as a robust baseline for evaluating linear architectures. Therefore, we incorporated the hybrid-window approach by replacing the sliding window attention with full softmax attention every eight layers. We evaluated various window sizes of SWA ranging from 256 to 1024. Our results indicate that larger window sizes lead to slower training speeds compared to the hybrid-lightning model. To compare these models under equivalent speed conditions, we did not consider window sizes larger than 1024. As shown in Table~\ref{tab:hb}, the hybrid-lightning model outperforms all other models across all metrics, particularly excelling in the NIAH benchmark.
+
+\begin{table}[h]
+\centering
+\small
+\caption{\label{tab:hb}\textbf{Benchmark comparison of hybrid-lightning and hybrid-window Models. }
+Metrics include average CSR score, weighted NIAH accuracy, and average SCROLLS score. Higher scores indicate better performance across all tasks. Abbreviations: PS (parameter size, billion), W.S. (window size of SWA), HS (HellaSwag), WG (WinoGrande), OBQA (OpenBookQA), NIAH, SCR (SCROLLS), TGS (token per gpu per second). }
+\setlength{\tabcolsep}{1.5mm} 
+\begin{tabular}{c|ccc|ccccccc|cc}
+\toprule
+P.S & Arch. & W.S. & TGS $\uparrow$ & PIQA$\uparrow$ & HS$\uparrow$ & WG$\uparrow$ & ARC-E$\uparrow$ & ARC-C$\uparrow$ & OBQA$\uparrow$  & CSR $\uparrow$  & NIAH $\uparrow$ & SCR$\uparrow$ \\ 
+\midrule
+\multirow{4}{*}{1B}    & \multirow{3}{*}{\makecell{Hybrid-\\window}}
+         & 256  & \textbf{35.6K} & 70.29& 48.68& 53.35& 57.95 & \textbf{28.75} & 32.60& 48.61 & 46.8 & 10.6   \\
+    &    & 512  & 35.1K & \textbf{70.95}& 48.19& 52.33& 57.53 & 27.22 & 30.00& 47.70 & 25.7 & 11.9   \\
+    &    & 1024 & 33.6K & 69.75& 47.80& 53.12& 57.53 & 28.33 & 31.60& 48.02 & 53.9 & 10.6   \\ \cline{2-13}
+& \multicolumn{2}{c}{Hybrid-lightning}    & 33.4K & 70.73 & \textbf{50.41} & \textbf{55.80} & \textbf{59.93} & 27.65 & \textbf{32.80} & \textbf{49.55} & \textbf{95.7} & \textbf{13.3}  \\ \hline
+
+\multirow{4}{*}{3B}      & \multirow{3}{*}{\makecell{Hybrid-\\window}}
+         & 256  & \textbf{16.1K}   & 73.83& 59.70& \textbf{59.59}& 64.10 & 33.62 & 35.00& 54.31 & 40.9 & 14.2   \\
+    &    & 512  & 15.8K   & 73.29& 60.00& 59.04& 62.96 & 32.51 & \textbf{36.00 }& 53.97 & 57.9 & 14.2   \\
+    &    & 1024 & 15.4K   & \textbf{74.27}& 59.02& 57.85& 64.56 & 31.91 & 33.00& 53.44 & 41.6 & 13.3   \\ \cline{2-13}
+& \multicolumn{2}{c}{Hybrid-lightning}  & 15.1K & 74.21& \textbf{61.06}& 59.51& \textbf{65.49} & \textbf{34.90} & 35.80& \textbf{55.16} &  \textbf{98.0} & \textbf{14.7} \\ 
+
+
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Discussion}
+
+
+Based on our analysis of scaling law experiment, downstream performance and speed comparison, we conclude that while pure linear attention models are computationally efficient, they are not suitable for LLMs. This is due to their inherent inability to perform retrieval, a capability that is essential for in-context learning.
+In contrast, our hybrid model not only matches but also surpasses softmax attention in both retrieval and extrapolation tasks. This outcome is somewhat counterintuitive. To understand this phenomenon, consider the following explanation of softmax attention:
+\begin{equation}
+\mathbf{O} = \mathrm{Softmax}(\mathbf{Q} \mathbf{K}^\top / \sqrt{d}) \mathbf{V}.
+\end{equation}
+It can be rewritten into a linear recurrent form as:
+\begin{equation}
+\label{eq:softmaxrecurrent}
+s_t^0=0, \quad
+s_t^{j}=s_{t}^{j-1}+\exp(\mathbf q_t \mathbf k_j^T/\sqrt d),\quad
+\mathbf o_t^j =(s_t^{j-1}/s_t^j)\mathbf o_{t}^{j-1} +(1-s_t^{j-1}/s_t^j) \mathbf v_j,  \quad
+\mathbf o_t=\mathbf o_t^t , 
+j=1,\ldots, t.
+\end{equation}
+Note that the linear recurrence form of lightning attention is as follows:
+\begin{equation}
+\label{eq:linearrecurrent}
+\mathbf {kv}_0=0, \quad
+\mathbf {kv}_j=\mathbf {kv}_{j-1}+ \mathbf k_j  \mathbf v_j^\top \quad
+\mathbf o_j= \mathbf {kv}_j^\top \mathbf q_j , 
+j=1,\ldots, t.
+\end{equation}
+The softmax attention mechanism can be interpreted as a linear RNN~\cite{qin2024you}. At each time step \( t \), the hidden state is recalculated starting from the initial time \( t_0 = 1 \), a process often described as "Going Through a Book." This method enables the model to accurately retain input information by systematically revisiting previous data. In contrast, linear models lack this recomputation process, which hinders their ability to effectively retain input data.
+
+Let us define the capacity of an RNN as the size of its recurrent state. Upon closer examination of Eq.~\ref{eq:softmaxrecurrent}, we can deduce that the capacity of softmax attention is \( O(d) \). In contrast, as illustrated in Eq.~\ref{eq:linearrecurrent}, the capacity of lightning attention is \( O(d^2/h) \). Given that \( d > h \), it follows that lightning attention possesses a larger capacity than softmax attention. Consequently, the hybrid-lightning model exhibits superior retrieval and extrapolation capabilities compared to models relying solely on softmax attention. 
+
+\subsection{Module Ablations in MoE}
+Based on the conclusions from previous sections, we conduct two additional sets of ablation experiments to validate module choices within the MoE architecture on a larger scale: (1) Hybrid-lightning attention versus softmax attention: To verify the advantages of the hybrid lightning attention in the MoE. (2) Pre-Layer Normalization versus Post-Layer Normalization: In our hybrid architecture, the effective depth of the model plays a significant role. Thus, we expect to find a better normalization algorithm for the deep model.
+
+% \paragraph{Hybrid-lightning Attention versus Softmax Attention}
+\noindent \textbf{Hybrid-lightning Attention versus Softmax Attention.}
+We perform a small-scale comparative analysis between softmax attention and hybrid-lightning attention within the MoE architecture. Specifically, we use a 28 billion parameter MoE with 5 billion activation parameters that utilize softmax attention as the base model. For every 8 consecutive layers in the base model, we systematically replace softmax attention with lightning attention in the first 7 layers. Both the base model and the modified model are trained on 1 trillion tokens. As shown in Table~\ref{tab:module_ablation}, the results reveal that substituting certain softmax attention layers with lightning attention improves accuracy across most benchmarks.
+
+% \paragraph{Pre Layer Normalization versus Post Layer Normalization}
+
+\label{sec:deepnorm}
+\noindent \textbf{Pre Layer Normalization versus Post Layer Normalization.}
+Pre Layer Normalization\cite{baevski2018adaptive, child2019generating, wang2019learning} (PreNorm), which applies normalization layers before residual connections and attention mechanisms, has demonstrated enhanced stability and performance in LLMs. Since PreNorm allows gradients to flow more directly from the output to the input through residual connections, bypassing the sub-layers to a certain extent, it reduces the effective depth of the model. 
+In contrast, Post Layer Normalization\cite{wang2019learning} (PostNorm) applies normalization after the residual connection and attention mechanisms, thereby preserving the model's effective depth. However, PostNorm can be prone to vanishing and exploding gradients, presenting significant challenges in training LLMs. Most existing LLMs predominantly use PreNorm, as the performance differences between wider and deeper networks in the conventional Transformer architecture are often negligible, and training stability is prioritized.  
+
+The experiments are performed on models with 9.3 billion activation parameters and a total of 60 billion parameters, each consisting of 48 layers that employ different normalization methods. Both models are trained on 500 billion tokens. For PostNorm, we utilize DeepNorm~\cite{wang2024deepnet} to ensure more stable training.
+As illustrated in Table~\ref{tab:module_ablation}, PostNorm consistently outperforms PreNorm across all evaluated metrics.
+
+\begin{table}[h!]
+\centering
+\small
+\caption{\textbf{Module Ablations.} Abbreviations: BBH (BIG-Bench Hard), DROP (Discrete Reasoning Over Paragraphs), MMLU (Massive Multitask Language Understanding), CMMLU (Massive Multitask Language Understanding in Chinese), GSM8k (Grade School Math 8K), ARC-C (Arc-Challenge), WG (WinoGrande).}
+\label{tab:module_ablation}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l|cccccccc}
+\toprule
+\multicolumn{1}{c|}{Arch.} & BBH $\uparrow$  & DROP $\uparrow$ & MMLU $\uparrow$ & CMMLU $\uparrow$ & MATH $\uparrow$ & GSM8k $\uparrow$ & ARC-C $\uparrow$ & WG  $\uparrow$  \\ 
+\midrule
+Softmax          & 28.2 & 27.4 & 49.3 & \textbf{47.3}  & 4.6  & \textbf{18.8}  & 46.4  & 65.6 \\
+Hybrid-lightning & \textbf{32.2} & \textbf{29.0} & \textbf{49.5} & 46.0  & \textbf{6.8}  & 18.5  & \textbf{47.4}  & \textbf{67.5} \\ 
+\midrule
+Pre Layer Norm.    & 29.9 & 26.8 & 43.9 & 41.8  & 4.8  & 12.2  & 43.5  & \textbf{65.5} \\
+Post Layer Norm.   & \textbf{32.6} & \textbf{27.6} & \textbf{50.2} & \textbf{49.2}  & \textbf{5.7}  & \textbf{16.8}  & \textbf{46.2}  & 65.4 \\ 
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Model Spec}
+
+Upon finalizing the architecture of the model's modules, the subsequent step entails scaling up the model, which necessitates a meticulous design of the model's hyperparameters across various dimensions. Our primary goal is to strike a balance between performance and inference efficiency. Single-device inference offers superior efficiency compared to multi-device implementations by eliminating cross-machine communication overhead. Consequently, we constrain the model's total parameters to 500B, ensuring compatibility with single-node inference on an $8\times80$G configuration for sequences up to 1M tokens under 8-bit quantization. Given our limited training budget, we formulate the following optimization problem to determine optimal parameter allocations:
+\begin{equation}
+\min_{P_{\text{all}}, P_{\text{act}}} L(P_{\text{all}}, P_{\text{act}}, T) \quad \text{subject to} \quad C_{\text{compute}}(P_{\text{all}}, P_{\text{act}}, T) < C \quad \text{and} \quad P_{\text{all}} < 500B,
+\label{eq:optimal model size}
+\end{equation}
+where $L$ denotes the loss, $P_{\text{all}}$ and $P_{\text{act}}$ represent the total and activation parameter counts respectively, $T$ is the number of training tokens, $C_{\text{compute}}$ denotes the computational costs (dependent on parameter counts and data consumption), and $C$ signifies the budget constraint.
+
+Through comparative experiments on small-scale models, we first establish optimal ranges for several key variables: (1) the mixing ratio between softmax and linear attention mechanisms; (2) the depth-to-width ratio of the model architecture; (3) the ratio of linear attention memory size to hidden size; (4) the ratio of activated FFN to attention; (5) the proportion of dimensions utilizing RoPE for softmax attention.
+
+Our experiments reveal that the hybrid architecture demonstrates particular sensitivity to layer depth, with deeper models consistently outperforming shallower counterparts. Notably, shallow models require substantially more softmax attention layers to achieve comparable performance, underlining the efficiency advantages of deeper architectures. We also observe that increasing linear attention memory size significantly enhances model performance, and implementing RoPE on half of the softmax attention dimensions enables length extrapolation without performance degradation.
+
+Based on these optimized architectural variables, we employ established scaling laws~\cite{hoffmann2022training, clark_scaling_law_moe_icml_2022} to determine the optimal model size. We train models with activation parameters ranging from 44 million to 1.2 billion across 500 billion tokens, utilizing 16, 32, and 64 experts. However, we find the predictions from these methods become less reliable when extrapolating to a larger model with 9.3 billion parameters. To address this limitation and achieve more accurate predictions, we propose the following formula:
+\begin{equation}
+     L(P_{\text{act}},T|E) = d + a P_{\text{act}}^{\alpha} + bT^{\beta} + c (P_{\text{act}} T)^{\gamma}, 
+\label{eq:scaling}
+ \end{equation}
+where $L(P_{\text{act}},T|E)$ represents the loss conditioned on the number of experts, while $a$, $b$, $c$, $d$, $\alpha$, $\beta$, and $\gamma$ are parameters to be fitted in relation to the number of experts. Based on the predictions of Eq.~\ref{eq:optimal model size} and Eq.~\ref{eq:scaling}, we have identified a candidate model with 45.9 billion activation parameters and 456 billion total parameters as the optimal configuration.

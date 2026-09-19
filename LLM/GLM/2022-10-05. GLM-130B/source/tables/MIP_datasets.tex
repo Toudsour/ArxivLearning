@@ -1,0 +1,58 @@
+% Please add the following required packages to your document preamble:
+% \usepackage{booktabs}
+% \usepackage{multirow}
+
+\begin{table}[t]
+\caption{
+The 74 datasets involved in Multi-task Instruction Pre-training (MIP). 
+Datasets from T0-PromptSource~\citep{sanh2022multitask,bach2022promptsource} are named in their Hugging Face datasets identifiers.
+Datasets from DeepStruct~\citep{wang2022deepstruct} are described in Appendix~\ref{app:mip_dataset}.
+}
+\vspace{2mm}
+\renewcommand\tabcolsep{2pt}
+\renewcommand\arraystretch{1.1}
+\scalebox{0.94}{
+\begin{tabular}{@{}llll@{}}
+\toprule[1.2pt]
+Task                       & Dataset                   & Task                      & Dataset             \\ \midrule
+Coreference Resolution     & super\_glue/wsc.fixed     & Multi-choice QA           & cos\_e/v1.11        \\
+Coreference Resolution     & winogrande/winogrande\_xl & Multi-choice QA           & cosmos\_qa          \\
+Natural Language Inference & super\_glue/cb            & Multi-choice QA           & dream               \\
+Natural Language Inference & super\_glue/rte           & Multi-choice QA           & openbookqa/main     \\
+Natural Language Inference & anli                      & Multi-choice QA           & qasc                \\
+Paraphrase Identification  & glue/mrpc                 & Multi-choice QA           & quail               \\
+Paraphrase Identification  & glue/qqp                  & Multi-choice QA           & quarel              \\
+Paraphrase Identification  & paws/labeled\_final       & Multi-choice QA           & quartz              \\
+Closed-Book QA             & ai2\_arc/ARC\_Challenge   & Multi-choice QA           & race/high           \\
+Closed-Book QA             & ai2\_arc/ARC\_Easy        & Multi-choice QA           & race/middle         \\
+Closed-Book QA             & kilt\_tasks/hoptpotqa     & Multi-choice QA           & sciq                \\
+Closed-Book QA             & trivia\_qa/unfiltered     & Multi-choice QA           & social\_i\_qa       \\
+Closed-Book QA             & web\_questions            & Multi-choice QA           & super\_glue/boolq   \\
+Closed-Book QA             & wiki\_qa                  & Multi-choice QA           & super\_glue/multirc \\
+Extractive QA              & adversarial\_qa/dbidaf    & Multi-choice QA           & wiki\_hop/original  \\
+Extractive QA              & adversarial\_qa/dbert     & Multi-choice QA           & wiqa                \\
+Extractive QA              & adversarial\_qa/droberta  & Multi-choice QA           & piqa                \\
+Extractive QA              & duorc/SelfRC              & Topic Classification      & ag\_news            \\
+Extractive QA              & duorc/ParaphraseRC        & Topic Classification      & dbpedia\_14         \\
+Extractive QA              & ropes                     & Topic Classification      & trec                \\
+Extractive QA              & squad\_v2                 & Word Sense Disambiguation & super\_glue/wic     \\
+Extractive QA              & super\_glue/record        & Dialogue State Tracking   & multiwoz\_2.1       \\
+Extractive QA              & quoref                    & Event Extraction          & ace05               \\
+Sentiment                  & amazon\_polarity          & Named Entity Recognition  & conll03             \\
+Sentiment                  & app\_reviews              & Named Entity Recognition  & genia               \\
+Sentiment                  & imdb                      & Named Entity Recognition  & ontonotes5.0        \\
+Sentiment                  & rotten\_tomatoes          & Named Entity Recognition  & ace2005             \\
+Sentiment                  & yelp\_review\_full        & Named Entity Recognition  & conll04             \\
+Sentence Completion        & super\_glue/copa          & Named Entity Recognition  & nyt29               \\
+Sentence Completion        & hellaswag                 & Relation Extraction       & conll04             \\
+Structure-to-Text          & common\_gen               & Relation Extraction       & nyt29               \\
+Structure-to-Text          & wiki\_bio                 & Relation Extraction       & ace2005             \\
+Summarization              & cnn\_dailymail/3.0.0      & Relation Extraction       & kelm                \\
+Summarization              & gigaword                  & Relation Classification   & tacred              \\
+Summarization              & multi\_news               & Semantic Role Labeling    & conll05             \\
+Summarization              & samsum                    & Semantic Role Labeling    & conll12             \\
+Summarization              & xsum                      & Semantic Role Labeling    & propbank            \\ \bottomrule[1.2pt]
+\end{tabular}}
+\label{tab:mip}
+\vspace{-4mm}
+\end{table}

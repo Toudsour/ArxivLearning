@@ -1,0 +1,45 @@
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.8\linewidth]{3_results_sections/figures/gemini_results_final_020725.pdf}
+    \caption{Performance of Gemini 2.X models at coding, math and reasoning tasks in comparison to previous Gemini models. SWE-bench verified numbers correspond to the ``multiple attempts'' setting reported in Table~\ref{tab:results_gemini}.}
+    \label{fig:results_gemini_selected}
+\end{figure}
+
+We will now examine the performance of the Gemini 2.X model family across a wide range of benchmarks. We will first compare the performance of the Gemini 2.X models to the earlier Gemini 1.5 Pro and Flash models, before we compare the performance of Gemini 2.5 Pro to other available large language models. 
+
+With web-scale pre-training of AI models, coupled with the post-training techniques that allow policy and reward models to leverage public benchmarks, avoiding leaks and biases in the data used for pre- and post-training is a persistent challenge. In the development of the Gemini 2.5 series, in addition to the standard n-gram based decontamination we used in Gemini 1.5, we also employed semantic-similarity and model based decontamination procedures to help mitigate evaluation set leakage. To move beyond the reliance on training set decontamination, we also continue reporting on internally developed non-public benchmarks, such as HiddenMath.
+
+\subsection{Methodology}
+
+\begin{table}[b!]
+    \centering
+    \small
+    \begin{tabular}{l l}
+    \toprule
+    \textbf{Model} & \textbf{AI Studio model ID} \\
+    \midrule
+    Gemini 1.5 Flash & \texttt{gemini-1.5-flash-002} \\
+    Gemini 1.5 Pro & \texttt{gemini-1.5-pro-002} \\
+    Gemini 2.0 Flash-Lite & \texttt{gemini-2.0-flash-lite-001} \\
+    Gemini 2.0 Flash & \texttt{gemini-2.0-flash-001} \\
+    Gemini 2.5 Flash & \texttt{gemini-2.5-flash} \\
+    Gemini 2.5 Pro & \texttt{gemini-2.5-pro} \\
+    \bottomrule
+    \end{tabular}
+    \caption{Mapping of Gemini model names to AI Studio API model IDs.}
+    \label{tab:gemini_model_ids}
+\end{table}
+
+
+In Table~\ref{tab:results_gemini}, we compare the performance of Gemini 2.5 models to the Gemini 1.5 models, while in Table~\ref{tab:results_comparison_gemini_other_llms}, we compare the performance of Gemini 2.5 Pro to that of other large language models.
+
+\textbf{Gemini results:} All Gemini scores are pass@1, and are ``single attempt'' settings unless otherwise specified. In the ``single attempt'' setting, no majority voting or parallel test-time compute is permitted, while in the ``multiple attempts'' setting, test-time selection of the candidate answer is allowed. All Gemini evaluations are run with the AI Studio API for the model id that we provide in Table~\ref{tab:gemini_model_ids}, with default sampling settings. To reduce variance, we average over multiple trials for smaller benchmarks. Aider Polyglot scores are the pass rate average of 3 trials. Vibe-Eval results are reported using Gemini as a judge. 
+
+\textbf{Non-Gemini results:} All the results for non-Gemini models are sourced from providers' self reported numbers unless mentioned otherwise. All ``SWE-bench Verified'' numbers follow official provider reports, which means that they are computed using different scaffoldings and infrastructure, and aren’t directly comparable.
+
+For some evaluations, we obtain results from the external leaderboards that report results on these benchmarks. Results for Humanity's Last Exam results are sourced from \href{https://scale.com/leaderboard/humanitys_last_exam}{Scale's leaderboard} and results for DeepSeek are obtained from the \href{https://scale.com/leaderboard/humanitys_last_exam_text_only}{text-only variant of the leaderboard} (indicated with a $\diamond$ in Table~\ref{tab:results_comparison_gemini_other_llms}). For Gemini 2.0 models, the reported results are \href{https://scale.com/leaderboard/humanitys_last_exam_preview}{on an earlier HLE dataset} (indicated with a $\dagger$ in Table~\ref{tab:results_gemini}). 
+Results on LiveCodeBench results are taken from \href{https://livecodebench.github.io/leaderboard.html}{(1/1/2025 - 5/1/2025) in the UI}. 
+Aider Polyglot numbers come from \href{https://aider.chat/docs/leaderboards}{the Aider leaderboard} and results for SimpleQA come from \href{https://github.com/openai/simple-evals}{this repo} where available. Results on FACTS Grounding come from \href{https://www.kaggle.com/benchmarks/google/facts-grounding}{Kaggle}.
+In the case of LOFT and MRCR-V2, we report results on both the 128k context length variant, as well as the 1M context length variant. In the 128k context length variant, we measure performance on contexts up to 128k, while for the 1M context length variant, we report performance on context lengths of exactly 1M.
+
+More details on all benchmarks, including subsets and how scores were obtained can be found in Table~\ref{tab:benchmark_descriptions} in Appendix~\ref{sub:appendix:quantitative_evaluation}.

@@ -1,0 +1,153 @@
+
+\section{Pretraining}
+\label{sec:pretraining}
+
+
+The pretraining stage involves learning vast amount of data to acquire a comprehensive understanding of the world and its various complexities. This includes not only basic language capabilities but also advanced skills such as arithmetic, coding, and logical reasoning. 
+In this section, we introduce the data, the model design and scaling, as well as the comprehensive evaluation results on benchmark datasets. 
+
+\subsection{Data}
+The size of data has proven to be a crucial factor in developing a robust large language model, as highlighted in previous research~\citep{chinchilla, llama2}. To create an effective pretraining dataset, it is essential to ensure that the data are diverse and cover a wide range of types, domains, and tasks. Our dataset is designed to meet these requirements and includes public web documents, encyclopedia, books, codes, etc. Additionally, our dataset is multilingual, with a significant portion of the data being in English and Chinese. 
+
+To ensure the quality of our pretraining data, we have developed a comprehensive data preprocessing procedure. For public web data, we extract text from HTML and use language identification tools to determine the language. To increase the diversity of our data, we employ deduplication techniques, including exact-match deduplication after normalization and fuzzy deduplication using MinHash and LSH algorithms.
+To filter out low-quality data, we employ a combination of rule-based and machine-learning-based methods. Specifically, we use multiple models to score the content, including language models, text-quality scoring models, and models for identifying potentially offensive or inappropriate content. We also manually sample texts from various sources and review them to ensure their quality.
+To further enhance the quality of our data, we selectively up-sample data from certain sources, to ensure that our models are trained on a diverse range of high-quality content. 
+In recent studies~\citep{glm-130b,ext5,t5}, it has been demonstrated that pretraining language models with multi-task instructions can enhance their zero-shot and few-shot performance. To further enhance the performance of our model, we have incorporated high-quality instruction data into our pretraining process.
+To safeguard the integrity of our benchmark assessment, we have adopted a similar approach as~\citet{gpt3} and meticulously eliminated any instruction samples that exhibit a 13-gram overlap with any data present in the test sets utilized in our evaluation. 
+Given the large number of downstream tasks, it is not feasible to repeat this filtering process for all tasks. Instead, we have made sure that the instruction data for the reported tasks have undergone our filtering process to ensure their accuracy and reliability.
+Finally, we have built a dataset of up to \num{3} trillion tokens.
+
+\subsection{Tokenization} 
+The design of vocabulary significantly impacts the training efficiency and the downstream task performance.
+In this study, we utilize byte pair encoding (BPE) as our tokenization method, following GPT-3.5 and GPT-4. We start with the open-source fast BPE tokenizer, tiktoken~\citep{tiktoken}, and select the vocabulary \textrm{cl100k} base as our starting point.
+To enhance the performance of our model on multilingual downstream tasks, particularly in Chinese, we augment the vocabulary with commonly used Chinese characters and words, as well as those in other languages. 
+Also, following \citet{llama, llama2}, we have split numbers into single digits. 
+The final vocabulary size is approximately \num{152}K.
+
+The performance of the \qwen{} tokenizer in terms of compression is depicted in Figure~\ref{fig:tokenizer}. In this comparison, we have evaluated \qwen{} against several other tokenizers, including XLM-R~\citep{xlmr}, LLaMA~\citep{llama}, Baichuan~\citep{baichuan7b}, and InternLM~\citep{internlm}. Our findings reveal that \qwen{} achieves higher compression efficiency than its competitors in most languages. This implies that the cost of serving can be significantly reduced since a smaller number of tokens from \qwen{} can convey more information than its competitors.
+Furthermore, we have conducted preliminary experiments to ensure that scaling the vocabulary size of \qwen{} does not negatively impact the downstream performance of the pretrained model. Despite the increase in vocabulary size, our experiments have shown that \qwen{} maintains its performance levels in downstream evaluation. 
+
+
+\begin{figure}[tbp]
+\includegraphics[width= 1\textwidth]{figures/tokenizer_whitegrid.pdf}
+\caption{\textbf{Encoding compression rates of different models.} We randomly selected \num{1} million document corpora of each language to test and compare the encoding compression rates of different models (with XLM-R~\citep{xlmr}, which supports \num{100} languages, as the base value \num{1}, not shown in the figure). As can be seen, while ensuring the efficient decoding of Chinese, English, and code, \qwen{} also achieves a high compression rate for many other languages (such as th, he, ar, ko, vi, ja, tr, id, pl, ru, nl, pt, it, de, es, fr, etc.), equipping the model with strong scalability as well as high training and inference efficiency in these languages.}
+\label{fig:tokenizer}
+\end{figure}
+
+\subsection{Architecture}
+
+\qwen{} is designed using a modified version of the Transformer architecture. Specifically, we have adopted the recent open-source approach of training large language models, LLaMA~\citep{llama}, which is widely regarded as the top open-source LLM. Our modifications to the architecture include:
+\begin{itemize}
+    \item \textbf{Embedding and output projection}. Based on preliminary experimental findings, we have opted for the untied embedding approach instead of tying the weights of input embedding and output projection. This decision was made in order to achieve better performance with the price of memory costs.
+    \item \textbf{Positional embedding}. We have chosen RoPE (Rotary Positional Embedding)~\citep{rope} as our preferred option for incorporating positional information into our model. RoPE has been widely adopted and has demonstrated success in contemporary large language models, notably PaLM~\citep{palm, palm2} and LLaMA~\citep{llama, llama2}. In particular, we have opted to use FP32 precision for the inverse frequency matrix, rather than BF16 or FP16, in order to prioritize model performance and achieve higher accuracy.
+    \item \textbf{Bias}. For most layers, we remove biases following \citet{palm}, but we add biases in the QKV layer of attention to enhance the extrapolation ability of the model~\citep{qkv_bias}.
+    \item \textbf{Pre-Norm \& RMSNorm}. In modern Transformer models, pre-normalization is the most widely used approach, which has been shown to improve training stability compared to post-normalization. Recent research has suggested alternative methods for better training stability, which we plan to explore in future versions of our model. Additionally, we have replaced the traditional layer normalization technique described in~\citep{layer_norm} with RMSNorm~\citep{rmsnorm}. This change has resulted in equivalent performance while also improving efficiency.
+    \item \textbf{Activation function}. We have selected SwiGLU~\citep{noamglu} as our activation function, a combination of Swish~\citep{swish} and Gated Linear Unit~\citep{glu}. Our initial experiments have shown that activation functions based on GLU generally outperform other baseline options, such as GeLU~\citep{gelu}. As is common practice in previous research, we have reduced the dimension of the feed-forward network (FFN) from \num{4} times the hidden size to $\frac{8}{3}$ of the hidden size.
+\end{itemize}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Model sizes, architectures, and optimization hyper-parameters.}}
+\label{tab:model-size}
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+{\# of Params} & Hidden size & Heads & Layers & Learning rate & Batch size & Training tokens \\
+\midrule
+1.8B     & 2048        & 16      & 24       & $3.0 \times 10 ^ {-4} $     & 4M         & 2.2T            \\
+7B       & 4096        & 32      & 32       & $3.0 \times 10 ^ {-4} $      & 4M         & 2.4T            \\
+14B      & 5120        & 40      & 40       & $3.0 \times 10 ^ {-4} $      & 4M         & 3.0T             \\\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+\subsection{Training}\label{sec:training}
+To train \qwen{}, we follow the standard approach of autoregressive language modeling, as described in~\citet{gpt}. This involves training the model to predict the next token based on the context provided by the previous tokens.
+We train models with context lengths of \num{2048}. To create batches of data, we shuffle and merge the documents, and then truncate them to the specified context lengths. 
+To improve computational efficiency and reduce memory usage, we employ Flash Attention in the attention modules~\citep{flashattn}.
+We adopt the standard optimizer AdamW~\citep{adam,adamw} for pretraining optimization. We set the hyperparameters $\beta_1=0.9$, $\beta_2=0.95$, and $\epsilon=10^{-8}$. We use a cosine learning rate schedule with a specified peak learning rate for each model size.  The learning rate is decayed to a minimum learning rate of $10\%$ of the peak learning rate. 
+All the models are trained with BFloat16 mixed precision for training stability. 
+
+\subsection{Context Length Extension} 
+
+Transformer models have a significant limitation in terms of the context length for their attention mechanism. As the context length increases, the quadratic-complexity computation leads to a drastic increase in both computation and memory costs. In this work, we have implemented simple training-free techniques that are solely applied during inference to extend the context length of the model. One of the key techniques we have used is NTK-aware interpolation~\citep{ntk}. Unlike position interpolation (PI)~\citep{position_interpolation} which scales each dimension of RoPE equally, NTK-aware interpolation adjusts the base of RoPE to prevent the loss of high-frequency information in a training-free manner. To further improve performance, we have also implemented a trivial extension called dynamic NTK-aware interpolation, which is later formally discussed in~\citep{yarn}. It dynamically changes the scale by chunks, avoiding severe performance degradation. These techniques allow us to effectively extend the context length of Transformer models without compromising their computational efficiency or accuracy.
+
+
+\qwen{} additionally incorporates two attention mechanisms: LogN-Scaling~\citep{logn_attn,logn_su} and window attention~\citep{window_attn}. LogN-Scaling rescales the dot product of the query and value by a factor that depends on the ratio of the context length to the training length, ensuring that the entropy of the attention value remains stable as the context length grows.
+Window attention restricts the attention to a limited context window, preventing the model from attending to tokens that are too far away.
+
+We also observed that the long-context modeling ability of our model varies across layers, with lower layers being more sensitive in context length extension compared to the higher layers.
+To leverage this observation, we assign different window sizes to each layer, using shorter windows for lower layers and longer windows for higher layers.
+
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{\textbf{Overall performance on widely-used benchmarks compared to open-source base models}. Our largest \qwen{} model with 14 billion parameters outperforms previous 13B SoTA models on all datasets.}
+\label{tab:res-overall}
+\begin{tabular}{@{}lccccccccc@{}}
+\arrayrulecolor{black}\toprule
+\textbf{Model} &  \textbf{Params}   & \textbf{MMLU}      & \textbf{C-Eval}  & \textbf{GSM8K} &  \textbf{MATH}   & \textbf{HumanEval}  & \textbf{MBPP}     & \textbf{BBH}      \\ 
+                 &  & 5-shot    & 5-shot      &  8-shot & 4-shot   & 0-shot     & 3-shot   & 3-shot   \\ \midrule
+\multirow{2}{*}{MPT} & 7B & 30.8 & 23.5 & 9.1 & 3.0 & 18.3 & 22.8 & 35.6  \\
+ & \textcolor{gray}{30B} & \textcolor{gray}{47.9} & \textcolor{gray}{-} & \textcolor{gray}{15.2} & \textcolor{gray}{3.1} & \textcolor{gray}{25.0} & \textcolor{gray}{32.8} & \textcolor{gray}{38.0}  \\
+ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Falcon} & 7B & 27.8 & - & 6.8 & 2.3 & - & 11.2 & 28.0  \\
+ & \textcolor{gray}{40B} & \textcolor{gray}{57.0} & \textcolor{gray}{-}  & \textcolor{gray}{19.6} & \textcolor{gray}{5.5} &  \textcolor{gray}{-} & \textcolor{gray}{29.8} & \textcolor{gray}{37.1}  \\
+ \arrayrulecolor{lightgray}\midrule
+ChatGLM2 & 6B     & 47.9      & 51.7   & 32.4  & 6.5    & -        & -     & 33.7        \\ 
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{InternLM} & 7B     & 51.0      & 53.4      & 31.2 & 6.3      & 10.4       & 14.0     & 37.0       \\ 
+&  \textcolor{gray}{20B}     & \textcolor{gray}{62.1}      & \textcolor{gray}{58.8}      & \textcolor{gray}{52.6}   & \textcolor{gray}{7.9}   & \textcolor{gray}{25.6}       & \textcolor{gray}{35.6}     & \textcolor{gray}{52.5}       \\ \arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{Baichuan2} & 7B    & 54.7      & 56.3    & 24.6  & 5.6     & 18.3       & 24.2     & 41.6        \\
+  & 13B & 59.5      & 59.0     & 52.8 & 10.1      & 17.1       & 30.2     & 49.0        \\ \midrule
+\multirow{4}{*}{LLaMA} & 7B       & 35.6      & 27.3    & 11.0 & 2.9     & 12.8       & 17.7     & 33.5        \\
+     & 13B      & 47.7      & 31.8      & 20.3 & 4.2     & 15.8       & 22.0     & 37.9        \\
+ & \textcolor{gray}{33B}      & \textcolor{gray}{58.7}      & \textcolor{gray}{37.5}       & \textcolor{gray}{42.3}  & \textcolor{gray}{7.1}    & \textcolor{gray}{21.7}       & \textcolor{gray}{30.2}     & \textcolor{gray}{50.0}           \\
+ & \textcolor{gray}{65B}      & \textcolor{gray}{63.7}      & \textcolor{gray}{40.4}    & \textcolor{gray}{54.4}  & \textcolor{gray}{10.6}    & \textcolor{gray}{23.7}       &  \textcolor{gray}{37.7}     & \textcolor{gray}{58.4}          \\
+\midrule
+\multirow{4}{*}{\llamatwo{}} & 7B       & 46.8      & 32.5      & 16.7   & 3.3   & 12.8       & 20.8     & 38.2      \\
+     & 13B      & 55.0      & 41.4     & 29.6  & 5.0    & 18.9       & 30.3     & 45.6       \\
+ & \textcolor{gray}{34B}      & \textcolor{gray}{62.6}      & \textcolor{gray}{-}     & \textcolor{gray}{42.2}  & \textcolor{gray}{6.2}    & \textcolor{gray}{22.6}       & \textcolor{gray}{33.0}     & \textcolor{gray}{44.1}          \\
+ & \textcolor{gray}{70B}      & \textcolor{gray}{69.8}      & \textcolor{gray}{50.1}    & \textcolor{gray}{63.3}  & \textcolor{gray}{13.5}    & \textcolor{gray}{29.9}       &  \textcolor{gray}{45.0}     & \textcolor{gray}{ 64.9}           \\ \midrule
+StableBeluga2 & \textcolor{gray}{70B}    & \textcolor{gray}{68.6}   & \textcolor{gray}{51.4}   & \textcolor{gray}{69.6}   & \textcolor{gray}{14.6}       & \textcolor{gray}{28.0}       & \textcolor{gray}{11.4}     & \textcolor{gray}{69.3}        \\ \midrule
+\multirow{3}{*}{\qwen{}} & 1.8B   & 44.6      & 54.7      & 21.2  & 5.6    & 17.1       & 14.8        & 28.2    \\
+ & 7B     & 58.2      & 63.5    & 51.7   & 11.6   & 29.9       & 31.6     & 45.0       \\
+ & 14B    &  \bf 66.3  & \bf 72.1  & \bf 61.3 & \bf 24.8 & \bf 32.3   & \bf 40.8 &  \bf 53.4   \\
+\arrayrulecolor{black}\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Experimental Results}
+To evaluate the zero-shot and few-shot learning capabilities of our models, we conduct a thorough benchmark assessment using a series of datasets. We compare \qwen{} with the most recent open-source base models, including LLaMA~\citep{llama}, \llamatwo{}~\citep{llama2}, MPT~\citep{mpt}, Falcon~\citep{falcon}, Baichuan2~\citep{baichuan2}, ChatGLM2~\citep{chatglm2}, InternLM~\citep{internlm}, XVERSE~\citep{xverse}, and StableBeluga2~\citep{StableBeluga2}. Our evaluation covers a total of 7 popular benchmarks, which are MMLU (5-shot)~\citep{mmlu}, C-Eval (5-shot)~\citep{ceval}, GSM8K (8-shot)~\citep{gsm8k}, MATH (4-shot)~\citep{hendrycks2021measuring}, HumanEval (0-shot)~\citep{codex}, MBPP (0-shot)~\citep{mbpp}, and BBH (Big Bench Hard) (3 shot)~\citep{bbh}. We aim to provide a comprehensive summary of the overall performance of our models across these benchmarks.
+
+In this evaluation, we focus on the base language models without alignment and collect the baselines' best scores from their official results and OpenCompass~\citep{opencompass}.
+The results are presented in Table~\ref{tab:res-overall}.
+
+Our experimental results demonstrate that the three \qwen{} models exhibit exceptional performance across all downstream tasks. It is worth noting that even the larger models, such as LLaMA2-70B, are outperformed by \qwen{}\textsc{-14B} in \num{3} tasks. 
+\qwen{}\textsc{-7B} also performs admirably, surpassing LLaMA2-13B and achieving comparable results to Baichuan2-13B. Notably, despite having a relatively small number of parameters, \qwen{}\textsc{-1.8B} is capable of competitive performance on certain tasks and even outperforms larger models in some instances.
+The findings highlight the impressive capabilities of the \qwen{} models, particularly \qwen{}\textsc{-14B}, and suggest that smaller models, such as \qwen{}\textsc{-1.8B}, can still achieve strong performance in certain applications.
+
+\begin{table}[t]
+\centering
+\small
+\caption{\textbf{Results of \qwen{} on long-context inference using various techniques.} Our experimental findings reveal that the application of our crucial techniques enables the model to consistently achieve low perplexity as the context length increases. This suggests that these techniques play a significant role in enhancing the model's ability to comprehend and generate lengthy texts.}
+\label{tab:res-long}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\multirow{2}{*}[-\aboverulesep]{\textbf{Model}}              & \multicolumn{5}{c}{\textbf{Sequence Length}}    \\ \cmidrule(l){2-6}
+ & \multicolumn{1}{c}{1024} & \multicolumn{1}{c}{2048} & \multicolumn{1}{c}{4096} & \multicolumn{1}{c}{8192} & \multicolumn{1}{c}{16384} \\ \midrule
+\qwen{}\textsc{-7B}                             & 4.23 & 3.78 & 39.35 & 469.81 & 2645.09 \\
++ dynamic\_ntk                      & 4.23 & 3.78 & 3.59  & 3.66   & 5.71    \\
++ dynamic\_ntk + logn               & 4.23 & 3.78 & 3.58  & 3.56   & 4.62    \\
++ dynamic\_ntk + logn + window\_attn & 4.23 & 3.78 & 3.58  & 3.49   & 4.32   \\ \midrule
+\qwen{}\textsc{-14B} & - & 3.46 & 22.79 & 334.65 & 3168.35 \\
++ dynamic\_ntk + logn + window\_attn & - & 3.46 & 3.29 & 3.18   & 3.42   \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To evaluate the effectiveness of context length extension, Table~\ref{tab:res-long} presents the test results on arXiv\footnote{The dataset contains academic papers from \url{https://arxiv.org}.} in terms of perplexity (PPL). 
+These results demonstrate that by combining NTK-aware interpolation, LogN-Scaling, and layer-wise window assignment, we can effectively maintain the performance of our models in the context of over \num{8192} tokens. 

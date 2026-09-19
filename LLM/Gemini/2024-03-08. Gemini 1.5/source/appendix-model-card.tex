@@ -1,0 +1,60 @@
+We present the Gemini 1.5 Model card in Table~\ref{tab:modelcard} 
+
+\begin{longtable}{p{0.27\linewidth}p{0.63\linewidth}}
+\toprule
+\multicolumn{2}{c}{\textbf{Model summary}} \\ [0.5ex] \midrule
+\textbf{Model architecture} & \modelname{} is a sparse mixture-of-expert (MoE) Transformer based model that builds on scaling MoE vision/language models at Google \citep{shazeer2017outrageously, lepikhin2020gshard, fedus2021switch, zoph2022designing, clark2020transformers, riquelme2021scaling}.   
+
+Gemini 1.5 Flash is a dense Transformer based model that is online distilled \citep{agarwal2024policy, Bucila2006ModelC, hinton2015distilling, anil2018large, beyer2021knowledge} from Gemini 1.5 Pro. \\
+\midrule
+\textbf{Input(s)} & Text string (e.g., a question, a prompt, a document(s) to be summarized), video (up to two hours), images, audio files (up to 22 hours). \\
+\midrule
+\textbf{Output(s)} & Generated text in response to the input (e.g., an answer to the question, a summary of multiple documents, comparing documents/videos). \\
+\midrule
+\multicolumn{2}{c}{\textbf{Usage}} \\ \midrule
+\textbf{Application} & Gemini is designed to accelerate research on language models, for use as a building block in features within Google products, and as a building block for select applications such as Search Generative Experiences (see Gemini 1.0 model card; \citealp{geminiteam2023gemini}). The Gemini 1.5 models provide particular uses for applications which require: (1) learning from large amounts of new information, for example accurately analyzing, classifying and summarizing large amounts of content within a given prompt, (2) generating more relevant responses, with Gemini 1.5 models excelling at in-context learning to generate more useful and relevant responses; and (3) better reasoning across modalities, with longer context window supporting more sophisticated reasoning across different types of information. \\
+\midrule
+\textbf{\textbf{Known Caveats}} & Gemini 1.5 models should not be made available as part of a general-purpose service or product, or used within a specific downstream application without a prior assessment and mitigation of the safety and fairness concerns specific to the downstream use. \\
+\midrule
+\multicolumn{2}{c}{\textbf{Implementation Frameworks}} \\ \midrule
+\textbf{Hardware \& Software} & Training was done using JAX~\cite{jax} and ML Pathways~\cite{2021pathwaysarchitecture}.
+
+JAX, powered by XLA~\cite{xla}, including the GSPMD~\cite{gspmd} partitioner for automatic parallelization, allows researchers to leverage the latest generation of hardware, including TPUs, for faster and more efficient training of large models.
+
+ML Pathways is Google's latest effort to build artificially intelligent systems capable of generalizing across multiple tasks. This is specially suitable for foundation models, including large language models like these ones.
+
+Together, JAX and ML Pathways are used as described in ~\cite{geminiteam2023gemini}; "the ‘single controller’ programming model of JAX and Pathways allows a single Python process to orchestrate the entire training run, dramatically simplifying the development workflow.\\
+\midrule
+\textbf{\textbf{Compute Requirements}} & Not reported. \\
+\midrule
+\multicolumn{2}{c}{\textbf{Model Characteristics}} \\ \midrule
+\textbf{\textbf{Model initialization}} & The models are trained from a random initialization. \\
+\midrule
+\textbf{\textbf{Model Status}} & These are static models trained on an offline dataset. \\
+\midrule
+\textbf{Model Stats} & Not reported. \\
+\midrule
+\multicolumn{2}{c}{\textbf{Data overview}} \\ \midrule
+\textbf{Training Dataset} & Gemini 1.5 models are trained on a variety of multimodal and multilingual data. Refer to Section~\ref{sec:infra} (Training Infrastructure and Dataset). \\
+\midrule
+\textbf{Evaluation Dataset} & Refer to Section~\ref{sec:eval} (Evaluation) where we cover core capability evaluations in text, audio and vision. \\
+\midrule
+\textbf{Fine-tuning Dataset} & Gemini 1.5 Pro and Flash are fine-tuned on a collection of multimodal data containing paired instructions and corresponding desired responses. Refer to Section~\ref{sec:infra} (Training Infrastructure and Dataset) for more.  \\
+\midrule
+\multicolumn{2}{c}{\textbf{Evaluation Results}} \\
+\midrule
+\textbf{Benchmark Information} & See Section~\ref{sec:eval} (Evaluation) where we cover core capability evaluations in text, audio and vision. \\
+\midrule
+\textbf{Evaluation Results} & See Section~\ref{sec:eval} (Evaluation) where we cover core capability evaluations in text, audio and vision. \\
+\midrule
+\multicolumn{2}{c}{\textbf{Model Usage \& Limitations}} \\ \midrule
+\textbf{Sensitive Use} & For an analysis of risks and sensitive uses associated with the Gemini models, see Section~\ref{sec:responsible-deployment} (Safety, Security, and Responsibility). \\
+\midrule
+\textbf{Known Limitations} & Gemini models can exhibit limitations outlined in the prior Gemini 1.0 Technical Report ~\cite{geminiteam2023gemini}, with specific discussion on long context within Section \ref{sec:responsible-deployment} (Safety, Security, and Responsibility). \\
+\midrule
+\textbf{Ethical Considerations \& Risks} & A reflection on the potential risks and impacts of the \modelname{} models can be found in Section \ref{sec:responsible-deployment} (Safety, Security, and Responsibility). For evaluation details for a range of risks, see Section \ref{sec:safety_results} (Results on Training/Development Evaluations). \\
+\bottomrule
+\caption{Model card for \modelname{} and Flash.}
+\label{tab:modelcard}
+\end{longtable}
+

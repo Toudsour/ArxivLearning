@@ -1,0 +1,699 @@
+\input{tables/MIP_datasets}
+\section{Dataset and Evaluation Details} \label{app:data}
+\subsection{Multi-task Instruction Pre-training (MIP)} \label{app:mip_description}
+Following practices in~\citep{raffel2020exploring,wei2022finetuned,sanh2022multitask,aribandi2022ext5}, we include a number of prompted instruction datasets in \glm's MIP training, which accounts for 5\% of the training tokens.
+All prompts for T0 datasets are from PromptSource~\citep{bach2022promptsource} and prompts for DeepStruct datasets are newly created.
+Their composition is shown in Table~\ref{tab:mip}, which makes up natural language understanding and generation datasets from T0~\citep{sanh2022multitask} and promptsource~\citep{bach2022promptsource}, and information extraction datasets from DeepStruct~\citep{wang2022deepstruct}.
+In \glm's training, we calculate that approximately 36\% of the samples in each dataset has been seen.
+
+T0 originally splits datasets for 1) multi-task prompted training and 2) zero-shot task transfer two sections.
+We initially planed to only include training sets of T0's multi-task prompted training section and DeepStruct~\citep{wang2022deepstruct}, but by a mistake we included both multi-task prompted training and zero-shot task transfer sections' datasets in MIP and excluded DeepStruct datasets. 
+The mistake was fixed at around 23k steps and our model continued to train on the correct version. 
+% All 74 datasets, corresponding prompts used, and the data preprocess details in MIP are listed in Appendix \ref{app:data}.
+% We suggest that users should not evaluating \glm's zero-shot and few-shot capabilities on these datasets.
+
+\vvpara{Natural Language Understanding and Generation.}
+We adopt datasets and corresponding prompts from promptsource~\citep{bach2022promptsource}.
+For all prompted samples in each dataset, we set a truncation of maximal 10,0000 samples per dataset and combine them together as the MIP dataset.
+Details of the prompted samples and datasets are provided in promptsource's GitHub repository\footnote{\url{https://github.com/bigscience-workshop/promptsource}}.
+
+\vvpara{Information Extraction.}
+Based on the datasets from DeepStruct~\citep{wang2022deepstruct}, a multi-task language model pre-training approach for information extraction tasks, we create instructions and prompts for part of its datasets (as is shown in Table~\ref{tab:mip}).
+We reformulate information extraction tasks into instruction tuning formats to allow zero-shot generalization to new extraction schema.
+For all prompted samples in each dataset, we set a truncation of maximal 20,0000 samples per dataset as there are fewer information extraction datasets than common language understanding and generation ones.
+For KELM~\citep{agarwal2021knowledge} and PropBank~\citep{kingsbury2002treebank} datasets, since their original size is gigantic, we sample 50,0000 samples for each of them from their prompted samples.
+
+\subsection{Data and prompts in MIP for DeepStruct} \label{app:mip_dataset}
+Prompts and instructions for all datasets in DeepStruct~\citep{wang2022deepstruct} are newly created by authors manually.
+The introduction, task description, and full prompts for each dataset are attached in the following sections.
+To allow template infilling, all prompts are written into Jinja\footnote{\url{https://github.com/pallets/jinja}} templates.
+When a dataset sample is provided in our format, Joinja engine will render it into a prompted sample with instruction.
+
+A more systematic evaluation on \glm's information extraction ability is left for a future work, as the concentration in this work is on the training and designing details of an LLM.
+
+\subsubsection{Dialogue State Tracking}
+We adopt Multiwoz 2.1~\citep{eric2020multiwoz} dialogue state tracking dataset.
+The dataset is reformulated into two tasks, each with one prompt correspondingly:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Dialogue state tracking}: which asks the model to extract information from dialogues given a list of certain slots, e.g., \texttt{taxi\_arrival\_time} and \texttt{destination}.
+    \item \textbf{Slot filling}: which model should fill in one provided slot and identify situations without answer.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Dialogue State Tracking, Prompt 0)}
+\small
+\begin{lstlisting}
+Read the dialogues between "[User]" and "[Agent]",
+
+{{text}}
+
+identify and extract the information related to the following categories (from top to down):
+
+- {{allowed_relations | join("\n- ")}}
+
+in the form of "( [User] ; Y ; Z )": ||| {{format_triple(relations, allowed_relations) | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Slot Filling, Prompt 0)}
+\small
+\begin{lstlisting}
+Given the following dialogue:
+
+{{text}}
+
+please answer the question: has "[User]" mentioned "{{allowed_relations[relation_idx].split(': ') | join("'s ")}}" ? If yes, please write down the answer from the dialogue; if not, please answer "not given".
+
+Answer: ||| {% if filter_relation(relations, allowed_relations[relation_idx]).__len__() > 0 %}{{filter_relation(relations, allowed_relations[relation_idx])[0]['tail']}}{% else %}not given{% endif %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsubsection{Event Extraction}
+We adopt ACE05~\citep{walker2005ace} event extraction datasets following the setting in~\citep{wadden2019entity}.
+The dataset is reformulated into two tasks with three prompts as follows:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Event Argument Extraction}: given a trigger in text and a list of its argument roles, the model is asked to extract the arguments from the provided text.
+    \item \textbf{Argument Identification}: given a trigger and a certain argument role, the model is asked to extract the argument if it exists in the provided text; otherwise, the model should generate nothing.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Event Argument Extraction, Prompt 0)}
+\small
+\begin{lstlisting}
+For the task of "Event Extraction", given a trigger one should extract its related arguments conditioned on a list of potential roles.
+
+Given the following list of roles:
+
+- {{shuffle(allowed_arguments[trigger['event_type']].values()) | join("\n- ")}}
+
+extract related arguments of the trigger "{{trigger['text']}} ({{allowed_triggers[trigger['event_type']]}})" in the following sentence:
+
+{{text}}
+
+Extractions: ||| {{format_triple(relations, "") | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Event Argument Extraction, Prompt 1)}
+\small
+\begin{lstlisting}
+TEST
+
+1. (Event Extraction) {{text}}
+
+Please write down ALL event arguments related to the trigger "{{trigger['text']}} ({{allowed_triggers[trigger['event_type']]}})" marked with "[ ]", given the following categories:
+
+- {{shuffle(allowed_arguments[trigger['event_type']].values()) | join("\n- ")}}
+
+Answer: ||| {{format_triple(relations, "") | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Argument Identification, Prompt 0)}
+\small
+\begin{lstlisting}
+Let extract event related arguments!
+
+In the following passage, an argument with the type "{{query_arg}}" is related to the event trigger "{{trigger['text']}} ({{allowed_triggers[trigger['event_type']]}})":
+
+{{text}}
+
+The argument should be (copy from the context if you find it; if not, do not generate): ||| {{filter_type(relations, query_arg) | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsubsection{Joint Entity and Relation Extraction}
+Joint entity and relation extraction aims to recognize named entities in a piece of text and judge the relationships between them.
+It is closely related to knowledge acquisition, where the ultimate target is to structuring the unstructured web contents into knowledge triples (e.g., \texttt{(London, capital\_of, Britain)}).
+The task can be formulated into either a pipeline framework (a combination of named entity recognition and relation extraction), or end-to-end training.
+
+In this work, we adopt three classical joint entity and relation extraction datasets: CoNLL04~\citep{roth-yih-2004-linear}, NYT~\citep{10.1007/978-3-642-15939-8_10}, and ACE2005~\citep{walker2005ace}.
+In \glm, we follow~\citep{wang2022deepstruct} to formulate such challenges into sequence-to-sequence generation, where our inputs are raw texts and outputs are triples.
+We only conduct relation-related tasks for these datasets here, and leave the entity-related ones to the named entity recognition section.
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Relation Extraction}: here we extract knowledge triples consisting of ``head entity'', ``relation'', and ``tail entity'', given a list of relation candidates. For example, given the input ``\textit{In Kunming the 800-some faculty and student established the National Southwestern Associated University.}'', the model output could be \texttt{(National Southwestern Associated University, location of formation, Kunming)}.
+    \item \textbf{Conditional Relation Extraction}: given a single relation candidate, judge if the input text contains the relation. If so, extraction all related triples; if not, do not generate.
+    \item \textbf{Knowledge Slot Filling}: assign a certain entity from text, and ask the model to extract all triples that takes the entity as the head.
+    \item \textbf{Relation Classification}: given two entities from texts, ask the model to judge the relation between them based on a list of candidate relations.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Relation Extraction, Prompt 0)}
+\small
+\begin{lstlisting}
+Can you figure out all triples regarding the relations of "{{shuffle(allowed_relations) | join('", "')}}" from the sentence? List them in the shape of "( X ; Y ; Z )":
+
+{{text}} => ||| {{format_triple(relations, allowed_relations) | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Conditional Relation Extraction, Prompt 0)}
+\small
+\begin{lstlisting}
+Conditioned on the relation "{{allowed_relations[relation_idx]}}", what knowledge triples can be extracted from:
+
+{{text}}
+
+Please write them down here: ||| {{format_triple(relations, [allowed_relations[relation_idx]]) | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Knowledge Slot Filling, Prompt 0)}
+\small
+\begin{lstlisting}
+{% if entity_types.__len__() > 0 %}
+In the sentence
+
+{{text}}
+
+the X = "{{entities[entity_idx]}}" is an entity of the type "{{entity_types[entity_idx]}}". Extract all possible triples contains "{{entities[entity_idx]}}" in the form of ( X ; Y ; Z ), given the following candidate properties Y:
+
+{% for r in allowed_relations %}- {{r}}
+{% endfor %}
+Answer: ||| {% for r in relations %}{% if r['head'][0] == entities[entity_idx] %}{{format_triple([r], allowed_relations) | join(" ")}}{% endif %}{% endfor %}
+{% endif %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Relation Classification, Prompt 0)}
+\small
+\begin{lstlisting}
+QUIZ
+
+1. Given the candidate relations:
+
+- {{shuffle(allowed_relations) | join("\n- ")}}
+
+what is the relation between "{{relations[triple_idx]['head'][0]}}" and "{{relations[triple_idx]['tail'][0]}}" in the following sentence?
+
+{{text}}
+
+Answer: ||| {{relations[triple_idx]['relation']}}
+\end{lstlisting}
+\end{tcolorbox}
+
+Nevertheless, existing joint entity and relation extraction datasets have very limited relation schema.
+For example, CoNLL04 only contains five different relations; the most diverse NYT dataset contains 24 Freebase predicates.
+To allow the model to capture a diverse range of potential verbalized predicates, we extend the task with automatically generated knowledge-text aligned data from KELM~\citep{agarwal2021knowledge}.
+We do not include other distantly supervised dataset (e.g., T-Rex~\citep{elsahar2018t}) since they can be extremely noisy.
+
+For KELM data, since it is based on the full Wikidata schema (which contains too many relations to be enumerated), we create two KELM-specific prompts for the task of \textbf{Relation Extraction} and \textbf{Knowledge Slot Filling}:
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Relation Extraction, Prompt 1, KELM ONLY)}
+\small
+\begin{lstlisting}
+{# kelm #}
+Can you figure out all knowledge triples regarding whole Wikidata properties from the sentence? List them in the shape of "( X ; Y ; Z )":
+
+{{text}} => ||| {{format_triple(relations, "") | join(" ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Knowledge Slot Filling, Prompt 1, KELM ONLY)}
+\small
+\begin{lstlisting}
+{# kelm #}
+Given the entity "{{entities[entity_idx]}}" marked with "[" and "]" in the context:
+
+{{text}}
+
+please list all triples related to it (do not generate if there is no answer): ||| {% for r in relations %}{% if r['head'][0] == entities[entity_idx] %}{{format_triple([r], "") | join(" ")}}{% endif %}{% endfor %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsubsection{Named Entity Recognition}
+Named entity recognition is a task which targets identifying named entities from raw text corpus and assign them with proper entity types.
+For example, in the sentence ``\textit{In 1916 GM was reincorporated in Detroit as "General Motors Corporation".}'', \texttt{General Motors Corporation} could be of entity type \texttt{organization}.
+We design two different types of tasks based on named entity recognition datasets CoNLL03~\citep{tjong-kim-sang-de-meulder-2003-introduction}, OntoNotes 5.0~\citep{pradhan-etal-2013-towards}, and GENIA~\citep{10.5555/1289189.1289260}. We also include named entity recognition sub-tasks from joint entity and relation datasets.
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Named Entity Recognition}: given a certain list of possible entity types (e.g., \texttt{location}, \texttt{person}, \texttt{organization}), extract all related entities from the provided text content.
+    \item \textbf{Entity Typing}: entity typing is one of the important derivative tasks from named entity recognition. It aims to classify the correct type of an entity mention (without entity types), and is often appended to the entity mention extraction as post-processing.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Named Entity Recognition, Prompt 0)}
+\small
+\begin{lstlisting}
+Given the following list of entity types:
+
+Z = {{shuffle(allowed_types) | join(", ")}}
+
+please extract all mentioned entities from left to right in the sentence, in the form of "( X ; instance of ; Z )".
+
+{{text}} => ||| {% for entity, type in zip(entities, entity_types) %}( {{entity}} ; instance of ; {{type}} ) {% endfor %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Entity Typing, Prompt 0)}
+\small
+\begin{lstlisting}
+Extract all entity mentioned in the sentence with entity type "{{allowed_types[type_idx]}}" in the form of "( X ; instance of ; {{allowed_types[type_idx]}} )"
+
+{{text}} => ||| {% for entity, type in zip(entities, entity_types) %}{% if type == allowed_types[type_idx] %}( {{entity}} ; instance of ; {{type}} ) {% endif %}{% endfor %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Entity Typing, Prompt 1)}
+\small
+\begin{lstlisting}
+List all "{{allowed_types[type_idx]}}" entities appeared in the following passage, joined by " | ":
+
+{{text}} => ||| {{filter_type(zip(entities, entity_types), allowed_types[type_idx]) | join(" | ")}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Entity Typing, Prompt 2)}
+\small
+\begin{lstlisting}
+{% if entity_types.__len__() > 0 %}
+Based on the list of potential entity types and ignore their order:
+
+- {{shuffle(allowed_types) | join("\n- ")}}
+
+the entity "{{entities[entity_idx]}}" marked with "[" and "]" in the following sentence:
+
+{{text}}
+
+belongs to ||| {{entity_types[entity_idx]}}
+{% endif %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsubsection{Relation Classification}
+Relation classification is a fundamental task in information extraction, which identifies the relationships from a list of candidates between two given entities.
+The problem is a long standing one as it suffers from outrageous cost of data labeling, since manual labeling on knowledge-intensive tasks requires educated annotators that charges high.
+A \textit{de facto} data creation method in relation extraction relies on distant supervision, which aligns existing knowledge triples in knowledge bases to text contents automatically, and assume that such alignments are correct in certain conditions.
+Here we only include TacRED~\citep{zhang2017tacred} dataset and create several different tasks based on it.
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Relation Classification}: the most traditional task formulation. Given two entities from text and classify their relation from a list of candidates. The form can be either answering the relation directly or in the form of a triple (similar to relation extraction).
+    \item \textbf{Knowledge Slot Filling}: change the task into given head entity and relation, to identify whether the tail entity exists in the input text. If not, generate nothing.
+    \item \textbf{Yes or No Question}: turn the problem into a task similar to natural language inference. For example, given the sentence ``\textit{The series focuses on the life of Carnie Wilson, daughter of Brian Wilson, founder of the Beach Boys.}'', the model will be asked to judge the correctness of a triple such as \texttt{Carnie Wilson, father, Brian Wilson} by answering ``yes'' or ``no''.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Relation Classification, Prompt 0)}
+\small
+\begin{lstlisting}
+{% if entity_types.__len__() > 0 %}
+Given the following categories of relations:
+
+- {{shuffle(allowed_relations.values()) | join("\n- ")}}
+
+predict the relation between "{{relations[0]['head']}}" and "{{relations[0]['tail']}}" in the following sentence:
+
+{{text}}
+
+The relation should be : ||| {{allowed_relations[relations[0]['relation']]}}
+{% endif %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Relation Classification, Prompt 1)}
+\small
+\begin{lstlisting}
+1. (Relation Extraction) Answer the relation between entities in the form of "( X ; Y ; Z )":
+
+{{text}}
+
+The relation between "{{relations[0]['head']}}" and "{{relations[0]['tail']}}" is: ||| ( {{relations[0]['head']}} ; {{allowed_relations[relations[0]['relation']]}} ; {{relations[0]['tail']}} )
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Knowledge Slot Filling, Prompt 0)}
+\small
+\begin{lstlisting}
+Based on the sentence provided below, infer the missing argument asked by the question:
+
+{{text}}
+
+Question: What/Who/Where is "{{relations[0]['head']}}" {{allowed_relations[relations[0]['relation']]}} ?
+
+Answer: ||| {{relations[0]['tail']}}
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsubsection{Semantic Role Labeling}
+Semantic role labeling is a long-standing information task that wants to identify the semantic arguments related to a given predicate in a sentence.
+For example, in the sentence ``\textit{Grant was employed at IBM for 21 years where she held several executive positions.}'' and the predicate ``\texttt{employed}'' in it, semantic role labeling identifies the \texttt{Grant} as the subject and \texttt{IBM} as the second object.
+
+We create two different tasks based on semantic role labelling datasets CoNLL05~\citep{carreras-marquez-2005-introduction}, CoNLL12~\citep{pradhan-etal-2013-towards}, and PropBank~\citep{kingsbury2002treebank}.
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Semantic Role Labeling}: the traditional task form, where a verb (i.e., predicate) is annotated in text and the model is asked to generate related semantic roles.
+    \item \textbf{Semantic Role Filling}: given a verb and and a potential semantic role, the model is asked to judge whether the role exists in the sentence and generate it.
+    \item \textbf{Predicate Recognition}: given a segment of a sentence and its corresponding semantic role, identify which verb it is related to.
+\end{itemize}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Semantic Role Labeling, Prompt 0)}
+\small
+\begin{lstlisting}
+Provided with the target verb "{{verb}}" marked with "[" and "]" in the following sentence, find out its "{{allowed_types[type_idx]}}":
+
+{{text}} => ||| {% for entity, type in zip(entities, entity_types) %}{% if type == allowed_types[type_idx] %}{{entity}}{% endif %}{% endfor %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Semantic Role Filling, Prompt 0)}
+\small
+\begin{lstlisting}
+Given the following list of argument types:
+
+Z = {{allowed_types | join(", ")}}
+
+find out all arguments related to verb "{{verb}}" mentioned in the following sentence from left to right, in the form of "( X ; instance of ; Z )".
+
+{{text}} => ||| {% for entity, type in zip(entities, entity_types) %}( {{entity}} ; argument type ; {{type}} ) {% endfor %}
+\end{lstlisting}
+\end{tcolorbox}
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(Predicate Recognition, Prompt 0)}
+\small
+\begin{lstlisting}
+FINAL EXAM
+
+1. Based on the fact that "{{entities[entity_idx]}}" is a "{{entity_types[entity_idx]}}", which verb in the following sentence should it related to?
+
+{{text}}
+
+Answer: ||| {{verb}}
+\end{lstlisting}
+\end{tcolorbox}
+
+
+\subsection{Result Sources for GPT-3, BLOOM-176B, and OPT-175B} \label{app:opt_sources}
+Here we describe the result sources for GPT-3, BLOOM-176B, and OPT-175B.
+Other LLMs we may compare are mostly completely closed-sourced; thus, their results are all taken from existing preprints, publications, or the results stored in BIG-bench repository\footnote{\url{https://github.com/google/BIG-bench}}.
+
+For GPT-3, while most of its results in this paper are taken from existing literature if not specified, the rest were acquired via our own requesting OpenAI Danvici API are explicitly mentioned. 
+For BLOOM-176B and OPT-175B, if without specific annotation, their results are:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item Taken from the OPT paper~\citep{zhang2022opt}.
+    \item Taken from the EAI-Eval BigScience Arch\&Scale - Google Sheet\footnote{\url{https://docs.google.com/spreadsheets/d/1CI8Q9RCblLRzUOPJ6ViqBmo284-8ojluQ-CmaEuhuv0}}.
+    \item Taken from BigScience evaluation results repository in Huggingface Datasets\footnote{\url{https://huggingface.co/datasets/bigscience/evaluation-results/tree/main/bloom/bloomzeval/transformers/evaluation_val}}.
+\end{itemize}
+
+Specifically, we cannot evaluate OPT-175B by ourselves as we are still not officially granted the checkpoint, though we have sent several applications in the past few months.
+
+
+\subsection{Pile Test-set Evaluation} \label{app:pile}
+\input{tables/Pile_test}
+Pile evalution~\citep{gao2020pile} is a comprehensive language modeling benchmark which originally includes 22 different text datasets from diverse domains.
+We report our results over a part of 18 datasets with previously reported baseline results~\citep{lieber2021jurassic}.
+Different from traditional language modeling benchmarks, Pile evaluation report the BPB (bits-per-byte) perplexity to avoid the mismatch comparison between models with different vocabularies.
+Because in general, language models with a larger vocabulary will be favored in perplexity comparison if not restricted.
+In the evaluation, we strictly follow the setting in~\citep{gao2020pile}, leveraging [gMASK] and a context-length of 1,024 with bidirectional attention, and the rest 1024 tokens to calculate BPB in an autoregressive manner.
+The weighted average BPB are calculated based on each shared dataset's ratio in Pile training-set~\citep{gao2020pile}.
+
+The detailed metrics on Pile test-set are reported in Table~\ref{tab:pile_full}. We observe that compared to GPT-3, \glm has a noticeable weaker performance on phil\_papers and pile\_cc, which is likely because of \glm's bilingual natural and lack of more diverse and high-quality private collected corpora.
+
+% \todo{Analysis the unidirectional and bidirectional results.}
+
+\subsection{BIG-bench-lite Evaluation} \label{app:big-bench}
+\begin{wrapfigure}{r}{5.5cm}
+    \centering
+    \vspace{-5mm}
+    \includegraphics[width=\linewidth]{figures/big-bench-lite.pdf}
+    \caption{A full scope of BIG-bench-lite (24 tasks) evaluation.}
+    \label{fig:big-bench-lite-full}
+\end{wrapfigure}
+Recent works~\citep{wei2022chain,wang2022rationale} reveal that LLMs are capable to do reasoning beyond conventional language tasks.
+As a response, BIG-bench~\citep{srivastava2022beyond} is recently set up by crowdsourcing new types of tasks from global researchers to test LLMs unexplored abilities.
+For economical consideration, we evaluate \glm on an official subset of original 150-task BIG-bench, the BIG-bench-lite with 24 tasks.
+These tasks can be categorized into two types: one is based on multiple-choice question answering with answer options, and another is direct generation without options.
+For the first category, we assess the probability of each option's full content and pick the largest one as the answer; for the second one, we generate the answer using greedy decoding.
+All evaluations done in BIG-bench are based on [MASK], since answers here are usually short pieces of texts.
+All results on 24 BIG-bench-lite~\citep{srivastava2022beyond} datasets of three LLMs are shown in Table~\ref{tab:big-bench-details} and Figure~\ref{fig:big-bench-lite-full}.
+We just adopt the original prompts from BIG-bench and use the official implementation to generate priming examples for few-shot evaluation and to calculate the final scores.
+\input{tables/big-bench-details}
+
+\subsection{MMLU Evaluation} \label{app:mmlu}
+All results on 57 MMLU~\citep{hendrycks2021measuring} datasets of \glm and BLOOM 176B are shown in Table~\ref{tab:mmlu}.
+In Section~\ref{sec:mmlu}, we report weighted average accuracy (i.e., accuracy average per sample, rather than by discipline) of \glm, GPT-3 175B, and BLOOM 176B.
+
+\input{tables/MMLU}
+
+Below is a prompted example with 1-shot priming. We predict the probability on \texttt{['A', 'B', 'C', 'D']} at the next token, and take the one with the maximal probability as the answer.
+
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(MMLU 1-shot Example)}
+\small
+\begin{lstlisting}
+The following are multiple choice questions about philosophy.
+
+According to d'Holbach, people always act according to _____.
+(A) free choices (B) dictates of the soul (C) necessary natural laws (D) undetermined will
+Answer: (C) necessary natural laws
+
+Epicurus holds that philosophy is:
+(A) not suitable for the young. (B) not suitable for the old. (C) important, but unpleasant. (D) none of the above.
+Answer: (
+\end{lstlisting}
+\end{tcolorbox}
+
+\subsection{Chinese Language Understanding Evaluation} \label{app:clue}
+Here we elaborate the prompts we use for CLUE~\citep{xu2020clue} and FewCLUE~\citep{xu2021fewclue} evaluation.
+On Chinese datasets, prompting meets some challenges as Chinese texts are organized by single characters rather than words, leading to unequal length of verbalizers in many cases.
+Albeit dataset-specific calibration~\citep{wang2021ernie,wu2021yuan} can help to mitigate the issue, the too specified technique can be complicated in implementation. 
+Our evaluation in this paper adopts a more easy to solve method leveraging \glm's unique features.
+As \glm is a bilingual LLM with English MIP, we adopt English prompts and verbalizers from similar tasks in~\citep{bach2022promptsource} for Chinese dataset evaluation and find such strategies to be quite effective.
+In terms of evaluation metrics, except for DRCD and CMRC2018 two question answering datasets which reports EM, other datasets report accuracy.
+
+
+
+
+
+
+
+
+
+
+
+\subsection{Natural Language Generation}
+Natural language generation, or conditional natural language generation here, refers to tasks that require generating text based on the given information, such as tables and documents. 
+We evaluate \glm on data-to-text and summarization tasks. The datasets include WebNLG 2020~\citep{Ferreira2020WebNLG}, Clean E2E NLG~\citep{dusek2019semantic} and WikiLingua~\citep{scialom2020mlsum} from GEM generation benchmark~\citep{gehrmann2021gem}. 
+We select full WebNLG 2020 and the Clean E2E NLG in the test set and randomly select 5000 test examples from WikiLingua following the practice in~\citep{chowdhery2022palm}. 
+Following the settings in PaLM, the prompt used for the Summarization tasks is ``Summarize the following article:'' and the prompt used for the Data-to-Text tasks is ``Verbalize:''.
+An exception is E2E, where we process the data using the prompt ``generate-gramatically-correct-text from'' provided in promptsource for GLM-130B and GPT-3 175B (Davinci).
+All evaluations are one-shot, and the demonstration samples are randomly sampled from the training set. 
+We report the F-measure of ROUGE-2, ROUGE-L~\citep{lin2004rouge} and BLEURT-20~\citep{pu2021learning}. We compare our model with LaMDA, GPT-3 175B (Davinci), and PaLM, where the results of LaMDA and PaLM are reported by ~\citep{chowdhery2022palm}, and we evaluate GPT-3 175B (Davinci) through OpenAI API.\footnote{We use ROUGE implementation at \href{https://github.com/google-research/google-research/tree/master/rouge}{https://github.com/google-research/google-research/tree/master/rouge} and BLEURT-20 implementation at \href{https://github.com/google-research/google-research/tree/master/rouge}{https://github.com/google-research/google-research/tree/master/rouge}, whose checkpoint is available at \href{https://storage.googleapis.com/bleurt-oss-21/BLEURT-20.zip}{https://storage.googleapis.com/bleurt-oss-21/BLEURT-20.zip}}
+
+Our results are presented in Table~\ref{tab:nlg}. It shows that \glm has better performances than LaMDA and GPT-3 (Davinci) on all tasks. 
+In the Data-to-text task, \glm performs slightly worse than PaLM-540B, while in the summary task, \glm has even higher ROUGE results. 
+We also ablate GLM-130B to unidirectional to demonstrate the advantage of bidirectional attention.
+Unidirectional GLM-130B underperforms GPT-3 175B in all three datasets, but when it shifts to bidirectional attention, there is an instant boost, making GLM-130B even comparable to PaLM-540B in a few cases.
+It indicates that bidirectional attention over the provided context (i.e., prefix) can also be beneficial for text generation missions.
+
+% \todo{@yifan: describe the detail statistics, evaluation tools, prompts used, and result analysis here. Refer to PaLM's.}
+\input{tables/nlg}
+
+% WebNLG
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(E2E Example, without demonstration sample)}
+\small
+\begin{lstlisting}
+Aleksandr_Prudnikov , height , 185.0 (centimetres).
+FC_Spartak_Moscow , ground , Otkrytiye_Arena.
+Aleksandr_Prudnikov , club , FC_Spartak_Moscow. 
+Verbalize:
+\end{lstlisting}
+
+\vspace{-0.1in}\tcbline
+
+\textbf{Groundtruth:} 185 centimetre tall Aleksandr Prudnikov played for the Otkrytiye Arena based FC Spartak, Moscow.\vspace{0.07in}\\
+\textbf{GPT-3 175B (Davinci):} Aleksandr Prudnikov is a midfielder for FC Spartak Moscow, a football (soccer) club based in Moscow, Russia.\vspace{0.07in}\\
+\textbf{GLM-130B:} Aleksandr Prudnikov is 185.0 cm tall and plays for FC Spartak Moscow.
+
+\end{tcolorbox}
+
+% E2E
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(E2E Example, without demonstration sample)}
+\small
+\begin{lstlisting}
+Combine all of the following data into a concise and grammatically correct text:
+name : Blue Spice
+eatType : coffee shop
+area : riverside
+\end{lstlisting}
+
+\vspace{-0.1in}\tcbline
+
+\textbf{Groundtruth:} At the riverside, there is a coffee shop called The Blue Spice.\vspace{0.07in}\\
+\textbf{GPT-3 175B (Davinci):} Blue Spice is a riverside coffee shop which is located on the corner of River Street and Riverbank Street.\vspace{0.07in}\\
+\textbf{GLM-130B:} There's a coffee shop that serves coffee in the riverside area, Blue Spice.
+
+\end{tcolorbox}
+
+\vspace{-3mm}
+
+% WikiLingua
+\begin{tcolorbox}[left=0mm,right=0mm,top=0mm,bottom=0mm,boxsep=1mm,arc=0mm,boxrule=0pt, frame empty]
+\textbf{(WikiLingua Example, without demonstration sample)}
+\small
+\begin{lstlisting}
+The majority of your customers will search for you online, so it's essential to have a user-friendly website. At the very least, your website should include information about your business and your history in the moving industry, details about the quoting process, contact information, and a description of the services you offer. If possible, allow customers to schedule quotes online, view your availability, or read testimonials from other customers. One of the easiest ways to start your business is by helping people you already know with their moves. You can be on the lookout for any announcements related to moving that your friends make on social media. Once you have provided good service to friends, they are likely to recommend you to others. In order to spread the word about your business, have some professional looking promotional materials printed and distribute them around your community.  You can distribute business cards at public events, tuck them into local bulletin boards, or even print them in directories, yearbooks, and other local print media. Flyers can be mailed, posted in public places, or distributed to businesses that might be able to refer customers to like you, such as furniture stores. Make sure you have a professional, recognizable logo that is consistent across all of your marketing materials. Another way to get your business's name out there is to make yourself visible. Whether it's by working with partners at local events, volunteering, or using your vehicle for an ad campaign, visibility is key for driving business. Build relationships with influential people in your community. Realtors are a great source of referrals to movers, as are the owners of local furniture stores or the office staff at a large apartment complex. You can use directory sites like Craigslist to advertise your services to people in your local community for free. Social media is also a great way to spread the word about your business. There are many options for advertising, depending on your budget and your target market. Consider options like PPC advertising, television and radio commercials, newspaper ads, direct mail flyers, or memberships with referral services. The best thing you can do to grow your business is to provide excellent service to your customers. Be sure to always be on time, be friendly, be respectful of your customers' belongings, and offer accurate price quotes.  Be sure to ask your happy customers to post reviews about you online. New customers will see these reviews and will have more faith in you as a reputable company if they see that others have had a good experience. You will inevitably end up having to deal with an unhappy customer at some point, but do your best to resolve the problem to the customer's satisfaction. The last thing you want is negative reviews about your business circulating the internet! Summarize the article: 
+\end{lstlisting}
+
+\vspace{-0.1in}\tcbline
+
+\textbf{Groundtruth:} Create a website. Start with friends. Distribute business cards and flyers. Network for promotion. Seek out free advertising opportunities. Consider paid advertising. Gain a good reputation.\vspace{0.07in}\\
+\textbf{GPT-3 175B (Davinci):} Market yourself online. Look for opportunities to market your services offline.\vspace{0.07in}\\
+\textbf{GLM-130B:} Have a user-friendly website. Promote your business through social media. Build relationships with influential people in your community. Use directory sites like Craigslist to advertise your services.
+
+\end{tcolorbox}
+
+
+
+
+
+
+
+
+
+
+\input{tables/winograd_style_tasks}
+\input{tables/cbqa}
+\input{tables/commonsense}
+
+\subsection{Winograd-Style Tasks}
+
+We include the evaluation on Winograd-style tasks, which derives from the classical Winograd Schemas Challenge~\citep{levesque2012winograd} that aims to test coreference resolution in an ambiguous context for the machine to understand.
+Since in MIP, we have included the Winogrande~\citep{sakaguchi2021winogrande} and SuperGLUE WSC~\citep{wangSuperGLUEStickierBenchmark2019}, here we test on Winogender~\citep{rudinger2018gender} and Winograd273~\citep{levesque2012winograd}.
+For Winogender, GPT-3's results are acquired from OpenAI API, and BLOOM's 1-shot result is evaluated by ourselves.
+For Winograd273, since existing works~\citep{brown2020language,chowdhery2022palm} show that 1-shot learning brings almost no improvement, we only test the zero-shot result.
+Another thing to notice is that, despite GPT-style models (e.g., GPT-3, PaLM) adopting the ``partial evaluation'' described in~\citep{radford2019language}, we find the prompt ``\texttt{<sentence> The "<pronoun>" refers to [MASK]}'' is better for \glm and adopt it in the evaluation.
+
+The results are presented in Table~\ref{tab:winograd}. \glm performs the best across all evaluated LLM on Winogender, and marginally poorer than GPT-3 and PaLM on Winograd273.
+
+
+
+
+\subsection{Closed-book Question Answering}
+Closed-book question answering (CBQA)~\citep{roberts2020much} is a widely adopted task to evaluate language models' memorization of factual knowledge, on contrary to the traditional ``open-book'' evaluation.
+As we have included TriviaQA~\citep{joshi2017triviaqa} and WebQuestions~\citep{berant2013semantic} in the MIP training, here we choose Natural Questions~\citep{kwiatkowski2019natural} and StrategyQA~\citep{geva2021did} as the evaluation datasets for CBQA.
+
+The results are presented in Table~\ref{tab:cbqa}.
+\glm performs relatively poorer on Natural Questions and performs well on StrategyQA.
+\glm's underperformance on Natural Questions, we speculate, potentially derives from the insufficiency fitting on English corpora, as it roughly only viewed 200B English tokens and thus does not memorize the detailed knowledge very well.
+Since CBQA seems to be a task that especially stresses memorization, as is indicated by Chinchilla~\citep{hoffmann2022training}'s a strong performance, we think with sufficient training later, \glm can perform better.
+
+
+
+\subsection{Commonsense Reasoning}
+Here we evaluate \glm and some other LLMs on commonsense reasoning abilities.
+As we have included PIQA~\citep{bisk2020piqa}, ARC~\citep{clark2018think}, and OpenbookQA~\citep{mihaylov2018can} in the MIP training, we select another two widely adopted commonsense reasoning datasets in our evaluation: Commonsense QA~\citep{talmor2019commonsenseqa} and Multiple-choice Temporal Commonsense (MC-TACO, \cite{zhou2019going}).
+For Commonsense QA, we test the GPT-3 via OpenAI Davinci API, BLOOM-176B via its Huggingface Implementation, and GLM-130B using the prompt ``answer\_given\_question\_without\_options'' from promptsource~\citep{bach2022promptsource}.
+For StrategyQA, we follow the EM computation method provided in~\citep{zhou2019going}.
+
+The results are shown in Table~\ref{tab:csqa}.
+As we can see, \glm performs the best on both Commonsense QA and MC-TACO across evaluated LLMs, demonstrating that \glm has a good grasp of commonsense knowledge.
+OPT's results are not included due to the reason described in Appendix~\ref{app:opt_sources}.
+
+
+
+\subsection{Fixed Label Datasets: A Case Study in Natural Language Inference}
+
+As is discussed in Section~\ref{sec:results}, we adopt a rather strict criterion for selecting datasets for zero/few-shot learning in \glm's evaluation due to the use of MIP.
+Nevertheless, the criterion significantly reduces the dataset we could currently evaluate, and especially some readers have doubted whether the restriction of not evaluating on MIP-seen fixed-label datasets is necessary (e.g., natural language inference (NLI)), and suggest that we may report them in an independent section to avoid confusion.
+
+Frankly speaking, in such a setting GLM-130B’s zero/few-shot learning could be quite advantageous. Below, we take NLI as a typical example to show GLM-130B’s outperformance in the scenarios.
+We include 6 widely-used NLI datasets--which are not incorporated in \glm's MIP training, as the benchmarks. 
+The results are presented in Table~\ref{tab:nli}, which shows that GLM-130B’s “zero-shot” performance could be much better due to the seen task type.
+
+
+\input{tables/nli}
+
+
+\subsection{SuperGLUE}
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/superglue.pdf}
+    \caption{GLM-130B (uni and bi)'s untuned results on SuperGLUE development set, using promptsource~\citep{bach2022promptsource} prompts and task formulation. 
+    \textbf{DISCLAIMER: Noted that some of the SuperGLUE training sets have been included in the MIP training. We report the results here only for readers' reference.}}
+    \label{fig:superglue}
+\end{figure}
+
+We also report our evaluation of \glm on the SuperGLUE~\citep{wangSuperGLUEStickierBenchmark2019} benchmark, which consists 8 different natural language understanding challenges.
+Noted that these results are neither zero/few-shot nor fine-tuned results, because 7 out of 8 tasks' training sets have been included in \glm's MIP training (except for ReCoRD) together with other 67 multi-task datasets; however, \glm is also not individually fine-tuned on any of them.
+Therefore, these results are not for relative comparison for any other models', but only for readers' reference on \glm's absolute ability.
+
+\input{tables/superglue_ptuning-v2}
+
+The results are presented in Figure~\ref{fig:superglue}.
+We ablate the unidirectional and bidirectional \glm to justify the usefulness of GLM objective in boosting LLMs' ability to understand.
+Each point in the figure refers to a prompt-specific result, for which the prompt is from the promptsource~\citep{bach2022promptsource} repository.
+We adopt the task formulation from promptsource, too.
+As we can observe, GLM (bi) has much fewer variances and higher performances on all tasks.
+For some of the tasks (such as CB, MultiRC, RTE, COPA, and BoolQ), \glm can even achieve over 80\% accuracy.
+
+We also attempted to fine-tune \glm on the SuperGLUE dataset. However, we encountered the issue of rapid overfitting within a single epoch when we used full parameter fine-tuning on downstream tasks. This resulted in poor performance on the validation set. To address this issue, we explored the use of efficient parameter fine-tuning methods, which tune only a small number of parameters and are less prone to overfitting. After experimenting with several methods, we use P-Tuning v2~\citep{liu2022p}, which demonstrated comparable results to full parameter fine-tuning in GLM-130B, but with only 0.1\% to 3\% of tuned parameters. The results of our experiments with P-Tuning v2 are presented in Table~\ref{tab:superglue-p-tuning-v2}.
+
+\subsection{Chain-of-Thought Prompting}
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.8\linewidth]{figures/CoT.pdf}
+    \caption{Chain-of-thought prompting can also improve \glm's performance on reasoning tasks compared to standard prompting.}
+    \label{fig:CoT}
+\end{figure}
+
+We evaluate the chain-of-thought prompting performance on \textbf{Last letter concatenation} (LLC), \textbf{Coin Flip}, \textbf{Reverse List}, and two tasks from BIG-bench~\cite{srivastava2022beyond} \textbf{Sports} understanding, and \textbf{Date} understanding, following the setting in \cite{wei2022chain}. The results are shown in Figure~\ref{fig:superglue}. We find that chain-of-thought prompting can improve GLM-130B's performance on symbolic reasoning and commonsense reasoning.
+
+\textbf{Last letter concatenation (LLC)}. The task asks the model to concatenate the last letters of words in a name (e.g., "Elon Musk" -> "nk"). We generate full names by randomly concatenating the top 1000 first and last names from name census data\footnote{\url{https://namecensus.com}}.
+
+\textbf{Coin flip}. This task asks the model to answer whether a coin is still heads up after people either flip or don't flip it beginning from being heads up. (e.g., "A coin is heads up. Phoebe flips the coin. Osvaldo does not ﬂip the coin. Is the coin still heads up?" -> "no"). We additionally evaluate on the scenario where the number of people in the query examples is larger than that in the in-context examples, i.e. the out-of-distribution (OOD) setting.
+
+\textbf{Reverse List}. This task asks the model to reverse the order of a list of everyday objects (e.g., "cigar, umbrella, key, gum, alarm" -> "alarm, gum, key, umbrella, cigar"). We generate the lists by randomly sampling from the vocabulary of everyday objects\footnote{\url{https://www.vocabulary.com/lists/189583}}.
+
+\textbf{Sports}. This task asks the model to judge the truthfulness of a statement about a sports player (e.g., "Joao Moutinho caught the screen pass in the NFC championship" -> "false").
+
+\textbf{Date}. This task asks the model to infer the data from a given context (e.g., "2015 is coming in 36 hours. What is the date one week from today in MM/DD/YYYY?" -> "01/05/2015").
+
+We use the same examples and chains as \cite{wei2022chain}. For each task, we try two different formats of prompts and both unidirectional and bidirectional attention mechanism and report the best performance. The first format is "Question: \{context\} Answer: \{target\}". The second one is to add serial numbers before examples in the first format of prompts.
+The results are presented in Figure~\ref{fig:CoT}.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/log_scaling.pdf}
+    \caption{Log-scaling ability tasks of \glm. These tasks' performance grows logarithmically with the amount of GLM parameters. Most of traditional NLP tasks fall into the same pattern.}
+    \label{fig:log_scaling}
+\end{figure}
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/emergent.pdf}
+    \caption{Emergent ability tasks of \glm. These tasks' performance does not grow much until the model size reaches a certain threshold (e.g., 100B or 10B). After reaching the threshold, the model performance soars up quickly. The BIG-bench~\citep{srivastava2022beyond} benchmark collects many of these challenges.}
+    \label{fig:emergent}
+\end{figure}
+
+
+\section{Scaling and Emergent Abilities in GLM-130B}
+
+Scaling up pre-trained language models has been proven to boost downstream performance on a wide range of tasks continually. His, emergent abilities which are unpredictable from smaller scales. To illustrate this, we conducted extensive experiments to explore the scaling property and emergent abilities. Following prior literature~\citep{wei2022emergent}, we categorize the NLP tasks into two types based on our observations.
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Log-scaling Ability Tasks (Cf. Figure~\ref{fig:log_scaling})}: where the task performance grows logarithmically with the number of model parameters. Typical tasks and datasets include LAMBADA, Wikitext-103, Wikitext-2, Penn Tree Bank.
+    \item \textbf{Emergent Ability Tasks (Cf. Figure~\ref{fig:emergent})}: where the task performance only soars up when the amount of model parameters reaches a certain threshold. Typical tasks and datasets include: MMLU, hindu\_knowledge, crass\_ai, implicatures, understanding\_fables, modified\_arithmetic, implicit\_relations, and gre\_reading\_comprehension from BIG-bench~\citep{srivastava2022beyond}.
+\end{itemize}
+
+In line with the observation in~\citep{wei2022emergent}, we show that \glm also presents the two similar scaling behaviors to other LLMs such as GPT-3, LaMDA, and PaLM.
+Though why and how LLMs present these intriguing properties remain unclear, \glm provides open opportunities for all researchers to test and understand the reason behind them.
+
+\clearpage

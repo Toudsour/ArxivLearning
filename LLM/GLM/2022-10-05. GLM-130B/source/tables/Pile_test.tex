@@ -1,0 +1,75 @@
+\begin{wraptable}{r}{6.5cm}
+	\centering
+	\footnotesize
+	\vspace{-15mm}
+    \renewcommand\tabcolsep{3pt}
+    % \renewcommand\arraystretch{1.1}
+	\caption{\glm and its similar-sized LLMs' BPB results on Pile test-set.}
+	\vspace{-1mm}
+	\scalebox{0.97}{
+	\begin{tabular}{@{}lccc@{}}
+    \toprule[1.2pt]
+                      & Jurassic-1     & GPT-3          & \glm           \\ \midrule
+    dm\_mathematics    & 1.040          & 1.370          & \textbf{0.786} \\
+    ubuntu\_irc        & \textbf{0.857} & 0.946          & 0.977          \\
+    opensubtitles      & \textbf{0.879} & 0.932          & 0.889          \\
+    hackernews         & \textbf{0.869} & 0.975          & 0.873          \\
+    books33            & 0.835          & \textbf{0.802} & 0.803          \\
+    pile\_cc           & \textbf{0.669} & 0.698          & 0.771          \\
+    philpapers         & 0.741          & \textbf{0.723} & 0.766          \\
+    gutenberg\_pg\_19  & 0.890          & 1.160          & \textbf{0.821} \\
+    arxiv              & 0.680          & 0.838          & \textbf{0.570} \\
+    stackexchange      & 0.655          & 0.773          & \textbf{0.611} \\
+    nih\_exporter      & \textbf{0.590} & 0.612          & 0.614          \\
+    pubmed\_abstracts  & \textbf{0.587} & 0.625          & 0.610          \\
+    uspto\_backgrounds & \textbf{0.537} & 0.566          & \textbf{0.537} \\
+    pubmed\_central    & 0.579          & 0.690          & \textbf{0.510} \\
+    freelaw            & 0.514          & 0.612          & \textbf{0.499} \\
+    github             & 0.358          & 0.645          & \textbf{0.329} \\
+    enron\_emails      & 0.621          & 0.958          & \textbf{0.604} \\
+    youtube\_subtitles & 0.825          & 0.815          & \textbf{0.746} \\ \midrule
+    Weighted Avg.      & 0.650          & 0.742          & \textbf{0.634} \\ \bottomrule[1.2pt]
+    \end{tabular}
+    }
+    \vspace{-6mm}
+    \label{tab:pile_full}
+\end{wraptable}
+
+
+% \begin{wraptable}{r}{7cm}
+% 	\centering
+% 	\footnotesize
+% 	\vspace{-10mm}
+%     \renewcommand\tabcolsep{2pt}
+%     \renewcommand\arraystretch{1.1}
+% 	\caption{\glm and its similar-sized LLMs' BPB on Pile test-set (J-1 refers to Jurassic-1).}
+% % 	\vspace{-2mm}
+% 	\scalebox{0.97}{
+% 	\begin{tabular}{@{}llcccc@{}}
+%         \toprule[1.2pt]
+%         \multirow{2}{*}{}  & \multirow{2}{*}{Weight} & \multirow{2}{*}{J-1} & \multirow{2}{*}{GPT-3} & \multicolumn{2}{c}{\glm}        \\ \cmidrule(l){5-6} 
+%                   &                         &                      &                        & uni            & bi             \\ \midrule
+%         dm\_mathematics    & 1.24                    & 1.040                & 1.370                  & \textbf{0.693} & 0.786          \\
+%         ubuntu\_irc        & 0.88                    & \textbf{0.857}       & 0.946                  & 0.977          & 0.977          \\
+%         opensubtitles      & 1.55                    & 0.879                & 0.932                  & \textbf{0.840} & 0.889          \\
+%         hackernews         & 0.62                    & 0.869                & 0.975                  & \textbf{0.774} & 0.873          \\
+%         books3             & 12.07                   & 0.835                & \textbf{0.802}         & 0.805          & 0.803          \\
+%         pile\_cc           & 18.11                   & \textbf{0.669}       & 0.698                  & 0.695          & 0.771          \\
+%         philpapers         & 0.38                    & 0.741                & \textbf{0.723}         & 0.753          & 0.766          \\
+%         gutenberg\_pg\_19  & 2.17                    & 0.890                & 1.160                  & \textbf{0.821} & \textbf{0.821} \\
+%         arxiv              & 8.96                    & 0.680                & 0.838                  & \textbf{0.541} & 0.570          \\
+%         stackexchange      & 5.13                    & 0.655                & 0.773                  & \textbf{0.569} & 0.611          \\
+%         nih\_exporter      & 0.3                     & \textbf{0.590}       & 0.612                  & 0.610          & 0.614          \\
+%         pubmed\_abstracts  & 3.07                    & \textbf{0.587}       & 0.625                  & 0.610          & 0.610          \\
+%         uspto\_backgrounds & 3.65                    & 0.537                & 0.566                  & \textbf{0.473} & 0.537          \\
+%         pubmed\_central    & 14.4                    & 0.579                & 0.690                  & \textbf{0.477} & 0.510          \\
+%         freelaw            & 6.12                    & 0.514                & 0.612                  & \textbf{0.461} & 0.499          \\
+%         github             & 7.59                    & 0.358                & 0.645                  & \textbf{0.296} & 0.329          \\
+%         enron\_emails      & 0.14                    & 0.621                & 0.958                  & \textbf{0.561} & 0.604          \\
+%         youtube\_subtitles & 0.6                     & 0.825                & 0.815                  & \textbf{0.715} & 0.746          \\ \midrule
+%         Weighted Avg.      & -                       & 0.650                & 0.742                  & \textbf{0.596} & 0.634          \\ \bottomrule[1.2pt]
+%         \end{tabular}
+%     }
+%     \vspace{-6mm}
+%     \label{tab:pile_full}
+% \end{wraptable}

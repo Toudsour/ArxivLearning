@@ -1,0 +1,48 @@
+
+\begin{figure}[t]
+\centering
+ \includegraphics[width=.75\textwidth,keepaspectratio]{figs/haystack/1hvideoqa_vs_egoschema_centered.pdf}
+ \caption{Comparison between 1H-VideoQA and EgoSchema, reporting Gemini 1.5 Pro accuracy when subsampling to various number of frames at even spacing. \modelname{} achieves SotA accuracy on both benchmarks. We note that performance on 1H-VideoQA keeps increasing as we scale up to 3600 frames, while performance on EgoSchema saturates after 16 frames. Note that we do not include results with 3600 frames for EgoSchema because our sampling resolution is one frame-per-second, and the duration of EgoSchema videos is less than three minutes.
+ }
+ \label{fig:long-context-video-vs-egoschema}
+\end{figure}
+
+\begin{table}
+\centering
+\begin{tabular}{lccc}
+\toprule
+\multicolumn{1}{l}{\multirow{2}{*}{\textbf{Model}}} & \multicolumn{3}{c}{\textbf{Frames}} \\\cmidrule{2-4}
+& 16  & 150  & 3600  \\
+\midrule
+GPT-4V (0-shot) & 30.2\% & 50.0\% & Not supported \\
+Gemini 1.5 Pro (0-shot) & \sota{38.9\%} & \sota{53.2\%} & \sota{61.9\%} \\
+\bottomrule
+\end{tabular}
+\caption{Comparison between GPT-4V and Gemini 1.5 Pro on 1H-VideoQA. Experiments are run by sampling one video frame-per-second and subsampling a various number of frames at even spacing.}
+\label{tab:long-context-video-vs-gpt4v}
+\end{table}
+
+
+
+Question-answering benchmarks for long-context video understanding need to have at least two properties: first, they need to contain long videos and second, their questions need to be designed in a way that can differentiate among models that operate over different context lengths.
+Unfortunately, no existing benchmarks satisfy these properties for evaluating  models that can handle hours-long videos like \modelname{}.
+The publicly available question answering benchmark with the longest videos is EgoSchema~\cite{mangalam2023egoschema}, but its videos are at most 3 minutes (i.e., 180 frames) in length.
+To bridge this evaluation gap, we introduce a new benchmark, 1H-VideoQA, composed of 126 five-way multiple choice questions over public videos 40-105 minutes long.
+
+We collected annotations that require understanding one or multiple events, each spanning only a few seconds from the full video so that the answer is extremely challenging to infer by looking at a few randomly sampled video frames.
+We run experiments by extracting video frames at one frame-per-second, and further linearly subsampling long videos to a fixed context length (see Figure~\ref{fig:long-context-video-vs-egoschema} and Table~\ref{tab:long-context-video-vs-gpt4v}).
+
+
+Figure~\ref{fig:long-context-video-vs-egoschema} illustrates the improvement of 1H-VideoQA over EgoSchema in terms of its ability to differentiate among models that operate over different numbers of frames.
+\modelname{} sets a new state-of-the-art of 64.5\% accuracy on EgoSchema using only 16 frames (vs 55.6\% for GPT-4V~\cite{balavzevic2024memory}). 
+However, we do not see clear gains from going to 150 frames, suggesting that many questions in EgoSchema can be easily solved with a limited number of frames.
+
+In contrast, on 1H-VideoQA the performance of~\modelname{} consistently increases as the number of linearly subsampled frames increases from 1 to 3600, suggesting that a substantial proportion of questions in 1H-VideoQA can only be solved with more frames as context, thereby making 1H-VideoQA more effective as a long-context benchmark.
+Table~\ref{tab:long-context-video-vs-gpt4v} further shows that~\modelname{} consistently outperforms GPT-4V on 1H-VideoQA, whether the video has been subsampled to 16 or to 150 frames.
+The fact that~\modelname{} does not solve 1H-VideoQA perfectly (see examples in Appendix, Table~\ref{app:tab:long-context-video-qualitative}), despite observing a frame every or nearly every second, makes 1H-VideoQA a useful benchmark for evaluating and driving the development of future long-context video models.
+
+% In contrast, on 1H-VideoQA the performance of~\modelname{} consistently increases as the number of frames provided increases from the first frame to the full video, suggesting that a substantial proportion of questions in 1H-VideoQA can only be solved with more frames as context, thereby making 1H-VideoQA more effective as a long-context benchmark.
+% Table~\ref{tab:long-context-video-vs-gpt4v} further shows that~\modelname{} consistently outperforms GPT-4V on 1H-VideoQA, whether the video has been subsampled to 16 or to 150 frames.
+% The fact that~\modelname{} does not solve 1H-VideoQA perfectly (see examples in Appendix, Table~\ref{app:tab:long-context-video-qualitative}), despite observing a frame every second, makes 1H-VideoQA a useful benchmark for evaluating and driving the development of future long-context video models.
+
+\vspace{-10px}

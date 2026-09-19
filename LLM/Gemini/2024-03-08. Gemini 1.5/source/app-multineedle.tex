@@ -1,0 +1,18 @@
+We show further ``multiple needle-in-a-haystack'' results in Figure~\ref{fig:multi-needle} where we consider the recall for a varied number of needles (50 and 100). We find a consistent robust trend in recall for \modelname{} in both settings. By zooming in on the first 128K tokens we can also see there is a decreasing trend in recall for both \modelname{} and GPT-4 Turbo, however it is more gradual for \modelname{}.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{\textwidth}
+        \includegraphics[width=\linewidth]{figs/haystack/multi-needle-128k.pdf}
+        % \caption{First subfigure}
+        \label{fig:multi-needle-128k}
+    \end{subfigure}
+    
+    \begin{subfigure}[b]{\textwidth}
+        \includegraphics[width=\linewidth]{figs/haystack/multi-needle-1m.pdf}
+        % \caption{Second subfigure}
+        \label{fig:multi-needle-1m}
+    \end{subfigure}
+    \caption{Retrieval performance of the "multiple needles-in-haystack", which requires retrieving 50 or 100 unique needles in a single turn. We plot recall (number of needles found / number needles hidden in haystack) against the total size of haystack in tokens.}
+    \label{fig:multi-needle}
+\end{figure}

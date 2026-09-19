@@ -1,0 +1,387 @@
+\section{The Results}
+\label{sec:results}
+
+We follow the common settings in LLMs such as GPT-3 and PaLM to evaluate \glm for English~\footnote{\small Results in OPT-175B's paper are reported as applications to access it have not been approved for months.}. 
+As a bilingual LLM with Chinese, \glm is also evaluated on Chinese benchmarks. 
+
+
+
+\vvpara{Discussion on the Scope of Zero-Shot Learning in \glm.} %\label{sec:zero-shot-criterion}
+% Zero-shot and few-shot learning have become the mainstream evaluation setting for LLMs.
+Since \glm has been trained with MIP, here we clarify its scope of zero-shot evaluation.
+In fact, ``zero-shot'' seems to have controversial interpretations without a consensus in the community. 
+We follow one of the influential related surveys~\citep{xian2018zero}, which says 
+\textit{``At test time, in zero-shot learning setting, the aim is to assign a test image to an unseen class label''}
+%and in generalized zero-shot learning setting, the test image can be assigned either to seen or unseen classes.
+where involving unseen class labels is a key. 
+Therefore, we derive our criterion to pick \glm's zero-shot (and few-shot) datasets as:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{English}: 1) For tasks with fixed labels (e.g., \textit{natural language inference}): no datasets in such tasks should be evaluated on; 2) For tasks without fixed labels (e.g., \textit{(multiple-choice) QA, topic classification}): only datasets with an obvious domain transfer from those in MIP should be considered. % different
+    \item \textbf{Chinese}: All datasets can be evaluated as there exists a zero-shot cross-lingual transfer.
+\end{itemize}
+
+% We welcome more discussions on this topic to facilitate the study of zero-shot learning on LLMs.
+
+\vvpara{Filtering Test Datasets.}
+Following prior practices~\citep{brown2020language,rae2021scaling} and our criterion mentioned above, we filter and refrain to report potentially contaminated datasets' evaluation results.
+For LAMBADA and CLUE, we find minimal overlap under the 13-gram setting.
+Pile, MMLU, and BIG-bench are either held-out or released later than the crawling of corpora.
+
+%\clearpage
+
+\subsection{Language Modeling} \label{sec:language_modeling}
+% Language modeling is an intrinsic evaluation for LLMs. 
+% Recall the data issue introduced in , we refrain to evaluate \glm only on LAMABADA and Pile test-set.
+
+\vvpara{LAMBADA.}
+%Following models~\citep{black2022gpt,gpt-j} trained on Pile, we report results on 
+LAMBADA~\citep{paperno2016lambada} is a dataset to test the last word language modeling capability.
+The results previously shown in Figure~\ref{fig:lambada} suggest \glm achieves a zero-shot accuracy of 80.2 with its bidirectional attention, setting up a new record on LAMBADA.
+
+\begin{wraptable}{r}{5.5cm}
+	\centering
+	\footnotesize
+	\vspace{-6mm}
+    \renewcommand\tabcolsep{2pt}
+\renewcommand\arraystretch{1}
+	\caption{\glm's average BPB on Pile evaluation (18 sub-datasets).}
+	\vspace{-3mm}
+	\scalebox{0.97}{
+	\begin{tabular}{@{}lccc@{}}
+    \toprule[1.2pt]
+                       & Jurassic-1     & GPT-3          & \glm           \\ \midrule
+    Avg. BPB      & 0.650          & 0.742          & \textbf{0.634} \\ \bottomrule[1.2pt]
+    \end{tabular}
+    }
+    \vspace{-4mm}
+\end{wraptable}
+
+\vvpara{Pile.} 
+% \du{No need to display the subset results in the main paper.}
+%We evaluate \glm's performance on 
+The Pile test-set~\citep{gao2020pile} includes a series of benchmarks for language modeling.
+% Different from traditional language modeling benchmarks, Pile evaluation report the BPB (bits-per-byte) perplexity to avoid the mismatch comparison between models with different vocabularies.
+% In the evaluation, we strictly follow the setting in~\citep{gao2020pile}, leverage [gMASK] and a context-length of 1,024 with bidirectional attention, and the rest 1024 tokens to calculate BPB in an autoregressive manner.
+%We compare \glm's BPB on Pile test-set with
+%Compared to GPT-3 and Jurassic-1~\citep{lieber2021jurassic}, % based on results reported in~\citep{lieber2021jurassic}.
+% The weighted average BPB are calculated based on each shared dataset's ratio in Pile training-set~\citep{gao2020pile}.
+On average, \glm performs the best on its 18 shared test sets in terms of weighted BPB when compared to GPT-3 and Jurassic-1~\citep{lieber2021jurassic} whose results are directly adopted from the latter, demonstrating its strong language capability (Cf. Appendix~\ref{app:pile} for details).
+
+\subsection{Massive Multitask Language Understanding (MMLU)} \label{sec:mmlu}
+
+% \begin{wrapfigure}{r}{5.3cm}
+%     \small
+%     \vspace{-4mm}
+%     \centering
+%     \includegraphics[width=1.0\linewidth]{figures/mmlu.pdf}
+%     \vspace{-4mm}
+%     \caption{\glm on MMLU (57 tasks) along its training trajectory.}
+%     \label{fig:mmlu}
+%     \vspace{-6mm}
+% \end{wrapfigure}
+
+MMLU~\citep{hendrycks2021measuring} is a diverse benchmark including 57 multi-choice question answering tasks concerning human knowledge ranging from high-school-level to expert-level. 
+It is released after the crawling of Pile and serves as an ideal test-bed for LLMs' few-shot learning.
+The GPT-3 result is adopted from MMLU and BLOOM-176B is tested by using the same prompts as \glm's 
+(Cf. Appendix~\ref{app:mmlu} and Table~\ref{tab:mmlu} for details).
+
+
+\glm's few-shot (5-shot) performance on MMLU approaches GPT-3 (43.9) after viewing about 300B tokens in Figure~\ref{fig:mmlu}. 
+It continues moving up as the training proceeds, achieving an accuracy of 44.8 when the training has to end (i.e., viewing 400B tokens in total).  %and does not seem to saturate when training terminates.
+This aligns with the observation~\citep{hoffmann2022training} that most existing LLMs are far from adequately trained. 
+
+
+\subsection{Beyond the Imitation Game Benchmark (BIG-bench)} \label{sec:big-bench}
+
+% \begin{figure}[t]
+% \begin{minipage}{0.72\linewidth}
+%     \centering
+% 	\includegraphics[width=0.99\columnwidth]{figures/BIG-bench.pdf}
+% 	\vspace{-2.2mm}
+% 	\caption{BIG-bench-lite evaluation (24 tasks) across scales.}
+% 	\label{fig:big-bench}
+% \end{minipage}
+% \begin{minipage}{0.27\linewidth}
+% \centering
+% \renewcommand\tabcolsep{1pt}
+% \renewcommand\arraystretch{1.4}
+% \scalebox{0.9}{
+% \footnotesize
+% \begin{tabular}{@{}lccc@{}}
+% \toprule[1.2pt]
+%           & 0-shot         & 1-shot         & 3-shot         \\ \midrule
+% GPT-3 2.6B & 0.60           & 0.71           & 1.83           \\
+% GPT-3 6.7B & -0.06          & 2.93           & 5.40           \\
+% GPT-3 13B  & 1.77           & 5.43           & 7.95           \\
+% GPT-3 175B & 4.35           & 11.34          & 13.18          \\ \midrule
+% PaLM 540B  & 8.05           & \textbf{37.77} & -              \\ \midrule
+% \glm       & \textbf{13.31} & 14.91          & \textbf{15.12} \\ \bottomrule[1.2pt]
+% \end{tabular}
+% }
+% \vspace{1mm}
+% \captionof{table}{Details on BIG-bench-lite (24 tasks).}
+% \label{tab:big-bench}
+% \end{minipage}  
+% \vspace{-5mm}
+% \end{figure}
+
+
+\begin{figure}[t]
+\begin{minipage}{0.33\linewidth}
+    \small
+    \vspace{-5mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/mmlu.pdf}
+    \vspace{-4mm}
+    \caption{\glm on MMLU (57 tasks) along training steps.}
+    \label{fig:mmlu}
+    \vspace{-6mm}
+\end{minipage}
+\hspace{.03\linewidth}%
+\begin{minipage}{0.34\linewidth}
+    \centering
+	\includegraphics[width=0.99\columnwidth]{figures/big-bench-lite_1e10.pdf}
+	\vspace{-5mm}
+	\caption{BIG-bench-lite evaluation (24 tasks) across scales.}
+	\label{fig:big-bench}
+\end{minipage}
+\hspace{.002\linewidth}%
+\begin{minipage}{0.27\linewidth}
+    \centering
+    \renewcommand\tabcolsep{1pt}
+    \renewcommand\arraystretch{1.2}
+    \scalebox{0.9}{
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+    \toprule[1.2pt]
+               & 0-shot         & 1-shot         & 3-shot         \\ \midrule
+    GPT-3 2.6B & 0.60           & 0.71           & 1.83           \\
+    GPT-3 6.7B & -0.06          & 2.93           & 5.40           \\
+    GPT-3 13B  & 1.77           & 5.43           & 7.95           \\
+    GPT-3 175B & 4.35           & 11.34          & 13.18          \\ \midrule
+    PaLM 540B  & 8.05           & \textbf{37.77} & -              \\ \midrule
+    \glm       & \textbf{13.31} & 14.91          & \textbf{15.12} \\ \bottomrule[1.2pt]
+    \end{tabular}}
+    \vspace{1mm}
+    \captionof{table}{Details on BIG-bench-lite (24 tasks).}
+    \label{tab:big-bench}
+\end{minipage}  
+\vspace{-5mm}
+\end{figure}
+
+
+BIG-bench~\citep{srivastava2022beyond} benchmarks challenging tasks concerning models' ability on reasoning, knowledge, and commonsense. 
+Given evaluating on its 150 tasks is time-consuming for LLMs, we report the BIG-bench-lite---an official 24-task sub-collection---for now.
+Observed from Figure~\ref{fig:big-bench} and Table~\ref{tab:big-bench}, 
+\glm outperforms GPT-3 175B and even PaLM 540B (4$\times$ larger) in zero-shot setting. 
+This is probably owing to \glm's bidirectional context attention and MIP, which has been proved to improve zero-shot results in unseen tasks~\citep{wei2022finetuned,sanh2022multitask}. 
+As the number of shots increases, \glm's performance keeps going up, maintaining its outperformance over GPT-3  
+%More detailed results on each model for each task and evaluation can be find in 
+(Cf. Appendix~\ref{app:big-bench} and Table~\ref{tab:big-bench-details} for details on each model and task).
+
+\vvpara{Limitations and Discussions.}
+In the experiments above, we observe that \glm's performance growth (13.31 to 15.12) with the increase of few-shot samples is not as significant as GPT-3's (4.35 to 13.18). 
+Here is our intuitive attempt to understand the phenomenon. 
+
+First, the bidirectional nature of \glm could lead to strong zero-shot performance (as is indicated in zero-shot language modeling), thus getting closer to the few-shot ``upper-bound'' for models of similar scale (i.e., 100B-scale) than unidirectional LLMs.
+% Some evidence in our extended study implies that bidirectional language models would be better zero-shot learners than unidirectional GPTs (Cf. Appendix \todo{}).
+Second, it may be also attributed to a deficit of existing MIP paradigms~\citep{wei2022finetuned,sanh2022multitask}, which only involve zero-shot prediction in the training and will be likely to bias \glm for stronger zero-shot learning but relatively weaker in-context few-shot performance.
+To correct the bias, a potential solution we came up with would be to employ MIP with varied shots of in-context samples rather than only zero-shot samples.% if we ever got a chance to continue pre-training \glm. 
+
+Finally, despite almost the same GPT architecture as GPT-3, PaLM 540B's relative growth with few-shot in-context learning is substantially more significant than GPT-3's. 
+We conjecture this further acceleration in performance growth is a source of PaLM's high-quality and diverse private-collected training corpora. 
+By combining our experiences with~\citep{hoffmann2022training}'s insights, we came to realize that better architectures, better data, and more training FLOPS should be further invested. 
+
+\subsection{Chinese Language Understanding Evaluation (CLUE)} \label{sec:clue}
+
+We evaluate \glm's Chinese zero-shot performance on established Chinese NLP benchmarks, CLUE~\citep{xu2020clue} and FewCLUE~\citep{xu2021fewclue}.%, which focus on language understanding tasks such as text matching and sentimental analysis. 
+Note that we do not include any Chinese downstream tasks in MIP. %, so there is only possibly a zero-shot cross-lingual transfer that contributes to \glm's zero-shot Chinese performance. 
+To date, we have finished testing on part of the two benchmarks, including 7 CLUE and 5 FewCLUE datasets (Cf. Appendix~\ref{app:clue} for details). 
+We compare GLM-130B to the largest existing Chinese monolingual language model---the 260B ERNIE Titan 3.0~\citep{wang2021ernie}. %, which possesses 260B parameters. 
+We follow its setting to report zero-shot results on dev datasets. 
+% In terms of evaluation metrics, except for DRCD and CMRC2018 two question answering datasets which reports EM, other datasets report accuracy.
+\glm consistently outperforms ERNIE Titan 3.0 across 12 tasks (Cf. Figure~\ref{fig:clue}). 
+Interestingly, \glm performs at least 260\% better than ERNIE on two abstractive MRC datasets (DRCD and CMRC2018), possibly due to \glm's pre-training objective that naturally resonates to abstractive MRC's form. 
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/clue.pdf}
+    \vspace{-6mm}
+    \caption{\glm and ERNIE Titan 3.0 260B evaluated on zero-shot CLUE and FewCLUE.}
+    \label{fig:clue}
+    \vspace{-4mm}
+\end{figure}
+
+
+
+
+\hide{%%%%%start of hide %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+\section{Main Results}
+\label{sec:results}
+In this section, we introduce details in our experiments and evaluation settings.
+Following other works on LLMs~\citep{brown2020language,rae2021scaling,chowdhery2022palm}, we report \glm's zero-shot and few-shot performance over a number of benchmarks, domains, and tasks.
+Since \glm is a bilingual LLM proficient in both English and Chinese, we also evaluate it over popular Chinese language evaluation benchmarks in a zero-shot setting.
+
+\subsection{Discussion: Scope of Zero-shot Learning in \glm} \label{sec:zero-shot-criterion}
+% Zero-shot and few-shot learning have become the mainstream evaluation setting for LLMs.
+As we are leveraging Multi-task Instruction Pre-Training (MIP), it is important to clarify our setting of "zero-shot".
+However, there seems to be no officially recognized definition for zero-shot learning, and many different interpretations exist in the community. 
+To our best knowledge, we refer to the definition from one of the most influential zero-shot learning surveys~\citep{xian2018zero}, which says 
+\textit{``... At test time, in zero-shot learning setting, the aim is to assign a test image to an unseen class label, ...
+%and in generalized zero-shot learning setting, the test image can be assigned either to seen or unseen classes.
+''}
+where whether the evaluated task involves unseen class labels is a key. 
+Therefore, for NLP tasks we derive our criterion to select \glm zero-shot and few-shot evaluation datasets:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{English}: 1) For tasks with fixed labels (e.g., \textit{natural language inference, paraphrase identification}): no datasets in such tasks should be evaluated on; 2) For tasks without fixed labels (e.g., \textit{question answering, topic classification, multiple-choice QA}): only datasets with an obvious domain transfer and different labels from those in MIP should be considered.
+    \item \textbf{Chinese}: All datasets can be evaluated as there exists a zero-shot cross-lingual transfer.
+\end{itemize}
+
+% We welcome more discussions on this topic to facilitate the study of zero-shot learning on LLMs.
+
+\todo{Filtering test set}
+
+%\clearpage
+
+\subsection{Language Modeling}
+Language modeling is an intrinsic evaluation criterion for any language models.
+Since memorization would substantially help language modeling, for \glm, we refrain to only report \glm's performance on LAMABADA~\citep{paperno2016lambada} and Pile test-set~\citep{gao2020pile}.
+
+\vvpara{LAMBADA.}
+Following other models~\citep{black2022gpt,gpt-j} trained on Pile corpus, we report results on LAMBADA, a dataset to test last word language modeling capability.
+The results have been shown in Figure~\ref{fig:lambada}, in which \glm achieves a zero-shot accuracy of 80.2 with its superior bidirectional attention, setting up a new record on LAMBADA.
+
+\begin{wraptable}{r}{6.5cm}
+	\centering
+	\footnotesize
+	\vspace{-4mm}
+    \renewcommand\tabcolsep{2pt}
+	\caption{\glm and its similar-sized LLMs' average BPB on Pile (18 sub-datasets).}
+	\vspace{-2mm}
+	\scalebox{0.97}{
+	\begin{tabular}{@{}lccc@{}}
+    \toprule[1.2pt]
+                       & Jurassic-1     & GPT-3          & \glm           \\ \midrule
+    Weighted Avg. BPB      & 0.650          & 0.742          & \textbf{0.634} \\ \bottomrule[1.2pt]
+    \end{tabular}
+    }
+    \vspace{-2mm}
+\end{wraptable}
+
+\vvpara{Pile Evaluation.} 
+% \du{No need to display the subset results in the main paper.}
+We evaluate \glm's performance on Pile test-set~\citep{gao2020pile}, which includes a series of benchmarks for language modeling.
+% Different from traditional language modeling benchmarks, Pile evaluation report the BPB (bits-per-byte) perplexity to avoid the mismatch comparison between models with different vocabularies.
+% In the evaluation, we strictly follow the setting in~\citep{gao2020pile}, leverage [gMASK] and a context-length of 1,024 with bidirectional attention, and the rest 1024 tokens to calculate BPB in an autoregressive manner.
+We compare \glm's BPB on Pile test-set with GPT-3 and Jurassic-1~\citep{lieber2021jurassic} based on results reported in~\citep{lieber2021jurassic}.
+% The weighted average BPB are calculated based on each shared dataset's ratio in Pile training-set~\citep{gao2020pile}.
+On average, \glm performs the best on these 18 shared test sets in these three LLMs, which proves its strong language capability. Detailed analysis and results are shown in Appendix~\ref{app:pile}.
+
+\subsection{Massive Multitask Language Understanding (MMLU)} \label{sec:mmlu}
+
+\begin{wrapfigure}{r}{5.3cm}
+    \small
+    \vspace{-4mm}
+    \centering
+    \includegraphics[width=1.0\linewidth]{figures/mmlu.pdf}
+    \vspace{-4mm}
+    \caption{\glm on MMLU (57 tasks) along its training trajectory.}
+    \label{fig:mmlu}
+    \vspace{-6mm}
+\end{wrapfigure}
+
+MMLU~\citep{hendrycks2021measuring} is a diverse benchmark including 57 multi-choice question answering tasks concerning human knowledge ranging from high-school-level to expert-level. 
+It serves as an ideal test-bed for LLMs' few-shot learning and is released after the crawling of Pile.
+
+We plot \glm's few-shot (5-shot) performance along its training trajectory in Figure~\ref{fig:mmlu}. 
+It approaches GPT-3 comparable performance 43.9 after viewing about 300 billion tokens. 
+Its performance continues growing as the training proceeds, achieving 44.8 after viewing 400 billion tokens and does not seem to saturate when training terminates.
+This aligns with the observation in~\citep{hoffmann2022training} that existing LLMs are still far from adequately trained.
+GPT-3 results are from~\citep{hendrycks2021measuring} and BLOOM 176B results are tested by ourselves using the same prompts as \glm does.
+More detailed results on each discipline of MMLU can be find in Appendix~\ref{app:mmlu} and Table~\ref{tab:mmlu}.
+
+\subsection{Beyond the Imitation Game Benchmark (BIG-bench)}
+
+\begin{figure}[t]
+\begin{minipage}{0.72\linewidth}
+    \centering
+	\includegraphics[width=0.99\columnwidth]{figures/BIG-bench.pdf}
+	\vspace{-2.2mm}
+	\caption{BIG-bench-lite evaluation (24 tasks) across scales.}
+	\label{fig:big-bench}
+\end{minipage}
+\begin{minipage}{0.27\linewidth}
+\centering
+\renewcommand\tabcolsep{1pt}
+\renewcommand\arraystretch{1.4}
+\scalebox{0.9}{
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule[1.2pt]
+           & 0-shot         & 1-shot         & 3-shot         \\ \midrule
+GPT-3 2.6B & 0.60           & 0.71           & 1.83           \\
+GPT-3 6.7B & -0.06          & 2.93           & 5.40           \\
+GPT-3 13B  & 1.77           & 5.43           & 7.95           \\
+GPT-3 175B & 4.35           & 11.34          & 13.18          \\ \midrule
+PaLM 540B  & 8.05           & \textbf{37.77} & -              \\ \midrule
+\glm       & \textbf{13.31} & 14.91          & \textbf{15.12} \\ \bottomrule[1.2pt]
+\end{tabular}
+}
+\vspace{1mm}
+\captionof{table}{Details on BIG-bench-lite (24 tasks).}
+\label{tab:big-bench}
+\end{minipage}  
+\vspace{-5mm}
+\end{figure}
+
+
+BIG-bench~\citep{srivastava2022beyond} is a novel benchmark with many challenging tasks concerning models' ability on reasoning, world knowledge, and commonsense.
+Since the full BIG-bench covers 150 tasks, a complete evaluation can be too expensive and time-consuming for LLMs.
+Thus the BIG-bench-lite, an officially released 26-task sub-collection, is considered in \glm at first.
+
+Our results are shown in Figure~\ref{fig:big-bench} and Table~\ref{tab:big-bench}.
+With 130 billion parameters, \glm outperforms larger-sized GPT-3 175B and even PaLM-540B in zero-shot setting.
+This is probably owing to \glm's bidirectional attention over contexts and MIP training (which has been proved to encourage zero-shot learning in unseen tasks~\citep{wei2022finetuned,sanh2022multitask}).
+As the number of shots increases, \glm's performance on BIG-bench-lite also grows and outperforms GPT-3.
+More detailed results on each model for each task and evaluation can be find in Appendix~\ref{app:big-bench} and Table~\ref{tab:big-bench-details}.
+
+\vvpara{Limitations and Discussion.}
+We observe that \glm's growth when increasing few-shot samples is not as significant as GPT-3's. 
+There are some reasons that intuitively explain the phenomenon.
+First, \glm's bidirectional nature could lead to stronger zero-shot performance (as is indicated in zero-shot language modeling) and approach significantly more to its few-shot upper-bound than unidirectional LLMs.
+% Some evidence in our extended study implies that bidirectional language models would be better zero-shot learners than unidirectional GPTs (Cf. Appendix \todo{}).
+Second, it may be also attributed to a deficit of existing MIP paradigms~\citep{wei2022finetuned,sanh2022multitask}, which only involve zero-shot prediction in the training and will be likely to bias \glm for stronger zero-shot learning but relatively weaker in-context few-shot performance.
+We think a potential remedy would be to employ MIP with varied shots of in-context samples rather than only zero-shot samples in our continual pre-training to correct the bias.
+
+Finally, despite almost the same GPT architecture, PaLM-540B's growth with few-shot in-context learning is exceedingly substantial compared to GPT-3, which we suppose is because of its high-quality and diverse private collected corpora. 
+Combining observations from~\citep{hoffmann2022training}, we think it is high time that our community should invest more on better pre-training architecture, data, and more training FLOPS, rather than a mere larger size.
+
+\subsection{Chinese Language Understanding Evaluation (CLUE)}
+
+As GLM-130B is a bilingual language model, we also evaluate its zero-shot performance on established Chinese NLP benchmarks, CLUE~\citep{xu2020clue} and FewCLUE~\citep{xu2021fewclue}, which majorly address language understanding tasks such as text matching and sentimental analysis.
+Note that we do not include any Chinese downstream tasks in MIP, so there is only possibly a zero-shot cross-lingual transfer that contributes to \glm's zero-shot Chinese performance. 
+We currently have finished the testing on part of the two benchmarks, including 7 CLUE and 5 FewCLUE datasets.
+
+We compare GLM-130B to the largest existing Chinese monolingual language model ERNIE Titan 3.0~\citep{wang2021ernie}, which possesses 260B parameters. 
+Following its setting, we report zero-shot results on dev datasets. 
+% In terms of evaluation metrics, except for DRCD and CMRC2018 two question answering datasets which reports EM, other datasets report accuracy.
+As is shown in the Figure~\ref{fig:clue}, \glm generally outperforms ERNIE Titan 3.0.
+Interestingly, \glm performs extraordinarily well on abstractive MRC datasets DRCD and CMRC2018.
+We speculate that \glm's blank infilling objective naturally resonates to abstractive machine reading comprehension.
+More details please refer to Appendix~\ref{app:clue}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/clue.pdf}
+    \vspace{-6mm}
+    \caption{\glm and ERNIE Titan 3.0 (260B) evaluated on zero-shot CLUE and FewCLUE.}
+    \label{fig:clue}
+    \vspace{-6mm}
+\end{figure}
+
+}%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

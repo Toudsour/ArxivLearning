@@ -1,0 +1,37 @@
+\section{Infrastructures}
+
+\textbf{Reinforcement Training Framework.} The reinforcement training of Hunyuan-TurboS is based on Angel-RL, an efficient and lightweight reinforcement learning framework developed by Tencent that integrates both training and inference capabilities. Angel-RL is built upon Tencent's proprietary large-model training framework, AngelPTM~\citep{nie2023angel}, and the large-model inference framework, AngelHCF.
+
+
+To achieve highly efficient reinforcement training for Hunyuan-TurboS, we have implemented meticulous engineering optimizations. Specifically, on the training side, we comprehensively integrate all model parallelism techniques and optimization strategies, including Tensor Parallelism (TP), Pipeline Parallelism (PP), Expert Parallelism (EP), Context Parallelism (CP), and sequence concatenation optimization to improve efficiency. As for context parallelism in particular, we implemented two state-passing approaches for context parallelism, namely the sequential and parallel paradigms, as illustrated in Figure~\ref{fig:Infra_fig_1}. The sequential implementation operates by having the preceding CP rank compute the final state, which is subsequently propagated to the next CP rank. The subsequent CP rank then employs this received state as the initial state to perform state passing computations. In contrast, the parallel approach first executes an all-gather operation on $decay_{chunk}$ within the CP group, enabling all CP ranks to concurrently conduct state passing computations. This parallel computation strategically omits calculations pertaining to $decay_{chunk} \times states$ that reside on non-local CP ranks. Ultimately, the output states generated through parallel computation undergo a reduce-scatter operation to yield the final consolidated results. On the sampling side, we support INT8 quantization~\citep{dettmers2022gpt3}.
+
+Secondly, leveraging Tencent's custom-built Starlink Network, we effectively implement communication-computation overlap strategies, enabling a more seamless integration of communication and computation processes, thereby enhancing the overall system efficiency.
+
+Furthermore, considering that reinforcement training often involves multiple large models for both training and inference, GPU memory typically becomes a bottleneck. To address this challenge, we have designed a multi-model reinforcement training workflow that combines hybrid and dedicated resource allocation. Additionally, using AngelPTM’s ZeroCache technology, we reduce the GPU memory pressure during large model reinforcement training by storing deduplicated model states and offloading them to CPU memory.
+
+These innovations ensure that models with over 500 billion parameters can be efficiently trained within the Angel-RL framework. This not only expands the range of model sizes that can be handled but also advances the capabilities of large-scale model training in the field of artificial intelligence.
+
+
+\textbf{Inference and Deployment.} 
+Compared with prior Hunyuan-Turbo model,  Hunyuan-TurboS were designed for high efficiency and low latency at all context lengths. The inference of the Hunyuan-TurboS model is powered by the AngelHCF Inference Acceleration Framework. For the Mamba Hybrid architecture of the TurboS model, we have implemented optimizations across folloing three key dimensions, ultimately achieving a 1.8x speedup compared to Hunyuan-Turbo, which is a pure Transformers MoE model:
+
+
+\begin{enumerate}[label=(\arabic*)]
+
+    \item \textbf{Mamba Kernel Optimization}: 
+        \begin{itemize}
+        \item \textbf{Prefill Phase}: By exploiting the structural features of Mamba2, we aimed to augment computational parallelism. The workload was partitioned into several parallelizable General Matrix Multiply (GEMM) operations, and a chunkscan block-wise parallel computation strategy was implemented.
+        \item \textbf{Decode Phase}: In order to mitigate memory bandwidth limitations, the SelectivescanUpdate kernel was devised. This kernel facilitates more accurate read and update operations on Mamba state vectors at specified locations.
+    \end{itemize}
+    \item \textbf{MoE Optimization}: Beyond conventional Tensor Parallel partitioning, we prioritized Expert Parallel to mitigate memory bottlenecks during decoding. We employed intelligent redundant expert allocation to balance computational load across GPUs. In collaboration with the networking team, we optimized communication for both dispatch and combine phases while implementing computation-communication overlap, achieving significant throughput improvements.
+    
+    \item \textbf{Hybrid Architecture Precision Optimization}: While Mamba’s linear structure offers computational efficiency advantages over attention mechanisms in long-context scenarios, its inherent lack of global attention capture can lead to repetitive generation issues when using standard fp16/bf16 for Mamba state. To address this, we innovatively adopted fp32 precision for Mamba state at the kernel level, elevating the long-text generation quality of the hybrid architecture to match that of Full Attention models. This optimization reduced token consumption by 35\%-45\% in mathematically intensive and programming competition-level reasoning tasks (compared to the original fp16/bf16 approach).
+ 
+\end{enumerate}
+
+
+
+
+
+
+

@@ -1,0 +1,70 @@
+% Please add the following required packages to your document preamble:
+% \usepackage{booktabs}
+% \usepackage{multirow}
+\begin{table}[t]
+\footnotesize
+\centering
+\caption{Detailed results of \glm and BLOOM 176B~\citep{scao2022what} on MMLU~\citep{hendrycks2021measuring}. We find that no existing literature has reported GPT-3 175B's numerical accuracy. BLOOM is evaluated using Huggingface Transformer implementation.}
+\label{tab:mmlu}
+\begin{tabular}{@{}clcc@{}}
+\toprule[1.2pt]
+                                 & Discipline                              & \glm  & BLOOM 176B \\ \midrule
+\multirow{19}{*}{STEM}           & abstract\_algebra                       & 24.00 & 24.00      \\
+                                 & anatomy                                 & 48.90 & 38.52      \\
+                                 & astronomy                               & 48.03 & 34.87      \\
+                                 & colledge\_biology                       & 47.22 & 37.50      \\
+                                 & college\_chemistry                      & 34.00 & 19.00      \\
+                                 & colledge\_computer\_science             & 44.00 & 1.00       \\
+                                 & colledge\_mathematcis                   & 27.00 & 31.00      \\
+                                 & colledge\_physics                       & 30.39 & 24.50      \\
+                                 & computer\_security                      & 61.00 & 40.00      \\
+                                 & conceptual\_physics                     & 38.72 & 31.49      \\
+                                 & electrical\_engineering                 & 45.52 & 32.41      \\
+                                 & elementary\_mathematics                 & 31.75 & 29.63      \\
+                                 & high\_school\_biology                   & 51.29 & 27.42      \\
+                                 & high\_school\_chemistry                 & 34.98 & 27.09      \\
+                                 & high\_school\_computer\_science         & 53.00 & 30.00      \\
+                                 & high\_school\_mathematics               & 28.15 & 25.93      \\
+                                 & high\_school\_physics                   & 29.80 & 30.46      \\
+                                 & high\_school\_statistics                & 38.43 & 26.39      \\
+                                 & machine\_learning                       & 40.18 & 29.46      \\ \midrule
+\multirow{12}{*}{Social Science} & econometrics                            & 26.32 & 26.32      \\
+                                 & high\_school\_geography                 & 53.54 & 36.36      \\
+                                 & high\_school\_government\_and\_politics & 62.18 & 40.41      \\
+                                 & high\_school\_macroeconomics            & 42.56 & 30.77      \\
+                                 & high\_school\_microeconomics            & 45.80 & 26.89      \\
+                                 & high\_school\_psychology                & 54.13 & 39.27      \\
+                                 & human\_sexuality                        & 51.15 & 35.11      \\
+                                 & professional\_psychology                & 42.48 & 31.54      \\
+                                 & public\_relations                       & 55.46 & 33.64      \\
+                                 & security\_studies                       & 44.90 & 34.29      \\
+                                 & sociology                               & 51.74 & 31.84      \\
+                                 & us\_foreign\_policy                     & 61.00 & 46.00      \\ \midrule
+\multirow{13}{*}{Humanities}     & formal\_logic                           & 27.78 & 23.02      \\
+                                 & high\_school\_european\_history         & 58.18 & 35.76      \\
+                                 & high\_school\_us\_history               & 58.33 & 40.69      \\
+                                 & high\_school\_world\_history            & 67.09 & 32.07      \\
+                                 & international\_law                      & 56.20 & 42.15      \\
+                                 & jurisprudence                           & 43.52 & 35.19      \\
+                                 & logical\_fallacies                      & 57.06 & 31.29      \\
+                                 & moral\_disputes                         & 47.11 & 36.71      \\
+                                 & moral\_scenarios                        & 24.25 & 24.36      \\
+                                 & philosophy                              & 45.34 & 35.37      \\
+                                 & prehistory                              & 50.93 & 40.43      \\
+                                 & professional\_law                       & 37.94 & 29.53      \\
+                                 & world\_religions                        & 55.56 & 42.11      \\ \midrule
+\multirow{13}{*}{Other}          & business\_ethics                        & 51.00 & 34.00      \\
+                                 & clinical\_knowledge                     & 48.68 & 35.85      \\
+                                 & colledge\_medicine                      & 43.35 & 28.90      \\
+                                 & glocal\_facts                           & 35.00 & 23.00      \\
+                                 & human\_aging                            & 45.29 & 32.29      \\
+                                 & management                              & 56.31 & 27.18      \\
+                                 & marketing                               & 67.52 & 39.74      \\
+                                 & medical\_genetics                       & 48.00 & 45.00      \\
+                                 & miscellaneous                           & 61.18 & 40.23      \\
+                                 & nutrition                               & 50.65 & 32.35      \\
+                                 & professional\_accounting                & 35.46 & 28.72      \\
+                                 & professional\_medicine                  & 43.38 & 18.01      \\
+                                 & virology                                & 39.16 & 28.31      \\ \bottomrule[1.2pt]
+\end{tabular}
+\end{table}

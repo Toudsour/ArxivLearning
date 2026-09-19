@@ -1,0 +1,17 @@
+
+\begin{figure}[t!]
+    \centering
+    \begin{subfigure}[b]{\textwidth}
+        \includegraphics[width=\linewidth]{figs/haystack/text-haystack-04.pdf}
+        \label{fig:text-haystack-10m}
+    \end{subfigure}
+    \caption{\textbf{Text Haystack.} This figure compares Gemini 1.5 Pro with GPT-4 Turbo for the text needle-in-a-haystack task. Green cells indicate the model successfully retrieved the secret number, gray cells indicate API errors, and red cells indicate that the model response did not contain the secret number. The top row shows results for Gemini 1.5 Pro, from 1k to 1M tokens (top left), and from 1M to 10M tokens (top right). The bottom row shows results on GPT-4 Turbo up to the maximum supported context length of 128k tokens.}
+    \label{fig:text-haystack}
+\end{figure}
+
+Next, we move to testing long-context recall using the recently introduced needle-in-a-haystack evaluation \cite{needle}, which tests a model's ability to retrieve a text (i.e., ``needle'') inserted at various positions into a sequence (i.e., ``haystack''). Following prior work \cite{needle_magic_number}, we use a set of concatenated and repeated essays written by Paul Graham\footnote{\url{https://paulgraham.com/articles.html}} to fill the desired context length. We insert a needle at linearly spaced intervals from the beginning to the end of the context, where the needle is i.e., ``\texttt{The special magic \{city\} number is: \{number\}}'' where the city and number are varied for each query, and query the model to return the magic number for a specific city. We report whether the magic number recall was correct at various context lengths (x axis – the haystack) as a function of its position in the input sequence expressed in terms of depth percentage (y axis), e.g., depth at 100\% would indicate a needle inserted at the very end of the input whereas 0\% at the very beginning.
+
+
+As can be seen in Figure \ref{fig:text-haystack}, \modelname{} achieves 100\% recall up to 530k tokens and >99.7\% recall up to 1M tokens. This task, while simple, provides a clear demonstration that \modelname{} is able to reliably retrieve information from long documents up to 1M tokens. For reference, we report results for GPT-4 Turbo up to the 128K sequence length supported by their API. In order to test whether the capabilities demonstrated in the perplexity plots in Figure \ref{fig:nll-plots} transfer to sampling tasks, we continue to evaluate Gemini 1.5 Pro on the needle-in-a-haystack task beyond 1M tokens. The results in Fig \ref{fig:text-haystack} show that the model is still able to find and extract information with 99.2\% accuracy up to 10M tokens. On the same task, we also evaluated \modelnameflash{} up to 2M tokens and attained a flawless recall of 100\%, suggesting its best in class long-context text retrieval performance, which is exclusive in its tier of models.
+
+In Section \ref{long-context-safety}, we also showcase an ``adversarial'' version of this needle-in-the-haystack task for long context safety evaluations.

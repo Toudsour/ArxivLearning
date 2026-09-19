@@ -1,0 +1,58 @@
+\clearpage
+
+\section{A Brief History  of \glm}
+\label{sec:appendix-history}
+
+
+
+\begin{figure}[hbtp]
+    \vspace{-10mm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/glm130b-timeline-v2.pdf}
+    \caption{The timeline of major issues that training \glm encountered and addressed, as of July 31st, 2022.}
+    \label{fig:timeline}
+\end{figure}
+
+The \glm project\footnote{This section is largely extracted and updated from the blog introduction of \glm at  \url{http://keg.cs.tsinghua.edu.cn/glm-130b/} (Posted date: August 4, 2022).}
+was conceived in Dec. 2021 in a brainstorming meeting at Tsinghua KEG. 
+We firmly believe that it is of value to pre-train a highly accurate language model, in particular for both Chinese and English. 
+Though GPT-3~\citep{brown2020language} is the pioneer for this effort, it is not available to most people in the world. 
+In addition, it supports English only. 
+We therefore decide to initialize the project \glm.
+%(code name “千亿”—the number 100B in Chinese). 
+Please note that the WuDao 1.75T model we built last year is a sparse model with 480 mixture-of-experts (MoE), rather than a dense one as GPT-3. 
+Our goal then is to train a bilingual pre-trained dense model with high accuracy on downstream tasks, and to make it open to everyone in the world-anyone, anywhere can download it and use it on a single server with appropriate GPUs.
+
+The ambitious project soon faced several important challenges:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item \textbf{Lack of computational resources}: No organization is willing to sponsor such a big project and freely make it public.
+    \item \textbf{Lack of a robust pre-training algorithm}: Despite GPT-3’s success on English corpus, it is unclear how to train a high-accurate bilingual model for both English and Chinese.
+    \item \textbf{Lack of fast inference solutions}: Since the goal is to have the model public to everyone, we need to design fast inference solutions with low resource requirements to run the model.
+\end{itemize}
+
+For the pre-training algorithm, we finally chose GLM \citep{du2022glm} due to its high performance in practice. 
+We eventually decided to train a GLM model of 130 billion parameters after several rounds of discussions and exploration, because such a size makes it possible to run the inference on a single A100 (40G * 8) server.
+
+Our first attempt at training the model was in January 2022, shortly after we received a small sponsor of GPUs for test running. 
+However, we soon realized that we had significantly underestimated the technical difficulties of pre-training a model at such a scale (>100B). 
+It seems that pre-training a highly accurate 100B-scale model is quite different from training a 10B-scale one. Due to frequent random hardware failures, model gradients exploding, unexpected excessive memory usage in the algorithm, debug for the 3D pipeline in the new Megatron and DeepSpeed frameworks, inability to recover from optimizer states, blocked TCP responses between processes, and many many unexpected ``bugs'', the project was delayed for many times. 
+The Tsinghua PACMAN team gave us a hand at this difficult time and together we successfully fixed most of the ``bugs''.
+
+By March, we were still short on computational resources, but fortunately got a chance to try test runs on several other platforms, including Ascend 910, Hygon DCU, NVIDIA, and Sunway. 
+The immediate challenge was for us to adapt our training code to these different platforms, as the underlying operators are quite different. 
+Also, it introduced many new issues: the element-wise operators not supporting fast computation for large-dimension vectors, various issues that hindered convergence—the large gradient norms of input embeddings, native Post-LN, Pre-LN, and Sandwich-LN, dataloader state seeds, and computation precision choices in Softmax and Attention — as well as numerous mistakes we ourselves made. 
+With tremendous help from all of our generous partners, we finally succeeded in making our pre-training algorithms runnable across all the platforms—frankly, a surprising achievement for this project. 
+The timeline of \glm in Figure~\ref{fig:timeline} covers most of the issues we have encountered and addressed as of this writing.
+
+On April 26th, we received a generous computing sponsorship from Zhipu.AI — an AI startup that aims to teach machines to think like humans. 
+After another week of testing, we finally kicked off the training of the \glm model on its 96 A100 (40G * 8) servers on May 6th. 
+Additionally, Zhipu.AI also sent a team to help evaluate the pre-trained model and build a demonstration website.
+
+The training period spanned two months, during which we began developing a toolkit to allow \glm's inference in low-resource setting with swapping technique and quantization. 
+Though it is already the most accessible model of its scale, 
+together with our partner from Tsinghua NLP, 
+we have been exploring the limit of popularized hardware platforms, which would truly make the 100B-scale model accessible to as many people as possible. 
+To date, we managed to reach the INT4 weight quantization for \glm.  
+Importantly, the INT4 version of \glm without post training faces negligible performance degradation compared to its uncompressed original, while it consumes only 25\% of the GPU memory  required by the uncompressed version, thus supporting its effective inference on 4 $\times$ RTX 3090 Ti (24G) or 8 $\times$ RTX 2080 Ti (11G). 
+We will attempt to further reduce the resource requirements and keep the community updated on this important working item.

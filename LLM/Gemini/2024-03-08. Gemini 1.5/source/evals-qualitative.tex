@@ -1,0 +1,39 @@
+\vspace{-10px}
+\noindent The ability to process multiple millions of tokens unlocks practical applications that were not possible before. In this section we demonstrate some surprising interactions we observed with \modelname{} across code, text and video. \footnote{For additional short videos of demonstrations of the long context abilities of \modelname{} across video, text, and code see \url{https://deepmind.google/technologies/gemini/}.}
+
+
+As shown in the Figure~\ref{fig:demo_code}, \modelname{} is able to ingest entire large codebases such as JAX (746,152 tokens), and answer very specific queries about them. in Figure~\ref{fig:demo_kalamang} we show \modelname{}'s ability to learn a new language based only on reference materials given in its input (see Section~\ref{sec:in-context-learning-eval} for quantitative metrics for this use case). Additionally, we test \modelname{}'s ability to answer an image query given the entire text of Les Misérables and  observe that being natively multimodal allows it to locate a famous scene from a hand-drawn sketch, as shown in Figure~\ref{fig:demo_les_mis}. Lastly, we ask \modelname{} questions about an entire movie of 45 minutes in Figure~\ref{fig:demo_buster_keaton} which the model answers seamlessly while retrieving moments and timestamps down to a second. 
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1.0\linewidth]{figs/examples/jax-final.png}
+    \caption{Given the entire 746,152 token JAX codebase in context, \modelname{} can identify the specific location of a core automatic differentiation method.
+    \label{fig:demo_code}}
+\end{figure}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.8\linewidth,scale=0.2]{figs/examples/kalamang.png}
+    \caption{Given a reference grammar book and a bilingual wordlist (dictionary), \modelname{} is able to translate from English to Kalamang with similar quality to a human who learned from the same materials.}
+    \label{fig:demo_kalamang}
+\end{figure}
+
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.8\linewidth]{figs/examples/les_mis_v2.pdf}
+    \caption{With the entire text of Les Mis\'{e}rables in the prompt (1382 pages, 732k tokens), \modelname{} is able to identify and locate a famous scene from a hand-drawn sketch.}
+    \label{fig:demo_les_mis}
+\end{figure}
+
+\begin{figure}[h!]
+    \centering    
+    \includegraphics[width=0.75\linewidth]{figs/examples/Buster_Keaton_2.png}
+    \caption{When prompted with a 45 minute Buster Keaton movie ``Sherlock Jr." (1924) (2,674 frames at 1FPS, 684k tokens), \modelname{} retrieves and extracts textual information from a specific frame in and provides the corresponding timestamp. At bottom right, the model identifies a scene in the movie from a hand-drawn sketch.}
+    \label{fig:demo_buster_keaton}
+\end{figure}
+
+
+
+
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

@@ -1,0 +1,81 @@
+% safety imports
+
+% \usepackage{booktabs}
+% \usepackage{amsmath}
+% \usepackage{enumitem}
+% \usepackage{caption}
+
+% \usepackage{tgheros} % For sans-serif font matching the icons in the table
+% \usepackage{tikz} % For custom symbols
+
+% --- PREAMBLE: Add necessary packages ---
+\usepackage{float}
+\usepackage{makecell}        % For advanced multi-line cells (\thead, \makecell)
+\usepackage{fontawesome5}  % For icons
+\usepackage{xspace}
+\usepackage{multicol}
+\usepackage{multirow}
+\usepackage{longtable}
+\usepackage{subcaption}
+\usepackage{import}
+\usepackage[usestackEOL]{stackengine}
+\usepackage{framed}
+
+% Macros
+
+\newcommand{\stackheader}[1]{\begin{tabular}{@{}c@{}}#1\end{tabular}}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{TODO:} #1}}
+\newcommand{\freshness}[1]{\textcolor{blue}{\textbf{Last edit:} #1}}
+% Disable commands
+% \newcommand{\todo}[1]{}
+% \newcommand{\freshness}[1]{}
+
+
+\newcommand{\pokemon}{Pok\'emon\xspace}
+
+
+% --- CUSTOM DEFINITIONS: For colors and commands ---
+% Define the specific colors used in the screenshot
+\definecolor{headerbg}{RGB}{25, 25, 25}       % Black header background
+\definecolor{gridgray}{gray}{0.85}           % Light gray for table lines
+\definecolor{goodgreen}{RGB}{28, 142, 64}    % Green for improvements
+\definecolor{badred}{RGB}{237, 34, 39}       % Red for regressions
+\definecolor{cclnotreachedcolor}{RGB}{220, 53, 69} 
+
+% Create simple commands for arrows and colors to keep the table code clean
+% *** FIX: Added $...$ around math symbols \downarrow and \uparrow ***
+\newcommand{\greenup}[1]{\textcolor{goodgreen}{$\uparrow$#1}}
+\newcommand{\greendown}[1]{\textcolor{goodgreen}{$\downarrow$#1}}
+\newcommand{\redup}[1]{\textcolor{badred}{$\uparrow$#1}}
+\newcommand{\reddown}[1]{\textcolor{badred}{$\downarrow$#1}}
+% Define a custom green color
+\definecolor{TargetGreen}{RGB}{46, 139, 87}
+
+% Define custom color
+\definecolor{TargetGreen}{RGB}{46, 139, 87}
+
+% --- CORRECTED HELPER COMMANDS ---
+
+% Command for the "CCL not reached" status column (this one is fine)
+\newcommand{\cclstatus}{%
+  \textcolor{TargetGreen}{$\boldsymbol{\times}$}%
+  \hspace{0.5em}%
+  \textcolor{TargetGreen}{CCL not reached}%
+}
+
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+
+% --- TABLE-SPECIFIC FORMATTING ---
+% Make header text bold by default
+\renewcommand{\theadfont}{\normalsize\bfseries}
+% Increase vertical spacing between rows to match the image
+% \renewcommand{\arraystretch}{2.0}
+% Set horizontal padding within cells
+% \setlength{\tabcolsep}{8pt}
+
+% Custom command for stacked headers in tables
+% !!! use \Centerstack instead?
+\renewcommand{\stackheader}[1]{\begin{tabular}{@{}c@{}}#1\end{tabular}}
+
+% Custom symbol for "CCL not reached"
+\newcommand{\cclnotreached}{\text{\large\bfseries x}}

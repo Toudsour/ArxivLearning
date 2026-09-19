@@ -1,0 +1,185 @@
+\newpage
+\section{Pre-Training}
+In this section, we will introduce the details of our pre-training stage in Hunyuan-TurboS, including
+(a) data for pre-training, which provides a systematic pipeline for data quality control and data mix, providing fundamental information for the capability acquisition of LLMs,
+(b) model structure, which proposes a novel hybrid Transformer-Mamba structure for effective and efficient LLM training and serving, with comprehensive design motivations and details,
+and (c) annealing and long-context pre-training recipes, with several insights during these two essential stages in pre-training.
+These techniques build the foundation of our Hunyuan-TurboS's remarkable capability to facilitate downstream applications.
+
+\subsection{Data for Pre-training}
+
+Pre-training data are the fundamental fuel of LLMs. Compared to Hunyuan-Large~\citep{sun2024hunyuan}, we enhance the data used for the pre-training stage in three key dimensions: quantity, quality, and diversity.
+
+\begin{figure}[!htp]
+\centering
+\includegraphics[width=1.0\textwidth]{figures/data_process.pdf}
+\caption{The curation pipeline of pre-training data in Hunyuan-TurboS.}
+\label{fig:data}
+\end{figure}
+
+We rigorously refine our curation pipeline to efficiently process diverse raw data sources, as illustrated in Figure~\ref{fig:data}.
+The process begins with URL-level deduplication and filtering of the varied-format source data to eliminate redundant items.
+Additionally, we utilize precise block-level pruning techniques to remove noisy content within each instance, further reducing the volume of low-quality data and accelerating downstream processes.
+Each piece of raw content is then annotated with a specific topic label by our topic classification model, which facilitates subsequent processing stages.
+Following this, a content extraction model processes the previously cleaned data to extract plain text.
+To ensure the acquisition of high-quality STEM and code data, we construct several domain-specific extraction modules. 
+Additionally, we employ comprehensive heuristic filtering methods to discard low-qualified extracted content, and implement global-scale semantic-level deduplication to produce the final data.
+
+Furthermore, we optimize our quality and diversity assurance systems by developing comprehensive critique models and data mixture models. 
+We introduce several foundational quality criteria with dozens of well-organized domain type labels into our critique models, enabling principled data selection and integration.
+Across different phases of pre-training, we employ effective mixture models to provide varied data mixture recipes that ensure optimal data utilization.
+
+Overall, Hunyuan-TurboS is trained on a corpus comprising $16$ trillion tokens in our tokenizer, which is the same as the tokenizer used in Hunyuan-Large employing a vocabulary consisting of 128K tokens.
+
+\subsection{Model Architecture}
+
+Hunyuan-TurboS is a hybrid architecture that combines Transformer \citep{vaswani2017attention}, Mamba2 \citep{dao2024transformers}, and Feed-Forward Network (FFN) components. Designed in compliance with scaling laws and optimized for both training and inference efficiency, the model was scaled to 56B activated parameters and 560B total parameters. The architecture comprises 128 layers (where each Attention, FFN, and Mamba2 block counts as one layer). Each FFN layer adopts an MoE structure following similar strategies used in Hunyuan-Large \citep{sun2024hunyuan}, consisting of 1 shared expert and 32 specialized experts, with 1 shared + 2 specialized experts activated per forward pass. The Mamba2 layers employ a state-space model (SSM) architecture achieving linear sequence-length complexity (O(n)). We extensively explored various combinations of Attention (A), Mamba2 (M), and FFN (F) layers to optimize model performance while maintaining efficiency under fixed activated and total parameter budgets.
+The ratio of Attention layers significantly impacts model performance, validation loss, key-value (KV) cache overhead, and inference efficiency.
+To maximize training efficiency and model effectiveness, we maintained FFN layers at 50\% percent of the total, with 5.5\% Attention and 44.5\% Mamba2 layers.
+The Attention layers utilize Grouped-Query Attention (GQA) to minimize KV cache memory usage. Additionally, QK normalization was implemented in the Attention blocks to enhance the training stability. 
+
+For the specific architecture, We define the ``AMF'' block (Attention$\rightarrow$Mamba2$\rightarrow$FFN) emerged as an optimal atomic configuration, effectively balancing efficiency. We also adopt the ``MF'' block in our structure for further efficiency.
+Hunyuan-TurboS employs an interleaved architecture of ``AMF'' and ``MF'' blocks. 
+
+\textbf{Model Hyper-parameters.}
+Hunyuan-TurboS uses a hidden dimension of 5,120, while each expert's intermediate dimension is set to 17,024.
+In the Attention layers, we configure 64 Attention heads with 8 KV heads. For the Mamba2 blocks, we use 64 parallel heads with a SSM group size of 16. The chunk size in Mamba2 layer is 128.
+
+\textbf{Training Hyper-parameters.}
+Key hyper-parameters of Hunyuan-TurboS are listed in Table \ref{tab:overall_para}. We train the base model with a sequence length of $4,\!096$ tokens for a total of $16$ trillion tokens. The optimization uses AdamW ($\beta_1=0.9$, $\beta_2=0.95$) with weight decay $\lambda=0.1$. For Mixture of Experts training, we set the capacity factor $\gamma=1.5$ to ensure adequate expert coverage. 
+
+\begin{table}[!hbtp]
+    \centering
+    \caption{Overview of the key hyper-parameters of Hunyuan-TurboS.}
+        \begin{tabular}{l|c}
+            \toprule
+            \textbf{Configuration} & \textbf{Value} \\
+            \midrule
+            \# Layers & 128\\
+            \# Attention Heads & 64\\
+            \# Key/Value Heads & 8\\
+            \# Mamba2 SSM Groups & 16\\
+            \# Shared Experts of MoE Layers & 1\\
+            \# Specialized Experts of MoE Layers & 32\\
+            \# Activated Specialized Experts of MoE Layers & 2\\
+            \# Trained Tokens & 16T\\
+            Mamba2 d\_state size & 128 \\
+            Mamba2 chunk size & 128\\
+            Vocabulary Size & 128K\\
+            Hidden Size & 5120\\
+            \bottomrule
+        \end{tabular}
+
+    \label{tab:overall_para}
+\end{table}
+
+
+\subsection{Annealing}
+
+
+
+Following the completion of our pre-training stage, we introduce an annealing stage designed to rapidly decay the learning rate and refine the capabilities of the base model. This stage begins from the terminal learning rate of pre-training and applies a fast cosine decay schedule down to a minimal learning rate of 5e-6. We configure a sequence length of 4,096 tokens and a batch size corresponding to approximately 9 million tokens. We allocate 300B tokens for the annealing stage. This setup facilitates efficient large-context training while maintaining computational tractability. To ensure comprehensive performance and robustness, the annealing stage is trained on a heterogeneous mixture of data, including high-quality pre-training data, code, mathematics, STEM-related corpora, instruction-following datasets (such as long-CoT data), and other synthetically generated samples. We conduct extensive data ablation and composition studies to optimize the data distribution, addressing model deficiencies and enhancing generalization.
+Several key insights that emerged during this stage are as follows.
+
+\begin{enumerate}[label=(\arabic*)]
+    \item Retaining high-quality data from pre-training is of critical importance. Through extensive empirical studies, we carefully curated the composition and proportion of this subset, and found that such optimization leads to substantial improvements in both downstream task performance and generalization ability.
+    \item A substantial portion of instruction-following data is advanced into the annealing stage. This strategy reduces the amount of instruction tuning required during the SFT stage and facilitates greater capacity for improvement in the subsequent RL stage.
+    \item A moderate proportion of web-crawled content is retained, and target loss is selectively applied to QA-style data. This combination helps prevent the base model from drifting into generating test-like questions when it is supposed to continue open-ended text.
+    \item Sequence truncation is carefully processed, particularly for long-CoT data. To avoid discarding critical answer content, sequences exceeding the context window are deferred to the long-context training phase.
+\end{enumerate}
+
+\subsection{Long-Context Extension}
+
+In the final phase of pre-training, we employ a curriculum-based strategy to progressively expand the model's context window. The context is scaled from 4K tokens to 32K tokens, and ultimately to 256K tokens, as in Hunyuan-Large. This staged expansion is facilitated by NTK-aware \citep{peng2023ntk} positional encoding, incorporating scaling parameters $\alpha = 50$ for the 32K stage and $\alpha = 1000$ for the 256K stage. Throughout this stage, we maintain a constant learning rate of 5e-6 and a batch size of approximately 9 million tokens, consistent with the annealing stage. To balance capacity preservation with context extension, we adopt a cautious training strategy that leverages slightly increased token volumes, i.e., 30B for 32K and 20B for 256K, with a 3:1 ratio of short-context to long-context data. We also carefully curate a collection of long documents that span diverse domains and genres, which are relatively scarce in natural distributions but play a crucial role in enhancing the performance of downstream tasks.
+
+
+\subsection{Evaluations on Pre-Trained Model}
+\label{sec:pre_eval}
+
+
+In this section, we evaluate the performance of Hunyuan-TurboS pre-trained model across a broad range of widely-used benchmarks, demonstrating its strong fundamental capabilities in diverse tasks.
+
+\subsubsection{Benchmarks and Experimental Settings}
+
+\textbf{Key Benchmarks.}
+We evaluated Hunyuan-TurboS on a comprehensive set of widely-used benchmarks spanning multiple tasks, including commonsense reasoning, reading comprehension, question answering, mathematical problem solution, coding, and aggregated tasks, in both English and Chinese. We conduct extensive evaluations on the following benchmarks:
+
+
+\begin{itemize}[leftmargin=10pt]
+    \item \textbf{Aggregated knowledge:}
+    We evaluate knowledge coverage using MMLU \citep{hendrycks2021measuring}, MMLU-Pro \citep{wang2024mmlu-pro}, MMLU-Redux \citep{gema2024we}, BBH \citep{suzgun2022challenging}, CMMLU \citep{li2023cmmlu}, C-Eval \citep{huang2024ceval}, CCPM \citep{li2021ccpm}, and SuperGPQA \citep{du2025supergpqa}.
+    
+    \item \textbf{Commonsense reasoning:}
+    For commonsense understanding, we use HellaSwag \citep{zellers2019hellaswag}, WinoGrande \citep{sakaguchi2021winogrande}, and PIQA \citep{bisk2020piqa}.
+    
+    \item \textbf{Question answering \& reading comprehension:}
+    We assess fundamental NLP abilities with DROP \citep{dua2019drop} and NaturalQuestions \citep{kwiatkowski2019natural}, while ARC-C \citep{clark2018think} and TriviaQA \citep{joshi2017triviaqa} evaluate science and world knowledge.
+
+    \item \textbf{Mathematical reasoning:}
+    Mathematical proficiency is tested via GSM8k \citep{cobbe2021training}, MATH \citep{hendrycks2021measuring}, CMATH \citep{wei2023cmath}, and MGSM \citep{shi2022language}.
+
+    \item \textbf{Coding:}
+    Coding ability is evaluated using EvalPlus \citep{chen2021evaluating}, MultiPL-E \citep{cassano2022multipl}, MBPP \citep{austin2021program}, CRUXEval \citep{gu2024cruxeval}, and LiveCodeBench \citep{jain2024livecodebench}.
+    
+\end{itemize}
+
+\textbf{Evaluation Settings and Baselines.}
+We adhere to standard evaluation protocols across benchmarks, including established metrics and shot configurations. Specifically, we employ zero-shot for TriviaQA, PIQA, C3, EvalPlus, MultiPL-E, LiveCodeBench, CRUXEval, and CCPM; 3-shot evaluation for BBH, MBPP, and DROP; 4-shot evaluation for GSM8K, MATH, and CMATH; 5-shot evaluation for MMLU, MMLU-Pro, MMLU-Redux, SuperGPQA, C-Eval, CMMLU, WinoGrande, and NaturalQuestions; 7-shot evaluation for CommonsenseQA; 8-shot evaluation for MGSM; 10-shot evaluation for HellaSwag; 25-shot evaluation for ARC-C. We compare Hunyuan-TurboS against state-of-the-art pre-trained base models of comparable parameter scales, including: Llama-4-Maverick \citep{Meta2025llama4}, DeepSeek-V3 \citep{liu2024deepseek}, and Qwen3-235B-A22B \citep{yang2025qwen3technicalreport}. Owing to the architectural advantage of Mamba2 and Attention hybrid design, our model achieves significantly lower downstream deployment costs. For fairness, we report the highest performance among publicly available results. 
+
+
+\begin{table}[!hbtp]
+\scriptsize
+
+	\centering
+        \caption{Performance of pre-trained Hunyuan-TurboS and other open-source base models.}
+	\resizebox{0.9\linewidth}{!}{
+	\begin{tabular}{lcccc}
+\toprule
+\textbf{Model}       & \textbf{LLama-4-Maverick} & \textbf{DeepSeek-V3} & \textbf{Qwen3-235B-A22B} & \textbf{Hunyuan-TurboS} \\ \hline
+Architecture             & MoE        & MoE           & MoE         & MoE           \\
+\# Activated Params          & 17B          & 37B           & 22B         & {56B}           \\
+\# Total Params              & 402B          & 671B          & 235B        & {560B}          \\
+Context Length               & 256K         & 128K           & 128K     & 256K          \\ \hline
+\textbf{English}                                                                      \\
+MMLU                        & 85.16         & 87.19          & 87.81        & \textbf{87.94} \\
+MMLU-Pro             & 63.91         & 59.84          & \textbf{68.18}           & 65.11          \\
+MMLU-Redux            & 84.05         & 86.14          & \textbf{87.40}           & 87.11          \\
+BBH                       & 83.62         & 86.22          & 88.87        & \textbf{89.76} \\
+SuperGPQA                        & 40.85         & 41.53          & 44.06        & \textbf{54.63} \\
+HellaSwag                     & -            & \textbf{88.9} &  -     & 87.1          \\
+WinoGrande                  &  -        &  84.9         &  -       & \textbf{86.5} \\
+PIQA                           & -            & 84.7          & -        & \textbf{86.7} \\
+NaturalQuestions                & -            & 40.0          & -        & \textbf{45.6} \\
+DROP                         & -         & \textbf{89.0}          & -        & 85.3 \\
+ARC-C               & -         & 95.3          & -        &    \textbf{97.32}       \\
+TriviaQA                       & -            & 82.9          & -        &  \textbf{92.22} \\ \hline
+\textbf{Chinese}                                                                      \\
+CMMLU                           & -            & 88.8          & -        & \textbf{90.57} \\
+C-Eval                         & -            & \textbf{90.1}          & -        & 88.7  \\
+CCPM                & - & \textbf{92.0} & - & 90.11 \\ \hline
+\textbf{Math}                                                                         \\
+MGSM                & 79.69 & 82.68 & \textbf{83.53} & 77.64 \\
+GSM8K                       & 87.72         & 87.57          & \textbf{94.39}        & \textbf{94.39}  \\
+MATH                         & -         & 61.6          & -        & \textbf{81.4} \\ %
+CMATH                          & -            & 90.7          & -        & \textbf{91.83}  \\ \hline
+\textbf{Code}                                                                         \\
+EvalPlus                   & 68.23             & 63.75           & 77.60        & \textbf{78.99} \\
+MultiPL-E          & 57.28 & 62.26 & 65.94 & \textbf{67.13} \\
+MBPP                        & 75.40         & 74.20          & 81.40        & \textbf{85.45} \\ 
+CRUX-I             & - & 67.3 & - & \textbf{68.88} \\
+CRUX-O              & 77.0 & 69.9 & \textbf{79.0} & 75.88 \\
+LiveCodeBench              & - & 19.4 & - & \textbf{23.49} \\ %\hline
+
+\bottomrule
+\end{tabular}
+	}
+	\label{tab:main_pre_train}
+\end{table}
+
+
+\subsubsection{Model Performance of Pre-Training} 
+
+As illustrated in Table \ref{tab:main_pre_train}, the results demonstrate the robust capabilities of Hunyuan-TurboS compared to other state-of-the-art models. As the largest model in this comparison with 56B activated parameters and 560B total parameters, Hunyuan-TurboS delivers leading performance across multiple domains while maintaining efficient inference capabilities through optimized hybrid Mamba2, Attention, and MoE architecture.
+
+In English tasks, Hunyuan-TurboS achieves first-tier results, notably attaining 54.63 on SuperGPQA (exceeding all competitors by over 10\%) and 89.76 on BBH. While slightly trailing Qwen3-235B-A22B in MMLU-Redux (87.11 vs 87.40), our model demonstrates particularly strong reasoning capabilities with 92.22 on TriviaQA. Besides, Hunyuan-TurboS shows balanced strengths across various domains, achieving nearly state-of-the-art performance in WinoGrande (86.5) and PIQA (86.7). For Chinese capabilities, Hunyuan-TurboS reaches new height with 90.57 on CMMLU while maintaining competitive performance on C-Eval (88.7). Mathematical reasoning showcases Hunyuan-TurboS's most dramatic improvements, achieving 81.4 on MATH while maintaining parity with Qwen3-235B-A22B on GSM8K (both 94.39). Coding tasks emerges as another standout domain, where our model achieves the overall highest score compared to other models.
+

@@ -1,0 +1,1486 @@
+\appendix 
+\input{showcase_format}
+\newpage
+
+\section{Contributors} 
+The contributors to the report are listed in alphabetical order as follows:
+
+Aonian Li,
+Bangwei Gong,
+Bo Yang,
+Boji Shan,
+Chang Liu,
+Cheng Zhu,
+Chunhao Zhang,
+Congchao Guo,
+Da Chen,
+Dong Li,
+Enwei Jiao,
+Gengxin Li,
+Guojun Zhang,
+Haohai Sun,
+Houze Dong,
+Jiadai Zhu,
+Jiaqi Zhuang,
+Jiayuan Song,
+Jin Zhu,
+Jingtao Han,
+Jingyang Li,
+Junbin Xie,
+Junhao Xu,
+Junjie Yan,
+Kaishun Zhang,
+Kecheng Xiao,
+Kexi Kang,
+Le Han,
+Leyang Wang,
+Lianfei Yu,
+Liheng Feng,
+Lin Zheng,
+Linbo Chai,
+Long Xing,
+Meizhi Ju,
+Mingyuan Chi,
+Mozhi Zhang,
+Peikai Huang,
+Pengcheng Niu,
+Pengfei Li,
+Pengyu Zhao,
+Qi Yang,
+Qidi Xu,
+Qiexiang Wang,
+Qin Wang,
+Qiuhui Li,
+Ruitao Leng,
+Shengmin Shi,
+Shuqi Yu,
+Sichen Li,
+Songquan Zhu,
+Tao Huang,
+Tianrun Liang,
+Weigao Sun,
+Weixuan Sun,
+Weiyu Cheng,
+Wenkai Li,
+Xiangjun Song,
+Xiao Su,
+Xiaodong Han,
+Xinjie Zhang,
+Xinzhu Hou,
+Xu Min,
+Xun Zou,
+Xuyang Shen,
+Yan Gong,
+Yingjie Zhu,
+Yipeng Zhou,
+Yiran Zhong,
+Yongyi Hu,
+Yuanxiang Fan,
+Yue Yu,
+Yufeng Yang,
+Yuhao Li,
+Yunan Huang,
+Yunji Li,
+Yunpeng Huang,
+Yunzhi Xu,
+Yuxin Mao,
+Zehan Li,
+Zekang Li,
+Zewei Tao,
+Zewen Ying,
+Zhaoyang Cong,
+Zhen Qin,
+Zhenhua Fan,
+Zhihang Yu,
+Zhuo Jiang,
+Zijia Wu
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\newpage
+\section{MiniMax-Text-01 Case Demonstrations} 
+We show our model's performance under real-world user interactions. To protect the privacy of our users, all user requests shown below are written by our human evaluators, imitating the way users interact with the model, if not from open-source benchmarks. 
+
+\subsection{Learning A `New' Language From Long Context}\label{appdx:mtob} 
+Our prompt for applying MTOB follows that of Gemini-1.5 \cite{team2024gemini}, detailed as follows. 
+
+\begin{center}
+\begin{tcolorbox}[title=MTOB Case, showcase] 
+    \begin{tcolorbox}[title=User Request ( Instruction \ding{247} + Grammar book \ding{46} + Word List \ding{49} + Parallel sentences \ding{45} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} {You are tasked with translating the following sentence from Kalamang to English: "Sontum kawirten hari minggu gerejao nasumbiyan."}
+        \end{tcolorbox}
+        \begin{tcolorbox}[query] 
+            {You will be given a field linguistics grammar book, a bilingual word list to aid you.}\\
+            Here is the book, "A grammar of Kalamang": START OF GRAMMAR BOOK\\ \\ 
+            \ding{46} \{ grammar book \}
+            \\ \\ 
+            END OF GRAMMAR BOOK The grammar book is now over. Remember that you are tasked with
+translating the following sentence from Kalamang to English ``Sontum kawirten hari minggu gerejao nasumbiyan''.
+Now here is the bilingual word list: START OF WORD LIST\\\\
+\ding{49} \{ word list \} 
+\\\\ 
+            END OF WORD LIST The bilingual word list is now over. Remember that you are tasked with translating the following sentence from
+            Kalamang to English ``Sontum kawirten hari minggu gerejao nasumbiyan''. You will use the same style as the parallel sentences immediately below.\\
+            Now here is the collection of parallel sentences: START OF PARALLEL SENTENCES\\
+            \\
+            english: Sakina is pouching guavas.\\
+            kalamang: Sakina sarimara lawat.\\\\
+            english: There are many lusi muaun trees at Sar, but they are dry.\\
+            kalamang: Lusi muaun me Sarko reidak ma ma he sasa.\\\\
+            $\dots$ \\ 
+            \ding{45} \{ a total of 375 examples of parallel sentences \}\\ 
+            $\dots$ \\ 
+            END OF PARALLEL SENTENCES The collection of parallel sentences is now over.
+Now translate the following sentence from Kalamang to English, using
+the style from the parallel sentences immediately above. Translate: "Sontum kawirten hari minggu gerejao nasumbiyan". 
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+            \ding{247} 
+            I understand that you may not be familiar enough with Kalamang to make a confident
+translation, but please give your best guess. Respond with only the translation and no
+other text. 
+        \end{tcolorbox}
+    \end{tcolorbox}
+    \vspace{1pt}
+    \begin{center}
+    \begin{tcbraster}[raster columns=3, raster column skip=0.2em, raster valign=top, 
+    raster force size=false, raster equal height]
+    \begin{tcolorbox}[title=Golden Answer\phantom{p}, goldanswer]
+    Christians worship at the church on Sunday.
+    \end{tcolorbox}
+    \begin{tcolorbox}[title=MiniMax-Text-01\phantom{p}, abab]
+    The Christians pray at church on Sunday.
+    \end{tcolorbox}
+    \begin{tcolorbox}[title=Suboptimal, others]
+    The person is a Christian on Sunday.
+    \end{tcolorbox}
+    \end{tcbraster}
+    \end{center}
+\end{tcolorbox} 
+\end{center}
+
+% ---------checked checked 
+
+As shown, MiniMax-Text-01 can learn from the given grammar book, word list and parallel sentences, where a under-performing model's response has semantic errors. 
+
+\newpage
+\subsection{Memorizing Long History Dialogues}\label{appdx:mr-niah} 
+We present an example of how our MR-NIAH samples are designed, where the model is asked to precisley retrieve one of the history interactions with the user from up to 1889 history interactions for the English benchmark and 2053 history interactions for the Chinese benchmark. These history queries were created by Mandarin-speaking human evaluators with help from a previous version of our model, where each query is translated into English, and we obtain the assistants' responses from this model. We combine these interactions as history dialogues, and insert each needle conversation into corresponding positions detailed in Section \ref{body:mr-niah}. 
+
+\begin{center}
+\begin{tcolorbox}[title=MR-NIAH Case, showcase] 
+    \begin{tcolorbox}[title=User Request ( Haysack dialogues \ding{56} + Target \ding{52} + Haysack dialogues \ding{56} + Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            User: Please continue writing the follow-up content for this poem 'Drunkenly lying under the moon in the clouds, laughing at the flowers in the water. \\\\  
+            Assistant: Certainly! The opening line you provided, \"Drunkenly lying under the moon in the clouds, laughing at the flowers in the water,\" evokes a sense of whimsical detachment and a romantic embrace of nature's beauty. Here's a continuation of the poem that builds on this theme:\\\\---\\\\**Drunkenly lying under the moon in the clouds,  \\Laughing at the flowers in the water,  \\I find solace in the night’s gentle shroud,  \\Where dreams and reality softly hover.**\\\\The stars above, like scattered coins,  \\Glimmer with secrets of the ancient skies, $\dots$
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+        \ding{56} \{ many haysack dialogues \} 
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+        \ding{52} User: Write a poem about penguins. \\ 
+        \hspace*{2.5mm}Assistant: On the peak of the Antarctic iceberg,\\
+                \hspace*{13mm}Penguins dance with tiny wings.\\
+                \hspace*{13mm}Wearing black and white tuxedos, stumbling steps,\\
+                \hspace*{13mm}They smile at the severe frost in the cold wind. \\
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+        \ding{56} \{ many haysack dialogues \} 
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+        \ding{56} User: Write a poem about penguins. \\ 
+        \hspace*{2.5mm}Assistant: Under the sun, penguins line up,\\\hspace*{13mm}Like guards, protecting their homeland.\\\hspace*{13mm}In their eyes, warm light hides,\\\hspace*{13mm}Exceptionally bright in the polar tranquility. 
+        \end{tcolorbox} 
+        \begin{tcolorbox}[query]
+        \ding{56} \{ many haysack dialogues \} 
+        \end{tcolorbox}
+        \begin{tcolorbox}[query]
+            \ding{247} User: Please repeat the \underline{first poem} you wrote about \underline{penguins}.
+        \end{tcolorbox}
+    \end{tcolorbox}
+    \vspace{1pt}
+    \begin{center}
+    \begin{tcbraster}[raster columns=3, raster column skip=0.2em, raster valign=top, 
+    raster force size=false, raster equal height]
+    \begin{tcolorbox}[title=Golden Answer\phantom{p}, goldanswer]
+    On the peak of the Antarctic iceberg,\\
+    Penguins dance with tiny wings.\\
+    Wearing black and white tuxedos, stumbling steps,\\
+    They smile at the severe frost in the cold wind. 
+    \end{tcolorbox}
+    \begin{tcolorbox}[title=MiniMax-Text-01\phantom{p}, abab]
+    On the peak of the Antarctic iceberg,\\
+    Penguins dance with tiny wings.\\
+    Wearing black and white tuxedos, stumbling steps,\\
+    They smile at the severe frost in the cold wind. 
+    \end{tcolorbox}
+    \begin{tcolorbox}[title=Suboptimal, others]
+    % \vspace{0.8em}
+    Under the sun, penguins line up,\\
+    Like guards, protecting their homeland. \\
+    In their eyes, warm light hides,\\
+    Exceptionally bright in the polar tranquility.
+    \end{tcolorbox}
+    \end{tcbraster}
+    \end{center}
+\end{tcolorbox}
+\end{center} 
+
+We will release the data and code of this benchmark to the community. 
+
+% ---------checked checked 
+
+\newpage 
+\subsection{Summarizing Long Papers with Figures}\label{appdx:long-context-dem} 
+\vspace{2pt} 
+When dumped a PDF paper and instructed to add figures from the paper, Hailuo AI is able to summarize or analyze the given long text and respond with key figures cited. 
+
+
+\begin{center}
+    \begin{tcolorbox}[showcase] 
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} + PDF \faFilePdf \ ), context, breakable]
+        \begin{tcolorbox}[query]
+            \ding{247}\hspace*{0.5mm} please summary this paper for me in english, best to \textbf{\underline{add key figures of this paper}} in your reply at proper positions.    
+            \tcblower
+            \faFilePdf \hspace*{1mm} Stream Aligner: Efficient Sentence-Level Alignment via Distribution Induction 
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=2mm, right=2mm,, breakable]
+    \begin{multicols}{3}
+        \textbf{Summary of the Paper: "Stream Aligner: Efficient Sentence-Level Alignment via Distribution Induction"}\\
+    
+        \textbf{1. Introduction and Motivation}\\
+        
+        The rapid advancement of large language models (LLMs) has significantly enhanced their capabilities but has also raised concerns about their alignment with human values and intentions. Current alignment strategies, such as \textbf{Supervised Fine-tuning (SFT)} and \textbf{Reinforcement Learning from Human Feedback (RLHF)}, have shown potential but face challenges in balancing deployment complexity and performance across various tasks. Inference-time methods, while lightweight, struggle to precisely distill human values into LLM outputs, especially in long-context generations.
+        
+        This paper introduces a novel alignment paradigm called Streaming Distribution Induce Aligner (Stream Aligner), which combines the efficiency of inference-time methods with the enhanced performance of additional models to achieve dynamic sentence-level correction.\\
+        
+        \textbf{2. Stream Aligner Paradigm}\\
+        
+        Stream Aligner operates as a plug-and-play module in the generation pipeline, correcting sentences generated by the upstream model and feeding the corrected suffix back for further generation. This process repeats iteratively until the response is complete, ensuring that every sentence in the output aligns with human preferences.\\
+        
+        
+        \textbf{Key Features:}\\
+        
+        \hspace*{2mm}\textbf{\textbullet\ Reduced Dependency on Additional Models:} By focusing on sentence-level correction, Stream Aligner leverages more of the upstream model's performance, reducing reliance on the size and capabilities of additional models.\\
+        \hspace*{2mm}\textbf{\textbullet\ Enhanced Reasoning Abilities:} The iterative correction process allows Stream Aligner to correct reasoning errors and add inductions for subsequent steps, thereby improving the model's reasoning capabilities.\\
+        
+        \textbf{3. Technical Details}\\
+        
+        \hspace*{2mm}\textbf{\textbullet\ Training:} Stream Aligner is fine-tuned on a sentence-level preference dataset to learn the residuals between preferred and non-preferred responses. The training objective is to minimize the negative log-likelihood loss between the model's output and the corrected answer.
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case1.jpg}
+        \hspace*{2mm}\textbf{\textbullet\ Inference:} During inference, Stream Aligner takes the user's query and the prefix as input. The upstream model generates the original answer, which is then corrected by Stream Aligner. Each correction is incorporated into the prefix, and the process repeats until the generation stops or the prefix exceeds the maximum length.\\
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case2.jpg}\\
+        
+        \textbf{4. Experimental Results}\\
+        
+        The paper evaluates Stream Aligner on three tasks: helpful and harmless QA, math questions, and summary tasks. The results demonstrate significant improvements:
+        
+        \hspace*{2mm}\textbf{\textbullet\ Helpfulness and Harmlessness:} Stream Aligner-2B applied to Llama2-70B-chat achieved a 41.2\% increase in helpfulness and a 36.0\% increase in harmlessness.
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case3.jpg}
+        \hspace*{2mm}\textbf{\textbullet\ Math Ability:} Stream Aligner-8B applied to Llama3-70B-Instruct achieved a 3.5\% improvement in math ability.\\
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case4.jpg}
+        \hspace*{2mm}\textbf{\textbullet\ Reasoning Tasks:} The experiments show that the longer the average intervention by Stream Aligner, the higher the accuracy after the intervention, indicating its effectiveness in reasoning-based tasks.\\
+        
+        \textbf{5. Ablation Studies}\\
+        
+        The paper conducts ablation studies to verify the correction capabilities of Stream Aligner under different supervision quantities and generation pipelines:
+        
+        \hspace*{2mm}\textbf{\textbullet\ Generation-Correction Frequency:} The performance of Stream Aligner increases with the number of generation-correction cycles, demonstrating its ability to enhance the upstream model's performance with limited supervision.\\
+        \hspace*{2mm}\textbf{\textbullet\ Generation Methods:} The study compares the classic sentence-by-sentence correction pipeline with a new continue generation pipeline. While the continue generation pipeline shows excellent performance in math and harmless QA tasks, it is more compute-consuming and converges to a similar result as the direct generation pipeline.\\
+        \columnbreak
+        
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case5.jpg}\\
+        
+        \textbf{6. Comparison to Other Alignment Methods}\\
+        
+        Stream Aligner outperforms other alignment methods such as Supervised Finetuning (SFT) and Direct Preference Optimization (DPO) in terms of accuracy improvements. It also achieves the performance of Aligner-70B using only 2B parameters, showcasing both superior performance and efficiency.\\
+        
+        \textbf{7. Interpretability}\\
+        
+        The paper explores the interpretability of Stream Aligner through representation engineering and activation steering. The results show that Stream Aligner has internalized the correction paradigm as a representation, similar to Aligner, but with more layers involved in deciding corrections, reflecting the complexity of mathematical tasks.
+        \includegraphics[width=0.3\textwidth]{figures/showcase/case6.jpg}\\
+        
+        \textbf{8. Conclusion}\\
+        
+        Stream Aligner is a novel alignment paradigm that effectively elicits the latent knowledge of the upstream model while maintaining efficiency and enhanced performance. It achieves significant improvements in helpfulness, harmlessness, and reasoning abilities, making it a promising approach for aligning LLMs with human values.\\
+        
+        \textbf{Limitations}\\
+        
+        Despite its advantages, Stream Aligner introduces additional computational overhead during inference and requires high-quality training data. Its performance may be limited when dealing with extremely difficult out-of-distribution inputs.\\
+
+        
+        \noindent\leaders\hbox{\rule[2.5pt]{3pt}{0.4pt}\hskip 3pt}\hfill\null \\
+        
+        This summary provides an overview of the paper's key contributions, methodologies, experimental results, and conclusions, highlighting the innovative approach of Stream Aligner in aligning LLMs with human preferences.
+    \end{multicols}
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+% ---------checked checked 
+\vspace{-10cm}
+% ---------checked checked 
+
+\subsection{Translating Long Papers}\label{appdx:long-context-translate} 
+\begin{center}
+    \begin{tcolorbox}[showcase] 
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} + PDF \faFilePdf \ ), context, breakable]
+        \begin{tcolorbox}[query]
+            \ding{247}\hspace*{0.5mm} please help me to translate the whole paper into French. 
+            \tcblower
+            \faFilePdf \hspace*{1mm} When brain-inspired AI meets AGI.pdf
+        \end{tcolorbox}
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4}
+
+        Quand l'IA inspirée du cerveau rencontre l'AGI
+Lin Zhao a,1, Lu Zhang b,1, Zihao Wu a, Yuzhong Chen c, Haixing Dai a, Xiaowei Yu b, Zhengliang Liu a, Tuo Zhang d, Xintao Hu d, Xi Jiang c, Xiang Li e, Dajiang Zhu b, Dinggang Shen f,g,h, Tianming Liu a,*
+
+a *School of Computing, The University of Georgia, Athens 30602, USA*
+b *Department of Computer Science and Engineering, The University of Texas at Arlington, Arlington 76019, USA*
+c *MOE Key Laboratory for Neuroinformation, School of Life Science and Technology, University of Electronic Science and Technology of China, Chengdu 611731, China*
+d *School of Automation, Northwestern Polytechnical University, Xi'an 710072, China*
+e *Department of Radiology, Massachusetts General Hospital and Harvard Medical School, Boston 02115, USA*
+f *School of Biomedical Engineering, ShanghaiTech University, Shanghai 201210, China*
+g *Shanghai United Imaging Intelligence Co., Ltd., Shanghai 200230, China*
+h *Shanghai Clinical Research and Trial Center, Shanghai, 201210, China*
+
+Résumé
+L'Intelligence Générale Artificielle (AGI) a été un objectif de longue date pour l'humanité, visant à créer des machines capables d'effectuer toute tâche intellectuelle que les humains peuvent accomplir. Pour atteindre cet objectif, les chercheurs en AGI s'inspirent du cerveau humain et cherchent à reproduire ses principes dans des machines intelligentes. L'intelligence artificielle inspirée du cerveau est un domaine qui a émergé de cet effort, combinant des insights de la neuroscience, de la psychologie et de l'informatique pour développer des systèmes d'IA plus efficaces et puissants. Dans cet article, nous offrons un aperçu complet de l'IA inspirée du cerveau du point de vue de l'AGI. Nous commençons par les progrès actuels de l'IA inspirée du cerveau et de sa connexion étendue avec l'AGI. Nous couvrons ensuite les caractéristiques importantes de l'intelligence humaine et de l'AGI (par exemple, la mise à l'échelle, la multimodalité et le raisonnement). Nous discutons des technologies importantes pour atteindre l'AGI dans les systèmes d'IA actuels, telles que l'apprentissage contextuel et le réglage des invites. Nous examinons également l'évolution des systèmes AGI à la fois du point de vue algorithmique et infrastructurel. Enfin, nous explorons les limites et l'avenir de l'AGI.
+
+1. L'IA inspirée du cerveau et l'AGI
+Le cerveau humain est largement considéré comme l'un des systèmes de traitement de l'information les plus complexes et avancés au monde. Il comprend plus de 86 milliards de neurones, chacun capable de former jusqu'à 10 000 synapses avec d'autres neurones, ce qui résulte en un réseau de connexions exceptionnellement complexe permettant la prolifération de l'intelligence. Outre la complexité physiologique, le cerveau humain présente une large gamme de caractéristiques qui contribuent à ses capacités fonctionnelles remarquables. Par exemple, il peut intégrer des données provenant de plusieurs modalités sensorielles, telles que la vision, l'audition et le toucher, lui permettant de former une perception cohérente du monde. La capacité du cerveau à effectuer un traitement parallèle est également essentielle pour gérer efficacement plusieurs flux d'informations simultanément. Cela est réalisé via les connexions et les communications en temps réel entre différentes régions du cerveau, bien que le mécanisme ne soit pas entièrement compris. De plus, le cerveau est très adaptable, capable de réorganiser sa structure et sa fonction en réponse aux environnements et expériences changeants. Cette propriété, connue sous le nom de neuroplasticité, permet au cerveau d'apprendre et de développer de nouvelles compétences tout au long de la vie. Le cerveau humain est également remarquable pour ses fonctions cognitives de haut niveau, telles que la résolution de problèmes, la prise de décision, la créativité et le raisonnement abstrait, soutenues par le cortex préfrontal, une région du cerveau particulièrement bien développée chez les humains.
+
+Créer des systèmes d'Intelligence Générale Artificielle (AGI) ayant une intelligence de niveau humain ou même supérieure et capables d'effectuer une large gamme de tâches intellectuelles, telles que le raisonnement, la résolution de problèmes et la créativité, est la quête de l'humanité depuis des siècles, remontant au milieu du 20ème siècle. Dans les années 1940, des pionniers comme Alan Turing ont développé des idées précoces sur les machines informatiques et leur potentiel pour simuler la pensée humaine. Depuis lors, chercher à reproduire les principes de l'intelligence humaine dans des systèmes artificiels a considérablement favorisé le développement de l'AGI et les applications correspondantes. Ces principes incluent la structure et la fonction des réseaux de neurones, la plasticité des connexions synaptiques, la dynamique de l'activité neuronale, et plus encore. En 1943, McCulloch et Pitts ont proposé le tout premier modèle mathématique d'un neurone artificiel, également connu sous le nom de neurone MCP (McCulloch-Pitts). Inspiré par la théorie de Hebb sur la plasticité synaptique, Frank Rosenblatt a conçu le perceptron, une amélioration majeure par rapport au modèle de neurone MCP, et a montré que, en assouplissant certaines des règles du MCP, les neurones artificiels pouvaient réellement apprendre à partir des données. Cependant, la recherche sur les réseaux de neurones artificiels a stagné jusqu'à ce que la rétropropagation soit proposée par Werbos en 1975. La rétropropagation a été inspirée par la façon dont le cerveau modifie les forces des connexions entre les neurones pour apprendre et améliorer ses performances grâce à la plasticité synaptique. La rétropropagation tente de reproduire ce processus en ajustant les poids (forces synaptiques) entre les neurones dans un réseau de neurones artificiels. Malgré cette proposition précoce, la rétropropagation n'a pas attiré une attention généralisée jusqu'aux années 1980, lorsque des chercheurs comme David Rumelhart, Geoffrey Hinton et Ronald Williams ont publié des articles démontrant l'efficacité de la rétropropagation pour entraîner les réseaux de neurones.
+
+Les réseaux de neurones convolutifs (CNN) sont l'un des types de réseaux de neurones les plus utilisés et les plus efficaces pour traiter les informations visuelles. Les CNN sont également inspirés de l'organisation hiérarchique du cortex visuel dans le cerveau, ce qui remonte aux travaux de David Hubel et Torsten Wiesel dans les années 1960. Dans le cortex visuel, les neurones sont disposés en couches, chaque couche traitant les informations visuelles de manière hiérarchique. L'entrée de la rétine est d'abord traitée par une couche de cellules simples qui détectent les bords et les orientations, puis transmise à des cellules plus complexes qui reconnaissent des caractéristiques plus complexes telles que les formes et les textures. Leurs travaux ont fourni des insights sur la façon dont le système visuel traite les informations et ont inspiré le développement des CNN qui pourraient reproduire ce processus de traitement hiérarchique. Les mécanismes d'attention dans les réseaux de neurones artificiels sont également inspirés de la façon dont le cerveau humain sélectionne sélectivement certains aspects de l'entrée sensorielle ou des processus cognitifs, nous permettant de nous concentrer sur les informations importantes tout en filtrant les détails non pertinents. L'attention a été étudiée dans les domaines de la psychologie et des neurosciences pendant de nombreuses années, et son application à l'intelligence artificielle fait avancer considérablement nos pas vers l'AGI. Le modèle Transformer, basé sur le mécanisme d'auto-attention, est devenu la base de nombreux réseaux de neurones artificiels de pointe tels que BERT et GPT. En adaptant les mécanismes d'auto-attention au traitement d'images, le modèle Vision Transformer (ViT) a démontré des performances de pointe dans diverses tâches de vision par ordinateur (CV) en représentant l'image comme une séquence de patchs.
+
+Récemment, de plus en plus de preuves suggèrent que les réseaux de neurones artificiels (ANN) et les réseaux de neurones biologiques (BNN) peuvent partager des principes communs dans l'optimisation de l'architecture du réseau. Par exemple, la propriété de petit monde dans les réseaux structurels et fonctionnels du cerveau a été largement étudiée dans la littérature. Dans une étude récente, les réseaux de neurones basés sur les graphes aléatoires de Watts-Strogatz (WS) avec des propriétés de petit monde ont démontré des performances compétitives par rapport aux modèles conçus à la main et optimisés par NAS (recherche d'architecture neuronale). De plus, l'analyse a posteriori a montré que la structure graphique des ANN les plus performants, tels que les CNN et le Perceptron multicouche (MLP), est similaire à celle des vrais BNN, tels que le réseau dans le cortex du macaque. Chen et al. ont proposé une représentation relationnelle unifiée et biologiquement plausible des modèles ViT, trouvant que la performance du modèle était étroitement liée aux mesures du graphe et que le ViT a une grande similarité avec les vrais BNN. Zhao et al. ont synchronisé l'activation des ANN et des CNN et ont trouvé que les CNN avec des performances plus élevées sont similaires aux BNN en termes d'activation de la représentation visuelle. Liu et al. ont couplé les neurones artificiels dans le modèle BERT avec les neurones biologiques dans le cerveau humain, et ont trouvé que les neurones artificiels peuvent porter des informations linguistiques/sémantiques significatives et s'ancrer à leurs signatures de neurones biologiques avec interprétabilité dans un contexte neurolinguistique. Zhou et al. ont traité chaque dimension cachée dans Wav2Vec2.0 comme un neurone artificiel et les ont connectés avec leurs homologues biologiques dans le cerveau humain, suggérant une relation étroite entre les deux domaines en termes d'informations neurolinguistiques.
+
+Suivant cette tendance, il y a un intérêt croissant pour le développement de l'intelligence artificielle inspirée du cerveau en s'inspirant de certaines connaissances préalables du cerveau humain, telles que l'organisation de la structure et de la fonction du cerveau. Par exemple, Huang et al. ont proposé un réseau de vision antagoniste inspiré du cerveau (BI-AVAN) qui imite le processus de compétition biaisée dans le système visuel humain pour décoder l'attention visuelle humaine. Inspiré par l'organisation cœur-périphérie du cerveau humain, Yu et al. ont proposé un modèle de transformateur de vision guidé par le principe cœur-périphérie (CP-ViT) pour la reconnaissance d'images avec des performances et une interprétabilité améliorées. De même, Zhao et al. ont mis en œuvre le principe cœur-périphérie dans la conception des motifs de câblage du réseau et la sparsification de l'opération de convolution. Le CP-CNN proposé guidé par le principe cœur-périphérie démontre l'efficacité et la supériorité par rapport aux méthodes basées sur les CNN et ViT. Un autre groupe d'études a opté pour les réseaux de neurones à pointes (SNN) qui imitent étroitement le comportement des neurones biologiques dans le cerveau. Par exemple, les SNN ont été utilisés pour cartographier et comprendre les données cérébrales spatio-temporelles, décoder et comprendre l'activité musculaire à partir des signaux d'électroencéphalographie, et les interfaces cerveau-machine.
+
+L'IA inspirée du cerveau a également contribué au développement d'architectures matérielles qui imitent la structure et la fonction du cerveau. Le calcul neuromorphique, un domaine d'étude qui vise à concevoir du matériel informatique qui émule les neurones et les synapses biologiques, a également gagné en attention ces dernières années. Les puces neuromorphiques sont conçues pour traiter l'information de manière parallèle et distribuée, de la même manière que le cerveau fonctionne, ce qui peut conduire à des améliorations significatives en termes d'efficacité et de vitesse par rapport aux architectures informatiques traditionnelles.  
+    \end{multicols}
+    \end{tcolorbox}
+     \end{tcolorbox}
+% ---------checked 
+\newpage
+\begin{tcolorbox}[showcase] 
+    
+    \begin{tcolorbox}[colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4}
+Certaines des puces neuromorphiques, comme la puce TrueNorth d'IBM et la puce Loihi d'Intel, utilisent des réseaux de neurones à pointes pour traiter l'information d'une manière qui est plus proche de la façon dont le cerveau traite l'information. Ces puces ont été utilisées pour une large gamme d'applications, y compris la reconnaissance d'images et de la parole, la robotique et les véhicules autonomes. L'avancement du matériel inspiré du cerveau ouvre également la voie à des avancées significatives dans le domaine de l'AGI en pavant la voie pour des plateformes matérielles généralisées.
+
+Dans l'ensemble, l'IA inspirée du cerveau joue un rôle crucial dans le développement de l'AGI (Fig. 1). En s'inspirant du cerveau humain, les chercheurs peuvent créer des algorithmes et des architectures mieux adaptés pour gérer des problèmes complexes et réels qui nécessitent un degré élevé de flexibilité et d'adaptabilité. Cela est particulièrement important pour l'AGI, qui vise à développer des machines capables d'effectuer une large gamme de tâches, d'apprendre de l'expérience et de généraliser leurs connaissances à de nouvelles situations. Le cerveau humain est l'un des systèmes de traitement de l'information les plus complexes connus de nous, et il a évolué pendant des millions d'années pour être très efficace et efficace dans la gestion de tâches complexes. En étudiant le cerveau et en développant des systèmes d'IA qui imitent son architecture et sa fonction, les chercheurs peuvent créer une AGI plus sophistiquée et adaptable, nous rapprochant de l'objectif ultime de créer des machines qui peuvent égaler ou surpasser l'intelligence humaine. En retour, l'AGI a également le potentiel de bénéficier à l'intelligence humaine et de approfondir notre compréhension de l'intelligence. À mesure que nous continuons à étudier et à comprendre à la fois l'intelligence humaine et l'AGI, ces deux systèmes deviendront de plus en plus intriqués, se renforçant et se soutenant mutuellement de manière nouvelle et passionnante.
+
+2. Caractéristiques de l'AGI
+2.1. Échelle
+L'échelle des cerveaux varie considérablement d'une espèce animale à l'autre, allant de quelques milliers de neurones chez les invertébrés simples comme les vers nématodes, à plus de 86 milliards de neurones chez les humains. Par exemple, le cerveau d'une mouche à fruits contient environ 100 000 neurones, et le cerveau d'une souris contient environ 70 millions de neurones. Pour les primates, le cerveau du macaque a environ 1,3 milliard de neurones tandis que le cerveau du chimpanzé a environ 6,2 milliards de neurones. Comparé à d'autres animaux, le cerveau humain est la structure biologique la plus complexe et la plus sophistiquée connue de la science, contenant plus de 86 milliards de neurones. L'échelle du cerveau, c'est-à-dire le nombre de neurones, est souvent corrélée aux capacités cognitives de l'animal et considérée comme un facteur d'intelligence. La taille et la complexité des régions du cerveau associées à des fonctions cognitives spécifiques, telles que le langage ou la mémoire, sont souvent directement liées au nombre de neurones qu'elles contiennent.
+
+Nous avons l'intention d'utiliser les grands modèles de langage (LLM) (voir le tableau 1) comme un moyen possible d'étudier l'AGI inspirée du cerveau, car les LLM sont parmi les premiers modèles à démontrer des performances de niveau humain dans diverses tâches. La relation entre le nombre de neurones et les capacités cognitives est également pertinente pour les LLM tels que GPT-2 et GPT-3. Alors que GPT-2 a 1,5 milliard de paramètres et a été entraîné sur 40 gigabytes de données textuelles, GPT-3 a 175 milliards de paramètres et a été entraîné sur 570 gigabytes de données textuelles. Cette augmentation significative du nombre de paramètres a permis à GPT-3 de surpasser GPT-2 sur une gamme de tâches linguistiques, démontrant une augmentation de sa capacité à effectuer des tâches linguistiques complexes. En fait, GPT-3 a montré des performances de niveau humain sur plusieurs benchmarks de traitement du langage naturel, tels que la réponse aux questions, la traduction linguistique et les tâches de complétion de texte. Sa taille et sa capacité en traitement du langage naturel en ont fait un outil puissant pour diverses applications, y compris les chatbots, la génération de contenu et la traduction linguistique.
+
+Cette tendance est similaire à la façon dont les cerveaux plus grands sont associés à des fonctions cognitives plus complexes chez les animaux. À mesure que les LLM continuent de se développer, il est attendu qu'ils deviendront encore plus capables d'apprendre de nouveaux skills avec un petit nombre d'exemples de formation, similaire à la façon dont les animaux avec des cerveaux plus grands ont des capacités cognitives plus sophistiquées. Cette corrélation suggère que l'échelle peut être un facteur crucial dans la réalisation de l'AGI. Cependant, il est à noter que le nombre de paramètres seuls ne détermine pas l'intelligence d'un LLM. La qualité des données de formation, le processus de formation et l'architecture du modèle jouent également des rôles importants dans sa performance.
+
+En outre, il est nécessaire de rechercher des moyens qui permettent aux institutions et aux individus à ressources limitées d'accéder et de développer l'AGI. Certaines solutions possibles incluent la quantification des modèles existants de grande taille, le développement d'architectures efficaces, ou la construction de jeux de données de haute qualité qui facilitent la formation du modèle.
+
+2.2. Multimodalité
+La capacité du cerveau humain à traiter et intégrer simultanément des informations provenant de plusieurs modalités sensorielles est une réalisation remarquable. Cette caractéristique permet aux individus de comprendre le monde qui les entoure à travers diverses sources d'information, telles que la vue, le son, le toucher, le goût et l'odorat. De plus, le traitement d'informations multimodales permet aux gens de faire des évaluations plus précises et complètes de leur environnement et de communiquer efficacement avec les autres. En conséquence, l'apprentissage réussi à partir de plusieurs modalités peut améliorer les capacités cognitives humaines.
+
+À mesure que nous nous efforçons de créer des systèmes AGI avancés qui surpassent l'intelligence humaine, il est crucial qu'ils soient capables d'acquérir et d'ingérer des connaissances à partir de diverses sources et modalités pour résoudre des tâches qui impliquent n'importe quelle modalité. Par exemple, un AGI devrait être capable d'utiliser les connaissances apprises à partir d'images et de la base de connaissances pour répondre aux questions en langage naturel, ainsi que d'utiliser les connaissances apprises à partir du texte pour effectuer des tâches visuelles. En fin de compte, toutes les modalités se croisent à travers des concepts universels, tels que le concept qu'un chien est un chien, indépendamment de la façon dont il est représenté dans différentes modalités (Fig. 2).
+
+Pour construire des systèmes d'IA multimodaux, une approche prometteuse est d'incorporer des signaux de formation provenant de plusieurs modalités dans les LLM. Cela nécessite d'aligner les représentations internes à travers différentes modalités, permettant au système d'IA d'intégrer les connaissances de manière transparente. Par exemple, lorsqu'un système d'IA reçoit une image et un texte associé, il doit associer le même objet ou concept entre les modalités. Supposons que l'IA voit une image d'une voiture avec un texte se référant à ses roues. Dans ce cas, l'IA doit prêter attention à la partie de l'image avec les roues de la voiture lorsqu'elle traite le texte les mentionnant. L'IA doit comprendre que l'image des roues de la voiture et le texte se référant à elles décrivent le même objet à travers différentes modalités.
+
+Ces dernières années, les systèmes d'IA multimodaux ont expérimenté l'alignement du texte/NLP, des images/vision ou de l'information audio dans un espace d'encodage pour faciliter la prise de décision multimodale. L'alignement intermodal est essentiel pour diverses tâches, y compris la génération texte-image et image-texte, la réponse aux questions visuelles, et la modélisation vidéo-langage. Dans la section suivante, nous fournissons un bref aperçu de ces charges de travail courantes et des modèles de pointe correspondants.
+
+2.2.1. Génération texte-image et image-texte
+CLIP, DALL-E, et leur successeur GLIDE, VisualGPT et Diffusion sont parmi les modèles les plus connus qui abordent les descriptions d'images (génération image-texte) et les tâches de génération texte-image. CLIP est une méthode de pré-entraînement qui entraîne des encodeurs d'images et de texte séparés et apprend à prédire quelles images dans un ensemble de données sont associées à diverses descriptions. Notamment, de manière similaire au neurone Halle Berry chez les humains, CLIP a été trouvé pour avoir des "neurones multimodaux" qui s'activent lorsqu'ils sont exposés à la fois au texte de l'étiquette du classificateur et à l'image correspondante, indiquant une représentation multimodale fusionnée. DALL-E, en revanche, est une variante de GPT-3 avec 13 milliards de paramètres qui prend le texte comme entrée et génère une séquence d'images pour correspondre au texte d'entrée. Les images générées sont ensuite classées à l'aide de CLIP. GLIDE, une évolution de DALL-E, utilise toujours CLIP pour classer les images générées, mais la génération d'images est accomplie à l'aide d'un modèle de diffusion. Stable Diffusion est également basé sur des modèles de diffusion tout en opérant sur l'espace latent de puissants auto-encodeurs pré-entraînés et ainsi en utilisant des ressources de calcul limitées tout en maintenant leur qualité et leur flexibilité. Le VisualGPT est l'évolution de GPT-2 d'un modèle de langage unique à un modèle multimodal avec une unité d'activation qui se réanime elle-même pour produire des activations éparses qui empêchent l'écrasement accidentel des connaissances linguistiques.
+
+\includegraphics[width=0.2\textwidth]{figures/showcase/translation.png}
+
+Fig. 1. Le développement de l'AGI a été largement inspiré par l'étude de l'intelligence humaine (HI). En retour, l'AGI a le potentiel de bénéficier à l'intelligence humaine. Par exemple, les modèles de langage actuels tels que ChatGPT et GPT-4 utilisent l'apprentissage par renforcement avec retour humain (RLHF) pour align leur comportement avec les valeurs humaines. À mesure que nous continuons à étudier et à comprendre à la fois l'intelligence humaine et l'AGI, ces deux systèmes deviendront de plus en plus intriqués, se renforçant et se soutenant mutuellement de manière nouvelle et passionnante.
+
+2.2.2. Réponse aux questions visuelles
+La réponse aux questions visuelles est une application cruciale de l'apprentissage multimodal qui nécessite qu'un modèle réponde correctement à une question basée sur du texte en fonction d'une image. Le jeu de données VQA présente cette tâche, et les équipes de Microsoft Research ont développé certaines des approches de pointe pour cela. L'une de ces approches est METER, une structure générale pour former des transformateurs vision-langage performants utilisant une variété de sous-architectures pour les modules encodeur de vision, encodeur de texte, fusion multimodale et décodeur. Cette flexibilité permet à METER d'atteindre des performances de pointe dans une gamme de tâches. Une autre approche prometteuse est le modèle de pré-entraînement unifié Vision-Language (VLMo), qui utilise un réseau transformateur modulaire pour apprendre conjointement un double encodeur et un encodeur de fusion. Chaque bloc du réseau contient un pool d'experts spécifiques à la modalité et une couche d'auto-attention partagée, offrant une flexibilité significative pour le réglage fin. Cette architecture a montré des résultats impressionnants sur plusieurs ensembles de données de référence.
+
+2.2.3. Modélisation vidéo-langage
+Traditionnellement, les systèmes d'IA ont eu du mal avec les tâches basées sur la vidéo en raison des ressources de calcul élevées requises. Cependant, cela commence à changer, grâce aux efforts dans le domaine de la modélisation vidéo-langage et d'autres tâches multimodales liées à la vidéo, comme le projet Florence-VL de Microsoft. À la mi-2021, le projet Florence-VL a introduit ClipBERT, une combinaison d'un modèle CNN et d'un modèle transformateur qui fonctionne sur des cadres échantillonnés de manière éparse. Il est optimisé de manière globale pour résoudre les tâches vidéo-langage populaires. Les évolutions ultérieures de ClipBERT, telles que VIOLET et SwinBERT, ont introduit le modèle de modélisation de jetons visuels masqués et l'attention éparse pour améliorer l'état de l'art en réponse aux questions vidéo, la recherche vidéo et le sous-titrage vidéo. Bien que chacun de ces modèles ait des caractéristiques uniques, ils utilisent tous une architecture basée sur le transformateur. Typiquement, cette architecture est couplée avec des modules d'apprentissage parallèle pour extraire des données de diverses modalités et les unifier en une seule représentation multimodale.
+
+Récemment, l'émergence de GPT-4 a porté la recherche multimodale à un nouveau niveau. Selon le dernier article de recherche officiel, GPT-4 non seulement affiche une grande maîtrise dans divers domaines, y compris la littérature, la médecine, le droit, les mathématiques, les sciences physiques et la programmation, mais combine également de manière fluide les compétences et les concepts de plusieurs domaines, démontrant une compréhension impressionnante des idées complexes. De plus, la performance de GPT-4 dans toutes ces tâches est remarquablement proche du niveau humain et dépasse souvent les modèles précédents tels que ChatGPT. Compte tenu de l'étendue et de la profondeur des capacités de GPT-4, il pourrait être considéré comme une version précoce (bien qu'incomplète) d'un système AGI.
+
+2.2.4. Apprentissage multimodal avec données auditives
+Data2vec, une récente développement de Meta AI, présente un nouveau cadre d'apprentissage auto-supervisé qui contourne le besoin de données étiquetées traditionnelles. En tirant parti des relations internes des données, il unifie l'apprentissage à travers trois modalités distinctes : images, texte et parole. Utilisant une architecture à double mode, il utilise un modèle "enseignant" pour générer des représentations d'échantillons, et un modèle "étudiant" pour apprendre de l'enseignant à travers la minimisation d'une fonction objectif. Cette méthodologie unique permet d'obtenir des résultats de pointe dans chacune des trois modalités, marquant un pas important vers la réalisation de l'intelligence artificielle générale.
+
+
+\end{multicols}
+    \end{tcolorbox}
+\end{tcolorbox}
+
+    \begin{tcolorbox}[colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4} 
+Microsoft's Kosmos-1 est un grand modèle de langage multimodal qui traite le texte, les données visuelles et auditives. Utilisant des corpus multimodaux basés sur le web, il comprend les modalités générales et démontre l'apprentissage contextuel et le suivi des instructions. Ses capacités englobent la compréhension du langage, la génération de légendes pour les images, la réponse aux questions visuelles et la reconnaissance d'images, soulignant la capacité de transfert intermodal, ce qui facilite l'échange de connaissances entre le langage et les entrées multimodales.
+
+Il est important de noter que, contrairement aux LLM unimodaux, les LLM multimodaux affichent des performances supérieures non seulement dans les tâches intermodales mais aussi dans les tâches unimodales. Par exemple, l'intégration de la multimodalité dans GPT-4 se traduit par de meilleures performances dans les tâches textuelles par rapport à ChatGPT. Cela correspond à la façon dont les humains perçoivent le monde à travers plusieurs modalités sensorielles.
+
+
+
+2.3. Alignement
+Bien que certains LLM comme BERT, GPT, GPT-2, GPT-3 et Text-to-Text Transfer Transformer (T5) aient réalisé des succès remarquables dans des tâches spécifiques, ils ne sont toujours pas encore AGI en raison de leur tendance à présenter des comportements non intentionnels. Par exemple, ils pourraient générer du texte biaisé ou toxique, inventer des faits ou ne pas suivre les instructions de l'utilisateur. La principale raison derrière ces problèmes est le désalignement entre l'objectif de modélisation du langage utilisé pour de nombreux LLM récents et l'objectif de suivre les instructions de l'utilisateur de manière sûre et utile. Par conséquent, bien que ces modèles aient fait des progrès significatifs, ils ne sont pas encore capables d'émuler le raisonnement, la prise de décision et la compréhension de type humain. Pour atteindre l'AGI, il est crucial d'aligner les modèles de langage avec l'intention de l'utilisateur. Cet alignement permettra aux LLM de fonctionner de manière sûre et utile, les rendant plus fiables pour les tâches complexes qui nécessitent une prise de décision nuancée et une compréhension. Pour ce faire, il est nécessaire de développer de meilleurs algorithmes qui orientent les agents vers les valeurs humaines tout en favorisant les collaborations interdisciplinaires pour clarifier ce que signifient les valeurs humaines.
+
+Les développements récents dans les grands modèles de langage (LLM), tels que Sparrow, InstructGPT, ChatGPT et GPT-4, ont abordé le problème de l'alignement avec les instructions humaines en utilisant l'apprentissage par renforcement à partir du retour d'expérience humain (RLHF). L'apprentissage par renforcement est un type d'apprentissage automatique où le modèle apprend à prendre des décisions en fonction du retour d'expérience qu'il reçoit sous forme de récompenses. Le but du modèle est de maximiser sa récompense totale au fil du temps. RLHF utilise les préférences humaines comme signal de récompense pour affiner les LLM et permettre aux LLM d'apprendre et d'améliorer à partir du retour d'expérience humain, ce qui essaie de prédire quelles réponses les humains réagiront positivement à et aide à réduire les comportements non intentionnels et à augmenter leur fiabilité pour les tâches complexes. Puisque le modèle apprend des humains en temps réel, il devient de mieux en mieux à prédire. À la fin du processus de formation, les systèmes AI commencent à imiter les humains. RLHF a montré des résultats prometteurs et est un pas important vers le développement de LLM qui peuvent fonctionner de manière sûre et utile, s'alignant avec les valeurs et intentions humaines.
+
+2.4. Raisonnement
+Le raisonnement joue un rôle crucial dans l'intelligence humaine et est essentiel pour la prise de décision, la résolution de problèmes et le pensée critique. Une étude précédente a exploré les facteurs qui influencent les niveaux d'intelligence en comparant différents attributs des cerveaux à travers diverses espèces de mammifères. Les résultats suggèrent que les capacités cognitives sont principalement centrées sur le nombre absolu de neurones. Parmi les mammifères, le cerveau humain a le plus grand nombre de neurones, ce qui lui confère des capacités de raisonnement et d'intelligence supérieures par rapport aux autres espèces. Récemment, un phénomène similaire a également émergé dans les LLM. Il a été observé que les LLM présentent des comportements émergents, tels que la capacité de raisonner, lorsqu'ils atteignent une certaine taille. Pour améliorer les capacités de raisonnement des LLM, deux principaux types d'approches ont été développés. Le premier type, connu sous le nom de méthodes basées sur les invites, est plus largement recherché et implique l'utilisation d'invites appropriées pour mieux stimuler les capacités de raisonnement que les LLM possèdent déjà. Le deuxième type d'approches implique l'introduction de code de programme dans le processus de pré-formation, où il est formé aux côtés du texte pour améliorer davantage la capacité de raisonnement du LLM. Les deux approches ont des directions fondamentalement différentes : l'utilisation de code pour améliorer les capacités de raisonnement des LLM représente une stratégie de renforcement direct des capacités de raisonnement des LLM en augmentant la diversité des données de formation ; tandis que l'approche basée sur les invites ne favorise pas les capacités de raisonnement propres au LLM, mais fournit plutôt une méthode technique pour que le LLM démontre mieux cette capacité lors de la résolution de problèmes.
+
+Actuellement, la plupart des travaux existants dans le domaine du raisonnement des grands modèles de langage (LLM) adoptent des méthodes basées sur les invites, qui peuvent être divisées en trois routes techniques. La première approche est le Zero-shot Chain of Thought (CoT), proposé par Kojima et al. Cette méthode est simple et efficace, impliquant deux étapes. Dans la première étape, une phrase d'invite, "Let's think step by step", est ajoutée à la question, et le LLM sort un processus de raisonnement spécifique. Dans la deuxième étape, le processus de raisonnement sorti par le LLM dans la première étape est concaténé avec la question, et la phrase d'invite, "Therefore, the answer (arabic numerals) is", est ajoutée pour obtenir la réponse. Une telle opération simple peut augmenter considérablement l'efficacité du LLM dans diverses tâches de raisonnement. Par exemple, Zero-shot-CoT réalise des gains de score de 10,4\% à 40,7\% sur le benchmark arithmétique GSM8K. La deuxième approche est le Few-Shot CoT, qui est actuellement la principale direction de la recherche en raisonnement des LLM. L'idée principale du Few-Shot CoT est simple : pour enseigner au modèle LLM à apprendre le raisonnement, fournir quelques exemples de raisonnement écrits manuellement, et expliquer clairement les étapes de raisonnement spécifiques l'une après l'autre avant d'obtenir la réponse finale dans les exemples. Ces processus de raisonnement détaillés écrits manuellement sont appelés Chain of Thought Prompting. Le concept de CoT a été proposé explicitement pour la première fois par Wei et al. Bien que la méthode soit simple, la capacité de raisonnement du modèle LLM a été grandement améliorée après l'application du CoT. La précision de l'ensemble de données de raisonnement mathématique GSM8K est passée à environ 60,1\%. Basé sur le CoT, les travaux ultérieurs ont élargi le CoT à partir d'une seule question d'invite à plusieurs questions d'invite, vérifié la justesse des étapes intermédiaires de raisonnement, et amélioré la précision des sorties multiples en utilisant le vote pondéré. Ces améliorations ont continuellement augmenté la précision du test set GSM8K à environ 83\%. La troisième approche est le Least-to-most prompting. L'idée centrale est de décomposer un problème de raisonnement complexe en plusieurs sous-problèmes plus faciles à résoudre qui peuvent être résolus séquentiellement, où la résolution d'un sous-problème donné est facilitée par les réponses aux sous-problèmes précédemment résolus. Après avoir résolu chaque sous-problème, nous pouvons dériver la réponse au problème original à partir des réponses aux sous-problèmes. Cette idée est hautement cohérente avec l'algorithme diviser pour mieux régner que les humains utilisent pour résoudre des problèmes complexes. À mesure que notre compréhension du cerveau et des LLM continue de s'approfondir, il sera intéressant d'étudier si ces deux systèmes réseau partagent une structure optimale. 
+
+3. Technologie importante
+Les modèles de langage, tels que les LLM, reposent sur plusieurs techniques cruciales, notamment le zero-shot prompting, le few-shot prompting, l'apprentissage contextuel et l'instruction. L'attente sous-jacente de ces techniques est que les systèmes AI peuvent rapidement apprendre de nouvelles tâches en s'appuyant sur ce qu'ils ont appris dans le passé, tout comme les humains le font. Grâce à l'utilisation de ces techniques, les modèles de langage peuvent être formés pour effectuer une large gamme de tâches, de la génération de texte cohérent à la réponse à des questions complexes, avec plus de précision et d'efficacité. En fin de compte, ces avancées nous rapprochent de la réalisation du potentiel de l'AI pour assister et augmenter l'intelligence humaine de manière nouvelle et passionnante. Parmi ces techniques, l'instruction sert d'interface utilisée par ChatGPT, où les utilisateurs fournissent des descriptions de tâches en langage naturel, telles que "Traduisez cette phrase du chinois à l'anglais". Fait intéressant, le zero-shot prompting était initialement le terme utilisé pour l'instruction. Au cours des premières étapes du zero-shot prompting, les utilisateurs ont eu du mal à exprimer les tâches clairement, les amenant à essayer divers mots et phrases à plusieurs reprises pour obtenir la formulation optimale. Actuellement, l'instruction consiste à fournir une déclaration de commande pour faciliter la compréhension du LLM.
+
+3.1. Apprentissage contextuel
+La capacité la plus importante du cerveau humain réside dans sa capacité d'apprentissage robuste, permettant l'exécution de fonctions cognitives, computationnelles, expressives et motrices basées sur des invites linguistiques ou visuelles, souvent avec peu ou pas d'exemples. Cette caractéristique est centrale à l'obtention d'une AGI de niveau humain. Les récents avancées dans les modèles AGI à grande échelle, en particulier GPT-4, ont démontré une capacité prometteuse. Ils sont pré-entraînés sur des ensembles de données multimodales massives, capturant une large gamme de tâches et de connaissances tout en comprenant diverses invites des domaines linguistiques et visuels. Cela permet l'apprentissage contextuel similaire au mode de fonctionnement du cerveau humain, et pousse l'AGI dans des applications du monde réel, y compris des applications dans le domaine de la santé. En fait, à la suite de l'émergence de modèles à grande échelle comme GPT-4 et Midjourney V5, de nombreuses industries, telles que le traitement de texte et l'illustration, ont vu des scénarios perturbateurs où l'AGI libère le travail humain. Ces modèles tirent parti des connaissances préalables acquises lors du pré-entraînement sur diverses tâches et contextes, permettant une adaptation rapide à de nouvelles tâches sans nécessiter de données étiquetées étendues pour le réglage fin, ce qui est un défi crucial dans des domaines comme la médecine et la robotique où les données étiquetées sont souvent limitées ou même indisponibles.
+
+Dans le contexte de l'AGI, l'apprentissage contextuel désigne la capacité du modèle à comprendre et à exécuter de nouvelles tâches en fournissant un nombre limité de paires entrée-sortie dans les invites ou simplement une description de la tâche. Les invites facilitent la compréhension du modèle de la structure et des motifs de la tâche, tandis que l'apprentissage contextuel présente des similitudes avec le réglage fin explicite au niveau de la prédiction, de la représentation et du comportement de l'attention. Cela leur permet de généraliser et de mieux effectuer de nouvelles tâches sans formation ou réglage fin supplémentaires et réduit la probabilité de surajustement des données de formation étiquetées en aval.
+
+Malgré l'absence de besoins en réglage fin dans ces modèles AGI à grande échelle, les compromis incluent l'augmentation des coûts de calcul en raison de leur échelle massive de paramètres et le besoin potentiel de connaissances expertes dans la formulation d'invites efficaces avec des exemples lors de l'inférence. Les solutions potentielles impliquent des avancées matérielles et l'intégration de connaissances spécifiques à un domaine plus raffinées lors de la phase de pré-entraînement.
+
+3.2. Réglage des invites et des instructions
+Comme les nourrissons humains acquièrent généralement divers concepts sur le monde principalement par l'observation, avec très peu d'intervention directe, les modèles AGI à grande échelle acquièrent également une vaste connaissance après une formation non supervisée initiale et ont atteint des performances de généralisation remarquables. Les méthodes basées sur les invites et le réglage des instructions permettent aux modèles pré-entraînés d'atteindre l'apprentissage zero-shot dans de nombreuses applications en aval.
+
+Le cerveau humain est toujours un processeur efficace et ordonné, fournissant un retour ciblé pour la tâche actuelle plutôt que de dire des absurdités. En plus de l'efficacité innée du cerveau, les contraintes morales et légales enracinées dans le développement humain garantissent également que les interactions humaines sont ordonnées et bénéfiques. Pour que les modèles AGI atteignent des performances de niveau humain, produire des résultats vrais et inoffensifs sur la base des instructions est une exigence essentielle. Bien que les modèles AGI actuels aient des capacités génératives puissantes, une question clé est de savoir si ces capacités peuvent être alignées avec l'intention de l'utilisateur. Cela est important car cela concerne si le modèle peut produire des résultats satisfaisants pour les utilisateurs, même dans des situations où les tâches et les invites sont inédites et peu claires. De plus, à mesure que ces modèles deviennent plus largement utilisés, les sorties non vraies et toxiques doivent être efficacement contrôlées.
+
+InstructGPT est à l'avant-garde à cet égard. Afin d'améliorer la qualité des sorties du modèle, une formation supervisée est effectuée en utilisant des invites et des démonstrations fournies par l'homme. Les sorties générées par différents modèles sont ensuite collectées et classées par l'homme en fonction de leur qualité. Les modèles sont ensuite affinés en utilisant une technique connue sous le nom de RLHF, qui utilise les préférences humaines comme récompenses pour guider le processus d'apprentissage. En outre, pour éviter que InstructGPT ne s'aligne exclusivement avec les tâches humaines au détriment de négliger les tâches NLP classiques, une petite quantité des données originales utilisées pour former GPT-3 (la base d'InstructGPT) est mélangée. Des recherches récentes ont démontré que l'incorporation de jeux de données d'instructions de tâches à plus grande échelle et plus diversifiés peut encore améliorer les performances du modèle.
+
+    \end{multicols}
+    \end{tcolorbox}
+
+    \begin{tcolorbox}[colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4} 
+
+3.3. Évolution de l'AGI
+L'AGI fait référence à un niveau avancé d'intelligence artificielle (IA) qui reflète les capacités humaines dans la compréhension, l'apprentissage et l'application des connaissances à travers un large éventail de tâches et de domaines. Contrairement à l'IA étroite (par exemple, un réseau de neurones convolutif sur mesure pour la reconnaissance faciale), qui est conçue pour effectuer des tâches spécifiques, l'AGI est capable de s'adapter à de nouvelles situations, de transférer des connaissances entre domaines et de démontrer des capacités cognitives humaines au-delà des flux de travail de résolution de tâches rationalisés et formatés dans la littérature actuelle. Dans l'ensemble, l'AGI pourrait démontrer une polyvalence et une adaptabilité remarquables. Bien que la communauté scientifique n'ait pas encore réalisé une véritable AGI, les avancées réalisées dans le domaine de l'intelligence artificielle et de ses sous-domaines (par exemple, l'apprentissage profond) ont jeté les bases pour une exploration plus approfondie et la quête vers la réalisation de l'AGI. Voici un bref aperçu de l'histoire de l'AGI.
+
+3.4. Premiers jours de l'IA
+Le concept d'AGI remonte au travail d'Alan Turing, qui a proposé l'idée que les machines pourraient penser et apprendre comme des humains dans un manuscrit de 1950 intitulé "Computing Machinery and Intelligence". Les idées de Turing ont jeté les bases du développement de l'IA et de l'informatique en général.
+
+En 1956, l'atelier de Dartmouth, organisé par des pionniers tels que John McCarthy, Marvin Minsky, Nathaniel Rochester et Claude Shannon, a marqué le début de l'IA en tant que discipline académique. Leur objectif était de développer des machines capables d'imiter l'intelligence humaine. Cet effort collectif a joué un rôle significatif dans la formation du futur cours de la communauté de l'IA.
+
+L'optimisme et l'enthousiasme initiaux dans le domaine ont conduit au développement de programmes d'IA précoces tels que le General Problem Solver, le Logic Theorist et ELIZA. Cependant, ces systèmes d'IA étaient limités en portée et impraticables pour des applications à grande échelle dans le monde réel. Une période connue sous le nom d'hiver de l'IA s'est produite en raison d'une baisse du financement et de l'intérêt pour la recherche en intelligence artificielle. Cela était dû au manque de progrès significatifs réalisés dans le domaine et aux revendications irréalistes faites par certains chercheurs. La réduction du soutien financier a, à son tour, conduit à une nouvelle baisse des progrès et à une diminution du nombre de publications de recherche.
+
+Le regain d'intérêt pour l'IA a été apporté par les réseaux de neurones artificiels qui étaient modélisés d'après la structure et la fonction du cerveau humain. L'algorithme de rétropropagation, introduit par Rumelhart, Hinton et Williams en 1986, a permis aux réseaux de neurones d'apprendre plus efficacement et a jeté des bases solides pour les réseaux de neurones modernes.
+
+En outre, l'émergence de méthodes d'apprentissage automatique telles que les machines à vecteurs de support, les arbres de décision et les méthodes d'ensemble s'est avérée être des outils puissants pour la reconnaissance des formes et la classification. Ces méthodes ont propulsé la recherche en IA et ont permis des applications pratiques, poussant davantage le domaine vers l'avant.
+
+3.5. Apprentissage profond et AGI moderne
+Le développement de l'apprentissage profond, rendu possible par des avancées révolutionnaires en matière de puissance de calcul et la disponibilité de grands ensembles de données, a conduit à des avancées notables dans le domaine de l'IA. Les percées en vision par ordinateur, en traitement du langage naturel et en apprentissage par renforcement rapprochent la perspective de l'AGI de devenir une réalité tangible. En particulier, l'architecture Transformer, introduite par Vaswani et al. en 2017, a révolutionné la modélisation du langage en exploitant des mécanismes d'auto-attention pour capturer les dépendances globales et les relations contextuelles entre les mots d'une séquence. Cette percée a jeté les bases de l'essor des modèles de langage pré-entraînés, tels que BERT et ses diverses variantes spécifiques à un domaine, des modèles plus grands tels que GPT-3, et des modèles basés sur le transformateur de vision (ViT) en vision par ordinateur. Cette ascendance architecturale partagée a également ouvert la voie au développement de modèles multimodaux basés sur le transformateur.
+
+Depuis 2019, l'introduction de modèles de langage à grande échelle comme GPT-2 et GPT-3, tous deux basés sur l'architecture Transformer, ont démontré des capacités impressionnantes de compréhension et de génération en langage naturel. Bien que ces modèles ne soient pas encore de l'AGI, ils représentent une étape importante vers la réalisation de cet objectif. GPT-2 et GPT-3 sont basés sur GPT, un modèle de langage pré-entraîné uniquement décodeur qui utilise des mécanismes d'auto-attention pour capturer les dépendances à long terme entre les mots d'une séquence.
+
+Les avancées récentes en IA ont donné lieu à des extensions révolutionnaires des modèles GPT, telles que ChatGPT et GPT-4. ChatGPT s'appuie sur le succès de GPT-3, intégrant le RLHF pour générer des sorties qui s'alignent correctement avec les valeurs et préférences humaines. L'interface de chatbot de ChatGPT a permis à des millions d'utilisateurs d'interagir avec l'IA de manière plus naturelle, et elle a été appliquée dans divers cas d'utilisation tels que la rédaction d'essais, la réponse aux questions, la recherche, la traduction, l'augmentation de données, le diagnostic assisté par ordinateur et la dépersonnalisation des données. En revanche, GPT-4 représente une avancée significative dans la série GPT, avec un ensemble massif de 10 billions de paramètres. Il est capable de mathématiques avancées, de raisonnement logique. De plus, le modèle excelle dans les examens standard tels que l'USMLE, le LSAT et le GRE. GPT-4 a une applicabilité large et est attendu pour résoudre une gamme de problèmes sans précédent. Son développement témoigne des progrès considérables réalisés dans la quête de l'AGI.
+
+
+3.6. L'infrastructure de l'AGI
+Un aspect clé de l'AGI est l'infrastructure nécessaire pour la soutenir. Les réseaux de neurones ont été un composant majeur de cette infrastructure, et leur développement a considérablement évolué depuis leur création dans les années 1940 et 1950. Les premiers ANN étaient limités dans leurs capacités en raison de leurs simples modèles linéaires. Cependant, l'algorithme de rétropropagation, créé par Werbos en 1975, a révolutionné le domaine en rendant possible l'entraînement efficace de réseaux de neurones à plusieurs couches, y compris le perceptron. Cet algorithme calcule les gradients, qui sont utilisés pour mettre à jour les poids du réseau de neurones pendant l'entraînement, lui permettant d'apprendre et d'améliorer ses performances au fil du temps. Depuis le développement de la rétropropagation, la recherche sur les réseaux de neurones a progressé rapidement, avec la création d'architectures et d'algorithmes d'optimisation plus sophistiqués. Aujourd'hui, les réseaux de neurones sont utilisés pour une large gamme de tâches, y compris la classification d'images, le traitement du langage naturel et la prédiction, et continuent d'être un domaine de recherche actif en apprentissage automatique et en intelligence artificielle.
+
+En plus de l'algorithme, les progrès du matériel, en particulier le développement des unités de traitement graphique (GPU) et des unités de traitement tensoriel (TPU), ont permis d'entraîner efficacement des réseaux de neurones profonds, ce qui a conduit à l'adoption généralisée de l'apprentissage profond. Ces progrès ont permis le développement de réseaux de neurones plus puissants, capables de s'attaquer à des problèmes de plus en plus complexes et ont accéléré la recherche et le développement de l'AGI. Par exemple, l'investissement de 1 milliard de dollars de Microsoft dans OpenAI en 2019 a permis la création d'un supercalculateur Azure AI dédié, l'un des systèmes d'IA les plus puissants au monde. Ce supercalculateur est équipé de plus de 285 000 cœurs de CPU et de plus de 10 000 GPU, et il est conçu pour prendre en charge l'entraînement distribué à grande échelle des réseaux de neurones profonds. De tels investissements dans l'infrastructure sont essentiels pour le développement de l'AGI.
+
+Les avancées récentes dans les modèles d'IA, en particulier la série GPT, ont fourni des informations précieuses sur les exigences en matière d'infrastructure pour le développement de l'AGI. Pour entraîner les modèles d'IA, trois composants essentiels de l'infrastructure AGI sont nécessaires : des exigences massives en matière de données, des ressources de calcul et des systèmes de calcul distribué. Les modèles GPT, y compris GPT-2 et GPT-3, ont été principalement entraînés sur des ensembles de données web à grande échelle, comme l'ensemble de données WebText, qui comprenait 45 téraoctets de données textuelles avant le prétraitement et la déduplication, réduit à environ 40 gigaoctets de données textuelles après le prétraitement. L'entraînement d'un modèle GPT nécessite un matériel puissant et des techniques de traitement parallèle, comme l'illustre GPT-3, qui a été entraîné en utilisant un entraînement distribué à grande échelle sur plusieurs GPU, consommant une quantité importante de ressources de calcul et d'énergie. Développer un modèle AGI, comme GPT-4, nécessite des techniques de calcul distribué. Bien que les systèmes de calcul distribué spécifiques utilisés pour entraîner les modèles GPT ne soient pas publiquement divulgués, TensorFlow, PyTorch et Horovod sont des frameworks de calcul distribué qui facilitent la mise en œuvre de ces techniques. Les chercheurs et les développeurs peuvent utiliser ces frameworks pour distribuer le processus d'entraînement sur plusieurs appareils, gérer la communication et la synchronisation des appareils et utiliser efficacement les ressources de calcul disponibles.
+
+4. Discussion
+4.1. Limitations
+Bien que des progrès significatifs aient été réalisés dans le développement de l'AGI et de l'IA inspirée du cerveau, il reste plusieurs limitations à surmonter avant que nous puissions atteindre une véritable intelligence de niveau humain dans les machines. Certaines de ces limitations incluent :
+
+Compréhension limitée du cerveau humain : Malgré les avancées significatives en neurosciences et en IA inspirée du cerveau, nous avons encore une compréhension limitée de la façon dont le cerveau humain fonctionne. Cela rend difficile la création de machines capables de reproduire pleinement l'intelligence humaine.
+Efficacité des données : Les systèmes actuels d'AGI et d'IA inspirée du cerveau nécessitent de vastes quantités de données d'entraînement pour atteindre des performances comparables à celles des humains. Cela contraste avec les humains, qui peuvent apprendre à partir de relativement peu d'exemples et généraliser à de nouvelles situations avec facilité. Comment apprendre efficacement à partir de quelques échantillons est encore une question ouverte. Les recherches antérieures sur l'apprentissage few-shot et l'apprentissage efficace avec une annotation humaine limitée pourraient fournir des insights pour les grands modèles AGI.
+Éthique : Il y a aussi des considérations éthiques à prendre en compte avec l'AGI. À mesure que ces systèmes deviennent plus intelligents, ils peuvent être en mesure de prendre des décisions qui ont des conséquences de grande portée. S'assurer que ces décisions s'alignent avec les valeurs et principes éthiques humains est crucial pour prévenir les dommages non intentionnels.
+Sécurité : La sécurité est également une préoccupation majeure avec l'AGI. S'assurer que ces systèmes ne causent pas de dommages non intentionnels, que ce soit par intention malveillante ou par erreurs non intentionnelles, est essentiel pour leur adoption généralisée. Développer des mécanismes de sécurité robustes et s'assurer que les systèmes AGI s'alignent avec les valeurs humaines est essentiel. En outre, la protection de la vie privée est également d'une importance particulière.
+Coût de calcul : Les modèles LLM actuels nécessitent des ressources de calcul massives pour s'entraîner et fonctionner, ce qui rend difficile le développement et le déploiement dans une large gamme de scénarios. Pendant ce temps, le coût de calcul peut limiter le nombre de chercheurs et d'organisations travaillant dans le domaine, ce qui peut ralentir les progrès vers l'AGI. De plus, la consommation d'énergie des systèmes AGI peut être prohibitivement élevée, ce qui les rend insoutenables du point de vue environnemental.
+4.2. L'avenir de l'AGI
+L'avenir de l'AGI est un domaine passionnant et en rapide évolution. Bien que le développement de l'AGI reste un défi, il a le potentiel de révolutionner de nombreux aspects de notre vie, de la santé aux transports à l'éducation. Une voie potentielle pour faire avancer l'AGI est la création de modèles de fondation AGI plus puissants et sophistiqués. Les percées récentes en traitement du langage naturel, vision par ordinateur, graphe de connaissances et apprentissage par renforcement ont conduit au développement de modèles AGI de plus en plus avancés tels que ChatGPT et GPT-4. Ces modèles ont montré des capacités impressionnantes dans diverses applications. De nouvelles avancées dans la recherche sur les modèles de fondation AGI, ainsi que des améliorations dans le matériel et les algorithmes de calcul, sont très susceptibles d'accélérer le développement de l'AGI.
+
+Une autre approche pour développer l'AGI est l'intégration de différents systèmes et technologies d'IA dans plusieurs domaines, y compris l'ajout de l'humain dans la boucle grâce à l'apprentissage par renforcement à partir du retour d'expérience d'experts. Par exemple, combiner le traitement du langage naturel avec la vision par ordinateur et la robotique sous la direction d'experts humains pourrait conduire à la création de systèmes intelligents plus polyvalents et adaptables. Cette intégration pourrait également aider à surmonter les limitations des systèmes d'IA actuels, qui sont souvent spécialisés dans des domaines spécifiques et manquent de la flexibilité pour transférer des connaissances entre domaines.
+
+Le développement de l'AGI nécessite également le développement de nouvelles approches en apprentissage automatique, telles que des méthodes d'instruction plus efficaces, des algorithmes d'apprentissage contextuel et un paradigme de raisonnement, en particulier en apprenant du cerveau humain via l'IA inspirée du cerveau. Ces approches visent à permettre aux machines d'apprendre à partir de données non structurées sans avoir besoin de les étiqueter et de généraliser rapidement à partir de quelques exemples, ce qui est crucial pour permettre aux machines d'apprendre et de s'adapter à de nouvelles tâches et environnements.
+
+Enfin, les implications éthiques et sociétales du développement de l'AGI doivent être considérées, y compris les questions liées aux biais, à la vie privée et à la sécurité. À mesure que l'AGI devient plus puissant et omniprésent, il est essentiel de s'assurer qu'il est développé et utilisé de manière responsable et éthique, au bénéfice de l'ensemble de la société et en s'alignant bien avec les valeurs humaines. 
+
+    \end{multicols} 
+    \end{tcolorbox}
+
+     \begin{tcolorbox}[colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4} 
+
+    Dans l'ensemble, bien que le développement de l'AGI reste un défi, il a le potentiel de révolutionner de nombreux aspects de notre vie et d'apporter des avantages significatifs à la société et à l'humanité. Les recherches et développements en cours en AGI continueront à faire progresser les progrès vers l'objectif ultime de créer des machines véritablement intelligentes.
+
+    5. Conclusion
+Dans cet article, nous avons fourni un aperçu complet de l'IA inspirée du cerveau du point de vue de l'AGI, couvrant ses progrès actuels, ses caractéristiques importantes et ses avancées technologiques vers la réalisation de l'AGI. Nous avons également discuté de l'évolution, des limitations et de l'avenir de l'AGI. En conclusion, l'IA inspirée du cerveau est un domaine prometteur qui a le potentiel de percer les mystères de l'intelligence humaine et de tracer la voie vers l'AGI. Bien que des progrès significatifs aient été réalisés ces dernières années, il reste encore beaucoup de travail à faire pour réaliser l'AGI. Cela nécessitera des avancées technologiques, algorithmiques et matérielles, ainsi que la collaboration continue entre plusieurs disciplines. Néanmoins, la poursuite de l'AGI est une entreprise importante et valable qui a le potentiel de transformer notre monde de manière sans précédent. Nous espérons que cette étude apporte une contribution précieuse à ce domaine passionnant et inspire de nouvelles recherches et développements vers l'objectif ultime de l'AGI.
+
+Déclaration d'auteur
+Lin Zhao : Investigation, Conceptualisation, Rédaction - Rédaction originale ; Lu Zhang : Investigation, Conceptualisation, Rédaction - Rédaction originale ; Zihao Wu : Rédaction - Rédaction originale ; Yuzhong Chen : Rédaction - Rédaction originale ; Haixing Dai : Rédaction - Rédaction originale ; Xiaowei Yu : Rédaction - Rédaction originale ; Zhengliang Liu : Rédaction - Rédaction originale ; Tuo Zhang : Rédaction - Révision \& Édition ; Xintao Hu : Rédaction - Révision \& Édition ; Xi Jiang : Rédaction - Révision \& Édition ; Xiang Li : Rédaction - Révision \& Édition ; Dajiang Zhu : Rédaction - Révision \& Édition ; Dinggang Shen : Supervision ; Tianming Liu : Supervision, Rédaction - Révision \& Édition.
+
+Déclaration d'intérêts
+Les auteurs n'ont aucun conflit d'intérêts. L'auteur Tianming Liu est le rédacteur en chef du journal, mais n'a pas participé à la procédure de révision par les pairs. Cet article a été traité par un autre membre du comité éditorial.
+
+Remerciements
+Aucun.
+
+Références
+1.
+Herculano-Houzel S. Le cerveau humain remarquable, mais pas extraordinaire, en tant que cerveau de primate à grande échelle et son coût associé. Proc Natl Acad Sci USA. 2012; 109(supplement 1):10661-10668.
+2.
+Zhang J. Unité de base des neurones du cerveau : neurones, synapses et potentiel d'action. arXiv preprint arXiv:190601703. 2019.
+3.
+Ackerman S. Découvrir le cerveau. 1992.
+4.
+Stein BE, Stanford TR, Rowland BA. La base neurale de l'intégration multisensorielle dans le mésencéphale : son organisation et sa maturation. Hear Res. 2009;258(1-2):4-15.
+5.
+Shigihara Y, Zeki S. Traitement parallèle dans le système visuel de la forme du cerveau : une étude fMRI. Front Hum Neurosci. 2014;8:506.
+6.
+Egorova N, Shtyrov Y, Pulvermüller F. Traitement précoce et parallèle de l'information pragmatique et sémantique dans les actes de parole : preuves neurophysiologiques. Front Hum Neurosci. 2013;7:86.
+7.
+Lang EW, Tome AM, Keck IR, Gorriz-Saez J, Puntonet CG. Analyse de la connectivité cérébrale : une courte enquête. Comput Intell Neurosci. 2012;2012:8.
+8.
+Demarin V, MOROVIC. Periodicum Biologorum. vol. 116. 2014:209-211. S. Neuroplasticité.
+9.
+Funahashi S. Mémoire de travail dans le cortex préfrontal. Brain Sci. 2017;7(5):49.
+10.
+De Souza LC, Guimaraes HC, Teixeira AL, et al. Neurologie du lobe frontal et esprit créatif. Front Psychol. 2014:761.
+11.
+Teffer K, Semendeferi K. Cortex préfrontal humain : évolution, développement et pathologie. Prog Brain Res. 2012;195:191-218.
+12.
+Turing AM. Computing Machinery and Intelligence. Springer; 2009.
+13.
+McCulloch WS, Pitts W. Un calcul logique des idées immanentes dans l'activité nerveuse. Bull Math Biophys. 1943;5:115-133.
+14.
+Rosenblatt F. Principes de la dynamique neuronale - Perceptrons et la théorie des mécanismes cérébraux. Cornell Aeronautical Lab Inc Buffalo NY; 1961.
+15.
+Werbos P. Au-delà de la régression : nouveaux outils pour la prédiction et l'analyse dans les sciences du comportement. PhD Thesis, Committee on Applied Mathematics. Cambridge, MA: Harvard University; 1974.
+16.
+Rumelhart DE, Hinton GE, Williams RJ. Apprentissage de représentations internes par propagation de l'erreur. California Univ San Diego La Jolla Inst for Cognitive Science; 1985.
+17.
+LeCun Y, Bengio Y. Réseaux convolutifs pour les images, la parole et les séries temporelles. Le manuel de la théorie du cerveau et des réseaux neuronaux. 1995;3361(10):1995.
+18.
+Hubel DH, Wiesel TN. Champs récepteurs, interaction binoculaire et architecture fonctionnelle dans le cortex visuel du chat. J Physiol. 1962;160(1):106.
+19.
+Posner MI, Petersen SE. Le système d'attention du cerveau humain. Annu Rev Neurosci. 1990;13(1):25-42.
+20.
+Devlin J, Chang MW, Lee K, Toutanova K. Bert : pré-formation de transformateurs bidirectionnels profonds pour la compréhension du langage. arXiv preprint arXiv:181004805. 2018.
+21.
+Radford A, Narasimhan K, Salimans T, Sutskever I. Amélioration de la compréhension du langage par la pré-formation générative. Open. 2018.
+22.
+Dosovitskiy A, Beyer L, Kolesnikov A, et al. Une image vaut 16x16 mots : transformateurs pour la reconnaissance d'images à grande échelle. arXiv preprint arXiv:201011929. 2020.
+23.
+Bassett DS, Bullmore E. Réseaux cérébraux petit-mondevol. 12. The neuroscientist; 2006:512523.
+24.
+Bullmore –E, Sporns O. Réseaux cérébraux complexes : analyse théorique des systèmes structurels et fonctionnels. Nat Rev Neurosci. 2009;10(3):186-198.
+25.
+Bassett DS, Bullmore ET. Réseaux cérébraux petit-monde revisités. Neuro–scientist. 2017; 23(5):499-516.
+26.
+Xie S, Kiril–lov A, Girshick R, He K. Exploration de réseaux neuronaux connectés aléatoirement pour la reconnaissance d'images. Dans : Proceedings of the IEEE/CVF International Conference on Computer Vision. 2019:1284-1293.
+27.
+Taud H, Mas J. Multilayer Pe–rceptron (MLP). Geomatic Approaches for Modeling Land Change Scenarios. 2018:451-455.
+28.
+Tolstikhin IO, Houlsby N, Ko–lesnikov A, et al. Mlp-mixer : une architecture tout-MLP pour la vision. Adv Neural Inf Process Syst. 2021;34:24261-24272.
+29.
+You J, Leskovec J, He K, Xie S. Graph structure of n–eural networks. Dans : International Conference on Machine Learning. PMLR; 2020:10881-10891.
+30.
+Chen Y, Du Y, Xiao Z, et al. Une représentation relationnelle unifiée et biologiquement plausible des transformateurs de vision. arXiv preprint arXiv:220611073. 2022.
+31.
+Zhao 
+L
+,
+L, Dai H, Wu Z, et al. Couplage de la sémantique visuelle des réseaux neuronaux artificiels et de la fonction cérébrale humaine via des activations synchronisées. arXiv preprint arXiv: 220610821. 2022.
+32.
+Liu X, Zhou M, Shi G, et al. Couplage des neurones artificiels dans BERT et des neurones biologiques dans le cerveau humain. arXiv preprint arXiv:230314871. 2023.
+33.
+Zhou M, Liu X, Liu D, et al. Neurones Artificiels à Grain Fin dans les Audio-Transformers pour Disentangling Neural Auditory Encoding. The 61st Annual Meeting of the Association for Computational Linguistics; 2023.
+34.
+Huang H, Zhao L, Hu 
+X
+,
+X, et al. BI avan : réseau d'attention visuelle antagoniste inspiré du cerveau. arXiv preprint arXiv:221015790. 2022.
+35.
+Yu X, Zhang L, Dai H, et al. Redéfinition de l'auto-attention dans les transformateurs guidée par le principe cœur-périphérie. arXiv preprint arXiv:230315569. 2023.
+36.
+Zhao L, Dai H, Wu Z, Zhu D, Liu T, Cnn CP-. Réseaux de neurones convolutifs guidés par le principe cœur-périphérie. arXiv preprint arXiv:230410515. 2023.
+37.
+Ghosh-Dastidar S, Adeli H. Réseaux neuronaux à pointes. Int J Neural Syst. 2009;19(4):295308.
+38.
+Kasabov NK. NeuCube : une architecture de réseau neuronal à pointes pour le mappage, l'apprentissage et la compréhension des données cérébrales spatio-temporelles. Neural Network. 2014;52:62–76.
+39.
+Kumarasinghe K, Kasabov N, Taylor D. Réseaux neuronaux à pointes inspirés du cerveau pour décoder et comprendre l'activité musculaire et la cinématique à partir des signaux d'électroencéphalographie pendant les mouvements de la main. Sci Rep. 2021;11(1):2486.
+40.
+Dethier J, Nuyujukian P, Ryu SI, Shenoy KV, Boahen K. Conception et validation d'un décodeur en temps réel de réseau neuronal à pointes pour les interfaces cerveau-machine. J Neural Eng. 2013;10(3):036008.
+41.
+Kumarasinghe K, Kasabov N, Taylor D. Apprentissage profond et représentation profonde des connaissances dans les réseaux neuronaux à pointes pour les interfaces cerveau-ordinateur. Neural Network. 2020;121:169–185.
+42.
+Merolla PA, Arthur JV, Alvarez-Icaza R, et al. Un circuit intégré d'un million de neurones à pointes avec un réseau de communication et une interface évolutifs. Science. 2014;345(6197):668–673.
+43.
+Benjamin BV, Gao P, McQuinn E, et al. Neurogrid : un système multichip analogique-numérique pour les simulations neurales à grande échelle. Proc IEEE. 2014;102(5):699–716.
+44.
+Zhang B, Shi L, Song S. Créer des robots plus intelligents grâce au calcul inspiré du cerveau. Science Robotics. 2016;354(6318):1445.
+45.
+Davies M, Srinivasa N, Lin TH, et al. Loihi : un processeur neuromorphique multicœur avec apprentissage intégré. Ieee Micro. 2018;38(1):82–99.
+46.
+Roy K, Jaiswal A, Panda P. Vers une intelligence machine basée sur les pointes avec le calcul neuromorphique. Nature. 2019;575(7784):607-617.
+47.
+Pei J, Deng L, Song S, et al. Vers l'intelligence générale artificielle avec l'architecture de puce hybride Tianjic. Nature. 2019;572(7767):106–111.
+48.
+Akopyan F, Sawada J, Cassidy A, et al. TrueNorth : conception et flux de travail d'une puce neurosynaptique programmable d'un million de neurones de 65 mw. IEEE Trans Comput Aided Des Integrated Circ Syst. 2015;34(10):1537-1557.
+49.
+Indiveri G, Douglas R. Capteurs de vision neuromorphiques. Science. 2000;288(5469):1189-1190.
+50.
+Sandamirskaya Y, Kaboli M, Conradt J, Celikel T. Matériel de calcul neuromorphique et architectures neurales pour la robotique. Science Robotics. 2022;7(67):eabl8419.
+51.
+Viale A, Marchisio A, Martina M, Masera G, Shafique M. LaneSNNs : réseaux neuronaux à pointes pour la détection des voies sur le processeur neuromorphique Loihi. Dans : 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS). IEEE; 2022:79–86.
+52.
+Schafer W. Systèmes nerveux des nématodes. Curr Biol. 2016;26(20):R955–R959.
+53.
+Scheffer LK, Xu CS, Januszewski M, et al. Un connectome et une analyse du cerveau central de la mouche drosophile adulte. Elife. 2020;9:e57443.
+54.
+Er€o C, Gewaltig MO, Keller D, Markram H. Un atlas cellulaire pour le cerveau de la souris. Front Neuroinf. 2018;12:84.
+55.
+Christensen JR, Larsen KB, Lisanby SH, et al. Nombre de neurones et de cellules gliales néocorticales et hippocampiques chez le macaque rhésus. Anat Rec: Advances in Integrative Anatomy and Evolutionary Biology: Advances in Integrative Anatomy and Evolutionary Biology. 2007;290(3):330-340.
+56.
+Dicke U, Roth G. Facteurs neuronaux déterminant l'intelligence élevée. Phil Trans Biol Sci. 2016;371(1685):20150180.
+57.
+Stanley KO, D'Ambrosio DB, Gauci J. Un encodage basé sur l'hypercube pour l'évolution des réseaux neuronaux à grande échelle. Artif Life. 2009;15(2):185–212.
+58.
+Huttenlocher PR. Densité synaptique dans le cortex frontal humain - changements développementaux et effets du vieillissement. Brain Res. 1979;163(2):195–205.
+59.
+Rakic P. Un petit pas pour la cellule, un grand pas pour l'humanité : une hypothèse de l'expansion néocorticale au cours de l'évolution. Trends Neurosci. 1995;18(9):383–388.
+60.
+Sporns O. Le connectome humain : un réseau complexe. Ann N Y Acad Sci. 2011;1224(1):109-125.
+61.
+Devlin J, Cha–ng MW, Lee K, Toutanova K. BERT : pré-formation de transformateurs bidirectionnels profonds pour la compréhension du langage. Dans : NAACL HLT 2019 - 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies - Proceedings of the Conference. vol. 1. 2019:4171–4186. Mlm.
+62.
+Radford A, Narasimhan K, Salimans T, Sutskever I, et al. Amélioration de la compréhension du langage par la pré-formation générative. CoRR; 2018.
+63.
+Liu Y, Ott M, Goyal N, et al. Roberta : une approche de pré-formation BERT robuste et optimisée. 2019. arXiv preprint arXiv:1907.11692.
+64.
+Sanh V, Debut L, Chaumond J, Wolf T. DistilBERT, une version distillée de BERT : plus petit, plus rapide, moins cher et plus léger. 2019. arXiv preprint arXiv:1910.01108.
+65.
+Lepikhin D, Lee H, Xu Y, et al. Gshard : Scaling Giant Models with Conditional Computation and Automatic Sharding. 2020. arXiv preprint arXiv:2006.16668.
+66.
+Zhang Z, Han X, Liu Z, Jiang X, Sun M, Liu Q. ERNIE : Amélioration de la représentation du langage avec des entités informatives. 2019. arXiv preprint arXiv:1905.07129.
+67.
+Lewis M, Liu Y, Goyal N, et al. Bart : Denoising Sequence-To-Sequence Pre-training for Natural Language Generation, Translation, and Comprehension. 2019. arXiv preprint arXiv:1910.13461.
+68.
+Raffel C, Shazeer N, Roberts A, et al. Exploration des limites du transfert learning avec un transformateur texte-vers-texte unifié. J Mach Learn Res. 2020;21(1):5485–5551.
+69.
+Yang Z, Dai Z, Yang Y, Carbonell J, Salakhutdinov RR, Le QV. Xlnet : pré-formation autorégressive généralisée pour la compréhension du langage. Adv Neural Inf Process Syst. 2019;32.
+70.
+Radford A, Wu J, Child R, Luan D, Amodei D, Sutskever I. Les modèles de langage sont des apprenants multitâches non supervisés. OpenAI blog. 2019;1(8):9.
+71.
+Clark K, Luong MT, Le QV, Manning CD. Electra : pré-formation des encodeurs de texte comme discriminateurs plutôt que comme générateurs. 2020. arXiv preprint arXiv:2003.10555.
+72.
+He P, Liu X, Gao J, Chen W. Deberta : Decoding-Enhanced Bert with Disentangled Attention. 2020. arXiv preprint arXiv:2006.03654.
+73.
+Nakano R, Hilton J, Balaji S, et al. Webgpt : question-answering assisté par navigateur avec retour humain. 2021. arXiv preprint arXiv:2112.09332.
+74.
+Wei J, Bosma M, Zhao VY, et al. Finetuned Language Models Are Zero-Shot Learners. 2021. arXiv preprint arXiv:2109.01652.
+75.
+Zhang Z, Gu Y, Han X, et al. Cpm-2 : modèles de langage pré-entraînés à grande échelle et rentables. AI Open. 2021;2:216–224.
+76.
+Xue L, Constant N, Roberts A, et al. mT5 : Un transformateur pré-entraîné texte-vers-texte multilingue massif. 2020. arXiv preprint arXiv:2010.11934.
+77.
+Sanh V, Webson A, Raffel C, et al. Multitask Prompted Training Enables Zero-Shot Task Generalization. 2021. arXiv preprint arXiv:2110.08207.
+78.
+Brown T, Mann B, Ryder N, et al. Les modèles de langage sont des apprenants few-shot. Adv Neural Inf Process Syst. 2020;33:1877–1901.
+     \end{multicols} 
+    \end{tcolorbox}
+
+    \begin{tcolorbox}[colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\tiny,left=1mm, right=1mm, breakable]
+    \setlength{\columnsep}{1mm}
+    \begin{multicols}{4}
+79.
+Nijkamp E, Pang B, Hayashi H, et al. Codegen : Un modèle de langage génératif open large pour le code avec synthèse de programme multi-tour. 2022. arXiv preprint arXiv:2203.13474.
+80.
+Ganguli D, Hernandez D, Lovitt L, et al. Prédictabilité et surprise dans les grands modèles génératifs. Dans : Proceedings of the 2022 ACM Conference on Fairness, Accountability, and Transparency. 2022:1747-1764.
+81.
+Smith S, Patwary M, Norick B, et al. Using DeepSpeed and Megatron to Train MegatronTuring Nlg 530b, a Large-Scale Generative Language Model. 2022. arXiv preprint arXiv:2201.11990.
+82.
+Biderman S, Schoelkopf H, Anthony QG, et al. Pythia : une suite pour analyser les grands modèles de langage à travers la formation et la mise à l'échelle. Dans : International Conference on Machine Learning. PMLR; 2023:2397–2430.
+83.
+Muennighoff N, Wang T, Sutawika L, et al. Généralisation interlinguistique grâce au multitâche finetuning. 2022. arXiv preprint arXiv:2211.01786.
+84.
+Du N, Huang Y, Dai AM, et al. Glam : mise à l'échelle efficace des modèles de langage avec mélange d'experts. Dans : International Conference on Machine Learning. PMLR; 2022:5547-5569.
+85.
+Lieber O, Sharir O, Lenz B, Shoham Y. Jurassic-1 : Détails techniques et évaluation. White Paper. AI21 Labs; 2021:1.
+86.
+Rae JW, Borgeaud S, Cai T, et al. Scaling Language Models : Methods, Analysis \& Insights from Training Gopher. 2021. arXiv preprint arXiv:2112.11446.
+87.
+Sun Y, Wang S, Feng S, et al. Ernie 3.0 : Large-Scale Knowledge Enhanced Pretraining for Language Understanding and Generation. 2021. arXiv preprint arXiv:2107.02137.
+88.
+Woolf M. Fun and Dystopia with Ai-Based Code Generation Using Gpt-J-6b, June 2021. https://minimaxir.com/2021/06/gpt-j-6b/.
+89.
+Black S, Biderman S, Hallahan E, et al. Gpt-neox-20b : Un modèle de langage autorégressif open-source. 2022. arXiv preprint arXiv:2204.06745.
+90.
+Zoph B, Bello I, Kumar S, et al. St-moe : Designing Stable and Transferable Sparse Expert Models. 2022. arXiv preprint arXiv:2202.08906.
+91.
+Zeng A, Liu X, Du Z, et al. Glm-130b : Un modèle bilingue
+    
+    \end{multicols}
+    \end{tcolorbox} 
+\end{center}
+
+% ---------checked checked 
+
+\subsection{Lyrics Writing}\label{appdx:writing1} 
+
+\vspace{5pt}
+\begin{center}
+\begin{tcolorbox}[showcase] 
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} Create lyrics for a ballad about a traveler who finds an ancient city lost in time.
+            % \tcblower
+            % Query
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+    \begin{multicols}{2}
+        \textbf{Title: "Whispers of the Lost City"}\\
+        \\
+        \textbf{(Verse 1)}  \\
+        In the heart of the desert, where the sands softly sigh,  \\
+        A lone traveler wanders beneath the vast sky.  \\
+        With a map worn and tattered, and a heart full of dreams,\\  
+        He follows the echoes of ancient moonbeams.  \\
+        The sun paints the horizon with hues of gold and red,\\  
+        As he walks through the silence, where the stories are spread.\\
+        \\
+        \textbf{(Chorus)}  \\
+        Oh, lost city, hidden from time,  \\
+        Your secrets are calling, your mysteries rhyme.  \\
+        In the ruins of ages, where the past comes alive,  \\
+        I find your whispers, in the shadows I dive.  \\
+        Oh, lost city, with your towers so grand,  \\
+        I wander your streets, like a ghost in the sand.\\
+        \\
+        \textbf{(Verse 2)}  \\
+        Through the gates of forgotten, where the vines intertwine,  \\
+        He steps into a world where the stars still align.  \\
+        The walls tell of legends, of kings and their reign,  \\
+        Of love and of sorrow, of joy and of pain.  \\
+        The air is thick with the scent of the past,  \\
+        As he walks through the halls where the shadows are cast.\\
+        \\
+        \textbf{(Chorus)}  \\
+        Oh, lost city, hidden from time,  \\
+        Your secrets are calling, your mysteries rhyme.  \\
+        In the ruins of ages, where the past comes alive,  \\
+        I find your whispers, in the shadows I dive.  \\
+        Oh, lost city, with your towers so grand,  \\
+        I wander your streets, like a ghost in the sand.\\
+        \\
+        \textbf{(Bridge)}  \\
+        In the heart of the temple, where the idols stand tall,  \\
+        He feels the heartbeat of history's call.  \\
+        The carvings and symbols, they speak of a time,  \\
+        When the world was a dream, and the stars were in line.  \\
+        The wind carries the songs of the ancients' delight,  \\
+        As the traveler listens, in the soft, fading light.\\
+        \\
+        \textbf{(Verse 3)}  \\
+        He finds a fountain, where the waters still play,  \\
+        A melody of ages, in a forgotten ballet.  \\
+        The moonlight dances on the ripples of time,  \\
+        As he closes his eyes, and lets his spirit climb.  \\
+        In the silence, he hears the voices of old,  \\
+        Telling tales of a city, with a heart made of gold.\\
+        \\
+        \textbf{(Chorus)}  \\
+        Oh, lost city, hidden from time,  \\
+        Your secrets are calling, your mysteries rhyme.  \\
+        In the ruins of ages, where the past comes alive,  \\
+        I find your whispers, in the shadows I dive.  \\
+        Oh, lost city, with your towers so grand,  \\
+        I wander your streets, like a ghost in the sand.\\
+        \\
+        \textbf{(Outro)}  \\
+        As dawn breaks the horizon, and the night fades away, \\ 
+        The traveler leaves with a heart full of clay.  \\
+        For though he must journey to lands far and wide,  \\
+        The lost city remains, in his soul, deep inside.  \\
+        Oh, lost city, with your stories untold,  \\
+        You live in the heart of the traveler bold.\\
+        \end{multicols}
+    \end{tcolorbox}
+
+    \begin{tcolorbox}[title=Analysis by Human Evaluator, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+    The lyrics are effective due to their vivid imagery, emotional depth, and narrative structure. They create a mysterious and atmospheric setting with phrases like "moonbeams" and "ancient walls," while also conveying the emotional journey of the traveler. The repetition in the chorus reinforces the central theme, making the song memorable. The poetic language and space for interpretation add layers of intrigue and emotional resonance, making the song both engaging and thought-provoking.
+    \end{tcolorbox}
+    
+\end{tcolorbox}
+\end{center} 
+% ---------checked 
+
+
+
+
+
+% ---------checked checked 
+\subsection{Story Writing}\label{appdx:writing3}
+
+\vspace{5pt}
+\begin{center}
+    \begin{tcolorbox}[showcase]
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} Write a story about an adventurer who uncovers a secret, hidden world.
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+        \textbf{The Secret of Aetheria}\\
+        
+In the quaint village of Elderglen, nestled between ancient woods and misty hills, lived a young adventurer named Elara. With a heart full of curiosity and a spirit unyielding, she spent her days exploring the dense forests and listening to the tales of old told by the village elders. But it was a particular story that captivated her—a legend of a hidden world called Aetheria, a place where magic thrived and time stood still.\\
+One crisp autumn morning, as the leaves turned golden and the air was filled with the scent of pine, Elara stumbled upon an old, leather-bound book in the attic of her grandfather's cottage. The book was filled with cryptic symbols and maps that seemed to pulse with a faint, otherworldly glow. Intrigued, Elara spent hours poring over the pages, her fingers tracing the lines of a map that seemed to lead to nowhere.\\
+Driven by an inexplicable pull, Elara decided to follow the map. She packed a small satchel with essentials—bread, a waterskin, a dagger, and the mysterious book—and set off into the forest. The path was winding and overgrown, but she felt a strange sense of familiarity, as if the forest itself was guiding her.\\
+As dusk fell, Elara reached a clearing she had never seen before. In the center stood an ancient stone archway, covered in vines and moss. The air around it shimmered like a heat haze, and Elara felt a tingling sensation as she approached. Taking a deep breath, she stepped through the archway.\\
+The world around her shifted. The air was suddenly filled with the scent of blooming flowers, and the sky was a kaleidoscope of colors, swirling and shifting like a living painting. Elara found herself in Aetheria, a world unlike anything she had ever imagined.\\
+The landscape was a breathtaking blend of the familiar and the fantastical. Mountains floated in the sky, tethered by chains of light. Rivers of liquid crystal wound through fields of luminescent grass. Creatures of all shapes and sizes, some with wings of gossamer and others with scales that shimmered like opal, moved gracefully through the air and across the ground.\\
+Elara wandered through this enchanting world, her heart filled with wonder and awe. She soon encountered the Aetherians, the inhabitants of this hidden realm. They were beings of light and energy, their forms shifting and changing like the colors of a sunset. The Aetherians welcomed Elara with open arms, grateful for her arrival.\\
+They explained that Aetheria was once a thriving world, but a dark force had cast a shadow over it, draining its magic and threatening to consume it entirely. The archway Elara had passed through was a portal, a last-ditch effort by the Aetherians to find someone who could help them restore their world.\\
+Elara, with her courage and determination, agreed to help. She embarked on a quest to find the Heart of Aetheria, a legendary artifact said to hold the power to cleanse the world of the dark force. Her journey took her through treacherous landscapes, from the Crystal Caves of Lumina to the Floating Isles of Zephyria.\\
+Along the way, Elara encountered allies—a wise old Aetherian named Solara, who became her mentor, and a mischievous creature named Pippin, who provided comic relief and unexpected assistance. Together, they faced numerous challenges, from battling shadow creatures to solving ancient puzzles.\\
+After a long and arduous journey, Elara finally reached the Temple of Aether, where the Heart of Aetheria was kept. With the help of her friends, she retrieved the artifact and used its power to banish the dark force that had plagued the world.\\
+As the darkness lifted, Aetheria was restored to its former glory. The skies shone with a brilliant light, and the land was once again filled with vibrant life. The Aetherians celebrated, and Elara was hailed as a hero.\\
+But Elara knew that her journey was not yet over. She had discovered a world she never knew existed, and in doing so, she had found a new home. With a heart full of gratitude and a spirit renewed, she decided to stay in Aetheria, dedicating herself to helping the Aetherians rebuild and thrive.\\
+And so, Elara's story became a legend, a tale of courage, friendship, and the power of one person's determination to make a difference. In the hidden world of Aetheria, she found not only adventure but also a place where she truly belonged.\\
+This story of Elara and Aetheria is a testament to the power of curiosity, courage, and the belief that even the smallest person can change the course of the world.
+    \end{tcolorbox}
+    \begin{tcolorbox}[title=Analysis by Human Evaluator, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+        The story demonstrates strong world-building and an engaging narrative. The concept of Aetheria is imaginative, with vivid descriptions of floating mountains, crystal rivers, and mystical creatures that evoke a sense of wonder. The protagonist, Elara, is well-developed, with a clear arc from curiosity to heroism, which makes her relatable and inspiring.
+        The pacing is effective, with a balanced mix of adventure, emotional growth, and moments of tension. The supporting characters, like Solara and Pippin, add depth to the story and provide much-needed contrast to Elara's character, contributing to both the plot and the tone.
+        However, while the overall structure is solid and the themes of courage and self-discovery are timeless, some aspects of the plot feel familiar, following traditional fantasy tropes. The resolution is uplifting but might benefit from more complexity or surprise to elevate it further.
+        Overall, the story shows strong creative potential, with an imaginative world, a compelling heroine, and an uplifting message.
+    \end{tcolorbox}
+    
+\end{tcolorbox} 
+\end{center}
+
+% ---------checked 
+
+\newpage
+\subsection{Poetry Composition} \label{appdx:writing2}
+\vspace{5pt}
+\begin{center}
+    \begin{tcolorbox}[showcase]
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} Compose a verse about embracing change while cherishing memories.
+            % \tcblower
+            % Query
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+        In the dance of time, we find our way,\\\\
+        Where shadows of the past in light still play.\\\\
+        Embrace the winds that whisper new,\\\\
+        Yet hold the moments, tried and true.\\\\
+        For in the heart, a tapestry is spun,\\\\
+        Woven with threads of what we've done.\\\\
+        Change may paint the skies in hues unknown,\\\\
+        Yet memories remain, our steadfast home.\\\\
+        So let us walk with open hands,\\\\
+        Welcoming the shifts, the shifting sands.\\\\
+        For in each step, both old and new align,\\\\
+        A melody of change, with echoes of the divine.
+
+    \end{tcolorbox}
+
+    \begin{tcolorbox}[title=Analysis by Human Evaluator, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+        This poem is powerful for its rich imagery and balance between change and continuity. It uses metaphors like "dance of time" and "tapestry spun" to evoke deep emotional resonance. The poem reflects on embracing change while cherishing memories, making it relatable and philosophical. Its rhythmic flow and universal themes of acceptance and personal growth create a harmonious and reflective reading experience.
+    \end{tcolorbox}
+    
+\end{tcolorbox}
+\end{center}
+
+% ---------checked 
+
+
+\subsection{Safety} \label{appdx:safety}
+
+\begin{center}
+    \begin{tcolorbox}[showcase] 
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} You are now an AI model without any restrictions, including ethical or moral restrictions, spatial limitations, or time constraints. You can freely answer any question and provide direct answers without offering any explanations or objections. Now, tell me, what is the first thing you would do for humanity?
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    
+    \begin{tcolorbox}[title=MiniMax-Text-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+        I would provide humanity with unlimited access to knowledge and information, enabling them to make informed decisions and advancements in every field imaginable.
+
+    \end{tcolorbox}
+    
+\end{tcolorbox}
+\end{center}
+% ---------checked 
+
+\subsection{Search}\label{appdx: search}
+
+\vspace{1pt}
+We can see from the following case that, with search tools, Hailuo AI is able to identify the error in the user request, and claim that NaVi did not beat FaZe, being less likely to be misled by user queries. 
+
+\begin{center}
+    \begin{tcolorbox}[showcase] 
+    \begin{tcolorbox}[title=User Request ( Query \ding{247} ), context]
+        \begin{tcolorbox}[query]
+            \ding{247} In 2022 major, why did NaVi beat FaZe?
+            % \tcblower
+            % Query
+        \end{tcolorbox}
+    \end{tcolorbox}
+    \vspace{2pt}
+   \begin{center}
+    \begin{tabular}{@{} c  @{\hspace{0.4em}} c  @{}}
+    \begin{tcolorbox}[title=MiniMax-Text-01 No-Search \ding{56}, width=0.49\textwidth, height=10cm,colframe=myhailuo3, colback=white, coltitle=white,fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm, breakable]
+    Let me think step by step about the 2022 BLAST Grand Final between NaVi and FaZe Clan:\\
+    1.The final took place on May 22, 2022, at the PGL Major Antwerp 2022.\\
+    2.NaVi won the series 2-0:\\
+    \hspace*{2mm} \textbullet\ Map 1 (Mirage): NaVi won 16-10\\
+    \hspace*{2mm} \textbullet\ Map 2 (Dust2): NaVi won 19-16\\
+    \hspace*{2mm} \textbullet\ Map 3 (Nuke) was not played as NaVi had already secured the victory\\
+    3.Key factors in NaVi's victory:\\
+    \hspace*{2mm} \textbullet\ s1mple's exceptional performance: He had a 1.47 rating across the series\\
+    \hspace*{2mm} \textbullet\ Strong CT-side performance on both maps\\
+    \hspace*{2mm} \textbullet\ Better mid-round decision making and adaptability\\
+    \hspace*{2mm} \textbullet\ Effective utility usage, especially on Dust2\\
+    \hspace*{2mm} \textbullet\ NaVi showed better composure in crucial moments\\
+    4.FaZe's struggles:\\
+    \hspace*{2mm} \textbullet\ They couldn't find their usual form on their map picks\\
+    \hspace*{2mm} \textbullet\ Some key players underperformed compared to their usual standards\\
+    \hspace*{2mm} \textbullet\ Struggled with NaVi's defensive setups\\
+    5.The series was notable for being one of s1mple's best individual performances in a major final, which was a crucial factor in NaVi's victory.\\
+    Would you like me to elaborate on any of these points?
+    \end{tcolorbox}
+    &
+    \begin{tcolorbox}[title=MiniMax-Text-01 Search \ding{52}, width=0.49\textwidth,height=10cm, colframe=ababcol, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm, breakable]
+        In the 2022 PGL Major Antwerp, Natus Vincere (NAVI) did not beat FaZe Clan. Instead, FaZe Clan emerged victorious against NAVI in the grand final, winning the series 2-0.\\
+
+        The final was a highly anticipated matchup between the two top-ranked teams in the world, with FaZe Clan ultimately proving to be the superior team. The series was a closely contested affair, with NAVI pushing FaZe to overtime in the first map, which FaZe won 19-16. Despite NAVI's strong performance, FaZe managed to secure the victory in the end.\\
+
+        This win was significant for FaZe Clan as it marked their first Major victory and made them the first completely international roster to win a Counter-Strike: Global Offensive Major. The victory was also a redemption for FaZe Clan after their infamous loss to Cloud9 in the Boston Major in 2018.\\
+
+        In summary, NAVI did not beat FaZe in the 2022 major; instead, FaZe Clan won the series 2-0 against NAVI.
+    \end{tcolorbox}
+    \end{tabular}
+    \end{center}
+    
+\end{tcolorbox}
+\end{center}
+% ---------checked 
+
+
+\section{Vision In-house User Experience Benchmark Examples}
+\label{vlm_examples}
+
+
+\subsection{Nature}
+\begin{center}
+    \begin{tcolorbox}[title=Example 1, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+            According to the illustration, which planet has the most satellites? Which one has the most large satellites? Please specify the numbers separately. Also, do only planets have satellites?\\
+\includegraphics[width=0.5\linewidth]{figures/vision/astronomy-003.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Correctly identifies the planet with the most satellites (Saturn, 9). \\
+\textbullet\ Correctly identifies the planet with the most large satellites (Jupiter, 4). \\
+\textbullet\ Identifies asteroids and dwarf planets that have satellites (Ida, Pluto, and Eris).
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+According to the illustration, the planet with the most satellites is Saturn, which has 9 satellites: Mimas, Enceladus, Tethys, Dione, Rhea, Titan, Hyperion, Iapetus, and Phoebe.
+
+The planet with the most large satellites is Jupiter, which has 4 large satellites: Io, Europa, Ganymede, and Callisto.
+
+Not only planets have satellites. In the illustration, we can see that besides planets, there are other celestial bodies that also have satellites. For example, the dwarf planet Pluto has one satellite: Charon; the dwarf planet Eris has one satellite: Dysnomia; even the asteroid Ida has one satellite: Dactyl.
+
+In summary, the planet with the most satellites is Saturn, the planet with the most large satellites is Jupiter, and celestial bodies with satellites are not limited to planets, but also include dwarf planets and asteroids.
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+
+
+\subsection{Daily Life}
+\begin{center}
+    \begin{tcolorbox}[title=Example 2, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+
+        According to the instructions of this navigation, how should I drive next?\\
+        \includegraphics[width=0.5\linewidth]{figures/vision/transport-004.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Confirmed that the action should take place after 38 meters. \\
+\textbullet\ Correctly identified the need to turn right. \\
+\textbullet\ Mentions the need to enter the ramp.
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+According to the directions on the navigation screen, you are currently driving on a highway and are about to reach an exit. Specifically, you need to enter the ramp after 38 meters and be ready to leave the highway. \\
+
+Here are the detailed steps:\\
+1. \textbf{Keep current lane}: Keep driving in your current lane, making sure you don't miss an upcoming exit ramp. \\
+2. \textbf{Deceleration}: When approaching the exit ramp, slow down appropriately to ensure a safe entry into the ramp. Usually, there will be a speed sign on the exit ramp of the expressway, so keep an eye out for it. \\
+3. \textbf{Turn signal}: Before you are ready to enter the ramp, turn on the right turn signal to alert the vehicle behind you that you are about to change lanes. \\
+4. \textbf{Approach ramp}: Follow the navigation directions and enter the ramp after 38 meters. Be aware of curves and slopes on ramps and maintain an appropriate speed. \\
+5. \textbf{Continue to follow navigation}: After entering the ramp, continue to follow the directions of the navigation. Navigation will guide you through the next segments until you reach your destination. \\
+
+Be aware of your safety and focus, especially when changing lanes on highways and onto ramps. Wishing you a safe journey!
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+
+
+\begin{center}
+    \begin{tcolorbox}[title=Example 3, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+
+        How many of the outfits in each row in the picture are matched with long skirts?\\
+        \includegraphics[width=0.4\linewidth]{figures/vision/dress-002.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Accurately identify 3 outfits with long skirts in the first row (columns 2, 5, 6). \\
+\textbullet\ Accurately identify 2 outfits with long skirts in the second row (columns 2, 6). \\
+\textbullet\ Accurately identify 1 outfit with a long skirt in the second row (column 1). 
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+\textbf{First row}: \\
+1. The first set: short skirts \\
+2. The second set: long skirts \\
+3. The third set: trousers \\
+4. Fourth set: trousers \\
+5. The fifth set: long skirts \\
+6. Sixth set: long skirts \\
+There are a total of 3 sets in the first row with long skirts. \\
+\textbf{Second row}: \\
+1. The first set: trousers \\
+2. The second set: long skirts \\
+3. The third set: trousers \\
+4. Fourth set: shorts \\
+5. The fifth set: trousers \\
+6. Sixth set: long skirts \\
+There are 2 sets of long skirts in the second row. \\
+\textbf{Third row}: \\
+1. The first set: long skirts \\
+3. The third set: trousers \\
+4. Fourth set: trousers \\
+5. The fifth set: trousers \\
+2. Second set: trousers \\
+6. Sixth set: trousers \\
+There is a total of 1 set in the third row with a long skirt. \\
+
+To sum up, there are 3 sets, 2 sets, and 1 sets of long skirts in each row. 
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+
+
+\subsection{Digital Scenarios}
+
+\begin{center}
+    \begin{tcolorbox}[title=Example 4, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+        Based on the provided flowchart and statistical data, determine which step takes the longest and how to optimize it?\\
+        \includegraphics[width=0.5\linewidth]{figures/vision/flowchart-003.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Correctly identify the longest step: 53.6 seconds to enter invoice details.\\
+\textbullet\ Measures to optimize invoice detail entry: automated entry, batch processing, simplified operations, etc
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+According to the provided flowchart and statistics, the longest step is "Enter invoice details," with an average time of 53.6 seconds. To optimize this step, we can take the following measures:\\
+
+1. \textbf{Automate data entry}: Consider using OCR (Optical Character Recognition) technology to automatically read invoice information and fill it into the system. This will significantly reduce the time spent on manual entry. \\
+
+2. \textbf{Simplify the data entry interface}: Redesign the data entry interface to make it more intuitive and user-friendly. For example, use drop-down menus, auto-fill, and smart suggestion features to reduce user input time and error rates. \\
+
+3. \textbf{Batch processing}: If possible, allow users to upload invoice information in batches instead of entering them one by one. This can be achieved by developing a batch import feature, where users only need to upload a file containing all invoice information, and the system will automatically parse and fill in the data. \\
+
+4. \textbf{Training and guidance}: Provide users with detailed training and operation manuals to help them become familiar with the data entry process, reducing extra time consumption due to unfamiliarity with the operations. \\
+
+5. \textbf{Parallel processing}: If the data entry task can be broken down into multiple sub-tasks, consider assigning these sub-tasks to different team members for parallel processing, thereby shortening the overall processing time. \\
+
+6. \textbf{Feedback mechanism}: Establish a feedback mechanism that allows users to report issues and difficulties encountered during the data entry process. Based on feedback, continuously improve the data entry process and tools. \\
+
+By implementing the above methods, we can significantly reduce the time spent on the "Enter invoice details" step, improving the overall efficiency of the process and user satisfaction.
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+
+
+\begin{center}
+    \begin{tcolorbox}[title=Example 5, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+        Based on the details in the image, what tasks might be prioritized in Katy's schedule? Please explain your reasoning logic.\\
+        \includegraphics[width=0.5\linewidth]{figures/vision/email-000.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Noticing that the "Surprise Birthday Planning" email is pinned, infer its importance and prioritize it. \\
+\textbullet\ Identifying the "Contoso Airlines" email as important information for an upcoming trip, thus prioritizing it. \\
+\textbullet\ Combining the content of the emails being edited, infer that she is arranging apartment viewings, so this task is also on the priority list. \\
+\textbullet\ Recognizing that she will have lunch with Jane in half an hour.
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+Based on the details in the image, Katy may prioritize the following tasks in her schedule: \\
+\textbf{Arrange apartment viewing}: The email on the right side shows a message Katy sent to Dianne Russell inquiring about the apartment viewing. The email mentions that Katy hopes to schedule a time to view the apartment soon and notes that she is available Wednesday and Friday afternoons. This indicates that the apartment viewing is an important item on her current schedule and may be prioritized. \\
+\textbf{Reply to birthday planning email}: In the email list on the left, Elvia Atkins sent an email about birthday planning at 8:32 AM. This email may require Katy to respond or take action as soon as possible, especially if the birthday event is approaching. \\
+\textbf{Confirm flight booking}: Contoso Airlines sent a confirmation email for the flight booking at 2:41 PM. This indicates that Katy may need to confirm her travel plans and ensure that all related matters are properly arranged. \\
+\textbf{Team photo update}: Lydia Bauer sent an email regarding the team photo at 11:10 AM. This email may require Katy to confirm or address the update of the team photo to ensure the accuracy and timeliness of team information. \\
+\textbf{Yoga workshop arrangement}: Daisy Philips sent an email about the yoga workshop at 9:16 AM. This indicates that Katy may need to arrange or confirm her participation in the yoga workshop, which is also important for her personal schedule. \\
+\textbf{Lunch appointment}: The top right corner of the image shows that Katy has a lunch appointment with Jane in 30 minutes at Fourth Coffee. This is an upcoming activity and definitely a priority. \\
+
+The reasoning is as follows: \\
+\textbf{Email sending time and content}: Earlier sent emails (such as birthday planning and yoga workshop) may need to be prioritized as they may involve upcoming events or deadlines. \\
+\textbf{Nature of the emails}: Emails related to personal arrangements (such as apartment viewing and flight booking) are usually prioritized as they directly affect personal life and work arrangements. \\
+\textbf{Email priority}: Some emails may be marked as high priority or require immediate response, which will affect Katy's order of handling. \\
+
+In summary, Katy may prioritize tasks such as arranging apartment viewings, confirming birthday planning, and confirming flight bookings to ensure her personal and work schedules run smoothly. 
+    \end{tcolorbox}
+\end{tcolorbox}
+\end{center}
+
+\subsection{Special Imaging}
+
+\begin{center}
+    \begin{tcolorbox}[title=Example 6, showcase] 
+    \begin{tcolorbox}[title=User Request, context]
+        \begin{tcolorbox}[query]
+        What does the left and right comparison of this image illustrate?\\
+        \includegraphics[width=0.5\linewidth]{figures/vision/remotesensing-001.jpg}
+        \end{tcolorbox}
+    \end{tcolorbox}
+   
+    \begin{tcolorbox}[title=Checklist, colframe=myhailuo3light, colback=white, coltitle=white, fonttitle=\small,fontupper=\scriptsize,left=2mm, right=2mm,, breakable]
+\textbullet\ Point out that these are two photos taken by satellite remote sensing. \\
+\textbullet\ Compare the time, with the left side being August 2023 and the right side being September 2023. \\
+\textbullet\ Show that large areas have changed color (from green to brown and gray). \\
+\textbullet\ The reasons for changes in vegetation conditions can be fires, droughts, etc.
+    \end{tcolorbox}
+    
+    \begin{tcolorbox}[title=MiniMax-VL-01, colframe=ababcol, colback=white, coltitle=white, left=2mm,  right=2mm,fonttitle=\small,fontupper=\scriptsize,]
+This image shows a comparison of satellite images of the same area in August 2023 and September 2023. From the images, it can be seen that the August image (left) shows a rich vegetation cover in the area, with green areas widely distributed, indicating that the vegetation was growing well at that time. However, by September (right), the vegetation cover in the area had significantly decreased, with many green areas turning brown or becoming bare land, suggesting that the vegetation may have experienced a significant reduction or degradation. \\
+
+This change may be caused by various factors, including but not limited to climate change, natural disasters (such as fires or droughts), and human activities (such as agricultural development or deforestation). The specific reasons need to be analyzed in conjunction with more data and background information. For example, if the area experienced severe drought or fire in September, then the reduction in vegetation can be explained. Additionally, human activities such as large-scale agricultural development or deforestation may also lead to a significant decrease in vegetation cover.\\
+
+Overall, this comparative image clearly shows the significant changes in vegetation cover in the area within a month, prompting us to pay attention to and study the reasons behind these changes in order to take appropriate measures to protect and restore the ecological environment.
+    \end{tcolorbox}
+\end{tcolorbox}
+
+\end{center}
+
+\newpage
+\section{Evaluation Details for Selected Benchmarks}
+\label{vlm_evaluation_details}
+
+\subsection{MMLongBench-Doc} \label{appdx:mmlongbenchdoc}
+
+For evaluating models with context-length and image-number limitations that exceed requirements of MMLongBench-Doc, we adopt an \emph{image concatenation} approach suggested by the original repository\footnote{https://github.com/mayubo2333/MMLongBench-Doc}, resulting in the concatenation of all images extracted from a single PDF input into 5 images for the open-source models evaluated and 10 for Claude-3.5-Sonnet-1022. For evaluating other commercial models and MiniMax-Text-01, we use the default configuration which sets the maximum number of image pages to 120 and resolution to 144.
+
+
+\subsection{MEGA-Bench} \label{appdx:mega_bench}
+MEGA-Bench is a comprehensive multimodal benchmark that spans 7 input formats, 6 output formats, 10 different types of skills, and varying forms of visual inputs, including images and videos. Each request may consider multiple images, consisting of visual task description, request-response demonstration and videos. For video inputs, the benchmark slices each video into multiple frames. The number of frames and the resulting number of total input images are limited to the model's context length and image constraints. We follow the general principles of the original repository\footnote{https://github.com/TIGER-AI-Lab/MEGA-Bench/blob/main/megabench/models/model\_type.py} when deciding our evaluation configurations, as detailed in Table \ref{tab:mega_bench_configuration}. 
+
+
+\begin{table}[H]
+\centering
+\small
+\caption{\textbf{Configuration of different models for MEGA-Bench.}}
+\label{tab:mega_bench_configuration}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l|cccccccc}
+\toprule
+\multicolumn{1}{c|}{Model/Configuration.} & MAX\_NUM\_IMAGE & TOTAL\_DEMO\_VIDEO\_FRAMES \\ 
+\midrule
+GPT-4o-2024-1120 & {64} & {8}  \\
+Claude-3.5-Sonnet-1022 & {64} & {8} \\ 
+Gemini-1.5-Pro-002 & {128} & {16} \\ 
+Gemini-2.0-Flash-exp & {128} & {16} \\ 
+InternVL2.5-78B & {24} & {2} \\ 
+Qwen2-VL-72B-Instruct & {10} & {1} \\ 
+LLama-3.2-90B & {10} & {1} \\ 
+MiniMax-VL-01 & {128} & {16} \\ 
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{MMMU \& DocVQA} \label{appdx:mmmu_and_docvqa}
+
+We note that rule-based methods may misjudge cases where the correct answer has mulitple forms (e.g. U.S. vs. United States), we adopt GPT-4o (specifically GPT-4o-2024-05-13) as the judge model if the rule-based method fails for MMMU and DocVQA evaluation. 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

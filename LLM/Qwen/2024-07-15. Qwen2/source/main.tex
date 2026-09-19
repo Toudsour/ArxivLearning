@@ -1,0 +1,94 @@
+
+\documentclass{article} %
+
+\PassOptionsToPackage{hyphens}{url}
+
+\usepackage{iclr2023_conference,times}
+
+\input{math_commands.tex}
+
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{colortbl}
+\usepackage[utf8]{inputenc}
+\definecolor{lightgray}{rgb}{0.9,0.9,0.9}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\usepackage{multirow}
+\usepackage{colortbl}
+\usepackage{tabularx}
+\usepackage{blindtext}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18} 
+\usepackage{tikz}
+\usetikzlibrary{er,positioning,bayesnet}
+\usepackage[inline]{enumitem}
+\usepackage{makecell}
+\usepackage{siunitx}
+\usepackage{nicefrac}
+\usepackage{listings}
+\usepackage[raster,skins]{tcolorbox} %
+\usepackage{adjustbox}
+
+
+\newcommand{\specialcell}[2][c]{%
+  \begin{tabular}[#1]{@{}c@{}}#2\end{tabular}}
+
+\title{Qwen2 Technical Report}
+\author{
+\\
+\parbox{\linewidth}{An Yang, Baosong Yang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Zhou, Chengpeng Li, Chengyuan Li, Dayiheng Liu, Fei Huang, Guanting Dong, Haoran Wei, Huan Lin, Jialong Tang, Jialin Wang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Ma, Jianxin Yang, Jin Xu, Jingren Zhou, Jinze Bai, Jinzheng He, Junyang Lin, Kai Dang, Keming Lu, Keqin Chen, Kexin Yang, Mei Li, Mingfeng Xue, Na Ni, Pei Zhang, Peng Wang, Ru Peng, Rui Men, Ruize Gao, Runji Lin, Shijie Wang, Shuai Bai, Sinan Tan, Tianhang Zhu, Tianhao Li, Tianyu Liu, Wenbin Ge, Xiaodong Deng, Xiaohuan Zhou, Xingzhang Ren, Xinyu Zhang, Xipin Wei, Xuancheng Ren, Xuejing Liu, Yang Fan, Yang Yao, Yichang Zhang, Yu Wan, Yunfei Chu, Yuqiong Liu, Zeyu Cui, Zhenru Zhang, Zhifang Guo, and Zhihao Fan}
+\AND
+Qwen Team, Alibaba Group\thanks{Authors are ordered alphabetically by the first name.}\\
+}
+
+
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+\iclrfinalcopy
+\begin{document}
+
+
+\maketitle
+
+\begin{abstract}
+This report introduces the Qwen2 series, the latest addition to our large language models and large multimodal models. 
+We release a comprehensive suite of foundational and instruction-tuned language models, encompassing a parameter range from 0.5 to 72 billion, featuring dense models and a Mixture-of-Experts model. 
+Qwen2 surpasses most prior open-weight models, including its predecessor Qwen1.5, and exhibits competitive performance relative to proprietary models across diverse benchmarks on language understanding, generation, multilingual proficiency, coding, mathematics, and reasoning.
+
+\smallskip
+The flagship model, Qwen2-72B, showcases remarkable performance: 84.2 on MMLU, 37.9 on GPQA, 64.6 on HumanEval, 89.5 on GSM8K, and 82.4 on BBH as a base language model. 
+The instruction-tuned variant, Qwen2-72B-Instruct, attains 9.1 on MT-Bench, 48.1 on Arena-Hard, and 35.7 on LiveCodeBench. 
+Moreover, Qwen2 demonstrates robust multilingual capabilities, proficient in approximately 30 languages, spanning English, Chinese, Spanish, French, German, Arabic, Russian, Korean, Japanese, Thai, Vietnamese, and more, underscoring its versatility and global reach.
+
+\smallskip
+To foster community innovation and accessibility, we have made the Qwen2 model weights openly available on Hugging Face\footnote{\url{https://huggingface.co/Qwen}} and ModelScope\footnote{\url{https://modelscope.cn/organization/qwen}}, and the supplementary materials including example code on GitHub\footnote{\url{https://github.com/QwenLM/Qwen2}}. 
+These platforms also include resources for quantization, fine-tuning, and deployment, facilitating a wide range of applications and research endeavors.
+
+\end{abstract}
+\clearpage
+
+\tableofcontents
+\clearpage
+
+\input{content/intro.tex}
+\input{content/model_tokenizer.tex}
+\input{content/pretraining}
+\input{content/posttraining}
+\input{content/experiments.tex}
+\input{content/conclusion}
+
+\clearpage
+
+\bibliography{biblio}
+\bibliographystyle{iclr2023_conference}
+\clearpage
+
+
+\end{document}

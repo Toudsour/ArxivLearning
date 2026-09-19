@@ -1,0 +1,26 @@
+\paragraph{Accuracy to User Provided Context}
+\label{subsec:factuality-user-context}
+
+Section~\ref{subsec:expertise_qa} has examined improvements of the Gemini 1.5 models to generate accurate responses with respect to open world knowledge. Here, we further evaluate how well our models can generate accurate text responses that are well-grounded based on a specific user-provided context. Our results show that Gemini 1.5 models have significantly improved over the 1.0 models in this task too, enhancing accuracy by 4-5\% and reducing inaccuracies by 6-7\%.
+
+Here we use a subset of the Qasper dataset \cite{dasigi-etal-2021-dataset} for evaluation. The original Qasper dataset includes over 5,000 questions for arXiv articles, where most of them have “gold” responses or rater-provided supporting evidence. To avoid possible data contamination issues, we selected a subset of the questions from the whole dataset without any provided gold responses or supporting evidence. We also filtered out questions that the original raters of the dataset marked as not answerable. This ends up with 158 questions for 145 articles, where the average length of the articles is $5,138$ tokens. We provided the whole content of an article as context in addition to a question as model input.
+
+We ask human raters to assess the accuracy of model responses based on the question and the full text of the article. The raters came from a third-party vendor’s rater pool with STEM background and are effective for accuracy evaluation. The raters judged each sentence in model responses by the accuracy of information and the severity of the inaccuracies (if any). Details of the evaluation questions and options are described in Appendix~\ref{app:factuality-user-context}. We report the proportions of accurate, inaccurate, and severely inaccurate response sentences in Table~\ref{tab:lcf_factuality}.
+
+Results show that the 1.5 models all significantly outperformed the 1.0 Pro and Ultra models in this evaluation with 4-5\% higher accuracy and 6-7\% lower inaccuracies (including severe cases). In addition, we did not observe significant differences between 1.5 Flash and Pro in this task, showing that our 1.5 models are consistently accurate regardless of model size.
+
+\begin{table}[t]
+\centering
+\normalsize
+\begin{tabular}{lrrrr}
+\toprule
+\multicolumn{1}{l}{\multirow{2}{*}{\normalsize\textbf{Measure}}} & \multicolumn{4}{c}{\textbf{Gemini}} \\\cmidrule{2-5}
+& \textbf{1.0 Pro} & \textbf{1.0 Ultra} & \textbf{1.5 Flash} & \textbf{1.5 Pro} \\\midrule %
+Accuracy                 & 86.9\% ±0.9\%    & 86.1\% ±1.5\%    & \sota{91.6\%} ±0.6\%    & 91.1\% ±0.5\% \\
+Inaccuracies             & 8.2\% ±0.7\%     & 9.5\% ±1.1\%     & 2.2\% ±0.3\%            & \sota{2.2\%} ±0.2\% \\
+Severe Inaccuracies      & 7.5\% ±0.7\%     & 9.0\% ±1.1\%     & 1.6\% ±0.2\%            & \sota{1.6\%} ±0.2\% \\
+\bottomrule
+\end{tabular}
+\caption{Human evaluation of accuracy and inaccuracy at sentence level for Gemini 1.0 and 1.5 models.}
+\label{tab:lcf_factuality}
+\end{table}

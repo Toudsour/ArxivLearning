@@ -1,0 +1,2 @@
+To automatically generate questions we follow the process below.
+First, the books get annotated with coreference chains of the entities based on a supervised system. Then, most relevant passages for an entity get selected via retrieval using the coreference annotation for the entity in question.  We take the top most relevant entities and produce those questions using Gemini 1.0 Ultra. We apply two filtering methods; cycle-consistency in order to filter out questions not answered correctly and followed by a human evaluation. 

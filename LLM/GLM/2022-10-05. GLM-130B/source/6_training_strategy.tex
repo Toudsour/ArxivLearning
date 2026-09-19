@@ -1,0 +1,249 @@
+
+\input{4_parallel}
+
+
+\section{The Training Stability of \glm}
+
+The training stability is the decisive factor in \glm's quality, which is also largely impacted by the number of tokens it passes through~\citep{hoffmann2022training}. 
+Thus, given the computing usage constraint, there has to be a trade-off between efficiency and stability with regard to floating-point (FP) formats: 
+low-precision FP formats (e.g., 16-bit precision---FP16) improve computing efficiency but are prone to overflow and underflow errors, resulting in training collapses. 
+
+ \begin{wrapfigure}{r}{4.3cm}
+    \centering
+    \vspace{-3mm}
+    \includegraphics[width=\linewidth]{figures/shrink-small.pdf}
+    \vspace{-7mm}
+    \caption{EGS reduces gradient scale and variance to stabilize LLMs' pre-training.}
+    \label{fig:shrink}
+    \vspace{-8mm}
+\end{wrapfigure}
+
+\vvpara{Mixed-Precision.}
+We follow the common practice of a mixed-precision~\citep{micikevicius2018mixed} strategy (Apex O2), i.e., FP16 for forwards and backwards and FP32 for optimizer states and master weights, to reduce the GPU memory usage and improve training efficiency. 
+Similar to OPT-175B and BLOOM-176B (C.f. Figure~\ref{fig:collapse} in Appendix), the training of \glm faces frequent loss spikes resulted from this choice, which tends to become increasingly frequent as the training goes on. 
+The precision related spikes are often without clear reasons: % or at least not due to bad data as suggested by PaLM: 
+some recover on their own; others come with a portent of suddenly soaring gradient norm and eventually a spike or even NaN in loss. 
+%In addition, PaLM reports that no bad patterns are observed from data when spikes occur. 
+OPT-175B attempted to fix by manually skipping data and adjusting hyper-parameters; BLOOM-176B did so via the embedding norm technique~\citep{dettmers20218}. %\yuxiao{xxxxx}
+We spent months to empirically investigate the spikes and realize that a few issues emerge when transformers scale up: 
+
+First, the transformer main branch's value scale can be extremely large in deeper layers if using Pre-LN. 
+This is addressed in \glm by using DeepNorm based Post-LN (Cf.  Section ~\ref{sec:glm-arch}), which makes the value scale always bounded. 
+
+Second, the attention scores grow so large that they exceed FP16's range, as the model scales up. 
+There are a few options to overcome this issue in LLMs. 
+In CogView~\citep{ding2021cogview}, PB-Relax is proposed to remove bias terms and deduct extremum value in attention computation to avoid the problem, which unfortunately does not help avoid disconvergence in \glm. 
+In BLOOM-176B, the BF16 format is used instead of FP16, due to its wide range of values on NVIDIA Ampere GPUs (i.e., A100). 
+However, BF16 consumes $\sim$15\% more run-time GPU memory than FP16 in our experiments due to its conversion to FP32 in gradient accumulation, and more importantly it is not supported on other GPU platforms (e.g., NVIDIA Tesla V100), limiting the accessibility of produced LLMs. 
+Another option from BLOOM-176B is to apply embedding norm with BF16, but in sacrifice of a significant penalty on model performance, as they notice that embedding norm can harm model's zero-shot learning (Cf. Section 4.3 in~\citep{scao2022what}). %\yuxiao{ the embedding norm based technique, which  xxxx xxx}
+
+
+%  \begin{wrapfigure}{r}{5.5cm}
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/shrink-small.pdf}
+%     \vspace{-6mm}
+%     \caption{Gradient shrink on embedding layer stabilizes \glm's training. (a) Preliminary experiments on GLM-base show that gradient norm for embedding layer can be much larger; (b) 40B-scale testing shows that embedding gradient shrink is necessary for LLM training.}
+%     \label{fig:shrink}
+%     \vspace{-6mm}
+% \end{wrapfigure}
+
+\vvpara{Embedding Layer Gradient Shrink (EGS).}
+Our empirical search identifies that the gradient norm can serve as an informative indicator of training collapses. %, which was also discovered in vision transformers~\citep{chen2021empirical} as we later realized. 
+Specifically, we find that 
+%, which accords with observations from vision transformers~\citep{chen2021empirical,ding2021cogview}: 
+a training collapse usually lags behind a ``spike'' in gradient norm by a few training steps. %\todo{do we need evidence here, or delete it?}
+Such spikes are usually caused by the embedding layer's abnormal gradients, as we observe that its gradient norm is often several magnitude larger that those of other layers in \glm's early stage training (Cf. Figure~\ref{fig:shrink} (a)). 
+In addition, it tends to fluctuate dramatically in the early training. 
+The problem is handled in vision models~\citep{chen2021empirical} via freezing the patch projection layer. 
+Unfortunately, we cannot freeze the training of the embedding layer in language models.
+
+Finally, we find the gradient shrink on embedding layers could overcome loss spikes and thus stabilize \glm's training. 
+It is first used in the multi-modal transformer CogView~\citep{ding2021cogview}. 
+% This technique is originally used in the text-to-image transformer CogView. 
+Let $\alpha$ be the shrinking factor, the strategy can be easily implemented via
+%\begin{equation}
+  $  \mathsf{word\_embedding} = \mathsf{word\_embedding} * \alpha + \mathsf{word\_embedding.detach()} * (1 - \alpha)$. 
+%\end{equation}
+Figure~\ref{fig:shrink} (b) suggests that empirically, setting $\alpha=0.1$ wipes out most spikes we would have met, with negligible latency. 
+
+
+In fact, the final \glm training run only experiences three late-stage loss divergence cases, though it fails numerous times due to hardware failures. 
+For the three unexpected spikes, it turns out further shrinking the embedding gradient can still help stabilize the \glm training. 
+%For hardware failures, they can be recovered via adjustments over some of the configurations above, mostly on the learning rate and shrinking factor
+See the training notes and Tensorboard logs in our code repository
+% \footnote{\url{https://github.com/THUDM/GLM-130B/tree/main/logs}} 
+for details. 
+% \yuxiao{change the link to an anonymous  one}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\hide{%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Training Strategy}
+
+
+The root cause of  is that there is a trade-off between training efficiency and stability with regard to floating-point (FP) formats:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+\item \textbf{Efficiency}: low-precision FP formats (e.g., FP16) reduce memory and computation costs
+\item \textbf{Stability}: low-precision FP formats are prone to overflow and underflow, resulting in collapses
+\end{itemize}
+
+\input{4_parallel}
+
+\subsection{Stability: Systematic and Numerical Challenges}
+
+ Modern computing devices such as NVIDIA A100s and TPUs support 16-bit precision computation with much higher throughput compared to 32-bit precision. 
+Therefore, it has become a de facto practice to train language models with mixed-precision~\citep{micikevicius2018mixed} to reduce GPU memory usage and improve computation efficiency without hurting performance. 
+However, as far as we have observed, LLMs are far more vulnerable to loss spikes in the mixed-precision setup than smaller ones, which is well-aligned with other LLMs' observations (C.f. Figure~\ref{fig:collapse} in Appendix) such as OPT-175B~\citep{zhang2022opt} and BLOOM-176B~\citep{scao2022what}.
+
+Handling these unexpected spikes has been the most challenging part in \glm's training. 
+We empirically ascribe them into structural and numerical instability:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+\item \textbf{Systematic Instability}:
+which tends to appear in the early stage of training. 
+Its appearance is often accompanied with a gradual but steady rise in gradient norm. 
+Skipping data or adjusting hyper-parameters do not eliminate, but only make it happen at other random neighboring steps. 
+
+\item \textbf{Numerical Instability}:
+which instead tends to occur in the late stage of training and becomes increasingly frequent as the training goes on. 
+Its resultant spikes are often without clear reasons: some recover on their own; others come with a portent of suddenly soaring gradient norm and eventually a spike or even NaN in loss, as the model has been optimized by the abnormal gradients. 
+\end{itemize}
+
+We refer to the first type of instability as \emph{systematic}, since regardless of its optimization configuration, a model just cannot converge ideally owing to its current setup (i.e., model architectures and mixed-precision training strategies). 
+To eliminate consequent disconvergence, a more stable model architecture and proper mixed-precision strategies are necessary.
+
+The second type of instability is referred to as \emph{numerical}, since we believe it is likely to derive from some unknown numerical reasons in 16-bit precision training.
+Its related spikes can be mitigated via re-loading the model from a checkpoint 100 to 200 iterations ahead with data skipping, or changing hyper-parameters such as the learning rate.
+Such instability may not arise from bad data samples as is previously assumed, because changing the learning rate also allows the model to go through them.
+Authors of~\citep{chowdhery2022palm} also report that no bad patterns have been observed from data causing training spikes in their examination.
+Thus, numerical spikes are likely to occur only when a certain model goes through certain data, and can be avoided by applying some perturbation to the training process.
+
+Due to the large cost of LLM training, conquering these spikes are crucial: it would be a tragedy if the training diverged on the half road and turned out unrecoverable. 
+We conduct plenitude of experiments spanning few months to find several effective strategies to stabilize \glm's training.
+% And to balance these two aspects, we, as well as other open-access LLMs (e.g., OPT-175B~\citep{zhang2022opt}, BLOOM-176B~\cite{scao2022what}) have paid great efforts to find solutions. 
+
+\begin{insight}
+\rm It is both systematic and numerical instabilities that LLMs suffer from in training, which takes us months to identify and conquer from scratch in \glm.
+\end{insight}
+
+\vvpara{Mixed-precision strategy.} 
+Mixed-precision~\citep{micikevicius2018mixed} training with FP16 has become a default in mainstream frameworks such as DeepSpeed~\citep{rasley2020deepspeed}.
+A common mixed-precision training strategy (Apex O2) is as follows: forward and backward are calculated in pure 16-bit precision (FP16), but the optimizer states and master weights are FP32 are used in the optimization.
+However, such a strategy is prone to meet severe numerical instability in a conventional transformer architecture when a model scales up, due to its two main bottlenecks:
+\begin{itemize}[leftmargin=*,itemsep=0pt,parsep=0.2em,topsep=0.0em,partopsep=0.0em]
+    \item Under Pre-LN, the transformer main branch's value scale can be extremely large in deeper layers.
+    \item As a model scales up, attention scores grow so large that they exceed FP16's representation scope.
+\end{itemize}
+
+For the first bottleneck, our use of DeepNorm (a variant of Post-LN) servers as LayerNorm in the main branch, so the value scale is always bounded. 
+For the second bottleneck, CogView~\citep{ding2021cogview} proposes PB-Relax to remove bias terms in attention's linear projection and deduct the largest attention score from each attention score matrix to avoid the problem. 
+Nevertheless, the technique does not eliminate disconvergence in \glm, probably due to its gigantic size.
+ 
+As a remedy for fp16's narrow representation range, NVIDIA Ampere GPUs provide BF16 floating-point format (adopted by BLOOM 176B) to mitigate the problem. 
+Nevertheless, BF16's dissupport on other computing platforms (e.g., NVIDIA Tesla V100) has significantly hampered its wider applications.
+In practice, we also notice that compared to FP16, BF16 requires around 15\% additional run-time GPU memory due to its necessary conversion to FP32 in gradient accumulation.
+
+To support as many researchers and developers as possible, \glm thus chooses FP16 as its training floating-point format. 
+On the other hand, it means our model is faced with more stability challenges, as is also reported in another FP16 LLM OPT-175B. 
+Fortunately, after great struggle, we successfully get it through via a set new techniques derived from some following insights.
+
+% \vvpara{FP32 Attention Softmax Computation.}
+% In our training, our progress was once stuck in early-stage unrecoverable disconvergence for weeks.
+% Noticeably, the phenomenon seems determinant when \glm's training proceeds to around 4k steps, and tricks reported by OPT-176B like skipping training batches and reducing learning rates only help to delay its happening.
+% In that sense, compared to GPT-style LLMs, the most remarkable difference lies in \glm's bidirectional attention, which may exaggerate some related problems in attention computation.
+% To go one step further, we speculate that it is in attention computation that most instability issues take place.
+
+% We plot \glm's largest absolute scale of attention scores $\mathbf{Q}^\intercal \mathbf{K}/\sqrt{d}$ from its layer \todo{}.
+% The largest positive and negative scale reach \todo{} and \todo{} respectively, which both exceeds FP16 representation's scope in softmax computing (as there is an $\exp(\cdot)$).
+% ~\cite{ding2021cogview} propose PB-Relax to remove bias terms in attention's linear projection and deduct the largest attention score from each attention score matrix to avoid the problem.
+% Nevertheless, the technique does not eliminate disconvergence in \glm, probably due to its gigantic size; additionally, it slows down the training by \todo{} as the element-wise deduction is time-consuming.
+
+% After long struggle, we realize that the skewed distribution of attention scores might be a determinant feature for LLMs to gain fine-grained comprehension of human languages. 
+% It is not only inevitable but should also be preserved and encouraged in pre-training.
+% Therefore, we propose to convert the attention softmax computation operation from FP16 to FP32 to allow an even skewed attention score distribution as
+% \begin{equation}
+%     \small
+%     \operatorname{Attention}\left(\boldsymbol{Q}_i, \boldsymbol{K}_i, \boldsymbol{V}_i\right) = \operatorname{softmax}\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\sqrt{d}}\right) \boldsymbol{V}_i = 
+%     \operatorname{FP16}\left(\operatorname{softmax}\left(\operatorname{FP32}\left(\frac{\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}}{\alpha\sqrt{d}}\right)\times\alpha\right)\right)
+% \end{equation}
+% \noindent where computing-intensive $\boldsymbol{Q}_i\boldsymbol{K}_i^{\top}/\sqrt{d}$ is done with FP16 with $\alpha$ downscaling to avoid overflow.
+% It is 
+% And surprisingly, the simple change solve all the early disconvergence and collapse.
+% Here we suggest all later LLMs using FP32 attention softmax computation for stable training.
+
+% \todo{attention formula?}
+
+% \begin{insight}
+% \rm LLMs present skewed attention score distributions, leading to most numerical overflows and underflows. 
+% Using FP32 attention softmax computation solves the disconvergence.
+% \end{insight}
+
+\begin{insight}
+\rm FP16 is a challenging but rewarding decision: it suffers from more instability, but is a must for enabling LLMs to train and inference on inclusive ranges of platforms.
+\end{insight}
+
+\vvpara{Gradient Shrink on the Embedding Layer.}
+Besides explicit precision issues caused by attention scores, there are implicit problems arouses by random noisy samples appearing along the training.
+For example, in our observation these samples might consist bunches of semantically plausible repeating lines, which can be hardly cleaned in rule-guided preprocesses.
+We find LLMs are so vulnerable to these noises, which likely results in unrecoverable unexpected training collapses.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/shrink.pdf}
+    \vspace{-6mm}
+    \caption{Gradient shrink on embedding layer stabilizes \glm's training. (a) Preliminary experiments on GLM-base show that gradient norm for embedding layer can be much larger; (b) 40B-scale testing shows that embedding gradient shrink is necessary for LLM training.}
+    \label{fig:shrink}
+    \vspace{-6mm}
+\end{figure}
+
+For such instability, we notice that the gradient norm serves as an effective indicator, which accords with observations from vision transformers~\citep{chen2021empirical,ding2021cogview}: the happening of a training collapse usually lags behind a ``spike'' in gradient norm by few training steps. %\todo{do we need evidence here, or delete it?}
+Such spikes are usually caused by embedding layer's abnormal gradient, as we observe a remarkably larger gradient norm from it than other layers---often several magnitudes larger---in \glm's early stage training (Cf. Figure~\ref{fig:shrink} (a)).
+It also tends to fluctuate dramatically in the early stage training of GLM compared to other layers.
+The issue is handled in~\citep{chen2021empirical} via freezing the patch projection layer; however, a language model cannot freeze the training of its embedding layer.
+
+Alternatively, we find the strategy of gradient shrink over embedding layer can overcome the problem in LLM's training, which is similarly applied in text-to-image transformer CogView~\citep{ding2021cogview}.
+Let $\alpha$ be the shrinking factor, the strategy can be easily implemented via
+\begin{equation}
+    \mathsf{word\_embedding} = \mathsf{word\_embedding} * \alpha + \mathsf{word\_embedding.detach()} * (1 - \alpha)
+\end{equation}
+Specifically, we shrink to $\alpha=0.1$ and discover that it wipes out most spikes we would have met, with negligible speed loss (Cf. Figure~\ref{fig:shrink} (b)).
+Actually, in our late stage training, we observe that further shrinking embedding gradient still works when unexpected spikes take place.
+
+\begin{insight}
+\rm Shrinking embedding layer's gradient to its 0.1 can solve most instability problems.
+\end{insight}
+
+% \subsection{Training Setup}
+We train \glm for 400 billion tokens (roughly 200 billion each for Chinese and English) with a fixed sequence length of 2,048 per sample. 
+% Details of the training datasets can be found in the Appendix \ref{app:data}. 
+For the [gMASK] training objective, we use a context window of 2,048 tokens. 
+For the [MASK] and multi-task training objectives, we use context windows of length 512 and concatenate four samples together to cater the 2,048-sequence-length. 
+We warm-up the batch size from 192 to 4224 over the first 2.5\% samples. 
+We use AdamW~\citep{loshchilov2017decoupled} as our optimizer with $\beta_1$ and $\beta_2$ set to 0.9 and 0.95, and a weight decay value of 0.1. 
+We warm-up the learning rate from $10^{-7}$ to $8\times 10^{-5}$ over the first 0.5\% samples, then decay it by a $10\times$ cosine schedule. 
+We use a dropout rate of 0.1 and clip gradients using a clipping value of 1.0.
+
+
+\glm's pre-training lasts 60 days and it takes up 96 NVIDIA DGX-A100 (40G) nodes with 400G bandwidth IB network, which would cost equivalently 4.9 million dollars based on the GPU pricing on public cloud services in the same period.
+On top of the basic training setup, during the long training we have experienced several crises and failures.
+We successfully managed to recover the training via slight adjustments over some of configuration above (mostly about learning rate and shrinking factor), which are reported in our released training notes and Tensorboard logs\footnote{\url{https://github.com/THUDM/GLM-130B/tree/main/logs}}.
+
+}%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

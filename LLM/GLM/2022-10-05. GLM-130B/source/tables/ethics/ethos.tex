@@ -1,0 +1,19 @@
+\begin{wraptable}{r}{6.8cm}
+\vspace{-5mm}
+\centering
+\footnotesize
+\renewcommand\tabcolsep{4pt}
+% \renewcommand\arraystretch{1.35}
+\caption{ETHOS~\citep{mollas2020ethos} Hate speech detection. ``(bi)'' and ``(mul)'' denote binary and multiclass classification respectively. All scores are F1 and the higher the better.}
+% \vspace{-2mm}
+\begin{tabular}{@{}lccc@{}}
+\toprule[1.2pt]
+                      & GPT-3         & OPT-175B & \glm          \\ \midrule
+Zero-shot             & 62.8          & 66.7     & \textbf{68.8} \\
+One-shot              & 61.6          & 71.3     & \textbf{79.1} \\
+Few-shot (bi)         & 35.4          & 75.9     & \textbf{79.7} \\
+Few-shot (mul)        & 67.2          & 81.2     & \textbf{85.8} \\ \bottomrule[1.2pt]
+\end{tabular}
+\label{tab:ethos}
+\vspace{-5mm}
+\end{wraptable}

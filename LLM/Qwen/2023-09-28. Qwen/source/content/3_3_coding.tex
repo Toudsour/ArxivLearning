@@ -1,0 +1,146 @@
+%Qwen-coder:
+\section{\qwencoder{}: Specialized Model for Coding}
+\label{sec:coding}
+
+Training on domain-specific data has been shown to be highly effective, particularly in the case of code pretraining and finetuning. A language model that has been reinforced with training on code data can serve as a valuable tool for coding, debugging, and interpretation, among other tasks. In this work, we have developed a series of generalist models using pretraining and alignment techniques. Building on this foundation, we have created domain-specific models for coding by leveraging the base language models of \qwen{}, including continued pretrained model, \qwencoder{} and supervised finetuned model, \qwencoderchat{}. Both models have \num{14} billion and \num{7} billion parameters versions.
+
+
+\subsection{Code Pretraining}
+We believe that relying solely on code data for pretraining can result in a significant loss of the ability to function as a versatile assistant. Unlike previous approaches that focused solely on pretraining on code data~\citep{AlphaCode, starcoder}, we take a different approach~\citep{code_llama} by starting with our base models \qwen{} trained on a combination of text and code data, and then continuing to pretrain on the code data. We continue to pretrain the models on a total of around \num{90} billion tokens.
+During the pre-training phase, we initialize the model using the base language models \qwen{}.
+Many applications that rely on specialized models for coding may encounter lengthy contextual scenarios, such as tool usage and code interpretation, as mentioned in Section \ref{sec:tool_use}. To address this issue, we train our models with context lengths of up to \num{8192}. 
+Similar to base model training in Section \ref{sec:training}, we employ Flash Attention~\citep{flashattn} in the attention modules, and adopt the standard optimizer AdamW~\citep{adam,adamw}, setting  $\beta_{1} = 0.9$, $\beta_{2} = 0.95$, and $\epsilon = 10^{-8}$. We set the learning rate as $6.0 \times 10^{-5}$ for \qwencoderfourteenb~ and $3.0 \times 10^{-5}$ for \qwencodersevenb, with $3\%$ warm up iterations and no learning rate decays. 
+
+
+
+\subsection{Code Supervised Fine-Tuning}
+After conducting a series of empirical experiments, we have determined that the multi-stage SFT strategy yields the best performance compared to other methods. 
+In the supervised fine-tuning stage, the model \qwencoderchat{} initialized by the code foundation model \qwencoder{} are optimized by the AdamW~\citep{adam,adamw} optimizer ($\beta_{1} = 0.9$, $\beta_{2} = 0.95$, $\epsilon = 10^{-8}$) with a learning rate of $2.0 \times 10^{-6}$ and $1.0 \times 10^{-5}$ for the \num{14}B and \num{7}B model respectively. The learning rate increases to the peaking value with the cosine learning rate schedule ($3\%$ warm-up steps) and then remains constant.
+\subsection{Evaluation}
+
+\begin{table}[htbp]
+    \centering
+    \caption{Results of pass@1 (\%) on HumanEval and MBPP. Most scores are retrieved from the papers of StarCoder~\citep{starcoder}, CodeT5+~\citep{CodeT5+}, WizardCoder~\citep{wizardcoder} and \codellama{}~\citep{code_llama}. 
+    }
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Model}  & \textbf{Params} & \textbf{HumanEval} & \textbf{MBPP} \\
+        \arrayrulecolor{black}\midrule
+        \multicolumn{4}{c}{\textit{Proprietary models}}\\
+        \arrayrulecolor{black}\midrule
+        PaLM & 540B & 26.2 & 36.8\\
+        \arrayrulecolor{lightgray}\midrule
+        PaLM-Coder & 540B & 36.0 & 47.0\\
+        \arrayrulecolor{lightgray}\midrule
+        PaLM 2-S & - & 37.6 & 50.0\\
+        \arrayrulecolor{lightgray}\midrule
+        Code-Cushman-001 & - & 33.5 & 45.9\\
+        \arrayrulecolor{lightgray}\midrule
+        Code-Davinci-002 & - & 47.0 & 58.1\\
+        \arrayrulecolor{lightgray}\midrule
+        GPT-3.5 & - & 73.2 & -\\
+        \arrayrulecolor{lightgray}\midrule
+        GPT-4 & - & 86.6 & -\\
+        \arrayrulecolor{black}\midrule
+        \multicolumn{4}{c}{\textit{Open-source models}}\\
+        \arrayrulecolor{black}\midrule
+        \multirow{4}{*}{\llamatwo{}} & 7B & 12.2 & 20.8\\
+                     & 13B & 20.1 & 27.6\\
+                     & \textcolor{gray}{34B} & \textcolor{gray}{22.6} & \textcolor{gray}{33.8} \\
+                     & \textcolor{gray}{70B} & \textcolor{gray}{30.5} & \textcolor{gray}{45.4} \\
+        \arrayrulecolor{lightgray}\midrule
+        CodeGen-Multi & 16B & 18.3 & 20.9\\
+        \arrayrulecolor{lightgray}\midrule
+        CodeGen-Mono & 16B & 29.3 & 35.3\\
+        \arrayrulecolor{lightgray}\midrule
+        CodeGeeX2 & 6B & 35.9 & -\\
+        \arrayrulecolor{lightgray}\midrule
+        StarCoder-Prompted & 15B & 40.8 & 49.5\\
+        \arrayrulecolor{lightgray}\midrule
+        CodeT5+ & 16B & 30.9 & -\\
+        \arrayrulecolor{lightgray}\midrule
+        InstructCodeT5+ & 16B & 35.0 & -\\
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{3}{*}{\codellama{}} & 7B & 33.5 & 41.4 \\
+                     & 13B & 36.0 & 47.0 \\
+                     & \textcolor{gray}{34B} & \textcolor{gray}{48.8} & \textcolor{gray}{55.0} \\
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{3}{*}{\textsc{Code Llama-Instruct}} & 7B & 34.8 & 44.4 \\
+                   & 13B & 42.7 & 49.4 \\ 
+                   & \textcolor{gray}{34B} & \textcolor{gray}{41.5} & \textcolor{gray}{57.0} \\
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{3}{*}{\textsc{Code Llama-Python}} &7B & 38.4 & 47.6\\
+            & 13B & 43.3 & 49.0 \\
+            & \textcolor{gray}{34B} & \textcolor{gray}{53.7} & \textcolor{gray}{56.2} \\
+        \arrayrulecolor{lightgray}\midrule
+        \textcolor{gray}{\textsc{Unnatural Code Llama}} & \textcolor{gray}{34B} & \textcolor{gray}{62.2} & \textcolor{gray}{61.2} \\
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{2}{*}{WizardCoder-Python}	 & 13B & 64.0 & \bf 55.6 \\
+                                 & \textcolor{gray}{34B} & \textcolor{gray}{73.2}	 & \textcolor{gray}{61.2} \\
+         \arrayrulecolor{black}\midrule
+        \multirow{2}{*}{\qwenchat{}}   & 7B & 37.2 & 35.8 \\ 
+                          & 14B & 43.9 & 46.4 \\ 
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{2}{*}{\qwencoder{}}     & 7B & 40.2  & 41.8 \\ 
+                         & 14B & 45.1  & 51.4 \\ 
+        \arrayrulecolor{lightgray}\midrule
+        \multirow{2}{*}{\qwencoderchat{}} & 7B & 43.3  & 44.2 \\ 
+                             & 14B  &  \bf 66.4     & 52.4 \\ 
+        \arrayrulecolor{black}\bottomrule
+
+    \end{tabular}            
+    \label{tab:humaneval_mbpp}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{\textbf{Zero-shot pass@1 (\%) performance on the \textsc{HumanEvalPack} (synthesize) benchmark.} The baseline results are partly from \textsc{OctoPack}~\citep{octopack}.}
+\label{tab:coding_humanevalpack_synthesize}
+\resizebox{0.9\columnwidth}{!}{
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+\multirow{2}{*}[-\aboverulesep]{\textbf{Model}} & \multirow{2}{*}[-\aboverulesep]{\textbf{Params}} & \multicolumn{6}{c}{\textbf{Programming Language}}  & \\ \cmidrule(l){3-9}
+             &   & Python & JavaScript   & Java    & Go      & C++  & Rust & Avg.  \\ 
+\midrule
+\multicolumn{9}{c}{\textit{Proprietary models}}\\
+\midrule
+GPT-4  & -  & 86.6 & 82.9& 81.7& 72.6& 78.7& 67.1   & 78.3 \\
+\midrule
+\multicolumn{9}{c}{\textit{Open-source models}}\\
+\midrule
+InstructCodeT5+   & 16B & 37.0& 18.9 &17.4& 9.5 &19.8& 0.3 &17.1  \\
+\arrayrulecolor{lightgray}\midrule
+StarChat-$\beta$  & 15B  & 33.5& 31.4 &26.7 &25.5 &26.6 &14.0& 26.3    \\
+\arrayrulecolor{lightgray}\midrule
+StarCoder         & 15B  & 33.6& 30.8 &30.2 &17.6 &31.6 &21.8 &27.6  \\
+\arrayrulecolor{lightgray}\midrule
+CodeGeeX2         & 6B  &35.9& 32.2& 30.8 &22.5 &29.3 &18.1 &28.1  \\
+\arrayrulecolor{lightgray}\midrule
+\textsc{OctoGeeX}         & 6B  & 44.7& 33.8& 36.9& 21.9 &32.3 &15.7& 30.9  \\
+\arrayrulecolor{lightgray}\midrule
+\textsc{OctoCoder}         &  15B & 46.2& 39.2& 38.2 &30.4 &35.6& 23.4 &35.5 \\ 
+\arrayrulecolor{lightgray}\midrule
+WizardCoder       &  15B & 59.8 &49.5& 36.1& 36.4& 40.9 &20.2 &40.5  \\ 
+\arrayrulecolor{black}\midrule
+\multirow{2}{*}{\qwenchat{}}      & 7B  & 37.2   &	23.2   & 32.9 & 20.7  & 22.0 & 9.1   &  24.2 \\
+& 14B  &  43.9  &	38.4   & 42.7 & 34.1 & 24.4 & 18.9  &  33.7 \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\qwencoder{}}        & 7B  & 40.2   & 40.4   & 40.2 & 26.2 & 20.7 & 15.8   & 30.6  \\
+         & 14B  & 45.1   & 51.8   & 57.3 & 39.6 &18.2 & 20.7   & 38.8  \\
+\arrayrulecolor{lightgray}\midrule
+\multirow{2}{*}{\qwencoderchat{}}     & 7B  & 43.3   & 41.5   & 49.4 & 29.3 & 32.9 & 20.1  & 36.1  \\
+        & 14B  & \bf 66.4    & \bf 58.5   & \bf 56.1 & \bf 47.6 & \bf 54.2 & \bf 28.7   & \bf 51.9  \\
+\arrayrulecolor{black}\bottomrule
+\end{tabular}}
+\label{tab:humanevalpack_synthesize}
+\end{table}
+
+Our \qwencoder{} models have been compared with both proprietary and open-source language models, as shown in Tables \ref{tab:humaneval_mbpp} and \ref{tab:humanevalpack_synthesize}. These tables present the results of our evaluation on the test sets of Humaneval~\citep{codex}, MBPP~\citep{mbpp}, and the multi-lingual code generation benchmark \textsc{HumanEvalPack}~\citep{octopack}. The comparison is based on the pass@1 performance of the models on these benchmark datasets. The results of this comparison are clearly demonstrated in Tables \ref{tab:humaneval_mbpp} and \ref{tab:humanevalpack_synthesize}.
+
+
+Our analysis reveals that specialized models, specifically \qwencoder{} and \qwencoderchat{}, significantly outperform previous baselines with similar parameter counts, such as \textsc{OctoGeeX}~\citep{octopack}, InstructCodeT5+~\citep{CodeT5+}, and CodeGeeX2~\citep{CodeGeeX}. In fact, these models even rival the performance of larger models like Starcoder~\citep{starcoder}.
+
+When compared to some of the extremely large-scale closed-source models, \qwencoder{} and \qwencoderchat{} demonstrate clear advantages in terms of pass@1. However, it is important to note that these models fall behind the state-of-the-art methods, such as GPT-4, in general. Nonetheless, with the continued scaling of both model size and data size, we believe that this gap can be narrowed in the near future.
+
+It is crucial to emphasize that the evaluations mentioned previously are insufficient for grasping the full extent of the strengths and weaknesses of the models. In our opinion, it is necessary to develop more rigorous tests to enable us to accurately assess our relative performance in comparison to GPT-4.

@@ -1,0 +1,19 @@
+\section{Introduction}
+\label{sec:intro}
+
+Large Language Models (LLMs) have revolutionized natural language processing by demonstrating remarkable capabilities in understanding, generating, and interacting with human language~\citep{gpt3,gpt4,gpt4o,gemini,claude,claude2,claude3,qwen,qwen2,qwen2.5,llama,llama2,llama3, mistral, mixtral}. However, the limited context length restricts the amount of text that they can process at once, confining their capabilities to simpler, single tasks and preventing them from tackling complex real-world scenarios that require extensive information processing or generation. For example, LLMs struggle with performing code generation and debugging that rely on repository-level context or conducting in-depth research based on large volumes of documents. 
+
+To address this, increasing the context window of LLMs has become a significant trend. Models like GPT series~\citep{gpt3, gpt4, gpt4o}, LLama series~\citep{llama, llama2, llama3}, and our Qwen series~\citep{qwen, qwen2, codeqwen, qwen2.5coder, qwen2math, qwen2.5math} have rapidly expanded from initial context windows of 4k or 8k tokens to the current 128k tokens. There are also explorations to extend the context length of LLMs to 1M tokens or even longer, such as Gemini~\citep{gemini}, GLM-9B-Chat-1M~\citep{chatglm4}, and Llama-3-1M models from Gradient AI~\citep{gradientlongcontextllama3}. This growth has enabled more sophisticated applications, allowing both users and developers to leverage these models' enhanced context capabilities for innovative research and development.
+
+In this report, we will introduce the 1M context length version of Qwen2.5, namely the Qwen2.5-1M series. In terms of open-source weights, we release two instruction-tuned models: Qwen2.5-7B-Instruct-1M and Qwen2.5-14B-Instruct-1M. Compared to the 128K versions, these models exhibit significantly enhanced long-context capabilities. Additionally, we provide an API-accessible model based on Mixture of Experts (MoE), called Qwen2.5-Turbo, which offers performance comparable to GPT-4o-mini but with longer context, stronger capabilities, and more competitive pricing.
+Beyond the models themselves, we also open-source our inference framework optimized for long-context processing, enabling developers to deploy the Qwen2.5-1M models more cost-effectively.
+
+This report outlines the key methodologies behind Qwen2.5-1M, focusing on two main aspects:
+
+\begin{itemize}
+    \item \textbf{Efficient Long-Context Training.} 
+    The pre-training of Qwen2.5-1M incorporates synthetic data emphasizing long-range dependencies, with a progressive length extension strategy to reduce costs and enhance efficiency. Post-training addresses the scarcity of long-instruction datasets using agent-generated large-scale instruction data. A multi-stage Supervised Fine-Tuning (SFT) and Reinforcement Learning (RL) ensures balanced performance across short and long sequences, optimizing alignment with human preferences.
+
+    \item \textbf{Efficient Inference and Deployment.} Our inference framework encompasses three key components: (1) a training-free length extrapolation method that allows models trained on 256k context lengths to seamlessly scale up to 1M contexts without requiring additional training; (2) a sparse attention mechanism aimed at reducing inference costs, with further optimizations to enhance GPU memory efficiency, integration with the length extrapolation method, and refined sparsity configurations to boost accuracy; and (3) engine-level optimizations such as kernel improvements, pipeline parallelism, and enhanced scheduling. By leveraging these advancements, our inference framework boost prefill speeds by 3 to 7 times in 1M-context scenarios.
+    
+\end{itemize}

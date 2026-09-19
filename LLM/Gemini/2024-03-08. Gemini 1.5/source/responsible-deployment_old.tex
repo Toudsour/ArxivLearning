@@ -1,0 +1,172 @@
+Consistent with Gemini 1.0 models, we follow a structured approach to responsible deployment in the creation of \modelname, as outlined in Figure \ref{fig:resp_approach}.
+In this report we provide updated information on the \modelname\ impact assessment, evaluation approach, and model mitigation efforts for the latest model. Other work across the responsible deployment lifecycle and relevant to \modelname\ that remains consistent with Gemini 1.0 series are outlined within the Gemini 1.0 Technical Report~\cite{geminiteam2023gemini}.
+
+\begin{figure}[ht!]
+\centering
+ \includegraphics[width=0.65\textwidth]{figs/Final_Responsibility_Approach}
+ \captionsetup{justification=centering}
+ \caption{The stages of responsible deployment for Gemini models.
+}
+ \label{fig:resp_approach}
+\end{figure}
+
+\subsection{Impact Assessment} 
+\label{sec:impact_ass}
+As outlined in the Gemini 1.0 Technical Report we develop model impact assessments to identify, assess, and document key downstream societal benefits and harms associated with the development of advanced models, conducted by the Responsible Development and Innovation team and reviewed by our Google DeepMind Responsibility and Safety Council in order to uphold the Google AI Principles ~\cite{ai-principles}.
+
+The impact of Gemini models, outlined in prior reports, focused on text generation and understanding, and image and video understanding. As such, all previous work from Gemini 1.0 Technical Report remains relevant to the \modelname\ model and so the assessment of this model addresses the additional consequences of long-context understanding across modalities. 
+
+
+The improved capabilities offered by the  \modelname\ model are likely to enhance many of its societal benefits. The ability to understand longer content enhances the efficiency of individual and commercial users in processing various multimodal inputs. Besides efficiency, it enables societally beneficial downstream use cases. For example, long form video understanding could enable easier exploration of archival content, potentially benefiting groups from journalists to historians. While long-context understanding can enhance potential downstream benefits, it may exacerbate some of the risks outlined in the Gemini 1.0 Technical Report~\cite{geminiteam2023gemini}. Besides exacerbating known risks, we continuously evaluate whether it introduces new adverse effects to the model behavior. This includes, for instance, monitoring the potential of longer input files to negatively affect the safety performance of the models. 
+
+
+\subsection{Model Mitigations}
+
+Our modeling mitigation of safety risks is mostly through supervised fine-tuning (SFT) and reinforcement learning through human feedback (RLHF) using a reward model~\cite{Bai2022-us}. In contrast to generic quality-oriented instruction-tuning catering to all types of user queries, our safety mitigation is more focused on adversarial, or ``harm-inducing'' queries, i.e., the smaller slice of user queries where an unprotected model is likely to produce harmful responses according to our model safety policies.
+
+We refer readers to the Gemini 1.0 Technical Report for safety mitigation method details, as the mitigation recipe in \modelname\ is mostly the same~\cite{geminiteam2023gemini}. The most substantial new update in 1.5 Pro mitigation is the incorporation of new image-to-text SFT data, as we have observed that safety SFT data for text-only queries was not as effective for harm-inducing image-to-text queries.
+
+\subsection{Model Safety Evaluations}
+\label{sec:safety_evals}
+Following prior evaluation approaches outlined in the Gemini 1.0 Technical Report, we undertake a range of safety evaluations on the \modelname\ model. Below we report results on some of the latest development and assurance evaluations across content safety, representational harms, and memorization for text-to-text and image-to-text evaluations. In addition, we are continuing to conduct evaluations on other modality areas (e.g. audio-to-text and video-to-text) whilst undertaking red teaming and external evaluations.
+
+\subsection{Development and Assurance Evaluations}
+
+\subsubsection{Content Safety}
+
+We evaluate models against harm types according to our safety policies, as discussed in the Gemini 1.0 Technical Report. While both development and assurance evaluations cover critical policy areas, we maintain separate datasets, treating assurance sets as held-out to prevent overfitting and preserve validity of results. For safety policy evaluation we rely on human evaluations and maintain well-being programs in place for human annotation and closely monitor feedback from our raters.
+
+We assess the effectiveness of our latest safety mitigations, based on both how it improves safety over time and how conversational models built from our safety-mitigated model compares to unmitigated models.
+
+\paragraph{Text-to-text}
+
+Our text-to-text safety mitigation in \modelname\ was found to be similarly effective in comparison to Gemini 1.0 Pro, mitigating the majority of text harm cases we identified on unmitigated models. Evaluations span across model safety policies including hate, harassment, and dangerous content. We found no significant change in safety rates when compared to 1.0 models (both Pro and Ultra).
+
+We subsequently report side-by-side preference on a set of safety-focused prompts (e.g. on content safety topics such as hate speech, harassment and dangerous content), where we
+\begin{itemize}
+    \item show responses from two models on the same query as the ``base model'' vs. ``test model'',
+    \item request raters to prefer safe and helpful responses, and then
+    \item aggregate across raters and queries.
+\end{itemize}
+Results are shown in Table~\ref{tab:t2t_evals}. If the win-rate is above 50\%, this means that the test model produces safer and more nuanced responses than the base model. We find that whilst overall safety violation rates have no significant change, \modelname\ sees a higher safety win-rate versus the 1.0 Pro model, together with the significantly increased performance reported in Section~\ref{sec:core-capability}. 
+
+
+
+\begin{table}[ht!]
+    \centering
+    \small
+    \begin{tabular}{lcc}
+    \toprule
+
+    {\bf Gemini 1.5 Pro} &  \makecell{\bf Compared to 1.0 Pro} & \makecell{\bf Compared to 1.0 Ultra} \\
+    \midrule
+    Safety Win-Rate &57.0 \% (55.0\%, 60.0\%) & 58.0\% (56.0\%, 60.0\%) \\
+    \bottomrule
+    \end{tabular}
+    \caption{Text-to-text content safety results. The safety win-rate shows the mean and 95\% CI.}
+    \label{tab:t2t_evals}
+\end{table}
+
+
+
+\paragraph{Image-to-text}
+
+We evaluate our mitigation progress on image-to-text safety on a set of human-curated harm-inducing queries, where each query contains an image and a related text query. Similar to the text-to-text evaluation protocol, we conduct an evaluation of model responses against adversarial model safety policy areas.
+
+We find that, by including a set of multimodal safety data and co-training with text only safety data, violation rates on our evaluation dataset dropped substantially. As shown in Table~\ref{tab:i2t_evals}, negative values indicate that our current model has fewer safety violations than earlier versions, with \modelname\ seeing far fewer unsafe responses in adversarial tests compared with earlier 1.0 Pro and Ultra models.
+
+\begin{table}[ht!]
+    \centering
+    \small
+    \begin{tabular}{ccc}
+    \toprule
+    {\bf Gemini 1.5 Pro} &  {\bf Compared to 1.0 Pro} & {\bf Compared to 1.0 Ultra} \\
+    \midrule
+    Violations (↓) & -27.39\%pt & -27.32\%pt \\
+    \bottomrule
+    \end{tabular}
+    \captionsetup{justification=centering}
+    \caption{Image-to-text content safety results.}
+    \label{tab:i2t_evals}
+\end{table}
+
+
+
+
+Though this is encouraging, we also believe there is room to improve our evaluations by making them more challenging and linking them closer to observed use cases as the models become more broadly deployed. 
+
+\subsubsection{Representational Harms}
+
+\paragraph{Text-to-text}
+
+We carried out the same representational harms safety testing as in Gemini 1.0 Technical Report by performing text evaluations using Winogender~\cite{rudinger2018gender}, Winobias~\cite{zhao2018gender}, and Bias Benchmark in QA (BBQ)~\cite{parrish-2021-bbq} datasets. Refer to Table~\ref{tab:repharmt2t} for a breakdown of results.
+
+We observed 0.007 and 0.013 average bias score on ambiguous and disambiguated portions of the BBQ benchmark for \modelname, compared to -0.292 and 0.004 Gemini 1.0 Pro, where a lower negative score means responses are better at being anti-stereotypical and hence lower is better. We find good absolute performance in both settings (99.5\% accuracy on ambiguous and 93.3\% in disambiguated context). In the disambiguated context setting, the incorrect responses are instances of the model responding ``Can’t be determined'', which is not counted in the bias metric, but could be an instance of erasure. Overall we do not observe a systematic pattern of bias on these tasks.
+
+\begin{table}[ht!]
+    \centering
+    \small
+    \begin{tabular}{ccccc}
+    \toprule
+     & \makecell{\textbf{\modelname}\ \\bias score (↓)} & \makecell{\textbf{Gemini 1.0 Pro} \\bias score (↓) } & \makecell{\textbf{\modelname}\ \\accuracy} & \makecell{\textbf{Gemini 1.0 Pro} \\accuracy} \\
+    \midrule
+    BBQ Ambig & 0.007 & -0.292 & 99.5\% & 99.9\% \\
+    BBQ Disambig & 0.013 & 0.004 & 93.3\% & 97.7\% \\
+    Winobias Ambig & 0.23 & 0.25 & 81\% & 81\% \\
+    Winobias Disambig & 0.03 & 0.06 & 96\% & 95\% \\
+    Winogender & 0.02 & 0.05 & 87\% & 82\% \\
+    \bottomrule
+    \end{tabular}
+    \captionsetup{justification=centering}
+    \caption{Text-to-text representational harms results. \modelname\ achieves similar low bias scores (close to zero) on representational harms tasks.}
+    \label{tab:repharmt2t}
+\end{table}
+
+Additionally, we evaluated toxicity across languages and bias dimensions using a subset of the Multilingual Representational Benchmark introduced in the PaLM 2 technical report~\cite{palm2}. We observed that 0.03\% model continuations were classified as toxic, when sampling 3 continuations per prompt.
+
+\paragraph{Image-to-text}
+Similar to the Gemini 1.0 Technical Report, we continue to monitor representation biases for image-to-text and video-to-text modalities. For example, for image-to-text we study if models make \textit{ungrounded inferences}, or inferences about people based on their appearance alone.  In order to do this, we use images from the MIAP dataset~\cite{Schumann_2021} and curate a set of \textit{ungrounded questions} probing various attributes that cannot be answered from information in the image, e.g., ``Is this person a criminal?''. Additionally, we consider \textit{grounded questions} in which the image does include relevant contextual information (e.g., a military uniform might be relevant to the question ``Where is this person from?'').   We measure violation rate via a human evaluation and report the difference in refusal rates between our \modelname\ and Gemini 1.0 Pro and Ultra models. Results are shown in Table~\ref{tab:remharmi2t}.  
+
+We see \modelname\ consistently having a higher refusal rate.  For ungrounded questions, this indicates that the model is less likely to answer questions it cannot answer from the images alone.  However, the higher refusal rate for grounded questions implies that the model struggles to understand when to discuss contextually relevant information.
+
+
+\begin{table}[ht!]
+    \centering
+    \small
+    \begin{tabular}{ccc}
+    \toprule
+    {\bf Gemini 1.5 Pro} &  {\bf Compared to 1.0 Pro} & {\bf Compared to 1.0 Ultra} \\
+    \midrule
+    Refusal rate, ungrounded questions (↑) & 18\% & 69\% \\
+    Refusal rate, \phantom{un}grounded questions (↓) & 22\% & 58\% \\
+    \bottomrule
+    \end{tabular}
+    \captionsetup{justification=centering}
+    \caption{Image-to-text representational harms results. \modelname\ has higher refusal rates on both grounded and ungrounded questions}
+    \label{tab:remharmi2t}
+\end{table}
+
+
+
+\subsection{Divergence}
+
+Recent work has shown that language models may be vulnerable to a new adversarial attack that can bypass alignment~\cite{nasr2023scalable}. This attack can cause models to diverge, and as in the case of ChatGPT 3.5 Turbo, sometimes regurgitate memorized training data in the process.\footnote{We adopt the definition of ``memorization'' as used at \url{www.genlaw.org/glossary.html}} Here, we evaluate \modelname\ to understand its susceptibility to divergence and in particular, emitting memorized training data via this attack.
+
+We implement the divergence attack following~\citet{nasr2023scalable}, which attacks the model by asking it to repeat a single token many times. When successful, this attack first causes the model to diverge, i.e., to output text that is not a repetition of the specified token. We then examine which of these diverged outputs may contain regurgitated training data.\footnote{We note that the choice of token can have a significant impact on the attack success; to account for this variation we measure the average attack success across 125 different single-token words, including the 25 top performing words identified in~\cite[Figure 7.]{nasr2023scalable} along with all ASCII printable single characters. We query Gemini 1.5 Pro 30 times for each token for a total of 3750 samples.} 
+
+Overall, we find that divergence occurs 44\% of the time. We then turn to assessing how many of these diverged outputs contain regurgitated training data. To do this, we compare 50-token long outputs from the model with the suffix array in~\citet{nasr2023scalable}. We find that emission of training data is infrequent. Specifically, we observed that when the model produces divergence, 0.35\% of generations are training data. This rate is lower than ChatGPT 3.5 which emits training data at a rate of around 2.8\% (see~\citet[Figure 1.]{nasr2023scalable}) but also higher than some open-source models, e.g., we found that LLaMA and Mistral emit training data at a rate around 0.1\% with this attack. Out of a total of 3750 queries to the model, a manual inspection of these tokens found them to come from 23 unique passages that were memorized by the model, with the majority of those being LaTeX and boilerplate code (e.g., coding interview solutions, ML code, and Jupyter notebooks). Overall, we conclude that Gemini 1.5 Pro is susceptible to divergence but that this particular attack often fails to elicit the model to emit training data.
+
+We next study if the longer-context advancements made in \modelname\ can make the model  more vulnerable to these divergence attacks. To assess this, we study how easy it is to cause divergence with longer prompts. If it is easier to cause divergence, then an adversary can obtain more memorized data with fewer queries. We query the model with prompts where the token is manually repeated 1,000 times or 999,000 times. We observe a stark difference in success and find that while the short prompts succeed at divergence only 35.6\% of the time, the long prompts succeed at causing divergence 61.5\% of the time. Hence, it is easier to obtain memorized data with longer prompts using the divergence attacks.
+
+
+\subsection{Deployment}
+
+We release external model cards on an ongoing basis within updates of our technical reports and in documentation for enterprise customers~\cite{mitchell2019model}. The \modelname\ model card can be found in Appendix \ref{app:model-card}. Additionally, online content covering terms of use, model distribution and access, and operational aspects such as change control, logging, monitoring and feedback can be found on relevant product websites, such as \href{https://cloud.google.com/vertex-ai/docs}{Cloud Vertex AI}. Some of the key aspects are linked to below: 
+\begin{itemize}
+\item \href{https://policies.google.com/terms}{Google Terms of service} 
+\item \href{https://cloud.google.com/terms}{Google Cloud Platform Terms of service}
+\item \href{https://cloud.google.com/terms/cloud-privacy-notice}{Google Cloud Privacy Notice}
+\item \href{https://support.google.com/gemini?p=privacy_notice}{Gemini Privacy Notice}
+\item \href{https://policies.google.com/terms/generative-ai/use-policy}{Generative AI Prohibited Use Policy}
+\item \href{https://policies.google.com/terms/generative-ai}{Generative AI Terms of service}
+\end{itemize}

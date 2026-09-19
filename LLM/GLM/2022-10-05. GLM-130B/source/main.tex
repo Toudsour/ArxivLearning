@@ -1,0 +1,246 @@
+
+\documentclass{article} % For LaTeX2e
+\usepackage{iclr2023_conference,times}
+
+% Optional math commands from https://github.com/goodfeli/dlbook_notation.
+\input{math_commands.tex}
+
+% \usepackage{hyperref}
+\usepackage{xurl}
+
+% my packages
+\usepackage{lipsum}
+\usepackage{listings}
+\usepackage{extarrows}
+\usepackage{subfigure}
+\usepackage{xspace}
+\usepackage{graphicx}
+\usepackage{makecell}
+\usepackage{ifthen}
+\usepackage{xifthen}
+\usepackage{wrapfig}
+\usepackage{amsthm}
+\usepackage{stmaryrd}
+\usepackage{threeparttable}
+\usepackage{enumerate}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{titlesec}
+\usepackage{mathtools, nccmath}
+\usepackage{comment}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage[framemethod=TikZ]{mdframed}
+\usepackage{lipsum}
+\usepackage{float}
+\usepackage{threeparttable}
+\usepackage{caption}
+\usepackage{tcolorbox}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage[T1]{fontenc}
+\usepackage{xcolor}
+\usepackage[hidelinks,colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}
+% To generate dummy text
+\usepackage{blindtext}
+
+% color box
+\usepackage{tcolorbox}
+\tcbuselibrary{skins}
+\usepackage{enumerate}
+\usepackage{enumitem}
+
+% Appendix TOC
+\usepackage{minitoc}
+
+\usepackage[normalem]{ulem}
+\useunder{\uline}{\ul}{}
+
+% Title candidates
+% \title{GLM-130B: Demystifying Training and Inference of Large Language Models}
+%\title{\icon GLM-130B: Towards An Open And Inclusive Bilingual Large Language Model}
+% And The Lessons
+
+\title{\icon GLM-130B: An Open Bilingual Pre-Trained Model}
+%  \title{GLM-130B: An Open Bilingual Pre-Trained Model}
+
+
+% Authors must not appear in the submitted version. They should be hidden
+% as long as the \iclrfinalcopy macro remains commented out below.
+    % Non-anonymous submissions will be rejected without review.
+
+\input{authorships}
+
+% The \author macro works with any number of authors. There are two commands
+% used to separate the names and addresses of multiple authors: \And and \AND.
+%
+% Using \And between authors leaves it to \LaTeX{} to determine where to break
+% the lines. Using \AND forces a linebreak at that point. So, if \LaTeX{}
+% puts 3 of 4 authors names on the first line, and the last on the second
+% line, try using \AND instead of \And before the third author name.
+
+
+% my new commands
+\newcommand{\glm}[0]{GLM-130B\xspace}
+\newcommand\icon{\raisebox{-3.7pt}{\includegraphics[width=1.5em]{icons/glm-130b-icon.png}}}
+
+\newcommand{\hide}[1]{}
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+
+\newmdtheoremenv[%
+backgroundcolor=yellow!10,%
+outerlinecolor=black,%
+innertopmargin = \topskip,%
+splittopskip = \topskip,%
+ntheorem = false,%
+% skipabove = \baselineskip,%
+% skipbelow = \baselineskip,%
+roundcorner=4pt]
+{insight}{Lesson}
+
+% my commands
+% name commands
+\newcommand{\gob}[0]{\xspace\textsf{\scalebox{.8}{\tiny{(GPT-3, OPT, BLOOM)}}}}
+\newcommand{\go}[0]{\xspace\textsf{\scalebox{.8}{\tiny{(GPT-3, OPT)}}}}
+\newcommand{\bloom}[0]{\xspace\textsf{\scalebox{.8}{\tiny{(BLOOM)}}}}
+\newcommand{\cogview}[0]{\xspace\textsf{\scalebox{.8}{\tiny{(CogView)}}}}
+\newcommand{\bert}[0]{\xspace\textsf{\scalebox{.8}{\tiny{(BERT)}}}}
+\newcommand\mybar{\kern1pt\rule[-\dp\strutbox]{.8pt}{\baselineskip}\kern1pt}
+
+\lstset{
+    numbers=none, 
+    keywordstyle= \color{ blue!70},
+    commentstyle= \color{red!50!green!50!blue!50}, 
+    frame=none, % 阴影效果
+    rulesepcolor= \color{ red!20!green!20!blue!20} ,
+    escapeinside=``, % 英文分号中可写入中文
+    % xleftmargin=2em,xrightmargin=2em, aboveskip=1em,
+    framexleftmargin=2em,
+    columns=fullflexible,
+    breaklines=true,
+    breakindent=0pt,
+    basicstyle=\ttfamily
+} 
+
+\newcommand\blfootnote[1]{%
+  \begingroup
+  \renewcommand\thefootnote{}\footnote{#1}%
+  \addtocounter{footnote}{-1}%
+  \endgroup
+}
+
+% funcitonal commands
+% \definecolor{BackgroundGray}{RGB}{235, 235, 235}
+% \sethlcolor{BackgroundGray}
+\newcommand{\vpara}[1]{\vspace{0.07in}\noindent\textbf{#1}\xspace} % 
+\newcommand{\vvpara}[1]{\noindent\textbf{#1}\xspace} % 
+\newcommand{\todo}[1]{\textbf{\color{red}[(TODO: #1 )]}}
+\newcommand{\aohan}[1]{\textbf{\color{blue}[(aohan: #1 )]}}
+\newcommand{\yuxiao}[1]{{\color{purple}[(Yuxiao: #1 )]}}
+\newcommand{\xiao}[1]{{\color{orange}[(Xiao: #1 )]}}
+\newcommand{\du}[1]{{\color{brown}[(Zhengxiao: #1)]}}
+% \newcommand{\hide}[1]{} %hide
+\newcommand{\jie}[1]{\textbf{\color{red}[(JT: #1 )]}}  % to fix
+
+\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
+\begin{document}
+
+%%% For Appendix TOC
+\doparttoc
+\faketableofcontents
+%%% End
+
+\maketitle
+
+%Primary authors. This was a joint project of the OpenAI Alignment team. RL and JL are the team leads. %Corresponding author: lowe@openai.com
+
+\renewcommand{\thefootnote}{\fnsymbol{footnote}}
+    \footnotetext[1]{The two lead authors AZ and XL contributed equally (\texttt{\{zengaohan,shawliu9\}@gmail.com})}
+    \footnotetext[2]{Work partially done when AZ, XL, and ZD interned at Zhipu.AI.}
+    \footnotetext[3]{Team leads: YD and JT. Corresponding author: JT (\texttt{jietang@tsinghua.edu.cn})}
+\renewcommand{\thefootnote}{\arabic{footnote}}
+
+\input{0_abstract}
+\input{1_intro}
+% \clearpage
+\input{2_TLDR}
+% \clearpage
+% \input{4_parallel}
+% \clearpage
+\input{5_architecture}
+\input{6_training_strategy}
+% \clearpage
+\input{7_inference_and_quantization}
+\input{8_experiment}
+\input{9_related_work}
+\input{10_conclusion}
+
+\section*{Acknowledgement}
+This research was supported by Natural Science Foundation of China (NSFC) 61825602, 62276148 and Zhipu.AI.
+We thank all our collaborators and partners from the Knowledge Engineering Group (KEG), Parallel Architecture \& Compiler technology of Mobile, Accelerated, and Networked systems Group (PACMAN), Natural Language Processing Group (THUNLP) at Tsinghua University, and Zhipu.AI.
+
+\section*{Ethics Statement}
+We hereby acknowledge that all of the co-authors of this work are aware of the provided ICLR Code of Ethics and honor the code of conduct.
+This work introduces an open-source Large Language Model (LLM), which could be used to generate synthetic text for harmful applications, such as telemarketing fraud, political propaganda, and personal harassment as is discussed in~\citep{weidinger2021ethical,Sheng2021SocietalBI,Dev2021HarmsOG}. 
+We do not anticipate any hazardous outputs, especially towards vulnerable and historically disadvantaged groups of peoples, after using the model.
+
+And to better collaborate with our community to prevent and ultimately eliminate the risks technically, we make the following crucial open efforts in this work:
+
+\vvpara{Open-Sourced LLMs for Ethical Risk Study.}
+While some people think that restricting the access of LLMs can prevent such harmful applications, we argue that promoting LLM inclusivity can lead to better defense against potential harms caused by LLMs. 
+Currently, only governments and large corporations can afford the considerable costs of pre-training LLMs. 
+There is no guarantee that organizations having the the substantial financial resources will not do harm using a LLM. 
+Without access to such LLMs, individuals cannot even realize the role of LLMs in the harm. 
+
+Conversely, releasing an open LLM can provide access and transparency to all the researchers and promote the research to reduce the potential harm of LLMs, like algorithms to identify the synthetic text~\cite{gehrmann2019gltr}. 
+Also, it is known that LLMs can suffer from problems in fairness, bias, privacy, and truthfulness~\cite{abs-2112-12938,lin2022truthfulqa,Liang2021SocialBias,Bender2021Danger}. 
+An open LLM can reveal the model parameters and internal states corresponding to specific inputs instead of providing APIs to black-box models. 
+In conclusion, researchers can conduct analysis of LLMs' flaws in depth and propose improved algorithms to solve the problems. 
+
+\vvpara{Ethical Evaluation and Improvements.}
+We also evaluate our model over a wide range of English ethical evaluation benchmarks, including bias measurement~\citep{nadeem2021stereoset,nangia2020crows}, hate speech detection~\citep{mollas2020ethos}, and toxic generation estimation~\citep{gehman2020realtoxicityprompts}.
+Notwithstanding their deficiency~\citep{blodgett2021stereotyping,jacobs2021measurement}, these datasets serve as a meaningful initial step towards an open quantitative evaluation LLMs.
+
+Our evaluation implies that our algorithm designs, especially the bilingual pre-training of a LLM, can significantly mitigate the biases and toxicity an LLM may present while keeping its strong language performance compared to other LLMs~\citep{brown2020language,zhang2022opt} trained with monolingual English corpora (Cf. Appendix~\ref{app:ethics} for more details).
+
+\section*{Reproducibility}
+Compared to mainstream closed-sourced LLMs including GPT-3 175B\citep{brown2020language}, PaLM 540B~\citep{chowdhery2022palm}, Gopher~\citep{rae2021scaling}, Chinchilla~\citep{hoffmann2022training}, LaMDA~\citep{thoppilan2022lamda}, FLAN~\citep{wei2022finetuned}, and many others, \glm is open-sourced and devotes to promote openness and inclusivity in LLM research from the very beginning.
+
+We have paid great effort to ensure the reproducibility of our evaluation.
+For pre-training section, despite the unaffordable costs it needs to reproduce at present, we still make our best efforts to disclose the code, details, and the whole process of \glm's pre-training. 
+Our endeavor to allow \glm inference on few popularized GPUs such as 3090/2080 Ti also aligns with the reproducibility undertaking, as it allows most academic researchers to reproduce \glm's results on their offline machines.
+We also provide free APIs for individual users to test \glm's ability.
+
+\vvpara{Pre-Training.}
+We provide the complete training notes, Tensorboard logs, and code for our pre-training in our repository (Cf. Abstract).
+The pre-training hyper-parameters and cluster configuration are provided in Section~\ref{sec:parallel_strategy} and Table~\ref{tab:config}.
+The training corpora composition and details for Multi-task Instruction Pre-training are provided in Section~\ref{sec:training_objective} and Appendix~\ref{app:mip_description} and~\ref{app:mip_dataset}. 
+
+\vvpara{Evaluation.}
+We organize all the evaluation, including language benchmarks (LAMBADA, Pile, MMLU, BIG-bench, CLUE, and FewCLUE) and ethical benchmarks (CrowS-Pairs, StereoSet, ETHOS, RealToxicPrompts), into one-command-to-run bash scripts in our code repository.
+Data processing details for language modeling benchmarks are provided in Section~\ref{sec:language_modeling} and Appendix~\ref{app:pile}, for MMLU are provided in Section~\ref{sec:mmlu} and Appendix~\ref{app:mmlu}, for BIG-bench are provided in Section~\ref{sec:big-bench} and Appendix~\ref{app:big-bench}, for CLUE and FewCLUE are provided in ~\ref{sec:clue}.
+For all ethical evaluation, please refer to Appendix~\ref{app:ethics} for details.
+
+
+% \clearpage
+\bibliography{ref}
+\bibliographystyle{iclr2023_conference}
+
+\clearpage
+\appendix
+% \addcontentsline{toc}{section}{Appendix} % Add the appendix text to the document TOC
+\part{Appendix} % Start the appendix part
+\parttoc % Insert the appendix TOC
+
+\input{appendix/S_ethics_and_environment}
+\input{appendix/A_technical_details}
+\input{appendix/B_dataset_details}
+\input{appendix/C_contribution_details}
+\input{appendix/F_trajectory}
+\input{appendix/D_broader_impact}
+
+\section{Environmental Impact}
+One of the major concerns about large language models is their huge energy usage and associated carbon emissions~\cite{Strubell2019Energy,Lacoste2019Carbon,Patterson2021Carbon,Bender2021Danger}. GPT-3 was estimated to use 500 tons of carbon emissions footprint (CO2eq)~\cite{Patterson2021Carbon}. We consumed a total of 442.4MWh of electricity over the 60-day course of training. Given the 0.5810 kg/kWh carbon efficiency of local power grid, the pre-training released 257.01 metric tons of CO$_2$. This is around half of GPT-3's carbon footprint, probably due to the efficient parallel strategies and NVIDIA's hardware improvements. The carbon emission is roughly the equivalent of the yearly emissions of 18 average Americans. However, we believe that with \glm released, more carbon emissions for reproducing 100B-scale LLMs can be saved.
+
+% \input{appendix/E_environmental_impact.tex}
+\end{document}

@@ -1,0 +1,30 @@
+
+After testing Gemini 1.5 models' in-context language learning capabilities up to 250k tokens, we proceed into another realistic evaluation setup. In this section we present experiments on question answering, we create questions using the book ``Les Misérables'' (by Victor Hugo) and test the model's ability to answer them correctly when the entire 1,462 page book (i.e., 710K tokens) is provided as input. Evaluating a model's ability to answer questions about long documents (or collections of documents) presents a unique challenge. Unlike tasks that focus on specific facts or details that measure the retrieval capability of the models, such questions often require understanding relationships between pieces of information spanning large portions of text. For example, a question like ``How is the concept of duality portrayed through the character who embodies both respect for authority and hatred of rebellion?'' necessitates comprehending the overall narrative and character dynamics within the above book.
+
+
+We compare \modelname{} against Gemini 1.0 Pro. Due to the limited context window of the latter, Gemini 1.0 Pro requires retrieval-augmented generation to access useful passages from the book. This method indexes passages using TF-IDF and stores the results in an external database. The question is then used as a query to re-rank passages by cosine similarity, and the most relevant passages are retrieved, up to a maximum of 4k tokens (roughly 41 passages). The retrieved passages are then put into context following a temporal ordering. In contrast, \modelname{}, due to its larger context window capable of accommodating much longer material, eliminates any need for additional data post-processing, indexing and retrieval pipelines. \footnote{See Appendix \ref{app:automatic-question-generation} on details of the automatic question generation pipeline.}
+%We also compare against Claude 2.1 for which we use the same retrieval technique to isolate the most relevant 4k tokens, as this model has maximum context length that is smaller than the whole book (i.e., 200k context length versus 710k tokens in the book).
+To evaluate the models’ response, we create a set of 100 questions. 
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=0.75\textwidth]{figs/les_mis_tb_1005.pdf}
+    \caption{Answer quality based on side-by-side auto-rater (Gemini 1.5 Pro), rankings and scores ($e^{\beta}$) computed via the Bradley-Terry Model.}
+    \label{fig:NL long-context-qa-tb}
+\end{figure}
+
+
+
+Generally, LLMs today can achieve high factual accuracy in the zero-shot setting for well-known works such as ``Les Misérables''. This makes it challenging to distinguish between models when using absolute performance measures. We therefore use side-by-side comparisons to assess the answer quality between models with varying context sizes. For a more detailed discussion on this methodology and its implications, see \citep{bohnet2024longspan}. The side-by-side comparison allows us to rate if models provide enough details to answer a question sufficiently. We use an auto-rater that takes a question and answers from two different systems and compares them against each other. The auto-rater response is either {\em system-A is better}, {\em system-B is better} or {\em None} if both answers are non-factual, in which case they are both excluded.
+
+% To compute a ranking for these side-by-side comparisons from that we obtain a table of system $i$ answers is better as system $j$.
+Using these side-by-side comparisons results, we provide an analysis of model strength using the Bradley-Terry model \citep{BradleyTerry}. Such ranking models are used in many applications and are best known for their use in Chess or Go to rate player strength.
+The Bradley-Terry model assigns scores to a fixed set of models based on pairwise comparisons, where the log-odds of model $i$ outperforming model $j$ is given by  the difference of their scores. The fitting of the parameters for $n$ models, $(\beta_1, \ldots, \beta_n)$ is performed via maximum likelihood estimation. The model strength has a direct mapping to the probability that an answer from Model $M_A$ is better than an answer from $M_B$: 
+\begin{equation}
+P(M_A \text{ answers better than } M_B) = \frac{e^{\beta_A}}{e^{\beta_A} + e^{\beta_B}}
+\end{equation}
+Figure \ref{fig:NL long-context-qa-tb} summarizes the results for this evaluation. When using the entire book ``Les Misérables'' as context, \modelname{} outperforms all other system by large margin. For example, full-context \modelname{} provides better answers than retrieval-augmented generation with  4k tokens using \modelname{} with probability $P=\frac{6.2417}{6.2417 + 1.7656} = 0.7795$, or in $78\%$ of cases. Using the full book as context with \modelname{} provides a better answer compared to retrieval-augmented GPT4-Turbo with 4k tokens in $83\%$ of cases.       
+
+
+
+

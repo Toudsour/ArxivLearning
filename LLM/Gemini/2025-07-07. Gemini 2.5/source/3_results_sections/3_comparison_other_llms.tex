@@ -1,0 +1,444 @@
+\subsection{Evaluation of Gemini 2.5 Pro against other large language models}
+\label{sub:evaluation_against_other_large_language_models}
+
+\begin{table}[b!]
+\centering
+% \renewcommand{\arraystretch}{1.2}
+\resizebox{\textwidth}{!}{%
+    \begin{tabular}{@{}p{2.2cm} p{2.3cm} l *{7}{c}@{}}
+    \toprule
+        \textbf{Capability} &
+        \textbf{Benchmark} &
+        &
+        \textbf{\Centerstack{Gemini 2.5 \\ Pro}} &
+        \Centerstack{\textbf{o3} \\ \small\textit{high}} &
+        \Centerstack{\textbf{o4-mini} \\ \small\textit{high}} &
+        \textbf{\Centerstack{Claude 4 \\ Sonnet}} &
+        \textbf{\Centerstack{Claude 4 \\ Opus}} &
+        \Centerstack{\textbf{Grok 3 Beta} \\ \scriptsize\textit{Extended Thinking}} &
+        \textbf{\Centerstack{DeepSeek R1 \\ 0528}} \\
+        
+        \midrule
+        \multirow{3}{*}{Code} &
+        LiveCodeBench &
+        &
+        74.2\% &
+        72.0\% &
+        \textbf{75.8\% }&
+        48.9\% &
+        51.1\% &
+        -- &
+        70.5\% \\
+        \cmidrule(l){2-10}
+        
+        &
+        Aider Polyglot &
+        &
+        \textbf{82.2\%} &
+        79.6\% &
+        72.0\% &
+        61.3\% &
+        72.0\% &
+        53.3\% &
+        71.6\% \\
+        \cmidrule(l){2-10}
+
+        &
+        \multirow{3}{*}{\Centerstack[l]{SWE-bench \\ Verified}} &
+        \scriptsize\textit{\Centerstack[l]{single \\ attempt}} &
+        59.6\% &
+        69.1\% &
+        68.1\% &
+        \textbf{72.7\%} &
+        72.5\% &
+        - &
+        - \\
+        
+        &
+        &
+        \scriptsize\textit{\Centerstack[l]{multiple \\ attempts}} &
+        67.2\% &
+        - &
+        - &
+        \textbf{80.2\%} &
+        79.4\% &
+        - &
+        57.6\% \\
+        
+        \midrule
+        \multirow{2}{*}{Reasoning} &
+        \Centerstack[l]{GPQA \\(diamond)} &
+        \scriptsize\textit{\Centerstack[l]{single \\ attempt}} &
+        \textbf{86.4\%} &
+        83.3\% &
+        81.4\% &
+        75.4\% &
+        79.6\% &
+        80.2\% &
+        81.0\% \\
+        \cmidrule(l){2-10}
+        
+        &
+        \Centerstack[l]{Humanity’s \\ Last Exam} &
+        \scriptsize\textit{\Centerstack[l]{no \\ tools}} &
+        \textbf{21.6\%} &
+        20.3\% &
+        18.1\% &
+        7.8\% &
+        10.7\% &
+        - &
+        14.0\% $\diamond$ \\
+    
+        \midrule
+        
+        \multirow{2}{*}{Factuality} &
+        SimpleQA &
+        &
+        \textbf{54.0\%} &
+        48.6\% &
+        19.3\% &
+        - &
+        - &
+        43.6\% &
+        27.8\% \\
+        \cmidrule(l){2-10}
+        
+        &
+        \Centerstack[l]{FACTS \\ Grounding} &
+        &
+        \textbf{87.8\%} &
+        69.9\% &
+        62.1\% &
+        79.1\% &
+        77.7\% &
+        74.8\% &
+        82.4\% \\
+        
+        \midrule
+        
+        Math &
+        AIME 2025 &
+        \scriptsize\textit{\Centerstack[l]{single \\ attempt}}
+        &
+        88.0\% &
+        88.9\% &
+        \textbf{92.7\%} &
+        70.5\% &
+        75.5\% &
+        77.3\% &
+        87.5\% \\
+        
+        \midrule
+            
+        \multirow{4}{*}{Long-context} &
+        \multirow{2}{*}{\Centerstack[l]{LOFT (hard \\ retrieval)}} &
+        \scriptsize{$\leq$\textit{128K}} &
+        \textbf{87.0\%} &
+        77.0\% &
+        60.5\% &
+        81.6\% &
+        - &
+        73.1\% &
+        - \\
+        
+        &
+        &
+        \scriptsize\textit{1M} &
+        \textbf{69.8\%} &
+        - &
+        - &
+        - &
+        - &
+        - &
+        - \\
+        \cmidrule(l){2-10}
+        
+        &
+        \multirow{2}{*}{\Centerstack[l]{MRCR-V2 \\ (8-needle)}} &
+        \scriptsize{$\leq$\textit{128K}} &
+        \textbf{58.0\%} &
+        57.1\% &
+        36.3\% &
+        39.1\% &
+        \textit{16.1\%*} &
+        34.0\% &
+        - \\
+        
+        &
+        &
+        \scriptsize\textit{1M} &
+        \textbf{16.4\%} &
+        - &
+        - &
+        - &
+        - &
+        - &
+        - \\
+        
+        
+        \midrule
+        \Centerstack[l]{Image \\ Understanding} &
+        MMMU &
+        \scriptsize\textit{\Centerstack[l]{single \\ attempt}} &
+        82.0\% &
+        \textbf{82.9\%} &
+        81.6\% &
+        74.4\% &
+        76.5\% &
+        76.0\% &
+        \scriptsize\textit{No MM support} \\
+        \bottomrule
+    \end{tabular}%
+}
+\caption{Performance comparison of Gemini 2.5 Pro with other large language models on different capabilities. Please see Tables~\ref{tab:results_audio_eval} and \ref{tab:results_video_evals} for audio and video evaluations. See Table~\ref{tab:benchmark_descriptions} for benchmarks and evaluation details. \textit{*: with no thinking and API refusals}}
+\label{tab:results_comparison_gemini_other_llms}
+\end{table}
+
+Relative to other large language models that are available (see Table~\ref{tab:results_comparison_gemini_other_llms}), Gemini achieves the highest score on the Aider Polyglot coding task, Humanity’s Last Exam, GPQA (diamond), and on the SimpleQA and FACTS Grounding factuality benchmarks out of all of the models examined here. Gemini also continues to stand out for achieving the SoTA score on both the LOFT and MRCR long-context tasks at 128k context, and is the only one, amongst the models examined in the above table, to support context lengths of 1M+ tokens. 
+
+
+Not all of the models shown in Table~\ref{tab:results_comparison_gemini_other_llms} have native support for multimodal inputs. As such, we compare against a different set of models for audio and video understanding.
+\vspace{-5pt}
+
+
+\subsubsection*{Audio Understanding}
+\label{sub:results:audio}
+
+In Table~\ref{tab:results_audio_eval}, we showcase the performance of the Gemini 2.5 model family at audio understanding, and compare the performance of these models to earlier Gemini models, as well as to GPT models. Gemini 2.5 Pro demonstrates state-of-the-art audio understanding performance as measured by public benchmarks for ASR and AST, and compares favorably to alternatives under comparable testing conditions (using the same prompts and inputs).
+
+\begin{table}[h!]
+\centering
+\begingroup % Start of the local scope for \tabcolsep (or \arraystretch)
+\setlength{\tabcolsep}{3pt} % Adjust this value as needed for column padding
+\resizebox{\textwidth}{!}{%
+    \begin{tabular}{@{} l *{9}{c} @{}}
+    \toprule
+    
+    \textbf{Benchmark} &
+    % \textbf{Description} &
+    \textbf{\Centerstack{Gemini 1.5 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 1.5 \\ Pro}} &
+    \textbf{\Centerstack{Gemini 2.0 \\ Flash-Lite}} &
+    \textbf{\Centerstack{Gemini 2.0 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 2.5 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 2.5 \\ Pro}} &
+    \textbf{\Centerstack{GPT-4o mini \\ Audio Preview}} &
+    \textbf{\Centerstack{GPT 4o \\ Audio Preview}} &
+    \textbf{\Centerstack{GPT 4o \\ transcribe}} \\
+    
+    \midrule
+    
+
+    \Centerstack[l]{FLEURS \\ ~\small\textit{(53 lang, WER $\downarrow$)}} &
+     % \Centerstack[l]{Automatic Speech \\ Recognition } &
+     12.71 & 
+     7.14 & 
+     9.60 & 
+     9.04 & 
+     9.95 & 
+     \textbf{6.66} & 
+     19.52 & 
+     12.16 & 
+     8.17 \\
+    
+    \Centerstack[l]{CoVoST2 \\ ~\small\textit{(21 lang, BLEU $\uparrow$)}} & 
+     % \Centerstack[l]{Speech to text \\ translation (BLEU $\uparrow$)} & 
+     34.81 & 
+     37.53 & 
+     34.74 & 
+     36.35 & 
+     36.15 & 
+     \textbf{38.48} & 
+     29.5 & 
+     35.89 & 
+     -- \\
+    \bottomrule
+    \end{tabular}%
+}
+\endgroup
+\caption{Performance comparison of Gemini 2.5 models to earlier Gemini models, as well as to GPT models for audio understanding.  Note that for GPT models, metrics may differ from those previously reported due to differing eval methodologies. See Table~\ref{tab:benchmark_descriptions} for benchmarks and evaluation details.}
+\label{tab:results_audio_eval}
+\end{table}
+
+
+\subsubsection*{Video Understanding}
+\label{sub:results:video_understanding}
+
+In Table~\ref{tab:results_video_evals}, we show the performance of Gemini 2.5 models at video understanding. As can be seen, Gemini 2.5 Pro achieves state-of-the-art performance on key video understanding benchmarks, surpassing recent models like GPT 4.1 under comparable testing conditions (same prompt and video frames). For cost-sensitive applications, Gemini 2.5 Flash provides a highly competitive alternative.
+
+\begin{table}[h!]
+\centering
+\begingroup
+\renewcommand{\arraystretch}{1.3} % Increase vertical spacing by 50% (1.0 is default)
+\resizebox{\textwidth}{!}{%
+    \begin{tabular}{l l *{7}{c} @{}}
+    \toprule
+    
+    \textbf{Modalities} &
+    \textbf{Benchmark} &
+    \textbf{\Centerstack{Gemini 1.5 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 1.5 \\ Pro}} &
+    \textbf{\Centerstack{Gemini 2.0 \\ Flash-Lite}} &
+    \textbf{\Centerstack{Gemini 2.0 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 2.5 \\ Flash}} &
+    \textbf{\Centerstack{Gemini 2.5 \\ Pro}} &
+    \textbf{\Centerstack{OpenAI \\ GPT 4.1}} \\
+
+    \midrule
+
+    \multirow{6}{*}{\Centerstack[l]{visual-only}} &
+    \Centerstack[l]{ActivityNet-QA} &
+    56.2 &
+    57.3 &
+    55.3 &
+    56.4 &
+    65.1 &
+    \textbf{66.7} &
+    60.4 \\
+
+    &
+    \Centerstack[l]{EgoTempo} &
+    34.5 &
+    36.3 &
+    30.1 &
+    39.3 &
+    36.7 &
+    \textbf{44.3} &
+    40.3 \\
+
+    &
+    \Centerstack[l]{Perception Test} &
+    66.5 &
+    69.4 &
+    67.5 &
+    68.8 &
+    75.1 &
+    \textbf{78.4} &
+    64.8 \\
+
+    &
+    \Centerstack[l]{QVHighlights} &
+    64.4 &
+    68.7 &
+    25.7 &
+    63.9 &
+    52.4 &
+    \textbf{75.0} &
+    71.4 \\
+
+    &
+    \Centerstack[l]{VideoMMMU} &
+    64.8 &
+    70.4 &
+    64.3 &
+    68.5 &
+    79.2 &
+    \textbf{83.6} &
+    60.9 \\
+
+    &
+    \Centerstack[l]{1H-VideoQA} &
+    61.9 &
+    72.2 &
+    55.6 &
+    67.5 &
+    67.5 &
+    \textbf{81.0} &
+    56.8 \\
+
+    \midrule
+    
+    \multirow{5}{*}{\Centerstack[l]{audio + visual}} &
+    \Centerstack[l]{LVBench} &
+    61.9 &
+    65.7 &
+    52 &
+    61.8 &
+    62.7 &
+    \textbf{78.7} &
+    63.4 \\
+
+    &
+    \Centerstack[l]{VideoMME} &
+    70.4 &
+    73.2 &
+    62.1 &
+    72.8 &
+    75.5 &
+    \textbf{84.3} &
+    72.0 \\
+
+    &
+    \Centerstack[l]{VATEX} &
+    56.9 &
+    55.5 &
+    58.5 &
+    56.9 &
+    65.2 &
+    \textbf{71.3} &
+    64.1 \\
+    &
+    \Centerstack[l]{VATEX-ZH} &
+    46.2 &
+    52.2 &
+    43.2 &
+    48.5 &
+    43.9 &
+    \textbf{59.7} &
+    48.7 \\
+    &
+    \Centerstack[l]{YouCook2 Cap} &
+    153.2 &
+    170.0 &
+    78.6 &
+    129.0 &
+    177.6 &
+    \textbf{188.3} &
+    127.6 \\
+
+    \midrule
+    
+    \multirow{2}{*}{\Centerstack[l]{visual + subtitles}} &
+    Minerva &
+    49.6 &
+    52.8 &
+    46.8 &
+    52.4 &
+    60.7 &
+    \textbf{67.6} &
+    54.0 \\
+    
+    &
+    Neptune &
+    78.7 &
+    82.7 &
+    81.5 &
+    83.1 &
+    84.3 &
+    \textbf{87.3} &
+    85.2 \\
+    
+    \midrule
+
+    \Centerstack[l]{audio+visual+ \\ ~subtitles} &
+    \Centerstack[l]{VideoMME} &
+    77.3 &
+    79.8 &
+    72.5 &
+    78.8 &
+    81.5 &
+    \textbf{86.9} &
+    79.6 \\
+
+    \bottomrule
+    \end{tabular}%
+}
+\endgroup
+\caption{Evaluation of Gemini 2.5 vs. prior models and GPT 4.1 on video understanding benchmarks. Performance is measured by string-match accuracy for multiple-choice VideoQA, LLM-based accuracy for open-ended VideoQA, R1@0.5 for moment retrieval and CIDEr for captioning. 
+See Table~\ref{tab:benchmark_descriptions} for benchmarks and evaluation details.}
+\label{tab:results_video_evals}
+\end{table}
+
+
+
+\clearpage

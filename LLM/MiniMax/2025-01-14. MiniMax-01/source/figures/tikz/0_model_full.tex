@@ -1,0 +1,224 @@
+\pgfdeclarelayer{background} 
+\pgfsetlayers{background,main} 
+\begin{tikzpicture}[
+    outer box/.style={
+        draw,
+        dashed,
+        thick,
+        rounded corners=5pt,
+        inner sep=15pt,
+        fit=#1
+    },
+     module/.style={draw, very thick, rounded corners, minimum width=14ex},
+    amodule/.style={module, fill=myhailuo3!30},
+    fmodule/.style={module, fill=myhailuo2!40},
+    nmodule/.style={module, fill=myhailuo1light!70},
+    mmodule/.style={module, fill=myhailuo4light!80, minimum height=8ex},
+    circleplus/.style={circle,draw,thick,minimum size=2.5ex,inner sep=0pt},
+    rmodule/.style={module, fill=myhailuo1light!70, minimum height=5ex},
+    circletimes/.style={circle, draw, thick,minimum size=2.5ex,inner sep=0pt}, 
+    op/.style={draw, very thick, rounded corners, minimum size=5ex, fill=white},
+    phi/.style={op, fill=myhailuo2!40},
+    sig/.style={op, fill=myhailuo2light!35},
+    norm/.style={draw, very thick, rounded corners, minimum width=15ex, minimum height=5ex,fill=myhailuo1light!80},
+    linear/.style={norm, fill=myhailuo4light!80},
+    arrow/.style={-stealth', very thick, rounded corners},
+    line/.style={very thick}, font=\large\sffamily
+]
+
+% Left part (Transformer Block)
+\begin{scope}[shift={(0,0)}]
+    % Lower box components
+\node (inputs) at (0,-11.6) {};
+\node[amodule, align=center]  (light_att) at (0, -9.2){Lightning\\Attention};
+\node[circleplus, above=0.4 of light_att.north, anchor=south] (eplus1) {$+$};
+\node[nmodule, align=center, above=0.4 of eplus1.north, anchor=south] (rms_norm1) {RMSNorm};
+\node[mmodule, align=center, above=1 of rms_norm1.north, anchor=south] (moe1) {MoE};
+\node[circleplus, above=0.4 of moe1.north, anchor=south] (eplus2) {$+$};
+\node[nmodule, align=center, above=0.4 of eplus2.north, anchor=south] (rms_norm2) {RMSNorm};
+
+% Upper box components
+\node[fmodule, align=center, above=2 of rms_norm2.north]  (full_att) {Softmax\\Attention};
+\node[circleplus, above=0.4 of full_att.north, anchor=south] (eplus3) {$+$};
+\node[nmodule, align=center, above=0.4 of eplus3.north, anchor=south] (rms_norm3) {RMSNorm};
+\node[mmodule, align=center, above=1 of rms_norm3.north, anchor=south] (moe2) {MoE};
+\node[circleplus, above=0.4 of moe2.north, anchor=south] (eplus4) {$+$};
+\node[nmodule, align=center, above=0.4 of eplus4.north, anchor=south] (rms_norm4) {RMSNorm};
+\node[above=0.8 of rms_norm4] (outputs) {};
+
+% Vertical connections
+\draw[arrow] (inputs) -- (light_att);
+\draw[line] (light_att) -- (eplus1);
+\draw[arrow] (eplus1) -- (rms_norm1);
+\draw[arrow] (rms_norm1) -- (moe1);
+\draw[line] (moe1) -- (eplus2);
+\draw[arrow] (eplus2) -- (rms_norm2);
+
+\draw[arrow] (rms_norm2) -- (full_att);
+\draw[line] (full_att) -- (eplus3);
+\draw[arrow] (eplus3) -- (rms_norm3);
+\draw[arrow] (rms_norm3) -- (moe2);
+\draw[line] (moe2) -- (eplus4);
+\draw[arrow] (eplus4) -- (rms_norm4);
+\draw[arrow] (rms_norm4) -- (outputs);
+
+% alpha
+\coordinate (residual1) at ($(light_att.south)!0.4!(inputs.north)$);
+\coordinate (residual2) at ($(moe1.south)!0.55!(rms_norm1.north)$);
+\coordinate[left=1.8 of eplus1] (eplus1residualleft);
+\coordinate[left=1.8 of eplus2] (eplus2residualleft);
+
+\draw[arrow] (residual1)-| node[midway, above=1, font=\Large,fill=lightgray!30] {$\alpha$} (eplus1residualleft) --(eplus1);
+\draw[arrow] (residual2)-| node[midway, above=0.9, font=\Large,fill=lightgray!30] {$\alpha$}(eplus2residualleft)--(eplus2);
+
+\coordinate (residual3) at ($(full_att.south)!0.3!(rms_norm2.north)$);
+\coordinate (residual4) at ($(moe2.south)!0.55!(rms_norm3.north)$);
+\coordinate[left=1.8 of eplus3] (eplus3residualleft);
+\coordinate[left=1.8 of eplus4] (eplus4residualleft);
+
+\draw[arrow] (residual3)-| node[midway, above=0.9, font=\Large,fill=lightgray!30] {$\alpha$} (eplus3residualleft) --(eplus3);
+\draw[arrow] (residual4)-| node[midway, above=0.9, font=\Large,fill=lightgray!30] {$\alpha$}(eplus4residualleft)--(eplus4);
+  
+\begin{pgfonlayer}{background}
+    % Upper Box (1x)
+    \node[fit={($(residual3.south)+(0,-10pt)$)($(eplus3residualleft.west)+(-10pt,0)$)($(rms_norm4.east)+(10pt,10pt)$)},draw, dashed, very thick, rounded corners, label=left:{\Large 1$\times$},fill=lightgray!30] (box1) {};
+    % Lower Box (Nx)
+    \node[fit={($(residual1.south)+(0,-10pt)$)($(eplus1residualleft.west)+(-10pt,0)$)($(rms_norm2.east)+(10pt,10pt)$)},draw, dashed, very thick, rounded corners, label=left:{\Large M$\times$},fill=lightgray!30] (box2) {};
+\end{pgfonlayer}
+    
+    % Outer box
+    \node at ([shift={(-4pt,24pt)}]box1.north) {\bfseries{}};
+\end{scope}
+
+
+
+% Top right part (DeepSeekMoE)
+\begin{scope}[shift={(7.5,2.5)}]
+% Input Hidden
+\node (input) at (0,-3) {Input Hidden};
+
+% Router with K=2 annotation
+\node[rmodule] (router) at (0,-1.5) {Router};
+% Small bar chart next to Router
+([shift={(0,0.8)}]linear.north)
+\draw[fill=myhailuo1light] (1.45, -1.75) rectangle (1.6,-1.2);
+\draw[fill=myhailuo1light] (1.6,-1.75) rectangle (1.75,-1.45);
+\draw[fill=myhailuo1light] (1.75,-1.75) rectangle (1.9,-1.35);
+\draw[fill=myhailuo1light] (1.9,-1.75) rectangle (2.05,-1.1);
+\node[anchor=west] at (2.05,-1.5) {$K = 2$};
+
+% Expert boxes
+\node[mmodule] (exp1) at (-3.5,1.25) {FFN $1$};
+\node[mmodule] (exp2) at (-0.5,1.25) {FFN $2$};
+\node at (1.5,1.25) {\Large\bfseries{...}};
+\node[mmodule] (exp3) at (3.5,1.25) {FFN $N$};
+
+% Circle times (multiplication) nodes
+\node[circletimes, above=0.5 of exp1.north, anchor=south] (ctimes1) {$\times$};
+\node[circletimes, above=0.5 of exp3.north, anchor=south] (ctimes2) {$\times$};
+
+% Circle plus (addition) node at top
+\node[circleplus, above=4.25 of router.north, anchor=south] (cplus) {$+$};
+% Output Hidden
+\node[above=0.8 of cplus] (output) {Output Hidden};
+
+% Connections
+\draw[arrow] (input) -- (router);
+\draw[arrow] (exp1) -- (ctimes1);
+\draw[arrow] (exp3) -- (ctimes2);
+\draw[arrow] (ctimes1) -- (cplus);
+\draw[arrow] (ctimes2) -- (cplus);
+\draw[arrow] (cplus) -- (output);
+
+% Dashed yellow oval around experts
+\draw[arrow] (router.north) to[out=120, in=-60] (exp1.south);
+\draw[arrow] (router.north) to[out=60, in=240] (exp3.south);
+\draw[arrow, dashed, ultra thick, orange!80] (1.45,-1.2) to[out=135,in=-75] ([shift={(-10pt,0)}]exp1.west) to[out=90, in=185] (ctimes1);
+\draw[arrow, dashed, ultra thick, orange!80] (1.9,-1.1) to[out=45,in=255] ([shift={(10pt,0)}]exp3.east) to[out=90, in=-5] (ctimes2);
+
+\begin{pgfonlayer}{background}
+    % Upper Box (1x)
+    \node[fit={($(exp1.west)+(-5pt,0)$)($(router.south)+(0,-10pt)$)($(cplus.north)+(0,5pt)$)($(exp3.east)+(10pt,0)$)},draw, dashed, very thick, rounded corners,fill=myhailuo4light!15] (moe_box) {};
+    % Add connecting arrows
+\draw[myhailuo4light!15, ultra thick] ($(moe_box.west)!0.25!(moe_box.south west)$) rectangle ([shift={(1pt,0)}]$(moe_box.west)!0.5!(moe_box.north west)$);
+\fill[myhailuo4light!15] 
+    (moe2.east) -- 
+    ($(moe_box.west)!0.5!(moe_box.north west)$) -- 
+    ($(moe_box.west)!0.25!(moe_box.south west)$) -- 
+    cycle;
+\draw[dashed,line] (moe2.east) -- ($(moe_box.west)!0.5!(moe_box.north west)$);
+\draw[dashed,line] (moe2.east) -- ($(moe_box.west)!0.25!(moe_box.south west)$);
+\end{pgfonlayer}
+
+%title
+\node[anchor=north west] at ([shift={(8pt,-5pt)}]moe_box.north west) {\bfseries{}};
+\end{scope}
+
+
+
+
+
+% Bottom right part (Linear Attention)
+\begin{scope}[shift={(7.5,-8)}]
+    % Your third figure code here
+\node (bottom) at (0, -3) {};
+
+% U, Q, K, V labels
+\node (q) at (-3,-1.5) {\Large Q};
+\node (k) at (-1,-1.5) {\Large K};
+\node (v) at (1,-1.5) {\Large V};
+\node (g) at (3,-1.5) {\Large G};
+
+% Phi functions
+\node[phi, above=0.2 of q.north, anchor=south] (phiQ) {SiLU};
+\node[phi, above=0.2 of k.north, anchor=south] (phiK) {SiLU};
+\node[phi, above=0.2 of v.north, anchor=south] (phiV) {SiLU};
+\node[sig, above=0.2 of g.north, anchor=south] (phiG) {Sigmoid};
+
+% Operation nodes
+\node[op] (dot1) at (-2, 0.8){\Huge\bfseries$*$};
+\node[op] (dot2) at (0, 1.8){\Huge\bfseries$*$};
+\node[op] at (2, 4.3)(bullet) {\huge\bfseries$\bullet$};
+\node[linear, above=0.5 of bullet] (linear){Linear};
+
+% RMSNorm box
+\node[norm, above=0.5 of dot2] (rmsnorm){RMSNorm};
+% Arrows
+% Input arrow at bottom
+\coordinate (fork) at (0, -2.5);
+\draw[arrow]  (fork) -|(q.south);
+\draw[arrow]  (fork) -|(k.south);
+\draw[arrow]  (fork) -|(v.south);
+\draw[arrow]  (fork) -|(g.south);
+\draw[line] (0, -3.5) -- (fork);
+
+\draw[arrow]  (phiQ.north) |-(dot1.west);
+\draw[arrow]  (phiK.north) |-(dot1.east);
+\draw[arrow]  (dot1.north) |-(dot2.west);
+\draw[arrow]  (phiV.north) |-(dot2.east);
+\draw[line] (dot2.north) -- (rmsnorm.south);
+\draw[arrow] (rmsnorm.north) |- (bullet.west);
+\draw[arrow] (phiG.north) |- (bullet.east);
+\draw[line] (bullet.north) -- (linear.south);
+\draw[arrow] (linear.north) -- ([shift={(0,0.8)}]linear.north);
+
+\begin{pgfonlayer}{background}
+    % Upper Box (1x)
+    %\node[fit={($(phiQ.west)+(-5pt,0)$)($(fork.south)+(0,-10pt)$)($(linear.north)+(0,5pt)$)($(phiG.east)+(5pt,0)$)},draw, dashed, very thick, rounded corners,fill=myhailuo3light!15] (attn_box) {};
+    \node[fit={([shift={(0,-1.5)}]moe_box.south west)($(fork.south)+(0,-10pt)$)([shift={(0,-1.5)}]moe_box.south east)}, draw, dashed, very thick, rounded corners,fill=myhailuo3light!12, inner sep=0pt] (attn_box) {};
+\end{pgfonlayer}
+
+% title
+\node[anchor=north west] at ([shift={(8pt,-5pt)}]attn_box.north west) {\bfseries{}};
+\end{scope}
+
+% Add connecting arrows
+\draw[myhailuo3light!12, ultra thick] ($(attn_box.west)!0.5!(attn_box.south west)$) rectangle ([shift={(1pt,0)}]attn_box.west);
+\fill[myhailuo3light!12] 
+    (light_att.east) -- 
+    (attn_box.west) -- 
+    ($(attn_box.west)!0.5!(attn_box.south west)$) -- 
+    cycle;
+\draw[dashed,line] (light_att.east) -- (attn_box.west);
+\draw[dashed,line] (light_att.east) -- ($(attn_box.west)!0.5!(attn_box.south west)$);
+\end{tikzpicture}

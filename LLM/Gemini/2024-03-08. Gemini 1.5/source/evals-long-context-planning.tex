@@ -1,0 +1,93 @@
+Reasoning and planning are fundamental human skills for problem-solving and decision-making. While LLMs have demonstrated recent progress in reasoning tasks, planning remains a more challenging area which so far have received limited attention. In this section, we report performance of models on both classical planning benchmarks expressed in the standard Planning Domain Definition Language (PDDL) and more modern ones expressed in natural language. See Appendix~\ref{app:long-context-planning} for example of prompts for all planning tasks considered in this section.
+
+We evaluate the planning capability of the model as we add more examples (``shots") into the context, inspired by the success of many-shot learning across a large number of tasks~\citep{agarwal2024many}. The challenge in ``in-context planning" involves understanding a specific task and problem through a limited number of examples. Additionally, it requires the models to produce a solution without checking each planning step to confirm if a proposed move is correct. The model has to create a plan in one go. To humans, this might be seen as thinking fast (instead of slow).
+
+Figure~\ref{fig:pddl-planning} shows the in-context learning performance on classical planning and natural language benchmarks as we vary the number of shots. Overall, \modelname{} outperforms other models indicating that the model not only can plan better with a fewer number of examples/shots, it can also make effective use of additional and longer context. Gemini 1.5 Flash which is a smaller, faster and more efficient model is outperformed by \modelname{} but occasionally matching GPT-4 Turbo performance. Bellow are the details of each task and their corresponding results.  
+
+\subparagraph{BlocksWorld}
+BlocksWorld is a well-known planning problem from International Planning Conference (IPC) \footnote{\url{https://github.com/potassco/pddl-instances/tree/master/ipc-2000}}. This domain consists of a set of blocks, a table and a robot hand. The goal is to find a plan to move from one configuration of blocks to another. We generated BlocksWorld problem instances of 3 to 7 blocks. %The following graphics illustrate a problem with three blocks and its formal description in PDDL.
+%
+Figure~\ref{fig:planning-blocksworld} shows the performance of Gemini 1.5 models on this benchmark as we increase the number of few-shot examples. The 1-shot planning capability of \modelname{} and Gemini 1.5 Flash reaches reaches 35\% and 26\%, while GPT-4 Turbo performance is close to zero. Moreover the 40-shots planning capability of \modelname{} reaches 48\% range which performs better than the best (200-shots) performance of GPT-4 Turbo, which peaks at 43\%.
+
+\begin{figure}[t!]
+     \centering
+    \begin{subfigure}[b]{0.325\textwidth}
+        
+        \includegraphics[width=\textwidth]{figs/planning/blocksworld.pdf}
+        \caption{\centering BlocksWorld.}  
+        \label{fig:planning-blocksworld}  
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.325\textwidth}
+        
+        \includegraphics[width=\textwidth]{figs/planning/logistics.pdf}
+        \caption{\centering Logistics.}  
+        \label{fig:planning-logistics} 
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.325\textwidth}
+       
+        \includegraphics[width=\textwidth]{figs/planning/minigrid.pdf}
+      \caption{\centering Mini-Grid.}      
+      \label{fig:planning-minigrid} 
+    \end{subfigure}
+    
+    % Bottom row: Two figures
+    \begin{subfigure}[b]{0.38\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figs/planning/trip_planing.pdf}
+        \caption{\centering Trip Planning.}  
+        \label{fig:planning-trip}  
+    \end{subfigure}
+ \begin{subfigure}[b]{0.38\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figs/planning/calendar_scheduling.pdf}
+        \caption{\centering Calendar Scheduling.}  
+        \label{fig:planning-calendar} 
+    \end{subfigure}
+    % \caption{Natural Language Planning with few-shots.}     
+    \caption{PDDL Planning and Natural Language Planning with few-shots. In all benchmarks, \modelname{} outperforms other models indicating that the model not only can plan better with a fewer number of examples, it can also make effective use of a longer context.} 
+    \label{fig:pddl-planning}
+    \label{fig:NL-planning}
+\end{figure}
+
+
+\subparagraph{Logistics}
+Logistics is an AI planning problem from IPC-1998 \footnote{\url{https://github.com/potassco/pddl-instances/tree/master/ipc-1998}} expressed in PDDL that involves arranging the delivery of packages to their destinations using trucks within cities and airplanes between cities. The aim is to optimize transportation modes under constraints like vehicle capacities and locations, showcasing model's ability to manage multi-step logistics efficiently. The planning capability of Gemini 1.5 models on Logistics benchmark is shown in Figure~\ref{fig:planning-logistics}. As one can see the 1-shot planning capability of \modelname{} reaches 43\% while GPT-4 Turbo can only reach to 18\%. 
+Moreover for \modelname{} more context leads to consistently better results, indicating that the model can make effective use of additional and longer context. This is not the case for GPT-4 Turbo where the accuracy drops when more examples are provided.
+
+
+\subparagraph{Mini-Grid} 
+In Mini-Grid problem from Artificial Intelligence Planning Systems (AIPS)-1998 \footnote{\url{https://github.com/AI-Planning/pddl-generators/tree/main/minigrid}}, also expressed in PDDL. We create various floorplans with rooms containing random configurations of key shapes. The goal then is for a robot to navigate from an initial position to a designated goal cell. Figure~\ref{fig:planning-minigrid} shows the performance of Gemini 1.5 models as we increase the number of few-shot examples.
+The 1-shot planning capability of \modelname{} reaches 28\% while GPT-4 Turbo achieved only 15\%. More context leads to better performance for \modelname{}. With 400-shots \modelname{} reached 77\% accuracy. GPT-4 Turbo performance is also increasing with the increasing number of shots but it is far behind \modelname{}. With 80-shots GPT-4 Turbo reaches 38\% accuracy which is 32\% lower than the accuracy of \modelname{}. Gemini 1.5 Flash is outperformed by \modelname{} but almost matching GPT-4 Turbo performance.
+
+\subparagraph{Trip Planning}
+Trip Planning is a task focusing on planning a trip itinerary under given constraints where the goal is to find the itinerary regarding the order of visiting N cities. We add enough constraints such that there is only one solution to the task, which makes the evaluation of the predictions straightforward. Figure~\ref{fig:planning-trip} shows the performance of \modelname{} on this benchmark as we increase the number of few-shot examples. The 1-shot performance of the GPT-4 Turbo model seems to be better than the \modelname{}. However, as we increase the number of shots the performance of \modelname{} improves dramatically. With 100-shots \modelname{} reaches 42\% while the best (20-shots) performance of GPT-4 Turbo is 31\%.
+
+
+
+\subparagraph{Calendar Scheduling}
+Calendar Scheduling is a task to schedule a meeting of either 30 minutes or an hour among up to 7 attendees. The attendees may have a busy schedule or a light schedule with less than half of the working hours spent in meetings. The planning capability of \modelname{} on this benchmark is shown in Figure~\ref{fig:planning-calendar}. The 1-shot planning capability of \modelname{}  reaches 33\% while GPT-4 Turbo's accuracy is under 10\%. It also seems that more context leads to better performance for both Gemini 1.5  and GPT-4 Turbo models. With 40-shots GPT-4 Turbo achieves 36\% accuracy while \modelname{} reaches 48\%.  With 100-shots the \modelname{} is able reach 52\% indicating that the model can make effective use of the longer context.
+
+\textit{In summary}, planning empowers intelligent agents to look ahead and proactively determine a course of action to reach objectives~\citep{russell2016artificial}. Recently prompting LLMs to extract common sense knowledge gained attention~\citep{huang2022inner, singh2023progprompt, ding2023task} and effectiveness of LLMs in generating plans has been studied in~\citep{valmeekam2024planning, hao2023reasoning, guan2024leveraging}. Even though existing work finds current models to be incapable of few-shot planning, our results confirm that \modelname{} can perform well even in 1-shot setting while making effective use of additional and longer context to further improve performance. Since planning is at the core of robotics, embodied environments, and agentic space, leveraging this model capability in such applications has a great potential. 
+
+
+
+% \begin{figure}[t!]
+%     \centering
+%     % \begin{subfigure}[b]{0.49\textwidth}
+%     %     \centering
+%     %     \includegraphics[width=\textwidth]{figs/planning/trip_planning_0905d.png}
+%     %     \caption{Trip Planning few-shot planning}  
+%     %     \label{fig:planning-trip}  
+%     % \end{subfigure}
+%     \hfill 
+%     \begin{subfigure}[b]{0.49\textwidth}
+%         \centering
+%         \includegraphics[width=\textwidth]{figs/planning/calendarScheduling_0905f.png}
+%         \caption{Calendar Scheduling few-shot planning}  
+%         \label{fig:planning-calendar} 
+%     \end{subfigure}
+%     \caption{Natural Language Planning with few-shots.} 
+%     \label{fig:NL-planning}
+% \end{figure}

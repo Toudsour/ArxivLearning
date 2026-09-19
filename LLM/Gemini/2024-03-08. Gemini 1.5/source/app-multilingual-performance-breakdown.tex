@@ -1,0 +1,28 @@
+Additional multilingual results per resource group for the different Gemini models are presented in Table \ref{tab:additional-multilingual-results}.
+
+\begin{table}[!htb]
+    \centering
+    \resizebox{\textwidth}{!}{
+    \begin{tabular}{ccccccc}
+    \toprule
+    \multicolumn{1}{c}{\multirow{2}{*}{\normalsize\textbf{Task}}} & \multicolumn{1}{c}{\multirow{2}{*}{\normalsize\textbf{Languages}}} &
+    \multicolumn{1}{c}{\multirow{2}{*}{\normalsize\textbf{Direction}}} &\multicolumn{4}{c}{\textbf{Gemini}} \\ \cmidrule{4-7}
+&&& \textbf{1.0 Pro} & \textbf{1.0 Ultra} & \textbf{1.5 Flash} & \textbf{1.5 Pro}  \\ \midrule
+    \multirow{5}{*}{\makecell[c]{WMT23 \\ 1-shot sentence-level machine\\ translation from wmt23\\ (Metric: BLEURT)}} & 
+    \multirow{5}{*}{\makecell[c]{cs, de, en, he,\\ ja, ru, uk, zh}} &
+    All & 71.73 & 74.41 &  74.09 & \sota{75.25}  \\
+    && High & 71.71 & 74.15 &  73.86 & \sota{74.75}  \\
+    && Mid  & 71.76 & 74.68 &  74.31 & \sota{75.76}  \\
+    && En $\rightarrow$ XX & 71.54 & 74.81 & 74.00 & \sota{75.39} \\
+    && XX $\rightarrow$ En & 72.00 & 73.88 & 74.20 & \sota{75.07} \\ \midrule
+    
+    \multirow{4}{*}{\makecell[c]{MGSM\\8-shot multilingual math reasoning \\(Metric: Accuracy)}} &
+    \multirow{4}{*}{\makecell[c]{bn, de, en, es, fr,\\ ja, ru, sw, te,\\ th, zh}} &
+    All     & 63.45 & 78.95 & 82.55 & \sota{87.45} \\
+    && High & 65.73 & 81.60 & 85.27 & \sota{89.07} \\
+    && Mid  & 53.60 & 73.20 & 78.80 & \sota{82.40} \\
+    && Low  & 62.50 & 76.40 & 79.40 & \sota{86.30}  \\ \bottomrule
+    \end{tabular}}
+    \caption{Multilingual results per resource group for the different Gemini models.}
+    \label{tab:additional-multilingual-results}
+\end{table}

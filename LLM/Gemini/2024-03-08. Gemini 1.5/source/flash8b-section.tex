@@ -1,0 +1,94 @@
+
+Flash-8B is a %dense 
+transformer decoder model derived from the architectural innovations and optimizations employed in the development of Flash. By inheriting the same core architecture, optimizations, and data mixture refinements as its larger counterpart, Flash-8B demonstrates  multimodal capabilities with support for context window exceeding 1 million tokens. This unique combination of speed, quality, and capabilities represents a step function leap in the domain of single-digit billion parameter models.
+
+While Flash-8B's smaller form factor necessarily leads to a reduction in quality compared to Flash and 1.5 Pro, it unlocks substantial benefits, particularly in terms of high throughput and extremely low latency. This translates to affordable and timely large-scale multimodal deployments, facilitating novel use cases previously deemed infeasible due to resource constraints. Examples of such use cases include:
+
+\begin{itemize}
+\item \textbf{Large-Scale Data Labeling:} Flash-8B's efficiency enables the automated labeling of massive datasets, accelerating the training process for other downstream models.
+\item \textbf{High-Throughput Agent Serving:} Flash-8B can power intelligent agents deployed at scale, facilitating real-time interactions with a large user base.
+\item \textbf{Model Integration in Complex Workflows:} Flash-8B's speed facilitates its integration into intricate workflows involving multiple models working in tandem, unlocking sophisticated capabilities.
+\end{itemize}
+
+At the time of writing, Flash-8B remains under active development, with ongoing efforts focused on maximizing its performance within the given inference budget. However, we present preliminary results to underscore the model's competitive standing. This achievement paves the way for delivering high-quality intelligence to billions of users, democratizing access to advanced AI technologies.
+
+
+\subparagraph{Multimodality}
+
+Initial evaluations demonstrate strong multimodal performance from Flash-8B across a range of visual tasks. Our findings indicate that Flash-8B achieves approximately 80-90\% of the performance exhibited by Flash on established benchmarks, demonstrating a minimal trade-off between efficiency and capability as demonstrated in Table~\ref{tab:flash8b_summary}.
+
+
+
+\subparagraph{Long context}
+
+
+To evaluate long context performance of Gemini 1.5 Flash-8B, we evaluate it in the same long documents and code data sources we used to evaluate Gemini 1.5 Pro and Gemini 1.5 Flash. Figure~\ref{fig:nll-plots} shows the cumulative NLL up to a specific token index. We also fit a power law of the form $L(x) =\alpha x^\beta + \gamma$ to these data points (dashed line). We find that in the same way as the other Gemini 1.5 models, Gemini 1.5 Flash-8B NLL decreases monotonically with sequence length and thus prediction accuracy improves up to the tested sequence lengths (1M for long documents, and 2M for code). This indicates that even at it small size, Gemini 1.5 Flash-8B also can make use of the whole input even at very long-context lengths, leveraging information that might have occurred millions of tokens earlier in the document. We also confirmed that a power law can hold between log-loss and context length up to extremely long context lengths for Gemini 1.5 Flash-8B as well.
+
+\begin{figure}[t]
+    \centering
+    \begin{subfigure}[]{0.48\textwidth}
+        \includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-google-io-2024-long-docs-8B-01.pdf}
+    \label{fig:nll-long-docs-8b}
+    %\caption{}
+    \end{subfigure}
+    \begin{subfigure}[]{0.48\textwidth}
+        \includegraphics[width=0.98\textwidth]{figs/long-context-nll/nll-google-io-2024-code-8B-01.pdf}
+    \label{fig:nll-long-code-8b}
+    %\caption{}
+    \end{subfigure}
+    \caption{
+    \small{
+    Cumulative average negative log-likelihood (NLL) as a function of token position in long documents and code data. A lower value demonstrates better prediction. Although with some expected degradation fompared to Gemini 1.5 Flash, Gemini 1.5 Flash-8B shows the same impresive long context scaling trends as Gemini 1.5 Pro and Gemini 1.5 Flash for both long documents and code data up to 2 million tokens.}
+    \label{fig:nll-plots-8b}}
+\end{figure}
+
+
+
+
+
+
+\begin{table}
+\small
+\centering
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llcc}
+\toprule
+\multicolumn{1}{l}{\multirow{2}{*}{\normalsize\textbf{Capability}}} & \multicolumn{1}{l}{\multirow{2}{*}{\normalsize\textbf{Benchmark}}} & \multicolumn{2}{c}{\textbf{Gemini}} \\\cmidrule{3-4}
+&& \makecell{\textbf{1.5 Flash-8B}}
+& \makecell{\textbf{1.5 Flash}}\\\midrule 
+\multirow{7}{*}{\makecell{\textbf{Math and Science}}} 
+& \makecell[l]{\textbf{GPQA:} Graduate-Level Google-Proof Q\&A. \\ \citep{rein2023gpqa}}  &
+\makecell{30.8\%\\ 0-shot} & \makecell{39.5\%\\ 0-shot}
+\\
+\cmidrule{2-4}
+& \makecell[l]{\textbf{MATH:} Math problems ranging\\ across 5 levels of difficulty \\and 7 sub-disciplines. \\ \citep{hendrycks2021measuring}
+} & \makecell{35.9\%\\ 4-shot\\  Minerva \\ prompt} 
+& \makecell{54.9\% \\ 4-shot\\  Minerva \\ prompt
+}
+\\\midrule
+\multirow{2}{*}{\makecell{\textbf{General Reasoning}}}
+& \makecell[l]{\textbf{BigBench - Hard:} A subset of harder\\ tasks from Big Bench formatted as CoT problems. \\ \citep{suzgun2022challenging,bigbench}
+} & \makecell{69.5\%\\ 3-shot} & \makecell{85.5\%\\ 3-shot} \\
+\cmidrule{2-4}
+& \makecell[l]{\textbf{MMLU (test):} Multiple-choice questions in\\ 57 subjects (professional \& academic). \\
+\citep{mmlu}} & \makecell{68.1\%\\ 5-shot} &  \makecell{78.9\%\\ 5-shot}\\\midrule
+\multirow{1}{*}{\makecell{\textbf{Coding}}}
+& \makecell[l]{\textbf{Natural2Code}\\ chat preamble* (Metric: pass rate).} & \makecell{67.6\% \\ 0-shot} & \makecell{77.2\% \\ 0-shot} \\\midrule
+\multirow{3}{*}{\makecell{\textbf{Multilinguality}}}
+& \makecell[l]{\textbf{MGSM:} Multilingual math reasoning.\\ \citep{mgsm}} & \makecell{70.5\%\\8-shot} & \makecell{82.4\% \\8-shot} \\\cmidrule{2-4}
+& \makecell[l]{\textbf{Covost 2:} Automatic speech translation (20 languages). \\ Metric: BLEU (↑).\\ \citep{wang2020covost}} & \makecell{24.9\\ 0-shot} & \makecell{36.1 \\ 0-shot} \\\midrule
+\multirow{3}{*}{\makecell{\textbf{Multimodal}}} 
+& \makecell[l]{\textbf{MMMU (val):} Image-based, multi-discipline, \\college-level problems. \citep{mmmu}} & \makecell{50.3\%\\ 4-shot}  & \makecell{56.1\%\\ 0-shot} \\ 
+\cmidrule{2-4}
+& \makecell[l]{\textbf{DocVQA:} Visual QA on documents with\\ text and non-textual elements. \\\citep{docvqa}} & \makecell{73.6\% \\ 0-shot} & \makecell{88.8\% \\ 0-shot} \\
+\cmidrule{2-4}
+& \makecell[l]{\textbf{TextVQA:} Visual QA on text within images.\\\citep{textvqa}} & \makecell{66.7\% \\ 0-shot} & \makecell{78.7\% \\ 0-shot} \\
+\midrule
+\multirowcell{1}{\textbf{Video understanding}} & \makecell[l]{\textbf{VATEX (test):} English video captioning. \\ Metric: CIDER \citep{vedantam2015cider}. \\ \citep{vatex}} &  
+\makecell{53.2\\ 4-shot} &
+\makecell{57.1\\ 4-shot}  \\
+\bottomrule
+\end{tabular}}
+\caption{A sampling of evaluation results comparing \modelnameflash{}-8B and \modelnameflash{} models on a few standard evaluations spanning capabilities and modalities. Unless otherwise stated we report accuracy. All numbers are obtained after instruction-tuning, as described in Section~\ref{sec:infra}.}
+\label{tab:flash8b_summary}
+\end{table}

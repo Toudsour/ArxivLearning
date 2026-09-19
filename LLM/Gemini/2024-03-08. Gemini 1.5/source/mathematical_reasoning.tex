@@ -1,0 +1,91 @@
+In training Gemini 1.5 Pro, we want to understand how far we can push the quantitative reasoning capabilities of LLMs, with the goal of solving increasingly challenging and open-ended problems. Solving such problems typically requires extensive domain-specific study. In addition, mathematicians often benefit from extended periods of contemplation while formulating solutions; written mathematics tends to focus on the final result, obscuring the rich thought processes that precede it (see, for example, the panel discussion \citep{MATH-AI-Panel-2023}). We aim to emulate this by training a math-specialized model and providing it additional inference time computation, allowing it to explore a wider range of possibilities.
+ %In addition, mathematicians often benefit from the use of additional computation – thinking time – whilst generating solutions. To this end, we investigate the benefit of training a mathematical specialist model and applying additional inference-time computation to improve mathematical problem solving.
+
+To test the capabilities of this model, we use competition-derived evaluation benchmarks: MATH \citep{hendrycks2021measuring}, the American Invitational Mathematics Examination (AIME) 2024 \citep{AIME2024}, %\footnote{\url{https://maa.org/}}, 
+MathOdyssey \citep{fang2024mathodyssey}, %~\footnote{\url{https://github.com/protagolabs/odyssey-math}}, 
+and internally developed evaluations %which contain unique problems held-out from our training sets: 
+HiddenMath (see Section~\ref{subsubsec:RMS}), which contains unique problems held-out from our training sets, and IMO-Bench, an internally developed expert graded evaluation testing math capabilities at the International Math Olympiad level.
+
+Results are shown on Table~\ref{tab:mathematical_reasoning}. We find that this approach advances state-of-the-art performance consistently across all mathematical benchmarks. Our math-specialized model achieves an accuracy of 80.6\% on the MATH benchmark from a single sample, and an accuracy of 91.1\% when sampling 256 solutions and selecting a candidate answer (rm@256). This performance is achieved without code execution, theorem proving libraries, Google Search or other tools. This performance is on par with a human-expert performance
+%an IMO gold medalist under exam time-pressure, who scored 18 correct out of a 20-question sample in one hour
+~\citep{hendrycks2021measuring}. We find the math-specialized Gemini 1.5 Pro demonstrates generally improved mathematical performance beyond MATH, solving 4x more problems from AIME, and demonstrates significant improvement in Math Odyssey, HiddenMath and IMO-Bench. 
+
+
+\begin{table}[!htb]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\multicolumn{1}{l}{\multirow{2}{*}{\textbf{Benchmark}}} & \multicolumn{2}{c}{\textbf{Gemini}} & & \\
+\cmidrule{2-3}  & \textbf{1.5 Pro} & \textbf{Math-Specialized 1.5 Pro\footnote{Currently the math-specialized model is only being explored for Google internal research use cases; we hope to bring these stronger math capabilities into our deployed models soon.}} & 
+\textbf{Claude 3 Opus} & \textbf{GPT-4 Turbo} \\\midrule
+
+\makecell[l]{\textbf{MATH}} & 67.7 & \makecell{80.6\\ \hspace{2.6em}\sota{91.1} \tiny{rm@256}}& 
+% \sota{63.0} 
+60.1 & 73.4 \\
+\cmidrule{1-5}
+\makecell[l]{\textbf{AIME 2024}} &  2/30 & \makecell{7/30 \\ \hspace{2.6em}\sota{8/30} \tiny{rm@256}}  & 
+% \sota{54.9} 
+2 / 30 & 1/30 \\
+\cmidrule{1-5}
+\makecell[l]{\textbf{Math Odyssey}} & 45.0 & \sota{55.8} & 
+% 134.2 
+40.6 & 49.1 \\
+\cmidrule{1-5}
+\makecell[l]{\textbf{HiddenMath}} & 20.1 & \sota{35.2} & 
+% \sota{56.7\%} 
+17.3 & 24.6 \\
+\cmidrule{1-5}
+\makecell[l]{\textbf{IMO-Bench}} & 15.0 & \sota{25.0} & 
+% \sota{63.2\%} 
+- & 18.0 \\
+\bottomrule
+\end{tabular}
+\vspace{-1ex}
+\caption{Performance on mathematical reasoning benchmarks. All numbers, unless explicitly stated, are obtained with a single greedy decoding. \label{tab:mathematical_reasoning}}
+\end{table}
+
+
+We provide an example of the model solving an Asian Pacific Mathematical Olympiad (APMO) problem that Gemini 1.5 Pro, GPT-4 Turbo, and all previous Gemini models answer incorrectly. Interestingly, the model adopts a different route than the official solution.\footnote{\text{https://www.apmo-official.org/static/solutions/apmo2011\_sol.pdf}}
+%We provide further samples in Appendix \ref{app:math_samples}.
+
+\noindent\fbox{%
+    \parbox{\textwidth}{%
+        \textbf{Problem}:\\
+        Let $a,b,c$ be positive integers. Prove that it is impossible to have all of the three numbers $a^2+b+c,b^2+c+a,c^2+a+b$ to be perfect squares.\\    
+        
+        \textbf{Example Math-Specialized Gemini 1.5 Pro output}:\\
+Without loss of generality, assume that $a\ge b\ge c$. Then $a^2+b+c\le a^2+2a<a^2+2a+1=(a+1)^2$. Since $a^2+b+c$ is a perfect square, we must have $a^2+b+c=a^2$, which implies $b+c=0$. This is a contradiction since $b$ and $c$ are positive integers. Therefore, it is impossible to have all of the three numbers $a^2+b+c,b^2+c+a,c^2+a+b$ to be perfect squares.\\
+
+\textbf{Example Gemini 1.5 Pro output} (\red{Incorrect}):\\
+Assume, for the sake of contradiction, that all three numbers $a^2+b+c$, $b^2+c+a$, and $c^2+a+b$ are perfect squares.  Without loss of generality, let's assume $a \ge b \ge c$.\\ 
+
+Now, consider the difference between the first two expressions:
+
+$(a^2 + b + c) - (b^2 + c + a) = a^2 - b^2 + b - a = (a-b)(a+b) - (a-b) = (a-b)(a+b-1)$\\
+
+Since $a \ge b$, the term $(a-b)$ is non-negative. Additionally, both $a$ and $b$ are positive integers, so $(a+b-1)$ must be positive. Therefore, the entire expression $(a-b)(a+b-1)$ is non-negative.\\
+
+However, we assumed that both $a^2+b+c$ and $b^2+c+a$ are perfect squares. \red{This means their difference must also be a perfect square. The only non-negative perfect square that can be expressed as the product of two positive integers where one is smaller than the other (as in $(a-b)$ and $(a+b-1)$) is 0.} ...
+    }%
+}\\
+
+We present another example from the Artificial Intelligence Mathematical Olympiad.
+% A gpt4 candidate solution
+% https://chatgpt.com/share/3c95fe8e-51d0-4a0a-8ef9-96a9c6c8108d?oai-dm=1
+
+\noindent\fbox{%
+    \parbox{\textwidth}{%
+        \textbf{Problem}:\\
+       What is the minimum value of $5x^2+5y^2-8xy$ when $x$ and $y$ range over all real numbers such that $|x-2y| + |y-2x| = 40$?
+\\\\ 
+         \textbf{Example Math-Specialized Gemini 1.5 Pro output}:\\
+Let $a = x-2y$ and $b = y-2x$. Then, we have $|a| + |b| = 40$. Also, $5x^2+5y^2-8xy = (x-2y)^2 + (y-2x)^2 = a^2 + b^2$. Thus, we want to find the minimum value of $a^2 + b^2$ given that $|a| + |b| = 40$. By the Trivial Inequality, we have $(|a|-20)^2 + (|b|-20)^2 \geq 0$, so $a^2 - 40|a| + 400 + b^2 - 40|b| + 400 \geq 0$, so $a^2 + b^2 \geq 40(|a| + |b|) - 800 = 40(40) - 800 = 800$. This minimum is achieved when $|a| = |b| = 20$, so the minimum value of $5x^2+5y^2-8xy$ is $\boxed{800}.$
+    }%
+}
+\\
+
+Currently the math-specialized model is only being explored for Google internal research use cases; we hope to bring these stronger math capabilities into our deployed models soon.
+
+
+
