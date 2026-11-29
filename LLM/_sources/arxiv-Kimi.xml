@@ -1,0 +1,3708 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/fTFJABnwuuFR/cyr5rjR9SrR1o8</id>
+  <title>arXiv Query: search_query=ti:Kimi AND (cat:cs.CL OR cat:cs.AI OR cat:cs.LG)&amp;id_list=&amp;start=0&amp;max_results=50</title>
+  <updated>2026-11-29T15:42:00Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=ti:Kimi+AND+(cat:cs.CL+OR+(cat:cs.AI+OR+cat:cs.LG))&amp;start=0&amp;max_results=50&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>50</opensearch:itemsPerPage>
+  <opensearch:totalResults>10</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2609.24797v1</id>
+    <title>Complex KDA: Understanding and Enhancing the Expressivity of Kimi Delta Attention</title>
+    <updated>2026-09-21T15:56:04Z</updated>
+    <link href="https://arxiv.org/abs/2609.24797v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2609.24797v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Linear RNNs based on the delta-rule enable efficient sequence modeling, but their linear updates with a low-rank correction constrain their expressivity. Prior work has shown that composing two delta-rule transitions in a single recurrent update can model a 2D rotation, but this increases the rank and the cost of the updates compared to a single transition. We show that Kimi Delta Attention (KDA) can realize 2D rotations by combining a single delta-rule transformation with a second reflection supplied by its channel-wise gate. This requires extending the parameter ranges of KDA by combining two existing range extensions: allowing gates in $[-1,1]$ and the delta-rule coefficient $β$ in $[0,2]$. We call the resulting model Complex KDA (CKDA). It preserves KDA's stability and efficiency, with transitions that remain diagonal-plus-rank-one and non-expansive, while reaching the state-tracking expressivity of DeltaProduct$_2$. We characterize the expressivity of CKDA and prove that every orthogonal diagonal-plus-rank-one matrix is exactly a CKDA transition matrix. A single CKDA layer can track every finite group isomorphic to a subgroup of $\mathrm{SO}(3)$, and many state-tracking results use one fewer layer for CKDA compared to other diagonal-plus-rank-one Linear RNNs. Empirically, combining both extensions yields the strongest length extrapolation among tested KDA range settings on $S_3$, $S_4$, and periodic audio continuation. In language modeling, CKDA outperforms Transformers and other linear RNNs, obtains similar results to a KDA baseline, and shows promising scaling behavior. Our code is open source at https://github.com/OpenEuroLLM/ComplexKDA and our models are available at https://huggingface.co/collections/openeurollm/complexkda.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-09-21T15:56:04Z</published>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Julien Siems</name>
+    </author>
+    <author>
+      <name>Riccardo Grazzi</name>
+    </author>
+    <author>
+      <name>Korbinian Pöppel</name>
+    </author>
+    <author>
+      <name>Jaisidh Singh</name>
+    </author>
+    <author>
+      <name>Arber Zela</name>
+    </author>
+    <author>
+      <name>Timur Carstensen</name>
+    </author>
+    <author>
+      <name>Jenia Jitsev</name>
+    </author>
+    <author>
+      <name>Frank Hutter</name>
+    </author>
+    <author>
+      <name>Volkan Cevher</name>
+    </author>
+    <author>
+      <name>Antonio Orvieto</name>
+    </author>
+    <author>
+      <name>Aaron Klein</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.24653v2</id>
+    <title>Kimi K3: Open Frontier Intelligence</title>
+    <updated>2026-08-07T06:33:46Z</updated>
+    <link href="https://arxiv.org/abs/2607.24653v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.24653v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Kimi K3, a 2.8T parameter Mixture-of-Experts model with 104 billion activated parameters, native vision capabilities, and a 1-million-token context window. Kimi K3 is built on Kimi Delta Attention and Attention Residuals, which improve information flow across sequence length and model depth. Together with Stable LatentMoE, which effectively activates 16 of 896 routed experts per token, and refined training and data recipes, these advances yield an approximately 2.5x improvement in overall scaling efficiency over Kimi K2. Post-training highlights reinforcement learning across general, agentic, and coding domains and multiple reasoning-effort levels, enabling compositional generalization and robust long-horizon execution. At 2.8T scale, Kimi K3 is supported by infrastructure advances in multiple areas: algorithm-system co-design for KDA, perfectly balanced expert-parallel training with efficient memory management, million-token agentic RL with persistent rollout and sandbox states, and deployment innovations. Extensive evaluations show that Kimi K3 achieves frontier-level performance across long-horizon coding, agentic, knowledge, reasoning, and vision tasks. While its overall performance still trails the most powerful proprietary models, namely Claude Fable 5 and GPT-5.6 Sol, Kimi K3 consistently outperforms other open and proprietary models evaluated in our suite. We release the full Kimi K3 model weights to facilitate future research and accelerate the broader deployment and adoption of frontier intelligence.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-27T16:49:54Z</published>
+    <arxiv:comment>K3 tech report</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name> Kimi Team</name>
+    </author>
+    <author>
+      <name>Tongtong Bai</name>
+    </author>
+    <author>
+      <name>Yifan Bai</name>
+    </author>
+    <author>
+      <name>Yiping Bao</name>
+    </author>
+    <author>
+      <name>M. C.</name>
+    </author>
+    <author>
+      <name>Jianfeng Cai</name>
+    </author>
+    <author>
+      <name>Xinyuan Cai</name>
+    </author>
+    <author>
+      <name>Peizhou Cao</name>
+    </author>
+    <author>
+      <name>Yuxuan Cao</name>
+    </author>
+    <author>
+      <name>Ziwei Chai</name>
+    </author>
+    <author>
+      <name>Y. Charles</name>
+    </author>
+    <author>
+      <name>H. S. Che</name>
+    </author>
+    <author>
+      <name>Guanduo Chen</name>
+    </author>
+    <author>
+      <name>Guangyu Chen</name>
+    </author>
+    <author>
+      <name>Guanzheng Chen</name>
+    </author>
+    <author>
+      <name>Huarong Chen</name>
+    </author>
+    <author>
+      <name>Jia Chen</name>
+    </author>
+    <author>
+      <name>Jianlong Chen</name>
+    </author>
+    <author>
+      <name>Jun Chen</name>
+    </author>
+    <author>
+      <name>Kexin Chen</name>
+    </author>
+    <author>
+      <name>Peng Chen</name>
+    </author>
+    <author>
+      <name>Ruijue Chen</name>
+    </author>
+    <author>
+      <name>Wentao Chen</name>
+    </author>
+    <author>
+      <name>Xin Chen</name>
+    </author>
+    <author>
+      <name>Yang Chen</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Yifei Chen</name>
+    </author>
+    <author>
+      <name>Yingjiang Chen</name>
+    </author>
+    <author>
+      <name>Yuankun Chen</name>
+    </author>
+    <author>
+      <name>Yujie Chen</name>
+    </author>
+    <author>
+      <name>Yutian Chen</name>
+    </author>
+    <author>
+      <name>Zhirong Chen</name>
+    </author>
+    <author>
+      <name>Dazhi Cheng</name>
+    </author>
+    <author>
+      <name>Yean Cheng</name>
+    </author>
+    <author>
+      <name>Jialei Cui</name>
+    </author>
+    <author>
+      <name>Jingbing Cui</name>
+    </author>
+    <author>
+      <name>Anqi Dai</name>
+    </author>
+    <author>
+      <name>Jiaqi Deng</name>
+    </author>
+    <author>
+      <name>Hao Ding</name>
+    </author>
+    <author>
+      <name>Rui Ding</name>
+    </author>
+    <author>
+      <name>Shaofeng Ding</name>
+    </author>
+    <author>
+      <name>Mengfan Dong</name>
+    </author>
+    <author>
+      <name>Mengnan Dong</name>
+    </author>
+    <author>
+      <name>Yuhao Dong</name>
+    </author>
+    <author>
+      <name>Yuxin Dong</name>
+    </author>
+    <author>
+      <name>Angang Du</name>
+    </author>
+    <author>
+      <name>Chenzhuang Du</name>
+    </author>
+    <author>
+      <name>Dikang Du</name>
+    </author>
+    <author>
+      <name>Jusen Du</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+    <author>
+      <name>Yu Fan</name>
+    </author>
+    <author>
+      <name>Jing Feng</name>
+    </author>
+    <author>
+      <name>Qiulin Feng</name>
+    </author>
+    <author>
+      <name>Yichen Feng</name>
+    </author>
+    <author>
+      <name>Kelin Fu</name>
+    </author>
+    <author>
+      <name>Qiang Fu</name>
+    </author>
+    <author>
+      <name>Fuxuan Gao</name>
+    </author>
+    <author>
+      <name>Hongcheng Gao</name>
+    </author>
+    <author>
+      <name>Jingyue Gao</name>
+    </author>
+    <author>
+      <name>Tong Gao</name>
+    </author>
+    <author>
+      <name>Weijia Gao</name>
+    </author>
+    <author>
+      <name>Shangyi Geng</name>
+    </author>
+    <author>
+      <name>Jie Gong</name>
+    </author>
+    <author>
+      <name>Linhu Gong</name>
+    </author>
+    <author>
+      <name>Shengao Gong</name>
+    </author>
+    <author>
+      <name>Xiaochen Gong</name>
+    </author>
+    <author>
+      <name>Qizheng Gu</name>
+    </author>
+    <author>
+      <name>Yicheng Gu</name>
+    </author>
+    <author>
+      <name>Shuhao Guan</name>
+    </author>
+    <author>
+      <name>Haiqing Guo</name>
+    </author>
+    <author>
+      <name>Shiqi Guo</name>
+    </author>
+    <author>
+      <name>Xiang Guo</name>
+    </author>
+    <author>
+      <name>Zhengyan Guo</name>
+    </author>
+    <author>
+      <name>Beixi Hao</name>
+    </author>
+    <author>
+      <name>Wenxin Hao</name>
+    </author>
+    <author>
+      <name>Xiaoru Hao</name>
+    </author>
+    <author>
+      <name>Dailan He</name>
+    </author>
+    <author>
+      <name>Haotian He</name>
+    </author>
+    <author>
+      <name>Lehan He</name>
+    </author>
+    <author>
+      <name>Qi He</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Xinran He</name>
+    </author>
+    <author>
+      <name>Xinyi He</name>
+    </author>
+    <author>
+      <name>Yibo He</name>
+    </author>
+    <author>
+      <name>Yunjia He</name>
+    </author>
+    <author>
+      <name>Chao Hong</name>
+    </author>
+    <author>
+      <name>Tiange Hong</name>
+    </author>
+    <author>
+      <name>Hao Hu</name>
+    </author>
+    <author>
+      <name>Jiaxi Hu</name>
+    </author>
+    <author>
+      <name>Ruikun Hu</name>
+    </author>
+    <author>
+      <name>Weiming Hu</name>
+    </author>
+    <author>
+      <name>Yangyang Hu</name>
+    </author>
+    <author>
+      <name>Zhenxing Hu</name>
+    </author>
+    <author>
+      <name>Liang Hua</name>
+    </author>
+    <author>
+      <name>Jinbin Huang</name>
+    </author>
+    <author>
+      <name>Ke Huang</name>
+    </author>
+    <author>
+      <name>Ruiyuan Huang</name>
+    </author>
+    <author>
+      <name>Siying Huang</name>
+    </author>
+    <author>
+      <name>Weixiao Huang</name>
+    </author>
+    <author>
+      <name>Yan Huang</name>
+    </author>
+    <author>
+      <name>Zhengjie Huang</name>
+    </author>
+    <author>
+      <name>Zhiqi Huang</name>
+    </author>
+    <author>
+      <name>Yulong Hui</name>
+    </author>
+    <author>
+      <name>Chaobo Jia</name>
+    </author>
+    <author>
+      <name>Yutong Jiang</name>
+    </author>
+    <author>
+      <name>Zhejun Jiang</name>
+    </author>
+    <author>
+      <name>Zuoyou Jiang</name>
+    </author>
+    <author>
+      <name>Wenyi Jin</name>
+    </author>
+    <author>
+      <name>Xinyi Jin</name>
+    </author>
+    <author>
+      <name>Yu Jing</name>
+    </author>
+    <author>
+      <name>Huanjun Kong</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Aidi Li</name>
+    </author>
+    <author>
+      <name>Cheng Li</name>
+    </author>
+    <author>
+      <name>Chengyuan Li</name>
+    </author>
+    <author>
+      <name>Cong Li</name>
+    </author>
+    <author>
+      <name>Fang Li</name>
+    </author>
+    <author>
+      <name>Guanyu Li</name>
+    </author>
+    <author>
+      <name>Haoyang Li</name>
+    </author>
+    <author>
+      <name>Jia Li</name>
+    </author>
+    <author>
+      <name>Junxiong Li</name>
+    </author>
+    <author>
+      <name>Lei Li</name>
+    </author>
+    <author>
+      <name>Letian Li</name>
+    </author>
+    <author>
+      <name>Lincan Li</name>
+    </author>
+    <author>
+      <name>Weihong Li</name>
+    </author>
+    <author>
+      <name>Wentao Li</name>
+    </author>
+    <author>
+      <name>Xintong Li</name>
+    </author>
+    <author>
+      <name>Yang Li</name>
+    </author>
+    <author>
+      <name>Yishen Li</name>
+    </author>
+    <author>
+      <name>Yiwei Li</name>
+    </author>
+    <author>
+      <name>Yuxiao Li</name>
+    </author>
+    <author>
+      <name>Zhaowei Li</name>
+    </author>
+    <author>
+      <name>Zhaoxi Li</name>
+    </author>
+    <author>
+      <name>Zheming Li</name>
+    </author>
+    <author>
+      <name>Zhengxiao Li</name>
+    </author>
+    <author>
+      <name>Zhiyuan Li</name>
+    </author>
+    <author>
+      <name>Jiawei Lin</name>
+    </author>
+    <author>
+      <name>Xiaohan Lin</name>
+    </author>
+    <author>
+      <name>Yibo Lin</name>
+    </author>
+    <author>
+      <name>Zichao Lin</name>
+    </author>
+    <author>
+      <name>Ziyan Lin</name>
+    </author>
+    <author>
+      <name>Bill Liu</name>
+    </author>
+    <author>
+      <name>Boxiao Liu</name>
+    </author>
+    <author>
+      <name>Chuan Liu</name>
+    </author>
+    <author>
+      <name>Liang Liu</name>
+    </author>
+    <author>
+      <name>Shaowei Liu</name>
+    </author>
+    <author>
+      <name>Shudong Liu</name>
+    </author>
+    <author>
+      <name>Shuran Liu</name>
+    </author>
+    <author>
+      <name>Tianwei Liu</name>
+    </author>
+    <author>
+      <name>Weizhou Liu</name>
+    </author>
+    <author>
+      <name>Yangyang Liu</name>
+    </author>
+    <author>
+      <name>Yanming Liu</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Yipeng Liu</name>
+    </author>
+    <author>
+      <name>Zhengying Liu</name>
+    </author>
+    <author>
+      <name>Zhiheng Liu</name>
+    </author>
+    <author>
+      <name>Enzhe Lu</name>
+    </author>
+    <author>
+      <name>Haoyu Lu</name>
+    </author>
+    <author>
+      <name>Linqiang Lu</name>
+    </author>
+    <author>
+      <name>Tingzhan Lu</name>
+    </author>
+    <author>
+      <name>Zhiyuan Lu</name>
+    </author>
+    <author>
+      <name>Aotian Luo</name>
+    </author>
+    <author>
+      <name>G. Luo</name>
+    </author>
+    <author>
+      <name>Junyu Luo</name>
+    </author>
+    <author>
+      <name>Yifan Luo</name>
+    </author>
+    <author>
+      <name>B. Lyu</name>
+    </author>
+    <author>
+      <name>Wenzhou Lyu</name>
+    </author>
+    <author>
+      <name>Shaoguang Mao</name>
+    </author>
+    <author>
+      <name>Yuan Mei</name>
+    </author>
+    <author>
+      <name>Xin Men</name>
+    </author>
+    <author>
+      <name>Minqing Ni</name>
+    </author>
+    <author>
+      <name>Yixuan Niu</name>
+    </author>
+    <author>
+      <name>Siyuan Pan</name>
+    </author>
+    <author>
+      <name>Shujun Peng</name>
+    </author>
+    <author>
+      <name>Zhangyang Qi</name>
+    </author>
+    <author>
+      <name>Ruoyu Qin</name>
+    </author>
+    <author>
+      <name>ZeChao Qin</name>
+    </author>
+    <author>
+      <name>Zeyu Qin</name>
+    </author>
+    <author>
+      <name>Haiquan Qiu</name>
+    </author>
+    <author>
+      <name>Jianxin Qiu</name>
+    </author>
+    <author>
+      <name>Jiezhong Qiu</name>
+    </author>
+    <author>
+      <name>Bowen Qu</name>
+    </author>
+    <author>
+      <name>Yuhao Qu</name>
+    </author>
+    <author>
+      <name>Zeyu Shang</name>
+    </author>
+    <author>
+      <name>Youbo Shao</name>
+    </author>
+    <author>
+      <name>Han Shen</name>
+    </author>
+    <author>
+      <name>Jincheng Shi</name>
+    </author>
+    <author>
+      <name>Juanfeng Shi</name>
+    </author>
+    <author>
+      <name>Lidong Shi</name>
+    </author>
+    <author>
+      <name>Shengyuan Shi</name>
+    </author>
+    <author>
+      <name>Wingchun Siu</name>
+    </author>
+    <author>
+      <name>Pengwei Song</name>
+    </author>
+    <author>
+      <name>Xiaoxi Song</name>
+    </author>
+    <author>
+      <name>Jianlin Su</name>
+    </author>
+    <author>
+      <name>Yunfeng Su</name>
+    </author>
+    <author>
+      <name>Zhaochen Su</name>
+    </author>
+    <author>
+      <name>Lin Sui</name>
+    </author>
+    <author>
+      <name>Jingsong Sun</name>
+    </author>
+    <author>
+      <name>Junyao Sun</name>
+    </author>
+    <author>
+      <name>Shaoning Sun</name>
+    </author>
+    <author>
+      <name>Shuzhe Sun</name>
+    </author>
+    <author>
+      <name>Tongyu Sun</name>
+    </author>
+    <author>
+      <name>Yujun Sun</name>
+    </author>
+    <author>
+      <name>Yunpeng Tai</name>
+    </author>
+    <author>
+      <name>Chuning Tang</name>
+    </author>
+    <author>
+      <name>Heyi Tang</name>
+    </author>
+    <author>
+      <name>Sirui Tang</name>
+    </author>
+    <author>
+      <name>Zecheng Tang</name>
+    </author>
+    <author>
+      <name>Chaoran Tian</name>
+    </author>
+    <author>
+      <name>Rongpeng Tian</name>
+    </author>
+    <author>
+      <name>Yu Tian</name>
+    </author>
+    <author>
+      <name>Wei Tu</name>
+    </author>
+    <author>
+      <name>Chensi Wang</name>
+    </author>
+    <author>
+      <name>Chuang Wang</name>
+    </author>
+    <author>
+      <name>Chunjie Wang</name>
+    </author>
+    <author>
+      <name>Dinglu Wang</name>
+    </author>
+    <author>
+      <name>Feng Wang</name>
+    </author>
+    <author>
+      <name>Hailong Wang</name>
+    </author>
+    <author>
+      <name>Haiming Wang</name>
+    </author>
+    <author>
+      <name>Hao Wang</name>
+    </author>
+    <author>
+      <name>Hao Wang</name>
+    </author>
+    <author>
+      <name>Huaqing Wang</name>
+    </author>
+    <author>
+      <name>Hui Wang</name>
+    </author>
+    <author>
+      <name>Jiayi Wang</name>
+    </author>
+    <author>
+      <name>Jinglong Wang</name>
+    </author>
+    <author>
+      <name>Jinhong Wang</name>
+    </author>
+    <author>
+      <name>Jiuzheng Wang</name>
+    </author>
+    <author>
+      <name>Linian Wang</name>
+    </author>
+    <author>
+      <name>Shaobo Wang</name>
+    </author>
+    <author>
+      <name>Shenzhi Wang</name>
+    </author>
+    <author>
+      <name>Shuyi Wang</name>
+    </author>
+    <author>
+      <name>Si Wang</name>
+    </author>
+    <author>
+      <name>Siyuan Wang</name>
+    </author>
+    <author>
+      <name>Tianfu Wang</name>
+    </author>
+    <author>
+      <name>Wenjue Wang</name>
+    </author>
+    <author>
+      <name>Xingran Wang</name>
+    </author>
+    <author>
+      <name>Xinmei Wang</name>
+    </author>
+    <author>
+      <name>Xinyuan Wang</name>
+    </author>
+    <author>
+      <name>Xusheng Wang</name>
+    </author>
+    <author>
+      <name>Yalin Wang</name>
+    </author>
+    <author>
+      <name>Yangkun Wang</name>
+    </author>
+    <author>
+      <name>Yao Wang</name>
+    </author>
+    <author>
+      <name>Yaoyu Wang</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yiqin Wang</name>
+    </author>
+    <author>
+      <name>Yucheng Wang</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Zhaoji Wang</name>
+    </author>
+    <author>
+      <name>Zhaowei Wang</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Zhenhao Wang</name>
+    </author>
+    <author>
+      <name>Zhongsheng Wang</name>
+    </author>
+    <author>
+      <name>Zifan Wang</name>
+    </author>
+    <author>
+      <name>Chu Wei</name>
+    </author>
+    <author>
+      <name>Ming Wei</name>
+    </author>
+    <author>
+      <name>Shouxin Wei</name>
+    </author>
+    <author>
+      <name>Zichen Wen</name>
+    </author>
+    <author>
+      <name>Fan Wu</name>
+    </author>
+    <author>
+      <name>Haoning Wu</name>
+    </author>
+    <author>
+      <name>Rucong Wu</name>
+    </author>
+    <author>
+      <name>Wenhao Wu</name>
+    </author>
+    <author>
+      <name>Xiaoxue Wu</name>
+    </author>
+    <author>
+      <name>Yingcong Wu</name>
+    </author>
+    <author>
+      <name>Yongqi Wu</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Zijian Wu</name>
+    </author>
+    <author>
+      <name>Xinglang Xian</name>
+    </author>
+    <author>
+      <name>Chenxuan Xiang</name>
+    </author>
+    <author>
+      <name>Yuye Xiang</name>
+    </author>
+    <author>
+      <name>Bocheng Xiao</name>
+    </author>
+    <author>
+      <name>Chenjun Xiao</name>
+    </author>
+    <author>
+      <name>Xin Xiao</name>
+    </author>
+    <author>
+      <name>Jin Xie</name>
+    </author>
+    <author>
+      <name>Xiaotong Xie</name>
+    </author>
+    <author>
+      <name>Yifeng Xie</name>
+    </author>
+    <author>
+      <name>Zhe Xie</name>
+    </author>
+    <author>
+      <name>Bowei Xing</name>
+    </author>
+    <author>
+      <name>Yiming Xiong</name>
+    </author>
+    <author>
+      <name>Baosheng Xu</name>
+    </author>
+    <author>
+      <name>Boyu Xu</name>
+    </author>
+    <author>
+      <name>Jiale Xu</name>
+    </author>
+    <author>
+      <name>Jianfan Xu</name>
+    </author>
+    <author>
+      <name>Jing Xu</name>
+    </author>
+    <author>
+      <name>Jinjing Xu</name>
+    </author>
+    <author>
+      <name>L. H. Xu</name>
+    </author>
+    <author>
+      <name>Qingtao Xu</name>
+    </author>
+    <author>
+      <name>Shuyao Xu</name>
+    </author>
+    <author>
+      <name>Suting Xu</name>
+    </author>
+    <author>
+      <name>Tiantian Xu</name>
+    </author>
+    <author>
+      <name>Tianxiang Xu</name>
+    </author>
+    <author>
+      <name>Weixin Xu</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Yangchuan Xu</name>
+    </author>
+    <author>
+      <name>Ye Xu</name>
+    </author>
+    <author>
+      <name>Yueni Xu</name>
+    </author>
+    <author>
+      <name>Ziyao Xu</name>
+    </author>
+    <author>
+      <name>Haonan Xue</name>
+    </author>
+    <author>
+      <name>Junjie Yan</name>
+    </author>
+    <author>
+      <name>Yaoyao Yan</name>
+    </author>
+    <author>
+      <name>Fan Yang</name>
+    </author>
+    <author>
+      <name>Guangyao Yang</name>
+    </author>
+    <author>
+      <name>Hao Yang</name>
+    </author>
+    <author>
+      <name>Junwei Yang</name>
+    </author>
+    <author>
+      <name>Ruoyu Yang</name>
+    </author>
+    <author>
+      <name>Wenjie Yang</name>
+    </author>
+    <author>
+      <name>Xiaofei Yang</name>
+    </author>
+    <author>
+      <name>Xinyu Yang</name>
+    </author>
+    <author>
+      <name>Yi Yang</name>
+    </author>
+    <author>
+      <name>Yiling Yang</name>
+    </author>
+    <author>
+      <name>Ying Yang</name>
+    </author>
+    <author>
+      <name>Yuchen Yang</name>
+    </author>
+    <author>
+      <name>Zhen Yang</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Zian Yang</name>
+    </author>
+    <author>
+      <name>Zuhao Yang</name>
+    </author>
+    <author>
+      <name>Haotian Yao</name>
+    </author>
+    <author>
+      <name>Dan Ye</name>
+    </author>
+    <author>
+      <name>Haoran Ye</name>
+    </author>
+    <author>
+      <name>Wenjie Ye</name>
+    </author>
+    <author>
+      <name>Zhanbo Ye</name>
+    </author>
+    <author>
+      <name>Bohong Yin</name>
+    </author>
+    <author>
+      <name>Haoxiang Yin</name>
+    </author>
+    <author>
+      <name>Xietong Yin</name>
+    </author>
+    <author>
+      <name>Chengzhen Yu</name>
+    </author>
+    <author>
+      <name>Haozhen Yu</name>
+    </author>
+    <author>
+      <name>Longhui Yu</name>
+    </author>
+    <author>
+      <name>Shengnan Yu</name>
+    </author>
+    <author>
+      <name>Shuying Yu</name>
+    </author>
+    <author>
+      <name>Tianxiang Yu</name>
+    </author>
+    <author>
+      <name>Enming Yuan</name>
+    </author>
+    <author>
+      <name>Mengjie Yuan</name>
+    </author>
+    <author>
+      <name>Tongtian Yue</name>
+    </author>
+    <author>
+      <name>Wei Yue</name>
+    </author>
+    <author>
+      <name>Yang Yue</name>
+    </author>
+    <author>
+      <name>Dunyuan Zha</name>
+    </author>
+    <author>
+      <name>Haobing Zhan</name>
+    </author>
+    <author>
+      <name>B. H. Zhang</name>
+    </author>
+    <author>
+      <name>Dehao Zhang</name>
+    </author>
+    <author>
+      <name>Fei Zhang</name>
+    </author>
+    <author>
+      <name>Hao Zhang</name>
+    </author>
+    <author>
+      <name>Haoyuan Zhang</name>
+    </author>
+    <author>
+      <name>Huanyu Zhang</name>
+    </author>
+    <author>
+      <name>Jiapei Zhang</name>
+    </author>
+    <author>
+      <name>Jiaxuan Zhang</name>
+    </author>
+    <author>
+      <name>Jin Zhang</name>
+    </author>
+    <author>
+      <name>Kaiyi Zhang</name>
+    </author>
+    <author>
+      <name>Miaozhen Zhang</name>
+    </author>
+    <author>
+      <name>Puqi Zhang</name>
+    </author>
+    <author>
+      <name>Qinglei Zhang</name>
+    </author>
+    <author>
+      <name>Rong Zhang</name>
+    </author>
+    <author>
+      <name>Rui Zhang</name>
+    </author>
+    <author>
+      <name>Shaoshuai Zhang</name>
+    </author>
+    <author>
+      <name>Shiyi Zhang</name>
+    </author>
+    <author>
+      <name>Xiaobin Zhang</name>
+    </author>
+    <author>
+      <name>Xiaoyun Zhang</name>
+    </author>
+    <author>
+      <name>Y. Zhang</name>
+    </author>
+    <author>
+      <name>Yangkun Zhang</name>
+    </author>
+    <author>
+      <name>Ye Zhang</name>
+    </author>
+    <author>
+      <name>Yichi Zhang</name>
+    </author>
+    <author>
+      <name>Yikun Zhang</name>
+    </author>
+    <author>
+      <name>Yizhi Zhang</name>
+    </author>
+    <author>
+      <name>Yongting Zhang</name>
+    </author>
+    <author>
+      <name>Yu Zhang</name>
+    </author>
+    <author>
+      <name>Yutao Zhang</name>
+    </author>
+    <author>
+      <name>Yutong Zhang</name>
+    </author>
+    <author>
+      <name>Zheng Zhang</name>
+    </author>
+    <author>
+      <name>Zijing Zhang</name>
+    </author>
+    <author>
+      <name>Bin Zhao</name>
+    </author>
+    <author>
+      <name>Chenguang Zhao</name>
+    </author>
+    <author>
+      <name>Feifan Zhao</name>
+    </author>
+    <author>
+      <name>Jinglun Zhao</name>
+    </author>
+    <author>
+      <name>Jinxiang Zhao</name>
+    </author>
+    <author>
+      <name>Shuai Zhao</name>
+    </author>
+    <author>
+      <name>Wenshuo Zhao</name>
+    </author>
+    <author>
+      <name>Xiangyu Zhao</name>
+    </author>
+    <author>
+      <name>Xuanle Zhao</name>
+    </author>
+    <author>
+      <name>Yikai Zhao</name>
+    </author>
+    <author>
+      <name>Zijia Zhao</name>
+    </author>
+    <author>
+      <name>Haozhi Zheng</name>
+    </author>
+    <author>
+      <name>Huabin Zheng</name>
+    </author>
+    <author>
+      <name>Ruihan Zheng</name>
+    </author>
+    <author>
+      <name>Shaojie Zheng</name>
+    </author>
+    <author>
+      <name>Tengyang Zheng</name>
+    </author>
+    <author>
+      <name>Haofeng Zhong</name>
+    </author>
+    <author>
+      <name>Lei Zhong</name>
+    </author>
+    <author>
+      <name>Longguang Zhong</name>
+    </author>
+    <author>
+      <name>M. Zhou</name>
+    </author>
+    <author>
+      <name>Qiankang Zhou</name>
+    </author>
+    <author>
+      <name>Runjie Zhou</name>
+    </author>
+    <author>
+      <name>Ruozhang Zhou</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Yiqiao Zhou</name>
+    </author>
+    <author>
+      <name>Zaida Zhou</name>
+    </author>
+    <author>
+      <name>Jinguo Zhu</name>
+    </author>
+    <author>
+      <name>Liya Zhu</name>
+    </author>
+    <author>
+      <name>Xinhao Zhu</name>
+    </author>
+    <author>
+      <name>Yangjunfeng Zhu</name>
+    </author>
+    <author>
+      <name>Yuxuan Zhu</name>
+    </author>
+    <author>
+      <name>Zhen Zhu</name>
+    </author>
+    <author>
+      <name>Chen Zhuang</name>
+    </author>
+    <author>
+      <name>Weiyu Zhuang</name>
+    </author>
+    <author>
+      <name>Xinxing Zu</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2604.03121v1</id>
+    <title>An Independent Safety Evaluation of Kimi K2.5</title>
+    <updated>2026-04-03T15:45:35Z</updated>
+    <link href="https://arxiv.org/abs/2604.03121v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2604.03121v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Kimi K2.5 is an open-weight LLM that rivals closed models across coding, multimodal, and agentic benchmarks, but was released without an accompanying safety evaluation. In this work, we conduct a preliminary safety assessment of Kimi K2.5 focusing on risks likely to be exacerbated by powerful open-weight models. Specifically, we evaluate the model for CBRNE misuse risk, cybersecurity risk, misalignment, political censorship, bias, and harmlessness, in both agentic and non-agentic settings. We find that Kimi K2.5 shows similar dual-use capabilities to GPT 5.2 and Claude Opus 4.5, but with significantly fewer refusals on CBRNE-related requests, suggesting it may uplift malicious actors in weapon creation. On cyber-related tasks, we find that Kimi K2.5 demonstrates competitive cybersecurity performance, but it does not appear to possess frontier-level autonomous cyberoffensive capabilities such as vulnerability discovery and exploitation. We further find that Kimi K2.5 shows concerning levels of sabotage ability and self-replication propensity, although it does not appear to have long-term malicious goals. In addition, Kimi K2.5 exhibits narrow censorship and political bias, especially in Chinese, and is more compliant with harmful requests related to spreading disinformation and copyright infringement. Finally, we find the model refuses to engage in user delusions and generally has low over-refusal rates. While preliminary, our findings highlight how safety risks exist in frontier open-weight models and may be amplified by the scale and accessibility of open-weight releases. Therefore, we strongly urge open-weight model developers to conduct and release more systematic safety evaluations required for responsible deployment.</summary>
+    <category term="cs.CR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-04-03T15:45:35Z</published>
+    <arxiv:primary_category term="cs.CR"/>
+    <author>
+      <name>Zheng-Xin Yong</name>
+    </author>
+    <author>
+      <name>Parv Mahajan</name>
+    </author>
+    <author>
+      <name>Andy Wang</name>
+    </author>
+    <author>
+      <name>Ida Caspary</name>
+    </author>
+    <author>
+      <name>Yernat Yestekov</name>
+    </author>
+    <author>
+      <name>Zora Che</name>
+    </author>
+    <author>
+      <name>Mosh Levy</name>
+    </author>
+    <author>
+      <name>Elle Najt</name>
+    </author>
+    <author>
+      <name>Dennis Murphy</name>
+    </author>
+    <author>
+      <name>Prashant Kulkarni</name>
+    </author>
+    <author>
+      <name>Lev McKinney</name>
+    </author>
+    <author>
+      <name>Kei Nishimura-Gasparian</name>
+    </author>
+    <author>
+      <name>Ram Potham</name>
+    </author>
+    <author>
+      <name>Aengus Lynch</name>
+    </author>
+    <author>
+      <name>Michael L. Chen</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2602.02276v2</id>
+    <title>Kimi K2.5: Visual Agentic Intelligence</title>
+    <updated>2026-08-07T05:09:52Z</updated>
+    <link href="https://arxiv.org/abs/2602.02276v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2602.02276v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Kimi K2.5, an open-source multimodal agentic model designed to advance general agentic intelligence. K2.5 emphasizes the joint optimization of text and vision so that two modalities enhance each other. This includes a series of techniques such as joint text-vision pre-training, zero-vision SFT, and joint text-vision reinforcement learning. Building on this multimodal foundation, K2.5 introduces Agent Swarm, a self-directed parallel agent orchestration framework that dynamically decomposes complex tasks into heterogeneous sub-problems and executes them concurrently. Extensive evaluations show that Kimi K2.5 achieves state-of-the-art results across various domains including coding, vision, reasoning, and agentic tasks. Agent Swarm also reduces latency by up to $4.5\times$ over single-agent baselines. We release the post-trained Kimi K2.5 model checkpoint to facilitate future research and real-world applications of agentic intelligence.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-02-02T16:17:38Z</published>
+    <arxiv:comment>Kimi K2.5 tech report</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name> Kimi Team</name>
+    </author>
+    <author>
+      <name>Tongtong Bai</name>
+    </author>
+    <author>
+      <name>Yifan Bai</name>
+    </author>
+    <author>
+      <name>Yiping Bao</name>
+    </author>
+    <author>
+      <name>S. H. Cai</name>
+    </author>
+    <author>
+      <name>Yuan Cao</name>
+    </author>
+    <author>
+      <name>Ziwei Chai</name>
+    </author>
+    <author>
+      <name>Y. Charles</name>
+    </author>
+    <author>
+      <name>H. S. Che</name>
+    </author>
+    <author>
+      <name>Cheng Chen</name>
+    </author>
+    <author>
+      <name>Guanduo Chen</name>
+    </author>
+    <author>
+      <name>Huarong Chen</name>
+    </author>
+    <author>
+      <name>Jia Chen</name>
+    </author>
+    <author>
+      <name>Jianlong Chen</name>
+    </author>
+    <author>
+      <name>Jun Chen</name>
+    </author>
+    <author>
+      <name>Kefan Chen</name>
+    </author>
+    <author>
+      <name>Liang Chen</name>
+    </author>
+    <author>
+      <name>Ruijue Chen</name>
+    </author>
+    <author>
+      <name>Xinhao Chen</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Yanxu Chen</name>
+    </author>
+    <author>
+      <name>Yicun Chen</name>
+    </author>
+    <author>
+      <name>Yimin Chen</name>
+    </author>
+    <author>
+      <name>Yingjiang Chen</name>
+    </author>
+    <author>
+      <name>Yuankun Chen</name>
+    </author>
+    <author>
+      <name>Yujie Chen</name>
+    </author>
+    <author>
+      <name>Yutian Chen</name>
+    </author>
+    <author>
+      <name>Zhirong Chen</name>
+    </author>
+    <author>
+      <name>Ziwei Chen</name>
+    </author>
+    <author>
+      <name>Dazhi Cheng</name>
+    </author>
+    <author>
+      <name>Yean Cheng</name>
+    </author>
+    <author>
+      <name>Minghan Chu</name>
+    </author>
+    <author>
+      <name>Jialei Cui</name>
+    </author>
+    <author>
+      <name>Jiaqi Deng</name>
+    </author>
+    <author>
+      <name>Muxi Diao</name>
+    </author>
+    <author>
+      <name>Hao Ding</name>
+    </author>
+    <author>
+      <name>Mengfan Dong</name>
+    </author>
+    <author>
+      <name>Mengnan Dong</name>
+    </author>
+    <author>
+      <name>Yuxin Dong</name>
+    </author>
+    <author>
+      <name>Yuhao Dong</name>
+    </author>
+    <author>
+      <name>Angang Du</name>
+    </author>
+    <author>
+      <name>Chenzhuang Du</name>
+    </author>
+    <author>
+      <name>Dikang Du</name>
+    </author>
+    <author>
+      <name>Lingxiao Du</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+    <author>
+      <name>Yu Fan</name>
+    </author>
+    <author>
+      <name>Shengjun Fang</name>
+    </author>
+    <author>
+      <name>Qiulin Feng</name>
+    </author>
+    <author>
+      <name>Yichen Feng</name>
+    </author>
+    <author>
+      <name>Garimugai Fu</name>
+    </author>
+    <author>
+      <name>Kelin Fu</name>
+    </author>
+    <author>
+      <name>Hongcheng Gao</name>
+    </author>
+    <author>
+      <name>Tong Gao</name>
+    </author>
+    <author>
+      <name>Yuyao Ge</name>
+    </author>
+    <author>
+      <name>Shangyi Geng</name>
+    </author>
+    <author>
+      <name>Chengyang Gong</name>
+    </author>
+    <author>
+      <name>Xiaochen Gong</name>
+    </author>
+    <author>
+      <name>Zhuoma Gongque</name>
+    </author>
+    <author>
+      <name>Qizheng Gu</name>
+    </author>
+    <author>
+      <name>Xinran Gu</name>
+    </author>
+    <author>
+      <name>Yicheng Gu</name>
+    </author>
+    <author>
+      <name>Longyu Guan</name>
+    </author>
+    <author>
+      <name>Shuhao Guan</name>
+    </author>
+    <author>
+      <name>Yuanying Guo</name>
+    </author>
+    <author>
+      <name>Xiaoru Hao</name>
+    </author>
+    <author>
+      <name>Dailan He</name>
+    </author>
+    <author>
+      <name>Tianhong He</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Wenyang He</name>
+    </author>
+    <author>
+      <name>Yibo He</name>
+    </author>
+    <author>
+      <name>Yunjia He</name>
+    </author>
+    <author>
+      <name>Chao Hong</name>
+    </author>
+    <author>
+      <name>Hao Hu</name>
+    </author>
+    <author>
+      <name>Jiaxi Hu</name>
+    </author>
+    <author>
+      <name>Yangyang Hu</name>
+    </author>
+    <author>
+      <name>Zhenxing Hu</name>
+    </author>
+    <author>
+      <name>Ke Huang</name>
+    </author>
+    <author>
+      <name>Ruiyuan Huang</name>
+    </author>
+    <author>
+      <name>Weixiao Huang</name>
+    </author>
+    <author>
+      <name>Zhiqi Huang</name>
+    </author>
+    <author>
+      <name>Chaobo Jia</name>
+    </author>
+    <author>
+      <name>Tao Jiang</name>
+    </author>
+    <author>
+      <name>Zhejun Jiang</name>
+    </author>
+    <author>
+      <name>Xinyi Jin</name>
+    </author>
+    <author>
+      <name>Yu Jing</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Aidi Li</name>
+    </author>
+    <author>
+      <name>C. Li</name>
+    </author>
+    <author>
+      <name>Cheng Li</name>
+    </author>
+    <author>
+      <name>Fang Li</name>
+    </author>
+    <author>
+      <name>Guanghe Li</name>
+    </author>
+    <author>
+      <name>Guanyu Li</name>
+    </author>
+    <author>
+      <name>Haitao Li</name>
+    </author>
+    <author>
+      <name>Haoyang Li</name>
+    </author>
+    <author>
+      <name>Jia Li</name>
+    </author>
+    <author>
+      <name>Jingwei Li</name>
+    </author>
+    <author>
+      <name>Junxiong Li</name>
+    </author>
+    <author>
+      <name>Lincan Li</name>
+    </author>
+    <author>
+      <name>Mo Li</name>
+    </author>
+    <author>
+      <name>Weihong Li</name>
+    </author>
+    <author>
+      <name>Wentao Li</name>
+    </author>
+    <author>
+      <name>Xinhang Li</name>
+    </author>
+    <author>
+      <name>Xinhao Li</name>
+    </author>
+    <author>
+      <name>Yang Li</name>
+    </author>
+    <author>
+      <name>Yanhao Li</name>
+    </author>
+    <author>
+      <name>Yiwei Li</name>
+    </author>
+    <author>
+      <name>Yuxiao Li</name>
+    </author>
+    <author>
+      <name>Zhaowei Li</name>
+    </author>
+    <author>
+      <name>Zhaoxi Li</name>
+    </author>
+    <author>
+      <name>Zheming Li</name>
+    </author>
+    <author>
+      <name>Weilong Liao</name>
+    </author>
+    <author>
+      <name>Jiawei Lin</name>
+    </author>
+    <author>
+      <name>Xiaohan Lin</name>
+    </author>
+    <author>
+      <name>Yibo Lin</name>
+    </author>
+    <author>
+      <name>Zhishan Lin</name>
+    </author>
+    <author>
+      <name>Zichao Lin</name>
+    </author>
+    <author>
+      <name>Cheng Liu</name>
+    </author>
+    <author>
+      <name>Chenyu Liu</name>
+    </author>
+    <author>
+      <name>Hongzhang Liu</name>
+    </author>
+    <author>
+      <name>Liang Liu</name>
+    </author>
+    <author>
+      <name>Shaowei Liu</name>
+    </author>
+    <author>
+      <name>Shudong Liu</name>
+    </author>
+    <author>
+      <name>Shuran Liu</name>
+    </author>
+    <author>
+      <name>Tianwei Liu</name>
+    </author>
+    <author>
+      <name>Tianyu Liu</name>
+    </author>
+    <author>
+      <name>Weizhou Liu</name>
+    </author>
+    <author>
+      <name>Xiangyan Liu</name>
+    </author>
+    <author>
+      <name>Yangyang Liu</name>
+    </author>
+    <author>
+      <name>Yanming Liu</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Yuanxin Liu</name>
+    </author>
+    <author>
+      <name>Zhengying Liu</name>
+    </author>
+    <author>
+      <name>Zhongnuo Liu</name>
+    </author>
+    <author>
+      <name>Enzhe Lu</name>
+    </author>
+    <author>
+      <name>Haoyu Lu</name>
+    </author>
+    <author>
+      <name>Zhiyuan Lu</name>
+    </author>
+    <author>
+      <name>G. Luo</name>
+    </author>
+    <author>
+      <name>Junyu Luo</name>
+    </author>
+    <author>
+      <name>Tongxu Luo</name>
+    </author>
+    <author>
+      <name>Yashuo Luo</name>
+    </author>
+    <author>
+      <name>Long Ma</name>
+    </author>
+    <author>
+      <name>Shaoguang Mao</name>
+    </author>
+    <author>
+      <name>Yuan Mei</name>
+    </author>
+    <author>
+      <name>Xin Men</name>
+    </author>
+    <author>
+      <name>Fanqing Meng</name>
+    </author>
+    <author>
+      <name>Zhiyong Meng</name>
+    </author>
+    <author>
+      <name>Yibo Miao</name>
+    </author>
+    <author>
+      <name>Minqing Ni</name>
+    </author>
+    <author>
+      <name>Kun Ouyang</name>
+    </author>
+    <author>
+      <name>Siyuan Pan</name>
+    </author>
+    <author>
+      <name>Bo Pang</name>
+    </author>
+    <author>
+      <name>Yuchao Qian</name>
+    </author>
+    <author>
+      <name>Ruoyu Qin</name>
+    </author>
+    <author>
+      <name>Zeyu Qin</name>
+    </author>
+    <author>
+      <name>Jiezhong Qiu</name>
+    </author>
+    <author>
+      <name>Bowen Qu</name>
+    </author>
+    <author>
+      <name>Zeyu Shang</name>
+    </author>
+    <author>
+      <name>Youbo Shao</name>
+    </author>
+    <author>
+      <name>Tianxiao Shen</name>
+    </author>
+    <author>
+      <name>Zhennan Shen</name>
+    </author>
+    <author>
+      <name>Juanfeng Shi</name>
+    </author>
+    <author>
+      <name>Lidong Shi</name>
+    </author>
+    <author>
+      <name>Shengyuan Shi</name>
+    </author>
+    <author>
+      <name>Feifan Song</name>
+    </author>
+    <author>
+      <name>Pengwei Song</name>
+    </author>
+    <author>
+      <name>Tianhui Song</name>
+    </author>
+    <author>
+      <name>Xiaoxi Song</name>
+    </author>
+    <author>
+      <name>Hongjin Su</name>
+    </author>
+    <author>
+      <name>Jianlin Su</name>
+    </author>
+    <author>
+      <name>Zhaochen Su</name>
+    </author>
+    <author>
+      <name>Lin Sui</name>
+    </author>
+    <author>
+      <name>Jinsong Sun</name>
+    </author>
+    <author>
+      <name>Junyao Sun</name>
+    </author>
+    <author>
+      <name>Tongyu Sun</name>
+    </author>
+    <author>
+      <name>Flood Sung</name>
+    </author>
+    <author>
+      <name>Yunpeng Tai</name>
+    </author>
+    <author>
+      <name>Chuning Tang</name>
+    </author>
+    <author>
+      <name>Heyi Tang</name>
+    </author>
+    <author>
+      <name>Xiaojuan Tang</name>
+    </author>
+    <author>
+      <name>Zhengyang Tang</name>
+    </author>
+    <author>
+      <name>Jiawen Tao</name>
+    </author>
+    <author>
+      <name>Shiyuan Teng</name>
+    </author>
+    <author>
+      <name>Chaoran Tian</name>
+    </author>
+    <author>
+      <name>Pengfei Tian</name>
+    </author>
+    <author>
+      <name>Bowen Wang</name>
+    </author>
+    <author>
+      <name>Chensi Wang</name>
+    </author>
+    <author>
+      <name>Chuang Wang</name>
+    </author>
+    <author>
+      <name>Congcong Wang</name>
+    </author>
+    <author>
+      <name>Dingkun Wang</name>
+    </author>
+    <author>
+      <name>Dinglu Wang</name>
+    </author>
+    <author>
+      <name>Dongliang Wang</name>
+    </author>
+    <author>
+      <name>Feng Wang</name>
+    </author>
+    <author>
+      <name>Hailong Wang</name>
+    </author>
+    <author>
+      <name>Haiming Wang</name>
+    </author>
+    <author>
+      <name>Hao Wang</name>
+    </author>
+    <author>
+      <name>Hengzhi Wang</name>
+    </author>
+    <author>
+      <name>Huaqing Wang</name>
+    </author>
+    <author>
+      <name>Hui Wang</name>
+    </author>
+    <author>
+      <name>Jiahao Wang</name>
+    </author>
+    <author>
+      <name>Jinhong Wang</name>
+    </author>
+    <author>
+      <name>Jiuzheng Wang</name>
+    </author>
+    <author>
+      <name>Kaixin Wang</name>
+    </author>
+    <author>
+      <name>Linian Wang</name>
+    </author>
+    <author>
+      <name>Qibin Wang</name>
+    </author>
+    <author>
+      <name>Shengjie Wang</name>
+    </author>
+    <author>
+      <name>Shuyi Wang</name>
+    </author>
+    <author>
+      <name>Si Wang</name>
+    </author>
+    <author>
+      <name>Wei Wang</name>
+    </author>
+    <author>
+      <name>Xiaochen Wang</name>
+    </author>
+    <author>
+      <name>Xinyuan Wang</name>
+    </author>
+    <author>
+      <name>Yao Wang</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yipu Wang</name>
+    </author>
+    <author>
+      <name>Yiqin Wang</name>
+    </author>
+    <author>
+      <name>Yucheng Wang</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Zhaoji Wang</name>
+    </author>
+    <author>
+      <name>Zhaowei Wang</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Zhexu Wang</name>
+    </author>
+    <author>
+      <name>Zifan Wang</name>
+    </author>
+    <author>
+      <name>Zihan Wang</name>
+    </author>
+    <author>
+      <name>Zizhe Wang</name>
+    </author>
+    <author>
+      <name>Chu Wei</name>
+    </author>
+    <author>
+      <name>Ming Wei</name>
+    </author>
+    <author>
+      <name>Chuan Wen</name>
+    </author>
+    <author>
+      <name>Zichen Wen</name>
+    </author>
+    <author>
+      <name>Chengjie Wu</name>
+    </author>
+    <author>
+      <name>Haoning Wu</name>
+    </author>
+    <author>
+      <name>Junyan Wu</name>
+    </author>
+    <author>
+      <name>Rucong Wu</name>
+    </author>
+    <author>
+      <name>Wenhao Wu</name>
+    </author>
+    <author>
+      <name>Yuefeng Wu</name>
+    </author>
+    <author>
+      <name>Yuhao Wu</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Zijian Wu</name>
+    </author>
+    <author>
+      <name>Chenjun Xiao</name>
+    </author>
+    <author>
+      <name>Jin Xie</name>
+    </author>
+    <author>
+      <name>Xiaotong Xie</name>
+    </author>
+    <author>
+      <name>Yuchong Xie</name>
+    </author>
+    <author>
+      <name>Bowei Xing</name>
+    </author>
+    <author>
+      <name>Boyu Xu</name>
+    </author>
+    <author>
+      <name>Jianfan Xu</name>
+    </author>
+    <author>
+      <name>Jing Xu</name>
+    </author>
+    <author>
+      <name>Jinjing Xu</name>
+    </author>
+    <author>
+      <name>L. H. Xu</name>
+    </author>
+    <author>
+      <name>Lin Xu</name>
+    </author>
+    <author>
+      <name>Suting Xu</name>
+    </author>
+    <author>
+      <name>Weixin Xu</name>
+    </author>
+    <author>
+      <name>Xinbo Xu</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Yangchuan Xu</name>
+    </author>
+    <author>
+      <name>Yichang Xu</name>
+    </author>
+    <author>
+      <name>Yuemeng Xu</name>
+    </author>
+    <author>
+      <name>Zelai Xu</name>
+    </author>
+    <author>
+      <name>Ziyao Xu</name>
+    </author>
+    <author>
+      <name>Junjie Yan</name>
+    </author>
+    <author>
+      <name>Yuzi Yan</name>
+    </author>
+    <author>
+      <name>Guangyao Yang</name>
+    </author>
+    <author>
+      <name>Hao Yang</name>
+    </author>
+    <author>
+      <name>Junwei Yang</name>
+    </author>
+    <author>
+      <name>Kai Yang</name>
+    </author>
+    <author>
+      <name>Ningyuan Yang</name>
+    </author>
+    <author>
+      <name>Xiaofei Yang</name>
+    </author>
+    <author>
+      <name>Xinlong Yang</name>
+    </author>
+    <author>
+      <name>Xinyu Yang</name>
+    </author>
+    <author>
+      <name>Ying Yang</name>
+    </author>
+    <author>
+      <name>Yi Yang</name>
+    </author>
+    <author>
+      <name>Yi Yang</name>
+    </author>
+    <author>
+      <name>Zhen Yang</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Zonghan Yang</name>
+    </author>
+    <author>
+      <name>Haotian Yao</name>
+    </author>
+    <author>
+      <name>Dan Ye</name>
+    </author>
+    <author>
+      <name>Haoran Ye</name>
+    </author>
+    <author>
+      <name>Wenjie Ye</name>
+    </author>
+    <author>
+      <name>Zhuorui Ye</name>
+    </author>
+    <author>
+      <name>Peng Yebo</name>
+    </author>
+    <author>
+      <name>Bohong Yin</name>
+    </author>
+    <author>
+      <name>Chengzhen Yu</name>
+    </author>
+    <author>
+      <name>Longhui Yu</name>
+    </author>
+    <author>
+      <name>Tao Yu</name>
+    </author>
+    <author>
+      <name>Tianxiang Yu</name>
+    </author>
+    <author>
+      <name>Enming Yuan</name>
+    </author>
+    <author>
+      <name>Mengjie Yuan</name>
+    </author>
+    <author>
+      <name>Xiaokun Yuan</name>
+    </author>
+    <author>
+      <name>Yang Yue</name>
+    </author>
+    <author>
+      <name>Weihao Zeng</name>
+    </author>
+    <author>
+      <name>Dunyuan Zha</name>
+    </author>
+    <author>
+      <name>Haobing Zhan</name>
+    </author>
+    <author>
+      <name>Dehao Zhang</name>
+    </author>
+    <author>
+      <name>Hao Zhang</name>
+    </author>
+    <author>
+      <name>Jin Zhang</name>
+    </author>
+    <author>
+      <name>Puqi Zhang</name>
+    </author>
+    <author>
+      <name>Qiao Zhang</name>
+    </author>
+    <author>
+      <name>Rui Zhang</name>
+    </author>
+    <author>
+      <name>Xiaobin Zhang</name>
+    </author>
+    <author>
+      <name>Xiaoyun Zhang</name>
+    </author>
+    <author>
+      <name>Y. Zhang</name>
+    </author>
+    <author>
+      <name>Yadong Zhang</name>
+    </author>
+    <author>
+      <name>Yangkun Zhang</name>
+    </author>
+    <author>
+      <name>Yichi Zhang</name>
+    </author>
+    <author>
+      <name>Yizhi Zhang</name>
+    </author>
+    <author>
+      <name>Yongting Zhang</name>
+    </author>
+    <author>
+      <name>Yu Zhang</name>
+    </author>
+    <author>
+      <name>Yushun Zhang</name>
+    </author>
+    <author>
+      <name>Yutao Zhang</name>
+    </author>
+    <author>
+      <name>Yutong Zhang</name>
+    </author>
+    <author>
+      <name>Zheng Zhang</name>
+    </author>
+    <author>
+      <name>Chenguang Zhao</name>
+    </author>
+    <author>
+      <name>Feifan Zhao</name>
+    </author>
+    <author>
+      <name>Jinxiang Zhao</name>
+    </author>
+    <author>
+      <name>Shuai Zhao</name>
+    </author>
+    <author>
+      <name>Xiangyu Zhao</name>
+    </author>
+    <author>
+      <name>Xuanle Zhao</name>
+    </author>
+    <author>
+      <name>Yikai Zhao</name>
+    </author>
+    <author>
+      <name>Zijia Zhao</name>
+    </author>
+    <author>
+      <name>Huabin Zheng</name>
+    </author>
+    <author>
+      <name>Ruihan Zheng</name>
+    </author>
+    <author>
+      <name>Shaojie Zheng</name>
+    </author>
+    <author>
+      <name>Tengyang Zheng</name>
+    </author>
+    <author>
+      <name>Junfeng Zhong</name>
+    </author>
+    <author>
+      <name>Longguang Zhong</name>
+    </author>
+    <author>
+      <name>Weiming Zhong</name>
+    </author>
+    <author>
+      <name>M. Zhou</name>
+    </author>
+    <author>
+      <name>Runjie Zhou</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Zaida Zhou</name>
+    </author>
+    <author>
+      <name>Jinguo Zhu</name>
+    </author>
+    <author>
+      <name>Liya Zhu</name>
+    </author>
+    <author>
+      <name>Xinhao Zhu</name>
+    </author>
+    <author>
+      <name>Yuxuan Zhu</name>
+    </author>
+    <author>
+      <name>Zhen Zhu</name>
+    </author>
+    <author>
+      <name>Jingze Zhuang</name>
+    </author>
+    <author>
+      <name>Weiyu Zhuang</name>
+    </author>
+    <author>
+      <name>Ying Zou</name>
+    </author>
+    <author>
+      <name>Xinxing Zu</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2510.26692v2</id>
+    <title>Kimi Linear: An Expressive, Efficient Attention Architecture</title>
+    <updated>2025-11-01T12:05:18Z</updated>
+    <link href="https://arxiv.org/abs/2510.26692v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2510.26692v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Kimi Linear, a hybrid linear attention architecture that, for the first time, outperforms full attention under fair comparisons across various scenarios -- including short-context, long-context, and reinforcement learning (RL) scaling regimes. At its core lies Kimi Delta Attention (KDA), an expressive linear attention module that extends Gated DeltaNet with a finer-grained gating mechanism, enabling more effective use of limited finite-state RNN memory. Our bespoke chunkwise algorithm achieves high hardware efficiency through a specialized variant of the Diagonal-Plus-Low-Rank (DPLR) transition matrices, which substantially reduces computation compared to the general DPLR formulation while remaining more consistent with the classical delta rule.
+  We pretrain a Kimi Linear model with 3B activated parameters and 48B total parameters, based on a layerwise hybrid of KDA and Multi-Head Latent Attention (MLA). Our experiments show that with an identical training recipe, Kimi Linear outperforms full MLA with a sizeable margin across all evaluated tasks, while reducing KV cache usage by up to 75% and achieving up to 6 times decoding throughput for a 1M context. These results demonstrate that Kimi Linear can be a drop-in replacement for full attention architectures with superior performance and efficiency, including tasks with longer input and output lengths.
+  To support further research, we open-source the KDA kernel and vLLM implementations, and release the pre-trained and instruction-tuned model checkpoints.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-10-30T16:59:43Z</published>
+    <arxiv:comment>Kimi Linear tech report</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name> Kimi Team</name>
+    </author>
+    <author>
+      <name>Yu Zhang</name>
+    </author>
+    <author>
+      <name>Zongyu Lin</name>
+    </author>
+    <author>
+      <name>Xingcheng Yao</name>
+    </author>
+    <author>
+      <name>Jiaxi Hu</name>
+    </author>
+    <author>
+      <name>Fanqing Meng</name>
+    </author>
+    <author>
+      <name>Chengyin Liu</name>
+    </author>
+    <author>
+      <name>Xin Men</name>
+    </author>
+    <author>
+      <name>Songlin Yang</name>
+    </author>
+    <author>
+      <name>Zhiyuan Li</name>
+    </author>
+    <author>
+      <name>Wentao Li</name>
+    </author>
+    <author>
+      <name>Enzhe Lu</name>
+    </author>
+    <author>
+      <name>Weizhou Liu</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Weixin Xu</name>
+    </author>
+    <author>
+      <name>Longhui Yu</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yu Fan</name>
+    </author>
+    <author>
+      <name>Longguang Zhong</name>
+    </author>
+    <author>
+      <name>Enming Yuan</name>
+    </author>
+    <author>
+      <name>Dehao Zhang</name>
+    </author>
+    <author>
+      <name>Yizhi Zhang</name>
+    </author>
+    <author>
+      <name>T. Y. Liu</name>
+    </author>
+    <author>
+      <name>Haiming Wang</name>
+    </author>
+    <author>
+      <name>Shengjun Fang</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Shaowei Liu</name>
+    </author>
+    <author>
+      <name>Yiwei Li</name>
+    </author>
+    <author>
+      <name>Jianlin Su</name>
+    </author>
+    <author>
+      <name>Jiezhong Qiu</name>
+    </author>
+    <author>
+      <name>Bo Pang</name>
+    </author>
+    <author>
+      <name>Junjie Yan</name>
+    </author>
+    <author>
+      <name>Zhejun Jiang</name>
+    </author>
+    <author>
+      <name>Weixiao Huang</name>
+    </author>
+    <author>
+      <name>Bohong Yin</name>
+    </author>
+    <author>
+      <name>Jiacheng You</name>
+    </author>
+    <author>
+      <name>Chu Wei</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Chao Hong</name>
+    </author>
+    <author>
+      <name>Yutian Chen</name>
+    </author>
+    <author>
+      <name>Guanduo Chen</name>
+    </author>
+    <author>
+      <name>Yucheng Wang</name>
+    </author>
+    <author>
+      <name>Huabin Zheng</name>
+    </author>
+    <author>
+      <name>Feng Wang</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Mengnan Dong</name>
+    </author>
+    <author>
+      <name>Zheng Zhang</name>
+    </author>
+    <author>
+      <name>Siyuan Pan</name>
+    </author>
+    <author>
+      <name>Wenhao Wu</name>
+    </author>
+    <author>
+      <name>Yuhao Wu</name>
+    </author>
+    <author>
+      <name>Longyu Guan</name>
+    </author>
+    <author>
+      <name>Jiawen Tao</name>
+    </author>
+    <author>
+      <name>Guohong Fu</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2509.23045v3</id>
+    <title>Kimi-Dev: Agentless Training as Skill Prior for SWE-Agents</title>
+    <updated>2025-12-08T17:33:03Z</updated>
+    <link href="https://arxiv.org/abs/2509.23045v3" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2509.23045v3" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Large Language Models (LLMs) are increasingly applied to software engineering (SWE), with SWE-bench as a key benchmark. Solutions are split into SWE-Agent frameworks with multi-turn interactions and workflow-based Agentless methods with single-turn verifiable steps. We argue these paradigms are not mutually exclusive: reasoning-intensive Agentless training induces skill priors, including localization, code edit, and self-reflection that enable efficient and effective SWE-Agent adaptation. In this work, we first curate the Agentless training recipe and present Kimi-Dev, an open-source SWE LLM achieving 60.4\% on SWE-bench Verified, the best among workflow approaches. With additional SFT adaptation on 5k publicly-available trajectories, Kimi-Dev powers SWE-Agents to 48.6\% pass@1, on par with that of Claude 3.5 Sonnet (241022 version). These results show that structured skill priors from Agentless training can bridge workflow and agentic frameworks for transferable coding agents.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.SE" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-09-27T01:49:13Z</published>
+    <arxiv:comment>68 pages. GitHub repo at https://github.com/MoonshotAI/Kimi-Dev</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Zonghan Yang</name>
+    </author>
+    <author>
+      <name>Shengjie Wang</name>
+    </author>
+    <author>
+      <name>Kelin Fu</name>
+    </author>
+    <author>
+      <name>Wenyang He</name>
+    </author>
+    <author>
+      <name>Weimin Xiong</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Yibo Miao</name>
+    </author>
+    <author>
+      <name>Bofei Gao</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yingwei Ma</name>
+    </author>
+    <author>
+      <name>Yanhao Li</name>
+    </author>
+    <author>
+      <name>Yue Liu</name>
+    </author>
+    <author>
+      <name>Zhenxing Hu</name>
+    </author>
+    <author>
+      <name>Kaitai Zhang</name>
+    </author>
+    <author>
+      <name>Shuyi Wang</name>
+    </author>
+    <author>
+      <name>Huarong Chen</name>
+    </author>
+    <author>
+      <name>Flood Sung</name>
+    </author>
+    <author>
+      <name>Yang Liu</name>
+    </author>
+    <author>
+      <name>Yang Gao</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Tianyu Liu</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2507.20534v2</id>
+    <title>Kimi K2: Open Agentic Intelligence</title>
+    <updated>2026-02-03T04:57:00Z</updated>
+    <link href="https://arxiv.org/abs/2507.20534v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2507.20534v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Kimi K2, a Mixture-of-Experts (MoE) large language model with 32 billion activated parameters and 1 trillion total parameters. We propose the MuonClip optimizer, which improves upon Muon with a novel QK-clip technique to address training instability while enjoying the advanced token efficiency of Muon. Based on MuonClip, K2 was pre-trained on 15.5 trillion tokens with zero loss spike. During post-training, K2 undergoes a multi-stage post-training process, highlighted by a large-scale agentic data synthesis pipeline and a joint reinforcement learning (RL) stage, where the model improves its capabilities through interactions with real and synthetic environments.
+  Kimi K2 achieves state-of-the-art performance among open-source non-thinking models, with strengths in agentic capabilities. Notably, K2 obtains 66.1 on Tau2-Bench, 76.5 on ACEBench (En), 65.8 on SWE-Bench Verified, and 47.3 on SWE-Bench Multilingual -- surpassing most open and closed-sourced baselines in non-thinking settings. It also exhibits strong capabilities in coding, mathematics, and reasoning tasks, with a score of 53.7 on LiveCodeBench v6, 49.5 on AIME 2025, 75.1 on GPQA-Diamond, and 27.1 on OJBench, all without extended thinking. These results position Kimi K2 as one of the most capable open-source large language models to date, particularly in software engineering and agentic tasks. We release our base and post-trained model checkpoints to facilitate future research and applications of agentic intelligence.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-07-28T05:35:43Z</published>
+    <arxiv:comment>tech report of Kimi K2, with minor updates</arxiv:comment>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name> Kimi Team</name>
+    </author>
+    <author>
+      <name>Yifan Bai</name>
+    </author>
+    <author>
+      <name>Yiping Bao</name>
+    </author>
+    <author>
+      <name>Y. Charles</name>
+    </author>
+    <author>
+      <name>Cheng Chen</name>
+    </author>
+    <author>
+      <name>Guanduo Chen</name>
+    </author>
+    <author>
+      <name>Haiting Chen</name>
+    </author>
+    <author>
+      <name>Huarong Chen</name>
+    </author>
+    <author>
+      <name>Jiahao Chen</name>
+    </author>
+    <author>
+      <name>Ningxin Chen</name>
+    </author>
+    <author>
+      <name>Ruijue Chen</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Yuankun Chen</name>
+    </author>
+    <author>
+      <name>Yutian Chen</name>
+    </author>
+    <author>
+      <name>Zhuofu Chen</name>
+    </author>
+    <author>
+      <name>Jialei Cui</name>
+    </author>
+    <author>
+      <name>Hao Ding</name>
+    </author>
+    <author>
+      <name>Mengnan Dong</name>
+    </author>
+    <author>
+      <name>Angang Du</name>
+    </author>
+    <author>
+      <name>Chenzhuang Du</name>
+    </author>
+    <author>
+      <name>Dikang Du</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+    <author>
+      <name>Yu Fan</name>
+    </author>
+    <author>
+      <name>Yichen Feng</name>
+    </author>
+    <author>
+      <name>Kelin Fu</name>
+    </author>
+    <author>
+      <name>Bofei Gao</name>
+    </author>
+    <author>
+      <name>Chenxiao Gao</name>
+    </author>
+    <author>
+      <name>Hongcheng Gao</name>
+    </author>
+    <author>
+      <name>Peizhong Gao</name>
+    </author>
+    <author>
+      <name>Tong Gao</name>
+    </author>
+    <author>
+      <name>Yuyao Ge</name>
+    </author>
+    <author>
+      <name>Shangyi Geng</name>
+    </author>
+    <author>
+      <name>Qizheng Gu</name>
+    </author>
+    <author>
+      <name>Xinran Gu</name>
+    </author>
+    <author>
+      <name>Longyu Guan</name>
+    </author>
+    <author>
+      <name>Haiqing Guo</name>
+    </author>
+    <author>
+      <name>Jianhang Guo</name>
+    </author>
+    <author>
+      <name>Xiaoru Hao</name>
+    </author>
+    <author>
+      <name>Tianhong He</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Wenyang He</name>
+    </author>
+    <author>
+      <name>Yunjia He</name>
+    </author>
+    <author>
+      <name>Chao Hong</name>
+    </author>
+    <author>
+      <name>Hao Hu</name>
+    </author>
+    <author>
+      <name>Yangyang Hu</name>
+    </author>
+    <author>
+      <name>Zhenxing Hu</name>
+    </author>
+    <author>
+      <name>Weixiao Huang</name>
+    </author>
+    <author>
+      <name>Zhiqi Huang</name>
+    </author>
+    <author>
+      <name>Zihao Huang</name>
+    </author>
+    <author>
+      <name>Tao Jiang</name>
+    </author>
+    <author>
+      <name>Zhejun Jiang</name>
+    </author>
+    <author>
+      <name>Xinyi Jin</name>
+    </author>
+    <author>
+      <name>Yongsheng Kang</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Cheng Li</name>
+    </author>
+    <author>
+      <name>Fang Li</name>
+    </author>
+    <author>
+      <name>Haoyang Li</name>
+    </author>
+    <author>
+      <name>Ming Li</name>
+    </author>
+    <author>
+      <name>Wentao Li</name>
+    </author>
+    <author>
+      <name>Yang Li</name>
+    </author>
+    <author>
+      <name>Yanhao Li</name>
+    </author>
+    <author>
+      <name>Yiwei Li</name>
+    </author>
+    <author>
+      <name>Zhaowei Li</name>
+    </author>
+    <author>
+      <name>Zheming Li</name>
+    </author>
+    <author>
+      <name>Hongzhan Lin</name>
+    </author>
+    <author>
+      <name>Xiaohan Lin</name>
+    </author>
+    <author>
+      <name>Zongyu Lin</name>
+    </author>
+    <author>
+      <name>Chengyin Liu</name>
+    </author>
+    <author>
+      <name>Chenyu Liu</name>
+    </author>
+    <author>
+      <name>Hongzhang Liu</name>
+    </author>
+    <author>
+      <name>Jingyuan Liu</name>
+    </author>
+    <author>
+      <name>Junqi Liu</name>
+    </author>
+    <author>
+      <name>Liang Liu</name>
+    </author>
+    <author>
+      <name>Shaowei Liu</name>
+    </author>
+    <author>
+      <name>T. Y. Liu</name>
+    </author>
+    <author>
+      <name>Tianwei Liu</name>
+    </author>
+    <author>
+      <name>Weizhou Liu</name>
+    </author>
+    <author>
+      <name>Yangyang Liu</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Yiping Liu</name>
+    </author>
+    <author>
+      <name>Yue Liu</name>
+    </author>
+    <author>
+      <name>Zhengying Liu</name>
+    </author>
+    <author>
+      <name>Enzhe Lu</name>
+    </author>
+    <author>
+      <name>Haoyu Lu</name>
+    </author>
+    <author>
+      <name>Lijun Lu</name>
+    </author>
+    <author>
+      <name>Yashuo Luo</name>
+    </author>
+    <author>
+      <name>Shengling Ma</name>
+    </author>
+    <author>
+      <name>Xinyu Ma</name>
+    </author>
+    <author>
+      <name>Yingwei Ma</name>
+    </author>
+    <author>
+      <name>Shaoguang Mao</name>
+    </author>
+    <author>
+      <name>Jie Mei</name>
+    </author>
+    <author>
+      <name>Xin Men</name>
+    </author>
+    <author>
+      <name>Yibo Miao</name>
+    </author>
+    <author>
+      <name>Siyuan Pan</name>
+    </author>
+    <author>
+      <name>Yebo Peng</name>
+    </author>
+    <author>
+      <name>Ruoyu Qin</name>
+    </author>
+    <author>
+      <name>Zeyu Qin</name>
+    </author>
+    <author>
+      <name>Bowen Qu</name>
+    </author>
+    <author>
+      <name>Zeyu Shang</name>
+    </author>
+    <author>
+      <name>Lidong Shi</name>
+    </author>
+    <author>
+      <name>Shengyuan Shi</name>
+    </author>
+    <author>
+      <name>Feifan Song</name>
+    </author>
+    <author>
+      <name>Jianlin Su</name>
+    </author>
+    <author>
+      <name>Zhengyuan Su</name>
+    </author>
+    <author>
+      <name>Lin Sui</name>
+    </author>
+    <author>
+      <name>Xinjie Sun</name>
+    </author>
+    <author>
+      <name>Flood Sung</name>
+    </author>
+    <author>
+      <name>Yunpeng Tai</name>
+    </author>
+    <author>
+      <name>Heyi Tang</name>
+    </author>
+    <author>
+      <name>Jiawen Tao</name>
+    </author>
+    <author>
+      <name>Qifeng Teng</name>
+    </author>
+    <author>
+      <name>Chaoran Tian</name>
+    </author>
+    <author>
+      <name>Chensi Wang</name>
+    </author>
+    <author>
+      <name>Dinglu Wang</name>
+    </author>
+    <author>
+      <name>Feng Wang</name>
+    </author>
+    <author>
+      <name>Hailong Wang</name>
+    </author>
+    <author>
+      <name>Haiming Wang</name>
+    </author>
+    <author>
+      <name>Jianzhou Wang</name>
+    </author>
+    <author>
+      <name>Jiaxing Wang</name>
+    </author>
+    <author>
+      <name>Jinhong Wang</name>
+    </author>
+    <author>
+      <name>Shengjie Wang</name>
+    </author>
+    <author>
+      <name>Shuyi Wang</name>
+    </author>
+    <author>
+      <name>Si Wang</name>
+    </author>
+    <author>
+      <name>Xinyuan Wang</name>
+    </author>
+    <author>
+      <name>Yao Wang</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yiqin Wang</name>
+    </author>
+    <author>
+      <name>Yuxin Wang</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Zhaoji Wang</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Zhexu Wang</name>
+    </author>
+    <author>
+      <name>Chu Wei</name>
+    </author>
+    <author>
+      <name>Qianqian Wei</name>
+    </author>
+    <author>
+      <name>Haoning Wu</name>
+    </author>
+    <author>
+      <name>Wenhao Wu</name>
+    </author>
+    <author>
+      <name>Xingzhe Wu</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Chenjun Xiao</name>
+    </author>
+    <author>
+      <name>Jin Xie</name>
+    </author>
+    <author>
+      <name>Xiaotong Xie</name>
+    </author>
+    <author>
+      <name>Weimin Xiong</name>
+    </author>
+    <author>
+      <name>Boyu Xu</name>
+    </author>
+    <author>
+      <name>Jinjing Xu</name>
+    </author>
+    <author>
+      <name>L. H. Xu</name>
+    </author>
+    <author>
+      <name>Lin Xu</name>
+    </author>
+    <author>
+      <name>Suting Xu</name>
+    </author>
+    <author>
+      <name>Weixin Xu</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Yangchuan Xu</name>
+    </author>
+    <author>
+      <name>Ziyao Xu</name>
+    </author>
+    <author>
+      <name>Jing Xu</name>
+    </author>
+    <author>
+      <name>Jing Xu</name>
+    </author>
+    <author>
+      <name>Junjie Yan</name>
+    </author>
+    <author>
+      <name>Yuzi Yan</name>
+    </author>
+    <author>
+      <name>Hao Yang</name>
+    </author>
+    <author>
+      <name>Xiaofei Yang</name>
+    </author>
+    <author>
+      <name>Yi Yang</name>
+    </author>
+    <author>
+      <name>Ying Yang</name>
+    </author>
+    <author>
+      <name>Zhen Yang</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Zonghan Yang</name>
+    </author>
+    <author>
+      <name>Haotian Yao</name>
+    </author>
+    <author>
+      <name>Xingcheng Yao</name>
+    </author>
+    <author>
+      <name>Wenjie Ye</name>
+    </author>
+    <author>
+      <name>Zhuorui Ye</name>
+    </author>
+    <author>
+      <name>Bohong Yin</name>
+    </author>
+    <author>
+      <name>Longhui Yu</name>
+    </author>
+    <author>
+      <name>Enming Yuan</name>
+    </author>
+    <author>
+      <name>Hongbang Yuan</name>
+    </author>
+    <author>
+      <name>Mengjie Yuan</name>
+    </author>
+    <author>
+      <name>Siyu Yuan</name>
+    </author>
+    <author>
+      <name>Haobing Zhan</name>
+    </author>
+    <author>
+      <name>Dehao Zhang</name>
+    </author>
+    <author>
+      <name>Hao Zhang</name>
+    </author>
+    <author>
+      <name>Wanlu Zhang</name>
+    </author>
+    <author>
+      <name>Xiaobin Zhang</name>
+    </author>
+    <author>
+      <name>Yadong Zhang</name>
+    </author>
+    <author>
+      <name>Yangkun Zhang</name>
+    </author>
+    <author>
+      <name>Yichi Zhang</name>
+    </author>
+    <author>
+      <name>Yizhi Zhang</name>
+    </author>
+    <author>
+      <name>Yongting Zhang</name>
+    </author>
+    <author>
+      <name>Yu Zhang</name>
+    </author>
+    <author>
+      <name>Yutao Zhang</name>
+    </author>
+    <author>
+      <name>Yutong Zhang</name>
+    </author>
+    <author>
+      <name>Zheng Zhang</name>
+    </author>
+    <author>
+      <name>Haotian Zhao</name>
+    </author>
+    <author>
+      <name>Yikai Zhao</name>
+    </author>
+    <author>
+      <name>Zijia Zhao</name>
+    </author>
+    <author>
+      <name>Huabin Zheng</name>
+    </author>
+    <author>
+      <name>Shaojie Zheng</name>
+    </author>
+    <author>
+      <name>Longguang Zhong</name>
+    </author>
+    <author>
+      <name>Jianren Zhou</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Zaida Zhou</name>
+    </author>
+    <author>
+      <name>Jinguo Zhu</name>
+    </author>
+    <author>
+      <name>Zhen Zhu</name>
+    </author>
+    <author>
+      <name>Weiyu Zhuang</name>
+    </author>
+    <author>
+      <name>Xinxing Zu</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2504.20276v1</id>
+    <title>Enhancing Systematic Reviews with Large Language Models: Using GPT-4 and Kimi</title>
+    <updated>2025-04-28T21:44:08Z</updated>
+    <link href="https://arxiv.org/abs/2504.20276v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2504.20276v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This research delved into GPT-4 and Kimi, two Large Language Models (LLMs), for systematic reviews. We evaluated their performance by comparing LLM-generated codes with human-generated codes from a peer-reviewed systematic review on assessment. Our findings suggested that the performance of LLMs fluctuates by data volume and question complexity for systematic reviews.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="stat.AP" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-04-28T21:44:08Z</published>
+    <arxiv:comment>13 pages, Paper presented at the National Council on Measurement in Education (NCME) Conference, Denver, Colorado, in April 2025</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Dandan Chen Kaptur</name>
+    </author>
+    <author>
+      <name>Yue Huang</name>
+    </author>
+    <author>
+      <name>Xuejun Ryan Ji</name>
+    </author>
+    <author>
+      <name>Yanhui Guo</name>
+    </author>
+    <author>
+      <name>Bradley Kaptur</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2504.18425v1</id>
+    <title>Kimi-Audio Technical Report</title>
+    <updated>2025-04-25T15:31:46Z</updated>
+    <link href="https://arxiv.org/abs/2504.18425v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2504.18425v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present Kimi-Audio, an open-source audio foundation model that excels in audio understanding, generation, and conversation. We detail the practices in building Kimi-Audio, including model architecture, data curation, training recipe, inference deployment, and evaluation. Specifically, we leverage a 12.5Hz audio tokenizer, design a novel LLM-based architecture with continuous features as input and discrete tokens as output, and develop a chunk-wise streaming detokenizer based on flow matching. We curate a pre-training dataset that consists of more than 13 million hours of audio data covering a wide range of modalities including speech, sound, and music, and build a pipeline to construct high-quality and diverse post-training data. Initialized from a pre-trained LLM, Kimi-Audio is continual pre-trained on both audio and text data with several carefully designed tasks, and then fine-tuned to support a diverse of audio-related tasks. Extensive evaluation shows that Kimi-Audio achieves state-of-the-art performance on a range of audio benchmarks including speech recognition, audio understanding, audio question answering, and speech conversation. We release the codes, model checkpoints, as well as the evaluation toolkits in https://github.com/MoonshotAI/Kimi-Audio.</summary>
+    <category term="eess.AS" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.MM" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.SD" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-04-25T15:31:46Z</published>
+    <arxiv:primary_category term="eess.AS"/>
+    <author>
+      <name> KimiTeam</name>
+    </author>
+    <author>
+      <name>Ding Ding</name>
+    </author>
+    <author>
+      <name>Zeqian Ju</name>
+    </author>
+    <author>
+      <name>Yichong Leng</name>
+    </author>
+    <author>
+      <name>Songxiang Liu</name>
+    </author>
+    <author>
+      <name>Tong Liu</name>
+    </author>
+    <author>
+      <name>Zeyu Shang</name>
+    </author>
+    <author>
+      <name>Kai Shen</name>
+    </author>
+    <author>
+      <name>Wei Song</name>
+    </author>
+    <author>
+      <name>Xu Tan</name>
+    </author>
+    <author>
+      <name>Heyi Tang</name>
+    </author>
+    <author>
+      <name>Zhengtao Wang</name>
+    </author>
+    <author>
+      <name>Chu Wei</name>
+    </author>
+    <author>
+      <name>Yifei Xin</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Jianwei Yu</name>
+    </author>
+    <author>
+      <name>Yutao Zhang</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Y. Charles</name>
+    </author>
+    <author>
+      <name>Jun Chen</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Zhenxing Hu</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Qingcheng Li</name>
+    </author>
+    <author>
+      <name>Yangyang Liu</name>
+    </author>
+    <author>
+      <name>Weidong Sun</name>
+    </author>
+    <author>
+      <name>Jianzhou Wang</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Yuefeng Wu</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Dongchao Yang</name>
+    </author>
+    <author>
+      <name>Hao Yang</name>
+    </author>
+    <author>
+      <name>Ying Yang</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Aoxiong Yin</name>
+    </author>
+    <author>
+      <name>Ruibin Yuan</name>
+    </author>
+    <author>
+      <name>Yutong Zhang</name>
+    </author>
+    <author>
+      <name>Zaida Zhou</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2501.12599v4</id>
+    <title>Kimi k1.5: Scaling Reinforcement Learning with LLMs</title>
+    <updated>2025-06-03T02:14:54Z</updated>
+    <link href="https://arxiv.org/abs/2501.12599v4" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2501.12599v4" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Language model pretraining with next token prediction has proved effective for scaling compute but is limited to the amount of available training data. Scaling reinforcement learning (RL) unlocks a new axis for the continued improvement of artificial intelligence, with the promise that large language models (LLMs) can scale their training data by learning to explore with rewards. However, prior published work has not produced competitive results. In light of this, we report on the training practice of Kimi k1.5, our latest multi-modal LLM trained with RL, including its RL training techniques, multi-modal data recipes, and infrastructure optimization. Long context scaling and improved policy optimization methods are key ingredients of our approach, which establishes a simplistic, effective RL framework without relying on more complex techniques such as Monte Carlo tree search, value functions, and process reward models. Notably, our system achieves state-of-the-art reasoning performance across multiple benchmarks and modalities -- e.g., 77.5 on AIME, 96.2 on MATH 500, 94-th percentile on Codeforces, 74.9 on MathVista -- matching OpenAI's o1. Moreover, we present effective long2short methods that use long-CoT techniques to improve short-CoT models, yielding state-of-the-art short-CoT reasoning results -- e.g., 60.8 on AIME, 94.6 on MATH500, 47.3 on LiveCodeBench -- outperforming existing short-CoT models such as GPT-4o and Claude Sonnet 3.5 by a large margin (up to +550%).</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-01-22T02:48:14Z</published>
+    <arxiv:comment>25 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name> Kimi Team</name>
+    </author>
+    <author>
+      <name>Angang Du</name>
+    </author>
+    <author>
+      <name>Bofei Gao</name>
+    </author>
+    <author>
+      <name>Bowei Xing</name>
+    </author>
+    <author>
+      <name>Changjiu Jiang</name>
+    </author>
+    <author>
+      <name>Cheng Chen</name>
+    </author>
+    <author>
+      <name>Cheng Li</name>
+    </author>
+    <author>
+      <name>Chenjun Xiao</name>
+    </author>
+    <author>
+      <name>Chenzhuang Du</name>
+    </author>
+    <author>
+      <name>Chonghua Liao</name>
+    </author>
+    <author>
+      <name>Chuning Tang</name>
+    </author>
+    <author>
+      <name>Congcong Wang</name>
+    </author>
+    <author>
+      <name>Dehao Zhang</name>
+    </author>
+    <author>
+      <name>Enming Yuan</name>
+    </author>
+    <author>
+      <name>Enzhe Lu</name>
+    </author>
+    <author>
+      <name>Fengxiang Tang</name>
+    </author>
+    <author>
+      <name>Flood Sung</name>
+    </author>
+    <author>
+      <name>Guangda Wei</name>
+    </author>
+    <author>
+      <name>Guokun Lai</name>
+    </author>
+    <author>
+      <name>Haiqing Guo</name>
+    </author>
+    <author>
+      <name>Han Zhu</name>
+    </author>
+    <author>
+      <name>Hao Ding</name>
+    </author>
+    <author>
+      <name>Hao Hu</name>
+    </author>
+    <author>
+      <name>Hao Yang</name>
+    </author>
+    <author>
+      <name>Hao Zhang</name>
+    </author>
+    <author>
+      <name>Haotian Yao</name>
+    </author>
+    <author>
+      <name>Haotian Zhao</name>
+    </author>
+    <author>
+      <name>Haoyu Lu</name>
+    </author>
+    <author>
+      <name>Haoze Li</name>
+    </author>
+    <author>
+      <name>Haozhen Yu</name>
+    </author>
+    <author>
+      <name>Hongcheng Gao</name>
+    </author>
+    <author>
+      <name>Huabin Zheng</name>
+    </author>
+    <author>
+      <name>Huan Yuan</name>
+    </author>
+    <author>
+      <name>Jia Chen</name>
+    </author>
+    <author>
+      <name>Jianhang Guo</name>
+    </author>
+    <author>
+      <name>Jianlin Su</name>
+    </author>
+    <author>
+      <name>Jianzhou Wang</name>
+    </author>
+    <author>
+      <name>Jie Zhao</name>
+    </author>
+    <author>
+      <name>Jin Zhang</name>
+    </author>
+    <author>
+      <name>Jingyuan Liu</name>
+    </author>
+    <author>
+      <name>Junjie Yan</name>
+    </author>
+    <author>
+      <name>Junyan Wu</name>
+    </author>
+    <author>
+      <name>Lidong Shi</name>
+    </author>
+    <author>
+      <name>Ling Ye</name>
+    </author>
+    <author>
+      <name>Longhui Yu</name>
+    </author>
+    <author>
+      <name>Mengnan Dong</name>
+    </author>
+    <author>
+      <name>Neo Zhang</name>
+    </author>
+    <author>
+      <name>Ningchen Ma</name>
+    </author>
+    <author>
+      <name>Qiwei Pan</name>
+    </author>
+    <author>
+      <name>Qucheng Gong</name>
+    </author>
+    <author>
+      <name>Shaowei Liu</name>
+    </author>
+    <author>
+      <name>Shengling Ma</name>
+    </author>
+    <author>
+      <name>Shupeng Wei</name>
+    </author>
+    <author>
+      <name>Sihan Cao</name>
+    </author>
+    <author>
+      <name>Siying Huang</name>
+    </author>
+    <author>
+      <name>Tao Jiang</name>
+    </author>
+    <author>
+      <name>Weihao Gao</name>
+    </author>
+    <author>
+      <name>Weimin Xiong</name>
+    </author>
+    <author>
+      <name>Weiran He</name>
+    </author>
+    <author>
+      <name>Weixiao Huang</name>
+    </author>
+    <author>
+      <name>Weixin Xu</name>
+    </author>
+    <author>
+      <name>Wenhao Wu</name>
+    </author>
+    <author>
+      <name>Wenyang He</name>
+    </author>
+    <author>
+      <name>Xianghui Wei</name>
+    </author>
+    <author>
+      <name>Xianqing Jia</name>
+    </author>
+    <author>
+      <name>Xingzhe Wu</name>
+    </author>
+    <author>
+      <name>Xinran Xu</name>
+    </author>
+    <author>
+      <name>Xinxing Zu</name>
+    </author>
+    <author>
+      <name>Xinyu Zhou</name>
+    </author>
+    <author>
+      <name>Xuehai Pan</name>
+    </author>
+    <author>
+      <name>Y. Charles</name>
+    </author>
+    <author>
+      <name>Yang Li</name>
+    </author>
+    <author>
+      <name>Yangyang Hu</name>
+    </author>
+    <author>
+      <name>Yangyang Liu</name>
+    </author>
+    <author>
+      <name>Yanru Chen</name>
+    </author>
+    <author>
+      <name>Yejie Wang</name>
+    </author>
+    <author>
+      <name>Yibo Liu</name>
+    </author>
+    <author>
+      <name>Yidao Qin</name>
+    </author>
+    <author>
+      <name>Yifeng Liu</name>
+    </author>
+    <author>
+      <name>Ying Yang</name>
+    </author>
+    <author>
+      <name>Yiping Bao</name>
+    </author>
+    <author>
+      <name>Yulun Du</name>
+    </author>
+    <author>
+      <name>Yuxin Wu</name>
+    </author>
+    <author>
+      <name>Yuzhi Wang</name>
+    </author>
+    <author>
+      <name>Zaida Zhou</name>
+    </author>
+    <author>
+      <name>Zhaoji Wang</name>
+    </author>
+    <author>
+      <name>Zhaowei Li</name>
+    </author>
+    <author>
+      <name>Zhen Zhu</name>
+    </author>
+    <author>
+      <name>Zheng Zhang</name>
+    </author>
+    <author>
+      <name>Zhexu Wang</name>
+    </author>
+    <author>
+      <name>Zhilin Yang</name>
+    </author>
+    <author>
+      <name>Zhiqi Huang</name>
+    </author>
+    <author>
+      <name>Zihao Huang</name>
+    </author>
+    <author>
+      <name>Ziyao Xu</name>
+    </author>
+    <author>
+      <name>Zonghan Yang</name>
+    </author>
+    <author>
+      <name>Zongyu Lin</name>
+    </author>
+  </entry>
+</feed>

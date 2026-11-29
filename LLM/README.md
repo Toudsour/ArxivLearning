@@ -1,10 +1,10 @@
 # 主流 LLM 系统资料库
 
-截止日期：**2026-11-29**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo 和 MiniMax。
+截止日期：**2026-11-29**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo、MiniMax 和 Kimi。
 
 调用量仅决定优先级，不作为硬性排除门槛。首批九家厂商占 OpenRouter 2026-09-07 至 09-13 文本请求的 91.2%；仅代表该平台。详见 [筛选依据](_sources/selection.md)、[候选清单](catalog.json)、[待补清单](MISSING.md)。
 
-共 **205** 项资料、**15** 个系列。LaTeX 源码 **50**；仅 PDF **70**；官方 HTML **85**；待补 **0**。
+共 **214** 项资料、**16** 个系列。LaTeX 源码 **55**；仅 PDF **70**；官方 HTML **89**；待补 **0**。
 
 优先阅读各目录的 `source/`；原始源码包保留在同目录。仅 PDF 或 HTML 的资料已明确标注。源码包中的 PDF 图表属于原始资源，并非重复下载的整篇论文。
 
@@ -155,6 +155,18 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-08-27 [Hy4-preview](Hunyuan/2026-08-27.%20Hy4-preview/README.md) — 官方 HTML
 - 2026-11-04 [Hy4](Hunyuan/2026-11-04.%20Hy4/README.md) — 官方 HTML
 - 2026-11-16 [Hy4-flash](Hunyuan/2026-11-16.%20Hy4-flash/README.md) — 官方 HTML
+
+### Kimi
+
+- 2025-01-22 [Kimi k1.5](Kimi/2025-01-22.%20Kimi%20k1.5/README.md) — LaTeX 源码
+- 2025-07-28 [Kimi K2](Kimi/2025-07-28.%20Kimi%20K2/README.md) — LaTeX 源码
+- 2025-09-05 [Kimi K2-0905](Kimi/2025-09-05.%20Kimi%20K2-0905/README.md) — 官方 HTML
+- 2025-10-30 [Kimi Linear](Kimi/2025-10-30.%20Kimi%20Linear/README.md) — LaTeX 源码
+- 2025-11-06 [Kimi K2 Thinking](Kimi/2025-11-06.%20Kimi%20K2%20Thinking/README.md) — 官方 HTML
+- 2026-02-02 [Kimi K2.5](Kimi/2026-02-02.%20Kimi%20K2.5/README.md) — LaTeX 源码
+- 2026-04-20 [Kimi K2.6](Kimi/2026-04-20.%20Kimi%20K2.6/README.md) — 官方 HTML
+- 2026-07-27 [Kimi K3](Kimi/2026-07-27.%20Kimi%20K3/README.md) — LaTeX 源码
+- 2026-10-23 [Kimi K3.1 Pro](Kimi/2026-10-23.%20Kimi%20K3.1%20Pro/README.md) — 官方 HTML
 
 ### Llama
 

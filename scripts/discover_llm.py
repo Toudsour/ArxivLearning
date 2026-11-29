@@ -47,7 +47,7 @@ def main():
     args = p.parse_args()
     if args.mode == 'arxiv':
         all_entries = {}
-        for term in ['DeepSeek', 'Qwen', 'GLM', 'Hunyuan', 'Gemini', 'Gemma', 'Llama', 'Mistral', 'Mixtral', 'gpt-oss', 'MiMo', 'MiniMax']:
+        for term in ['DeepSeek', 'Qwen', 'GLM', 'Hunyuan', 'Gemini', 'Gemma', 'Llama', 'Mistral', 'Mixtral', 'gpt-oss', 'MiMo', 'MiniMax', 'Kimi']:
             q = urllib.parse.urlencode({'search_query': 'ti:' + term, 'start': 0,
                                        'max_results': 100, 'sortBy': 'relevance'})
             name = 'arxiv-' + term + '.xml'
@@ -83,6 +83,8 @@ def main():
             'meta-sitemap.xml': 'https://ai.meta.com/sitemap.xml',
             'mistral-sitemap.xml': 'https://mistral.ai/sitemap.xml',
             'mistral-news.html': 'https://mistral.ai/news',
+            'moonshot-repos.json': 'https://api.github.com/orgs/MoonshotAI/repos?per_page=100',
+            'kimi-blog.html': 'https://www.kimi.com/en/blog/',
         }
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(fetch, name, url): name for name, url in sites.items()}

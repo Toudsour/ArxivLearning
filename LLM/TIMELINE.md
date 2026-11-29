@@ -57,6 +57,7 @@
 | 2024-12-27 | DeepSeek | [DeepSeek-V3](DeepSeek/2024-12-27.%20DeepSeek-V3/README.md) | LaTeX 源码 |
 | 2025-01-14 | MiniMax | [MiniMax-01](MiniMax/2025-01-14.%20MiniMax-01/README.md) | LaTeX 源码 |
 | 2025-01-22 | DeepSeek | [DeepSeek-R1](DeepSeek/2025-01-22.%20DeepSeek-R1/README.md) | LaTeX 源码 |
+| 2025-01-22 | Kimi | [Kimi k1.5](Kimi/2025-01-22.%20Kimi%20k1.5/README.md) | LaTeX 源码 |
 | 2025-01-26 | Qwen | [Qwen2.5-1M](Qwen/2025-01-26.%20Qwen2.5-1M/README.md) | LaTeX 源码 |
 | 2025-01-28 | Qwen | [Qwen2.5-Max](Qwen/2025-01-28.%20Qwen2.5-Max/README.md) | 官方 HTML |
 | 2025-01-30 | Mistral | [Mistral Small 3](Mistral/2025-01-30.%20Mistral%20Small%203/README.md) | 官方 HTML |
@@ -89,6 +90,7 @@
 | 2025-07-07 | Gemini | [Gemini 2.5](Gemini/2025-07-07.%20Gemini%202.5/README.md) | LaTeX 源码 |
 | 2025-07-21 | Qwen | [Qwen3-2507](Qwen/2025-07-21.%20Qwen3-2507/README.md) | 官方 HTML |
 | 2025-07-24 | Magistral | [Magistral Medium 1.1](Magistral/2025-07-24.%20Magistral%20Medium%201.1/README.md) | 官方 HTML |
+| 2025-07-28 | Kimi | [Kimi K2](Kimi/2025-07-28.%20Kimi%20K2/README.md) | LaTeX 源码 |
 | 2025-08-01 | Gemini | [Gemini 2.5 Deep Think](Gemini/2025-08-01.%20Gemini%202.5%20Deep%20Think/README.md) | 仅 PDF |
 | 2025-08-05 | Claude | [Claude Opus 4.1](Claude/2025-08-05.%20Claude%20Opus%204.1/README.md) | 仅 PDF |
 | 2025-08-07 | GPT | [GPT-5](GPT/2025-08-07.%20GPT-5/README.md) | LaTeX 源码 |
@@ -96,6 +98,7 @@
 | 2025-08-08 | gpt-oss | [gpt-oss-120b and gpt-oss-20b](gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md) | LaTeX 源码 |
 | 2025-08-12 | Mistral | [Mistral Medium 3.1](Mistral/2025-08-12.%20Mistral%20Medium%203.1/README.md) | 官方 HTML |
 | 2025-08-21 | DeepSeek | [DeepSeek-V3.1](DeepSeek/2025-08-21.%20DeepSeek-V3.1/README.md) | 官方 HTML |
+| 2025-09-05 | Kimi | [Kimi K2-0905](Kimi/2025-09-05.%20Kimi%20K2-0905/README.md) | 官方 HTML |
 | 2025-09-11 | Qwen | [Qwen3-Next](Qwen/2025-09-11.%20Qwen3-Next/README.md) | 官方 HTML |
 | 2025-09-18 | Magistral | [Magistral Medium 1.2](Magistral/2025-09-18.%20Magistral%20Medium%201.2/README.md) | 官方 HTML |
 | 2025-09-18 | Magistral | [Magistral Small 1.2](Magistral/2025-09-18.%20Magistral%20Small%201.2/README.md) | 官方 HTML |
@@ -106,6 +109,8 @@
 | 2025-09-30 | GLM | [GLM-4.6](GLM/2025-09-30.%20GLM-4.6/README.md) | 官方 HTML |
 | 2025-10-15 | Claude | [Claude Haiku 4.5](Claude/2025-10-15.%20Claude%20Haiku%204.5/README.md) | 仅 PDF |
 | 2025-10-27 | MiniMax | [MiniMax-M2](MiniMax/2025-10-27.%20MiniMax-M2/README.md) | 官方 HTML |
+| 2025-10-30 | Kimi | [Kimi Linear](Kimi/2025-10-30.%20Kimi%20Linear/README.md) | LaTeX 源码 |
+| 2025-11-06 | Kimi | [Kimi K2 Thinking](Kimi/2025-11-06.%20Kimi%20K2%20Thinking/README.md) | 官方 HTML |
 | 2025-11-12 | GPT | [GPT-5.1](GPT/2025-11-12.%20GPT-5.1/README.md) | 仅 PDF |
 | 2025-11-18 | Gemini | [Gemini 3 Pro](Gemini/2025-11-18.%20Gemini%203%20Pro/README.md) | 仅 PDF |
 | 2025-11-24 | Claude | [Claude Opus 4.5](Claude/2025-11-24.%20Claude%20Opus%204.5/README.md) | 仅 PDF |
@@ -117,6 +122,7 @@
 | 2025-12-23 | MiniMax | [MiniMax-M2.1](MiniMax/2025-12-23.%20MiniMax-M2.1/README.md) | 官方 HTML |
 | 2026-01-06 | MiMo | [MiMo-V2-Flash](MiMo/2026-01-06.%20MiMo-V2-Flash/README.md) | LaTeX 源码 |
 | 2026-01-26 | Qwen | [Qwen3-Max-Thinking](Qwen/2026-01-26.%20Qwen3-Max-Thinking/README.md) | 官方 HTML |
+| 2026-02-02 | Kimi | [Kimi K2.5](Kimi/2026-02-02.%20Kimi%20K2.5/README.md) | LaTeX 源码 |
 | 2026-02-05 | Claude | [Claude Opus 4.6](Claude/2026-02-05.%20Claude%20Opus%204.6/README.md) | 仅 PDF |
 | 2026-02-12 | MiniMax | [MiniMax-M2.5](MiniMax/2026-02-12.%20MiniMax-M2.5/README.md) | 官方 HTML |
 | 2026-02-16 | Qwen | [Qwen3.5](Qwen/2026-02-16.%20Qwen3.5/README.md) | 官方 HTML |
@@ -138,6 +144,7 @@
 | 2026-04-15 | Qwen | [Qwen3.6-35B-A3B](Qwen/2026-04-15.%20Qwen3.6-35B-A3B/README.md) | 官方 HTML |
 | 2026-04-16 | Claude | [Claude Opus 4.7](Claude/2026-04-16.%20Claude%20Opus%204.7/README.md) | 仅 PDF |
 | 2026-04-18 | Qwen | [Qwen3.6-Max-Preview](Qwen/2026-04-18.%20Qwen3.6-Max-Preview/README.md) | 官方 HTML |
+| 2026-04-20 | Kimi | [Kimi K2.6](Kimi/2026-04-20.%20Kimi%20K2.6/README.md) | 官方 HTML |
 | 2026-04-22 | MiMo | [MiMo-V2.5](MiMo/2026-04-22.%20MiMo-V2.5/README.md) | 官方 HTML |
 | 2026-04-22 | Qwen | [Qwen3.6-27B](Qwen/2026-04-22.%20Qwen3.6-27B/README.md) | 官方 HTML |
 | 2026-04-23 | GPT | [GPT-5.5](GPT/2026-04-23.%20GPT-5.5/README.md) | 仅 PDF |
@@ -164,6 +171,7 @@
 | 2026-07-21 | Gemini | [Gemini 3.5 Flash-Lite](Gemini/2026-07-21.%20Gemini%203.5%20Flash-Lite/README.md) | 仅 PDF |
 | 2026-07-21 | Gemini | [Gemini 3.6 Flash](Gemini/2026-07-21.%20Gemini%203.6%20Flash/README.md) | 仅 PDF |
 | 2026-07-24 | Claude | [Claude Opus 5](Claude/2026-07-24.%20Claude%20Opus%205/README.md) | 仅 PDF |
+| 2026-07-27 | Kimi | [Kimi K3](Kimi/2026-07-27.%20Kimi%20K3/README.md) | LaTeX 源码 |
 | 2026-07-31 | DeepSeek | [DeepSeek-V4-Flash-0731](DeepSeek/2026-07-31.%20DeepSeek-V4-Flash-0731/README.md) | 官方 HTML |
 | 2026-08-03 | Qwen | [Qwen3.8-Max](Qwen/2026-08-03.%20Qwen3.8-Max/README.md) | 官方 HTML |
 | 2026-08-05 | Muse | [Muse Spark 1.2](Muse/2026-08-05.%20Muse%20Spark%201.2/README.md) | 仅 PDF |
@@ -194,6 +202,7 @@
 | 2026-10-15 | Muse | [Muse Spark Open](Muse/2026-10-15.%20Muse%20Spark%20Open/README.md) | 仅 PDF |
 | 2026-10-17 | DeepSeek | [DeepSeek-V4.1-Flash-1017](DeepSeek/2026-10-17.%20DeepSeek-V4.1-Flash-1017/README.md) | 官方 HTML |
 | 2026-10-19 | MiniMax | [MiniMax-M3.1-Flash](MiniMax/2026-10-19.%20MiniMax-M3.1-Flash/README.md) | 官方 HTML |
+| 2026-10-23 | Kimi | [Kimi K3.1 Pro](Kimi/2026-10-23.%20Kimi%20K3.1%20Pro/README.md) | 官方 HTML |
 | 2026-10-26 | GPT | [GPT-6.1 Terra](GPT/2026-10-26.%20GPT-6.1%20Terra/README.md) | 仅 PDF |
 | 2026-10-29 | GPT | [GPT-6 Luna Addendum](GPT/2026-10-29.%20GPT-6%20Luna%20Addendum/README.md) | 仅 PDF |
 | 2026-11-04 | Hunyuan | [Hy4](Hunyuan/2026-11-04.%20Hy4/README.md) | 官方 HTML |

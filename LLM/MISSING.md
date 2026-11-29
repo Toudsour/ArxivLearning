@@ -21,7 +21,7 @@
 
 ## 历史覆盖说明
 
-MiMo 已核实原始 7B、0530 更新、V2-Flash、V2-Pro、V2.5、V2.5-Pro、V2.6；MiniMax 已核实 ABAB 7 架构预告、01、M1、M2 至 M2.7、M3、M3.1-Flash。各代共享报告只保留一份源码。
+MiMo 已核实原始 7B、0530 更新、V2-Flash、V2-Pro、V2.5、V2.5-Pro、V2.6；MiniMax 已核实 ABAB 7 架构预告、01、M1、M2 至 M2.7、M3、M3.1-Flash；Kimi 已核实 k1.5、K2、K2-0905、Kimi Linear、K2 Thinking、K2.5、K2.6、K3、K3.1 Pro。各代共享报告只保留一份源码。
 
 MiniMax 更早的 ABAB 主线：当前官方新闻分页已追溯到最后一页，但未取得可核实的逐代系统论文/独立技术介绍及首次发布日期。本次不编造文件夹日期，也不宣称早期 ABAB 已完整覆盖；保留官方历史检索快照供后续补充。
 

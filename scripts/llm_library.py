@@ -421,7 +421,7 @@ def index():
     counts={s:sum(m['status']==s for m in records+unresolved) for s in STATUS}
     family_count=len({m['family'] for m in records})
     dump(LIB/'index.json',{'cutoff':CUTOFF,'generated_at':now(),'counts':counts,'entries':records,'unresolved':unresolved})
-    intro=(f'# 主流 LLM 系统资料库\n\n截止日期：**{CUTOFF}**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo 和 MiniMax。\n\n'
+    intro=(f'# 主流 LLM 系统资料库\n\n截止日期：**{CUTOFF}**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo、MiniMax 和 Kimi。\n\n'
            '调用量仅决定优先级，不作为硬性排除门槛。首批九家厂商占 OpenRouter 2026-09-07 至 09-13 文本请求的 91.2%；仅代表该平台。'
            '详见 [筛选依据](_sources/selection.md)、[候选清单](catalog.json)、[待补清单](MISSING.md)。\n\n'
            + f'共 **{len(records)}** 项资料、**{family_count}** 个系列。'+'；'.join(STATUS[s]+' **'+str(counts[s])+'**' for s in STATUS)+'。\n\n'
