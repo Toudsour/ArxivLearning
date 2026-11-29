@@ -9,50 +9,264 @@
   "reason": "入选厂商通用主线官方发布/系统卡",
   "date": "2026-08-26",
   "article_api": "https://qwen.ai/api/v2/article/?language=en-US&path=qwen3.8-flash-next&type=qwen_ai",
-  "title": "Qwen3.8-Flash-Next: A New Architecture, Towards Ultimate Cost-Efficiency",
-  "date_basis": "官方研究索引文章日期（原时区）",
+  "title": "On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability",
+  "date_basis": "官方发布文章及报告首次公开日期；arXiv 后补提交",
   "discover_pdf": false,
-  "pdf_url": "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf",
-  "availability_note": "官方发布文章链接独立技术报告 PDF；已核查 arXiv 及官方仓库入口，未发现公开 LaTeX 源码。",
-  "status": "pdf",
-  "fetched_at": "2026-09-19T14:22:00.282701+00:00",
-  "cutoff": "2026-09-19",
+  "arxiv": "2608.30320",
+  "first_public_date": "2026-08-26",
+  "first_public_date_basis": "官方发布文章及报告首次公开日期；arXiv 后补提交",
+  "status": "source",
+  "fetched_at": "2026-11-29T15:03:12.619197+00:00",
+  "cutoff": "2026-11-29",
   "fetch_log": [
     {
-      "url": "https://qwen.ai/api/v2/article/?language=en-US&path=qwen3.8-flash-next&type=qwen_ai",
-      "fetched_at": "2026-09-19T14:22:16.647630+00:00",
+      "url": "https://export.arxiv.org/src/2608.30320v1",
+      "fetched_at": "2026-11-29T15:03:16.690679+00:00",
       "http_status": 200,
-      "final_url": "https://qwen.ai/api/v2/article/?language=en-US&path=qwen3.8-flash-next&type=qwen_ai",
-      "content_type": "application/json"
-    },
-    {
-      "url": "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf",
-      "fetched_at": "2026-09-19T14:22:35.158046+00:00",
-      "http_status": 200,
-      "final_url": "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf",
-      "content_type": "application/octet-stream"
+      "final_url": "https://export.arxiv.org/src/2608.30320v1",
+      "content_type": "application/gzip"
     }
   ],
   "files": [
     {
-      "path": "article.json",
-      "bytes": 143354,
-      "sha256": "90d3e142a614a4ec4c4564bfa7c2e2d4c3b64b3cc332280b8c6c3a38673de1a8"
+      "path": "source/00README.json",
+      "bytes": 473,
+      "sha256": "8b0924c23c3e5d4959c9d95ab9b037855b74939538201f07b5aaff3cb607a6eb"
     },
     {
-      "path": "page.html",
-      "bytes": 140673,
-      "sha256": "481f42801ff923af65c60751991eb9b01478f5dc0b333785dae91cd8cd0b0c76"
+      "path": "source/acl_natbib.bst",
+      "bytes": 44731,
+      "sha256": "baf485e622cb3dc174c5498f4624fc393644b76a0ee91f4b71a4ce2c8dc6acb9"
     },
     {
-      "path": "paper.pdf",
-      "bytes": 2366146,
-      "sha256": "04f263446d74a35cb7cea368574e0c561f3b05c133be2c777ac884404063655d"
+      "path": "source/colm2024_conference.bst",
+      "bytes": 26973,
+      "sha256": "2d67552db7ed38ccfccb5957b52f95656e25c249724761d3cf5f7922ad1844c5"
+    },
+    {
+      "path": "source/colm2024_conference.sty",
+      "bytes": 11644,
+      "sha256": "1adefc6b428cf1d1d1dad1270b434389378614dc62188c63c4e0f9e121dea207"
+    },
+    {
+      "path": "source/custom.bib",
+      "bytes": 53835,
+      "sha256": "7d56971f1f5d952df2d6967937ea4548b20f984c6890da3d15bef65509536eb4"
+    },
+    {
+      "path": "source/fancyhdr.sty",
+      "bytes": 20521,
+      "sha256": "b56ec4434b9f4607529a4b23dc68ad8d4b94f1f631c8cddaf7da78140d53a5ea"
+    },
+    {
+      "path": "source/figs/Qwen4Exp_GDN.drawio.pdf",
+      "bytes": 343671,
+      "sha256": "637b9c61421c4f4140595b3a09d400185f61c9814a62df9e3260a767d657de1e"
+    },
+    {
+      "path": "source/figs/lm_loss_training_steps.pdf",
+      "bytes": 123738,
+      "sha256": "92d9c62ff2125bb52ba2560a4f32a05662c643f1da7e1c28e62b76703f14f4a0"
+    },
+    {
+      "path": "source/figs/paper_bsz_compare_half.pdf",
+      "bytes": 33047,
+      "sha256": "0b4e7ae51865f031e66e1a96bbb429f5c2b664034cab6f5d2047400e9bd3bb41"
+    },
+    {
+      "path": "source/figs/paper_bsz_warmup_loss_half.pdf",
+      "bytes": 28680,
+      "sha256": "974f155bcbf518ee49a88df9e60dd58a6ebb0d2033433c02b64b98cfb154b427"
+    },
+    {
+      "path": "source/figs/paper_early_actmax_half.pdf",
+      "bytes": 80451,
+      "sha256": "c3cd3b8c0533a5eee757e3641b22360bb1790712720b13a26a0d8eb20a6a7182"
+    },
+    {
+      "path": "source/figs/paper_early_gnorm_half.pdf",
+      "bytes": 89934,
+      "sha256": "d0bd8d5e7f90f9eb5fd568f4fc877581bfe0f1ad7811ebdd01625206d997877b"
+    },
+    {
+      "path": "source/figs/paper_early_loss_wide.pdf",
+      "bytes": 229039,
+      "sha256": "cb4039438279b0770597aba7636a9b559a14590d1d13dde6f614d1935da22345"
+    },
+    {
+      "path": "source/figs/paper_gr_excess_paths.pdf",
+      "bytes": 21586,
+      "sha256": "c297342b2a3351aaba6f959eea3e6d411ba465577de22d3da3b0c15f3492782b"
+    },
+    {
+      "path": "source/figs/paper_lr_grad_norm_half.pdf",
+      "bytes": 157065,
+      "sha256": "c7822f5f1d14af26f3697cf3101d76b52e1d70dbd44250f394ae71ba02886ca9"
+    },
+    {
+      "path": "source/figs/paper_lr_lm_loss_half.pdf",
+      "bytes": 78353,
+      "sha256": "e8e8dbed9481820baa572883c563549861ffd8ecf4132a00c14be0471a5a10e1"
+    },
+    {
+      "path": "source/figs/paper_stress_2x_actmlp_half.pdf",
+      "bytes": 127808,
+      "sha256": "eab904a5e5092cf714bca5ec5982de8e4ac9aefd8ce86567f7d2a7d9c980d7c0"
+    },
+    {
+      "path": "source/figs/paper_stress_2x_gnorm_half.pdf",
+      "bytes": 123691,
+      "sha256": "640b4c55e0992ab029dec7a95b6a2a6a8c4eab051852561273d9d2f4f6d17cc3"
+    },
+    {
+      "path": "source/figs/paper_stress_2x_loss_half.pdf",
+      "bytes": 96284,
+      "sha256": "b361ee7179a0c14cf77612615f99d390a1c993a0c6a9e6e842fa31e9df1e4074"
+    },
+    {
+      "path": "source/figs/paper_stress_4x_loss_half.pdf",
+      "bytes": 114717,
+      "sha256": "e83bbdee999881d4a5a7bb5cd2962531518e4f69825c0438c0976bb300eb570f"
+    },
+    {
+      "path": "source/figs/paper_stress_gate_gnorm_half.pdf",
+      "bytes": 88267,
+      "sha256": "ae98428e2b5746df742c805b793f7f18adaf774ea67659139d8ee2b04a179cec"
+    },
+    {
+      "path": "source/figs/paper_stress_gate_ladder_half.pdf",
+      "bytes": 72934,
+      "sha256": "a250120266a48ef1efd4b3d3147adbf87a89a355c578cee36167d3de26878b17"
+    },
+    {
+      "path": "source/figs/paper_stress_gate_loss_half.pdf",
+      "bytes": 73019,
+      "sha256": "2ef24ac148f6d97fa0cc8ececba90d97f8e6947deb3c5f09544c7994a767c69d"
+    },
+    {
+      "path": "source/figs/qsa_arch.pdf",
+      "bytes": 51844,
+      "sha256": "6129c2ed2e817cf12a4f7662b86090f41e72d3169b074b195105a5477c29786b"
+    },
+    {
+      "path": "source/figs/qsa_efficiency_2x2_b4.pdf",
+      "bytes": 18331,
+      "sha256": "d668c65d50eb02df8d5cc4d2e8139b0939d8d2ce92d06075c9fd9a6c02c2221a"
+    },
+    {
+      "path": "source/figs/qsa_head_ablation.pdf",
+      "bytes": 12469,
+      "sha256": "010a2323766e9d8e371950f18a85e5d4adf5499c4c95dab1529dab21d6a3f768"
+    },
+    {
+      "path": "source/figs/qsa_latency_ablation.pdf",
+      "bytes": 13233,
+      "sha256": "0e08905b295f2a12ce63b179fe37e758c8f171d3eb2528585cdfd0798c3d0a06"
+    },
+    {
+      "path": "source/figs/qwen3.8_next_arch.pdf",
+      "bytes": 79928,
+      "sha256": "03793534e6afe492cb954d8f961b4bc221f09a954a9c3285a09c87414e3553bc"
+    },
+    {
+      "path": "source/logo/qwen-logo.png",
+      "bytes": 5627,
+      "sha256": "604294f04f4d69d82833a0490db9de975e41b3193dddd93fa8a2a83c2314dc8b"
+    },
+    {
+      "path": "source/main.tex",
+      "bytes": 3699,
+      "sha256": "8fa573324d2ee3be2002803d99ce9a4528701e4ed42a405f8ecec7b5502698ad"
+    },
+    {
+      "path": "source/natbib.sty",
+      "bytes": 45154,
+      "sha256": "88bc70c0e48461934cab5b2accef06b74a8b3ac45ad03ccd3f2a6b7e0d6d530d"
+    },
+    {
+      "path": "source/sections/abstract.tex",
+      "bytes": 1865,
+      "sha256": "bbd143cd5060a7be38d41609ecec2a189f324ae172ea5d641ad08f2d00c22eab"
+    },
+    {
+      "path": "source/sections/authors.tex",
+      "bytes": 882,
+      "sha256": "ce70d920676939b035c897c5b35d8057f51dcea5b6b2cda2d115f192e71948c0"
+    },
+    {
+      "path": "source/sections/conclusion.tex",
+      "bytes": 1993,
+      "sha256": "7a885924f919755d777d6f2c6bf0eccca4763b1d44dffe6202634b77d11922af"
+    },
+    {
+      "path": "source/sections/gdn_hybrid.tex",
+      "bytes": 8976,
+      "sha256": "ca18ca40dcedfdbf8dbd019ad33619e05e49308a3794f0cf45f175e66e1fbeb2"
+    },
+    {
+      "path": "source/sections/hyperparams.tex",
+      "bytes": 16007,
+      "sha256": "a507d595cd7f635293a7878fac0c51d4249481d0ab50920f57d5b7749e8d03bb"
+    },
+    {
+      "path": "source/sections/intro.tex",
+      "bytes": 8629,
+      "sha256": "d3a6bbb6d9772edbb87d0d3592a36f0384e96ee51be55dc03fa8a4f1f22a86c7"
+    },
+    {
+      "path": "source/sections/ngram.tex",
+      "bytes": 4869,
+      "sha256": "9027214cc8afe433ba4b1710b263c483c9196b4afe943eaef5df3006382a6e6f"
+    },
+    {
+      "path": "source/sections/optimizer.tex",
+      "bytes": 9192,
+      "sha256": "1f1a94a809963d06c4cffc84f4b90fe8a2d1d63e2cfd743bc1ceab4edad96b69"
+    },
+    {
+      "path": "source/sections/pretrain.tex",
+      "bytes": 4193,
+      "sha256": "5bb97f0deb0691475aca8ffb2ad9d3688ed3096b964457284cfe5092f3a41ea0"
+    },
+    {
+      "path": "source/sections/qsa.tex",
+      "bytes": 20505,
+      "sha256": "57aa2bffb0145ff10b662d9457ffe7d75585f056927d28c8086dcb62b5f9a5de"
+    },
+    {
+      "path": "source/sections/residual.tex",
+      "bytes": 25108,
+      "sha256": "583f248a07c34c61162c8b10f2c2b8fcc2ab8f2217f2de899d0a3c5011c90f00"
+    },
+    {
+      "path": "source/sections/stability.tex",
+      "bytes": 11140,
+      "sha256": "3f473e4b1311c0b7435d2d6d42fe65ec0f6b4d57639570166a0fdf0884e6bd21"
+    },
+    {
+      "path": "source/tables/ngram_layer.tex",
+      "bytes": 3796,
+      "sha256": "9d2a48845f51f21071eb1cfeb97f67560137f651319eb4ae3867c6db908e2b99"
+    },
+    {
+      "path": "source/tables/ngram_vocab_same_budget.tex",
+      "bytes": 2570,
+      "sha256": "2549e647e6cef413f90cdb56ff681b60535c170ae59827e015618c49be14b9fc"
+    },
+    {
+      "path": "source/tables/ngram_vocab_size.tex",
+      "bytes": 2407,
+      "sha256": "7e1949c4b0213e4b69f5b3e40dff04109ec701ff27ef09706faded510b298606"
+    },
+    {
+      "path": "source.tar.gz",
+      "bytes": 1780834,
+      "sha256": "7f99f667d69c19d910e8b1fb263d01443641208a0bce7eecd270e3affae23805"
     },
     {
       "path": "source.url",
-      "bytes": 208,
-      "sha256": "ba7b3b4aa65d23fe5a857e49d452387d32411e1033f278ee2e752a54f8e209e4"
+      "bytes": 76,
+      "sha256": "50046281a6f6cb78adfd3d9ded5e845a4d2cc5447ac7100ad6eb23acb88408e2"
     }
   ],
   "definition": {
@@ -69,16 +283,56 @@
     "title": "Qwen3.8-Flash-Next: A New Architecture, Towards Ultimate Cost-Efficiency",
     "date_basis": "官方研究索引文章日期（原时区）",
     "discover_pdf": false,
-    "pdf_url": "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf",
-    "availability_note": "官方发布文章链接独立技术报告 PDF；已核查 arXiv 及官方仓库入口，未发现公开 LaTeX 源码。"
+    "arxiv": "2608.30320",
+    "first_public_date": "2026-08-26",
+    "first_public_date_basis": "官方发布文章及报告首次公开日期；arXiv 后补提交"
   },
   "urls": [
     "https://qwen.ai/blog?id=qwen3.8-flash-next",
-    "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf",
-    "https://qwen.ai/api/v2/article/?language=en-US&path=qwen3.8-flash-next&type=qwen_ai",
-    "https://raw.githubusercontent.com/QwenLM/Qwen3.8-Flash-Next/main/tech_report.pdf"
+    "https://arxiv.org/abs/2608.30320"
   ],
-  "page_title": "Qwen3.8-Flash-Next: A New Architecture, Towards Ultimate Cost-Efficiency | Qwen",
-  "detected_page_date": "2026-08-03",
+  "updated": "2026-08-31T06:35:07Z",
+  "version": "2608.30320v1",
+  "authors": [
+    "Zihan Qiu",
+    "Zekun Wang",
+    "Xiao Li",
+    "Yanpeng Li",
+    "Yang Xu",
+    "Yixuan Wang",
+    "Huaqing Zhang",
+    "Rui Men",
+    "Bochao Mao",
+    "Chengruidong Zhang",
+    "Fan Zhou",
+    "Hao Luo",
+    "Haofeng Huang",
+    "Haoran Lian",
+    "Haoyan Huang",
+    "Hongqing Chen",
+    "Jianwei Zhang",
+    "Jing Xu",
+    "Junjie Wang",
+    "Langshi Chen",
+    "Liangyu Wang",
+    "Linlang Jiang",
+    "Man Yuan",
+    "Minmin Sun",
+    "Peng Jin",
+    "Siqi Zhang",
+    "Siyu Wang",
+    "Xingzhang Ren",
+    "Yakai Wang",
+    "Yi Zhang",
+    "Yiming Dong",
+    "Yizhong Cao",
+    "Yubo Ma",
+    "Yunfei Mao",
+    "Bo Zheng",
+    "Dayiheng Liu"
+  ],
+  "license": "",
+  "metadata_evidence": "_sources/arxiv-Qwen3.8.xml",
+  "availability_note": "已获取官方 LaTeX 源码及完整包内资源；不额外下载论文 PDF。",
   "directory": "Qwen/2026-08-26. Qwen3.8-Flash-Next"
 }

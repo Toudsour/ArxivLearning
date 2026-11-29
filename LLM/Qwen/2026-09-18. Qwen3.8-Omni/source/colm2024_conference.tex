@@ -1,0 +1,142 @@
+\documentclass{article} %
+\usepackage{colm2024_conference}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{wrapfig}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{multicol}
+
+% \usepackage{xeCJK} % Package for CJK language support
+% \usepackage{CJK} % Use the CJK package for pdfLaTeX
+\usepackage{CJKutf8}
+% \setCJKmainfont{SimSun}      % For regular text
+% \setCJKsansfont{SimHei}      % For sans-serif text
+% \setCJKmonofont{SimSun}      % For monospaced text (like in the box)
+
+
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{colortbl}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\definecolor{lightgray}{rgb}{0.9,0.9,0.9}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{setspace}
+\usepackage{url}
+\usepackage{multirow}
+\usepackage{colortbl}
+\usepackage{tabularx}
+\usepackage{xltabular}
+\usepackage{blindtext}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18} 
+\usepackage{tikz}
+\usetikzlibrary{er,positioning,bayesnet}
+\usepackage{makecell}
+\usepackage{tipa}
+\usepackage{siunitx}
+\usepackage{nicefrac}
+\usepackage{tocloft}
+\usepackage{listings}
+\usepackage[raster,skins]{tcolorbox} %
+\usepackage{xltabular}
+\usepackage{adjustbox}
+\usepackage{xurl}
+\usepackage{multirow}
+\usepackage{threeparttable}
+% \usepackage{tcolorbox}
+\usepackage{xcolor}
+% \usepackage[most]{tcolorbox}
+\input{math_commands.tex}
+
+\newcommand{\specialcell}[2][c]{%
+  \begin{tabular}[#1]{@{}c@{}}#2\end{tabular}}
+
+\title{Qwen3.8-Omni: Towards Native Omni-Modal Agents }
+
+
+
+\author{
+\bf Qwen Team
+}
+
+\newcommand{\tabincell}[2]{\begin{tabular}{@{}#1@{}}#2\end{tabular}}
+
+
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+\newcommand{\method}{Qwen3.8-Omni-Flash\xspace}
+\newcommand{\jin}[1]{{\color{blue}#1}}
+\newcommand{\xueyao}[1]{{\color{blue}#1}}
+
+\newcommand{\plus}{Qwen3.5-Omni-Plus\xspace}
+\newcommand{\flash}{Qwen3.8-Omni-Flash\xspace}
+\newcommand{\realtime}{Qwen3.8-Omni-Flash-Realtime\xspace}
+
+\begin{document}
+
+\maketitle
+
+
+\begin{abstract}
+
+We introduce \method, a natively multimodal agentic model designed for real-world multimodal productivity. Compared with previous omni models, which primarily emphasized perception and interaction, \method substantially improves multimodal understanding and reasoning, as well as performance on long-horizon agentic tasks. These capabilities are supported by a native multimodal co-training strategy that preserves strong text-domain capabilities while facilitating the transfer of agentic capabilities from text to audio and video tasks. The model inherits the sparse mixture-of-experts (MoE) architecture of Qwen3.8-Next and extends the context window to one million tokens, supporting long-context multimodal reasoning and long-horizon planning. Together, these advances enable integration into production workflows as either a primary agent or a specialized sub-agent, supporting applications such as video editing, long-form audio and video translation, music-conditioned music video generation or movie generation, and video-based note or omni-skill creation. To address the lack of native audio and video support in existing agent harnesses, we release the open-source framework \textit{Qwen-MM-Plugins}\footnote{\url{https://github.com/QwenLM/Qwen-MM-Plugins}}, a lightweight plugin framework for multimodal productivity applications. We further frame real-time multimodal interaction as a system-level challenge requiring orchestration of context and memory management, tool use, and sub-agent delegation. Accordingly, we release \textit{Qwen-Live-Harness}\footnote{\url{https://github.com/QwenLM/Qwen-Live-Harness}}, an open-source framework for building responsive, real-time multimodal agents based on Qwen3.8-Omni. Extensive evaluations demonstrate that \method achieves strong performance across multimodal understanding, reasoning, long-horizon agentic execution, and video productivity tasks. These results, together with the accompanying open-source tools, support \method as a practical foundation for deploying natively multimodal agents in research and production settings.
+
+% API\footnote{\url{https://www.alibabacloud.com/help/en/model-studio/qwen-omni}}.
+
+
+% A key goal of Qwen3.8-Omni-Next is to bridge general multimodal intelligence with practical agent execution. In addition to improving core understanding and reasoning capabilities, the model is designed to solve long-video QA and reasoning tasks more efficiently through agentic inference. Instead of processing all modalities uniformly, the model can adaptively schedule perception across modalities—for example, by first using the audio stream, which is often more token-efficient, to identify candidate segments, and then allocating detailed visual analysis only to the most relevant portions of the video. This enables better performance with lower token consumption, yielding strong results on long-video benchmarks, including xx on xx Bench.
+
+\end{abstract}
+
+
+\begin{figure}[tbh]
+    \centering
+    \makebox[0pt][c]{\includegraphics[width=1.0\textwidth]{figures/teaser1.pdf}}
+    \caption{\method~is a unified end-to-end model capable of processing multiple modalities, such as text, audio, image and video, and generating real-time text or speech response. Based on these features, \method~supports a wide range of tasks, including but not limited to voice dialogue, video dialogue, and audio-visual tool use.}
+    \label{fig:intro}
+\end{figure}
+
+
+% \begin{figure}[!htb]
+%     \centering
+%     \makebox[0pt][c]{%
+%         \resizebox{1.0\textwidth}{!}{%
+%             \includegraphics{figures/qwen-omni-benchmarks.pdf}%
+%         }%
+%     }
+%     \caption{\method main results.}
+%     \label{fig:intro}
+% \end{figure}
+
+
+\input{content/intro.tex}
+\input{content/arch.tex}
+\input{content/pretraining}
+\input{content/posttraining}
+\input{content/harness}
+\input{content/experiments}
+\input{content/live}
+\input{content/conclusion}
+% \input{content/acknowledgements}
+\input{content/ethics}
+
+\clearpage
+\bibliography{biblio}
+\bibliographystyle{colm2024_conference}
+
+\clearpage
+\input{content/authors.tex}
+\input{content/acknowledgements}
+
+\clearpage
+\input{content/appendix.tex}
+
+
+\end{document}

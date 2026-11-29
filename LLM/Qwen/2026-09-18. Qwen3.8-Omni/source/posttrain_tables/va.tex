@@ -1,0 +1,90 @@
+\begin{table}[H]
+\centering
+\caption{\textbf{Audio-visual capability evaluation of Qwen3.8-Omni-Flash and baseline models.
+The highest scores are shown in bold.}}
+\vspace{-.1in}
+\label{tab:audio_visual_text}
+\begin{adjustbox}{width=.95\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\multicolumn{1}{c}{%
+\begin{tabular}[c]{@{}c@{}}
+\textbf{Benchmark}
+\end{tabular}}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-Omni-}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.5-Omni-}\\
+\textbf{Plus}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Gemini 3.8}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Seed 2.0 Lite}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Muse Spark 1.2}
+\end{tabular}
+\\ \midrule
+\multicolumn{6}{c}{\textit{Audio-Visual Understanding}} \\ \midrule
+DailyOmni        & \textbf{85.1} & \textbf{85.1} & 84.0          & 81.4          & 79.6          \\
+WorldSense       & 68.5          & 63.9          & \textbf{69.6} & 67.3          & 65.0          \\
+AVUT             & 86.6          & 85.9          & \textbf{88.0} & 81.5          & 82.4          \\
+JoinAVBench      & \textbf{75.9} & 74.1          & 70.4          & 70.6          & 71.8          \\
+AVSpeaker        & 77.2          & 71.1          & \textbf{83.9} & 75.8          & 69.9          \\
+ \midrule
+% OmniEchoBench-QA & \textbf{41.7} & 23.3          & 32.0          & 28.3          & 31.3          \\ \midrule
+\multicolumn{6}{c}{\textit{Audio-Visual Reasoning}} \\ \midrule
+OmniVideoBench   & 63.4          & 53.8          & \textbf{65.2} & 58.5          & 62.2          \\
+Video-MME-v2     & 65.0          & 47.9          & \textbf{71.0} & 64.9          & --            \\
+MMOU             & 78.8          & 68.7          & \textbf{84.5} & 67.0          & 78.8          \\ \midrule
+\multicolumn{6}{c}{\textit{Long Audio-Visual Reasoning}} \\ \midrule
+LVOmniBench      & 63.3          & 53.2          & \textbf{70.7} & --            & --            \\ \midrule
+\multicolumn{6}{c}{\textit{Audio-Visual Caption}} \\ \midrule
+OmniCloze        & 63.2          & 64.2          & 60.9          & 56.3          & \textbf{65.3} \\
+OmniCap-IF
+& 80.6 $\mid$ 28.2
+& 72.1 $\mid$ 14.1
+& \textbf{81.9} $\mid$ \textbf{28.3}
+& 74.6 $\mid$ 18.1
+& 77.9 $\mid$ 26.8 \\ \midrule
+\multicolumn{6}{c}{\textit{Audio-Visual Interaction}} \\ \midrule
+QIVD             & \textbf{69.6} & 65.6          & 69.1          & 62.0          & 62.0          \\
+OmniVChat-Bench  & \textbf{89.0} & 52.1 & 65.6          & 45.2          & 69.8          \\
+Omni2Web
+& 56.7 $\mid$ \textbf{51.6}
+& 29.6 $\mid$ 49.1
+& \textbf{57.0} $\mid$ 50.8
+& 28.3 $\mid$ 46.5
+& 35.2 $\mid$ 27.6 \\ 
+ODUbench
+& \textbf{91.64} $\mid$ \textbf{89.57}
+& 74.69 $\mid$ 69.62
+& 72.06 $\mid$ 66.38
+& 77.28 $\mid$ 67.87
+& 76.87 $\mid$ 71.28 \\ 
+ProactiveVideoQA & 61.5          & 35.1          & 58.0          & \textbf{68.3} & 63.6          \\
+StreamingBench   & \textbf{80.8} & 57.1          & 79.9          & 77.2          & 77.8          \\
+\midrule
+\multicolumn{6}{c}{\textit{Audio-Visual Spatial Intelligence}} \\ \midrule
+OmniEchoBench             & \textbf{43.9} & 23.3          & 32.0          & 28.3          & 31.3          \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] ODUbench results are reported as Audio $\mid$ VA;
+the highest score for each setting is shown in bold.
+\item[2] OmniCap-IF results are reported as CSR $\mid$ ISR;
+the highest score for each metric is shown in bold.
+\item[3] Omni2Web results are reported as Track A $\mid$ Track B;
+the highest score for each track is shown in bold.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\vspace{-.1in}
+\end{table}

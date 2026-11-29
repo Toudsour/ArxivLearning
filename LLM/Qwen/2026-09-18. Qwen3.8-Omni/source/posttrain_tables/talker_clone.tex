@@ -1,0 +1,58 @@
+\renewcommand{\arraystretch}{1.2} % a little more vertical breathing room
+
+% Benchmark name (bold) with its subset folded underneath in small italic.
+\newcommand{\bench}[2]{\makecell[c]{\textbf{#1}\\[1pt]{\footnotesize\itshape #2}}}
+
+%======================================================================
+% Table 1: Voice cloning capability
+%======================================================================
+\begin{table}[H]
+\centering
+\caption{\textbf{Voice cloning capability comparison. Benchmarks marked with $^{*}$ are in-house.}}
+\label{tab:realtime_voice_clone}
+\begin{adjustbox}{max width=\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+\begin{tabular}[c]{@{}c@{}}\textbf{Benchmark}\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}\textbf{Qwen3.8-Omni-}\\\textbf{Flash-Realtime}\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}\textbf{Qwen3.5-Omni-}\\\textbf{Plus}\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}\textbf{SeedAudio}\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}\textbf{MiniMax-Speech-2.8}\end{tabular}
+\\ \midrule
+
+\multicolumn{5}{c}{\textit{Content Stability}} \\ \midrule
+\bench{SEED}{zh $\mid$ en $\mid$ hard} & \textbf{0.74} $\mid$ \textbf{0.89} $\mid$ \textbf{5.29} & 0.99 $\mid$ 1.26 $\mid$ 6.37 & 1.76 $\mid$ 1.02 $\mid$ 7.70 & 0.82 $\mid$ 0.99 $\mid$ 9.08 \\
+\bench{Multilingual Voice Cloning}{30 lang} & \textbf{3.17} & 3.48 & 19.77 & 6.05 \\
+\bench{Cross-Lingual Voice Cloning}{12 cl-lang} & \textbf{3.63} & 3.74 & 7.80 & 10.59 \\
+\bench{Accented Voice Cloning$^{*}$}{Chinese dialects} & \textbf{5.03} & 5.39 & 7.58 & 7.48 \\
+\bench{SpeechSuperClue$^{*}$}{ml $\mid$ cl} & \textbf{3.34} $\mid$ \textbf{4.00} & 6.23 $\mid$ 8.08 & 4.99 $\mid$ 11.55 & 3.95 $\mid$ 4.83 \\
+\bench{SwanBench-Speech}{zh $\mid$ en} & 1.96 $\mid$ \textbf{2.37} & 1.76 $\mid$ 2.86 & 1.59 $\mid$ 3.46 & \textbf{1.57} $\mid$ 3.57 \\
+\bench{LongSpeechGeneration$^{*}$}{zh $\mid$ en} & \textbf{1.74} $\mid$ \textbf{1.59} & 19.25 $\mid$ 4.52 & 7.71 $\mid$ 5.09 & 7.11 $\mid$ 6.51 \\ \midrule
+
+\multicolumn{5}{c}{\textit{Timbre Consistency}} \\ \midrule
+\bench{SEED}{zh $\mid$ en $\mid$ hard} & \textbf{0.805} $\mid$ \textbf{0.760} $\mid$ \textbf{0.787} & 0.741 $\mid$ 0.706 $\mid$ 0.716 & 0.796 $\mid$ 0.751 $\mid$ 0.776 & 0.777 $\mid$ 0.692 $\mid$ 0.754 \\
+\bench{Multilingual Voice Cloning}{30 lang} & \textbf{0.845} & 0.789 & 0.840 & 0.792 \\
+\bench{Cross-Lingual Voice Cloning}{12 cl-lang} & \textbf{0.709} & 0.524 & 0.699 & 0.657 \\
+\bench{Accented Voice Cloning$^{*}$}{Chinese dialects} & \textbf{0.711} & 0.641 & 0.696 & 0.666 \\
+\bench{SpeechSuperClue$^{*}$}{ml $\mid$ cl} & \textbf{0.763} $\mid$ \textbf{0.674} & 0.670 $\mid$ 0.570 & 0.747 $\mid$ 0.647 & 0.714 $\mid$ 0.571 \\
+\bench{SwanBench-Speech}{zh $\mid$ en} & \textbf{0.828} $\mid$ \textbf{0.795} & 0.768 $\mid$ 0.728 & 0.799 $\mid$ 0.752 & 0.804 $\mid$ 0.763 \\
+\bench{LongSpeechGeneration$^{*}$}{zh $\mid$ en} & \textbf{0.820} $\mid$ \textbf{0.768} & 0.597 $\mid$ 0.470 & 0.811 $\mid$ 0.739 & 0.811 $\mid$ 0.764 \\ \midrule
+
+\multicolumn{5}{c}{\textit{Overall Cloning Score}} \\ \midrule
+\bench{SpeechSuperClue$^{*}$}{ml $\mid$ cl} & \textbf{3.749} $\mid$ \textbf{3.306} & 3.253 $\mid$ 2.835 & 3.448 $\mid$ 2.756 & 3.589 $\mid$ 3.021 \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] Content stability is measured by WER/CER (lower is better).
+\item[2] timbre consistency is
+measured by speaker similarity (higher is better). 
+\item[3] Multiple values are separated by $\mid$,
+in the order of the subset shown under each benchmark.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\end{table}
+
+

@@ -1,0 +1,55 @@
+\section{Post-Training}\label{sec:post}
+
+
+The post-training of the Thinker follows a two-stage pipeline comprising
+\emph{Multi-Teacher Distillation} and \emph{Reinforcement Learning}.
+The pipeline is designed to consolidate heterogeneous capabilities into a
+unified model while mitigating cross-domain and cross-modal interference, and
+to further improve response quality and interaction robustness through
+reinforcement learning. The training data are serialized using the
+ChatML~\citep{chatml} format and cover text-only, visual, audio, and
+mixed-modality conversations.
+
+\begin{itemize}
+
+\item \textbf{Stage 1: Multi-Teacher Distillation.}
+We first construct a collection of domain-specialized teacher models, each
+initialized from the pre-trained Qwen3.8 base checkpoint and independently
+optimized through supervised fine-tuning (SFT) and reinforcement learning
+(RL). The specialists cover a broad range of capabilities, including general
+instruction following, foundational reasoning, coding, agentic tasks, visual
+understanding, and audio understanding. The specialist models are subsequently used to generate high-quality
+domain-specific training trajectories. These trajectories are combined into a
+unified multimodal training mixture and distilled into a single student model.
+This formulation allows each specialist to provide targeted supervision in
+its domain of expertise, while enabling the student to acquire these
+capabilities within a shared parameterization. Compared with directly
+fine-tuning the base model on a heterogeneous data mixture, specialist
+distillation provides stronger and more consistent supervision, reduces
+interference among modalities and task domains, and establishes a robust
+initial policy for the subsequent reinforcement-learning stage.
+
+\item \textbf{Stage 2: Reinforcement Learning.}
+Starting from the distilled checkpoint, we perform unified reinforcement
+learning across text, vision, audio, and mixed-modality tasks. Although
+multi-teacher distillation equips the model with strong individual capabilities,
+the resulting policy may still exhibit uneven response quality across input
+modalities and suboptimal behavior in real-world interactions. In particular,
+audio-conditioned queries remain more challenging than their text
+counterparts, while long conversations may expose issues such as unintended
+language switching, persona drift, and degradation in instruction following. To address these limitations, the RL task mixture jointly covers reasoning,
+coding, agentic execution, multimodal understanding, audio-conditioned
+dialogue, and multi-turn interaction scenarios. The reward signals evaluate
+both task-level correctness and interaction quality. In addition to rewarding
+accurate and helpful responses, the optimization encourages consistency
+across input modalities, natural responses to spoken queries, stable language
+and persona behavior, and reliable instruction following over extended
+conversational contexts. For long-horizon agentic tasks, rewards are determined
+by task outcomes and execution results rather than by the model's
+self-reported completion. By jointly optimizing these objectives, the second stage transforms the
+collection of distilled specialist capabilities into a coherent policy. The
+resulting Thinker maintains strong performance across heterogeneous domains
+while providing more consistent audio-conditioned responses and more stable
+behavior in practical multi-turn interactions.
+
+\end{itemize}

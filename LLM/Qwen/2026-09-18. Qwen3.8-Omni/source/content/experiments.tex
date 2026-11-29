@@ -1,0 +1,160 @@
+\section{Evaluation}
+\label{sec:experiment}
+
+We organize the evaluation around the capabilities needed for native omni agents. Section~\ref{sec:multimodal-evaluation} establishes the model's general and modality-specific capabilities, spanning text, vision, audio, and audio-visual tasks. These include perception and reasoning as well as coding, office work, and visual agent tasks. Section~\ref{sec:omni-agent-evaluation} then examines omni agentic capabilities through multimodal task execution and agentic audio-visual evidence gathering. Together, the evaluations assess the model's capability profile, its progress over Qwen3.5-Omni-Plus~\citep{qwen35omni2026}, and the effect of agentic execution on understanding accuracy and token consumption.
+
+\paragraph{Evaluation setup.}
+For text and vision tasks, we compare against Qwen3.8-Flash~\citep{qwen3.8flash}, Qwen3.8-27B~\citep{qwen38}, Qwen3.7-Plus~\citep{qwen3.7plus}, and the additional baselines listed in the corresponding tables. For audio and audio-visual tasks, we include Qwen3.5-Omni-Plus~\citep{qwen35omni2026}, Gemini 3.8 Flash~\citep{gemini38flash}, Seed 2.0 Lite~\citep{seed2}\footnote{We use the API model \texttt{doubao-seed-2-0-lite-260428}.}, and Muse Spark 1.2~\citep{musespark12} where results are available. Benchmark-specific harnesses and scoring conventions are described in the table notes. Results involving tools reflect the model together with the stated execution setting. The capability groups below describe task domains rather than a distinction between tool-free and tool-assisted inference. We separately compare direct input interpretation with agentic evidence gathering in Section~\ref{sec:agentic-omni-understanding}. Bold values indicate the best result among the listed models for each metric, including ties; -- denotes an unavailable or inapplicable result.
+% Author check: confirm checkpoint/API versions, reasoning effort, sampling parameters,
+% media preprocessing, generation/step budgets, repeated runs, and timeout handling.
+% Keep benchmark-specific settings explicit; do not assume a shared 1M evaluation context.
+
+\subsection{General and Multimodal Capabilities}
+\label{sec:multimodal-evaluation}
+We first examine four complementary capability domains. Text and visual evaluations cover both general reasoning and domain-specific agent tasks, while audio and audio-visual evaluations assess recognition, understanding, reasoning, and interaction through textual responses.
+
+\subsubsection{Text Capabilities}
+We evaluate software engineering, repository-level code generation, and office-oriented agent tasks using DeepSWE 1.1~\citep{deepswe1.1}, SWE-bench Pro~\citep{swebenchpro}, SWE-bench Multilingual~\citep{swebenchmultilingual}, NL2Repo-Bench~\citep{nl2repo-bench}, and CoWorkBench~\citep{qwen3.8flash}. General text capabilities are assessed using IFBench~\citep{ifbench}, GPQA Diamond~\citep{gpqa}, HLE~\citep{hle}, and LiveCodeBench v6~\citep{livecodebench}, covering instruction following, scientific and multidisciplinary reasoning, and competitive coding.
+
+\input{posttrain_tables/text.tex}
+
+Table~\ref{tab:text_nonthink} shows that \method retains competitive text performance relative to Qwen3.8-Flash. It scores 63.3 on SWE-bench Pro, 48.9 on NL2Repo-Bench, and 75.3 on CoWorkBench, compared with 62.5, 48.1, and 73.9 for Qwen3.8-Flash. On DeepSWE 1.1 and SWE-bench Multilingual, it scores 57.8 and 80.5, respectively, slightly below 58.7 and 81.0. These results indicate that the model's multimodal capabilities coexist with strong coding and agent execution capabilities.
+
+The same pattern extends to general text tasks: \method achieves 81.5 on IFBench and 92.6 on LiveCodeBench v6, the highest scores among the listed models, while obtaining 91.0 on GPQA Diamond and 36.5 on HLE. Performance varies across tasks rather than improving uniformly; for example, Claude-Opus-4.6 (Max) leads on HLE with 40.0.
+
+\subsubsection{Visual Capabilities}
+We assess visual agent capabilities with ClawEval-MM~\citep{claweval}, AndroidWorld~\citep{androidworld}, and Vision2Web~\citep{vision2web}. General visual evaluation covers embodied reasoning with ERQA~\citep{erqa}, long-video understanding with LVBench~\citep{lvbench}, real-world perception with RealWorldQA~\citep{realworldqa}, and mathematical and chart reasoning with MathVision~\citep{mathvision} and CharXiv (RQ)~\citep{wang2024charxiv}. For the latter two benchmarks, we report both the default setting and the additional CI setting.
+
+\input{posttrain_tables/vl.tex}
+
+As shown in Table~\ref{tab:vision_text}, \method achieves 87.1 on AndroidWorld, exceeding Qwen3.8-Flash's 84.5. On ClawEval-MM, it obtains a higher average score (61.9 vs.\ 60.4), but a lower Pass@3 (60.4 vs.\ 64.4), illustrating the importance of distinguishing the two metrics. Its Vision2Web score of 62.9 is close to Qwen3.8-Flash's 64.0.
+
+For general visual capabilities, \method achieves 76.9 on LVBench and 91.8 on MathVision in the default setting, the best results among the listed models. With CI, MathVision improves to 96.2 and CharXiv (RQ) improves from 83.5 to 91.4. Meanwhile, ERQA and RealWorldQA remain slightly below Qwen3.8-Flash. Overall, the model combines competitive visual perception with strong performance on selected visual agent and tool-assisted reasoning tasks.
+
+\subsubsection{Audio Capabilities}
+Our audio evaluation covers multi-speaker automatic speech recognition (ASR), general ASR, multilingual recognition, speech-to-text translation (S2TT), and instruction following, audio grounding and understanding, long-audio reasoning, music understanding, and audio-conditioned interaction. Multi-speaker ASR is assessed on AliMeeting Test~\citep{alimeet}, AISHELL-4~\citep{aishell4}, MagicData-RAMC~\citep{magicdata}, and MLC-SLM (en)~\citep{mlc-slm}, using DER and cpWER. WenetSpeech~\citep{DBLP:conf/icassp/ZhangLGSYXXBCZW22} complements these tasks with the Net and Meeting ASR subsets. The multilingual evaluation includes FLEURS-ASR and FLEURS-S2TT~\citep{Conneau2022FLEURSFL}, covering the 60 languages listed in Table~\ref{tab:audio_text}, together with OmniLingua-LongAudioASR, OmniLingua-AudioMaxIfe, and OmniLingua-MultiSpeaker from Omnilingua-Bench~\citep{omnilingua_bench_2026}, and MuLA-Bench~\citep{yang2026mula}. These additional benchmarks assess multilingual long-form transcription, spoken instruction following, multi-speaker transcription, and long-form audio understanding, respectively. We assess grounding with SpotSoundBench~\citep{sun2026spotsound}, general audio understanding with MMAU~\citep{sakshi2024mmaumassivemultitaskaudio}, MMAR~\citep{mmar}, and MMSU~\citep{mmsu}, and long-audio reasoning with LongAudioSpan~\citep{AudioSpan}, Vox-Infinity~\citep{cheng_2026_22868361} and LAMAR-Bench~\citep{wang_2026_22857938}. We further use MuchoMusic-RUL~\citep{zang2025you}, HumMusQA~\citep{HumMusQA}, and MusTBench~\citep{MusTBENCH} for music understanding, and Audio MultiChallenge~\citep{audio_multichallenge}, WildSpeech~\citep{zhang2025wildspeechbenchbenchmarkingendtoendspeechllms}, and VoiceBench~\citep{chen2024voicebench} for audio-conditioned interaction. All results in this subsection concern textual outputs from audio inputs.
+
+\input{posttrain_tables/omni35_audio2text.tex}
+
+\paragraph{Multi-speaker recognition and audio understanding.}
+The largest improvements over Qwen3.5-Omni-Plus occur in multi-speaker ASR. On AliMeeting Test, DER and cpWER decrease from 88.1 and 89.6 to 3.4 and 17.2, respectively. \method also achieves the lowest values for both metrics on AISHELL-4, MagicData-RAMC, and MLC-SLM (en). In audio grounding, SpotSoundBench improves from 64.2 to 67.2. On LongAudioSpan, Accuracy increases from 74.4 to 82.7 and Rubric from 49.8 to 71.8, although the Chain score of 48.2 remains below Gemini 3.8 Flash's 64.6. The model also leads the listed baselines on MuchoMusic-RUL, HumMusQA, and MusTBench, with scores of 72.6, 75.8, and 50.6, respectively.
+
+\paragraph{Multilingual capabilities.}
+The expanded multilingual evaluation reveals improvements in long-form understanding, instruction following, and multi-speaker transcription over Qwen3.5-Omni-Plus. On MuLA-Bench, \method improves from 61.00 to 72.60, close to Gemini 3.8 Flash's 73.43. OmniLingua-AudioMaxIfe increases from 83.10 to 86.50, compared with 87.90 for Gemini 3.8 Flash. On OmniLingua-MultiSpeaker, \method achieves a 100.00\% success rate and the lowest tcpWER, cpWER, and DER among the listed models, at 43.25\%, 34.97\%, and 20.15\%, respectively. Recognition and translation remain more mixed. On OmniLingua-LongAudioASR, success rate improves from 94.07\% to 95.56\%, while WER increases from 6.89\% to 9.27\%. FLEURS-ASR likewise yields a higher error rate of 9.3 than Qwen3.5-Omni-Plus (7.2) and Gemini 3.8 Flash (7.9), and FLEURS-S2TT scores 31.8 compared with 32.2 and 33.0. These results distinguish gains in multilingual understanding and multi-speaker processing from the remaining gaps in general transcription and translation.
+
+\paragraph{General ASR and interaction.}
+\method obtains the lowest WenetSpeech (Meeting) error rate of 4.6, while its WenetSpeech (Net) error rate of 4.8 remains above Qwen3.5-Omni-Plus's 3.7. Audio MultiChallenge improves from 57.6 to 71.5 over the previous generation, whereas VoiceBench and WildSpeech remain below both Qwen3.5-Omni-Plus and Gemini 3.8 Flash.
+% Author check: document speaker/timestamp output formats, invalid-output scoring,
+% DER collar/overlap settings, cpWER normalization, and FLEURS directions/aggregation.
+% Confirm the definitions of LongAudioSpan's Accuracy, Rubric, and Chain metrics.
+
+\subsubsection{Audio-Visual Capabilities}
+
+\input{posttrain_tables/va.tex}
+
+
+We evaluate joint audio-visual understanding, reasoning, captioning, and interaction using the benchmarks in Table~\ref{tab:audio_visual_text}. The suite includes DailyOmni~\citep{dailyomni}, WorldSense~\citep{worldsense}, AVUT~\citep{avut}, AVSpeaker~\citep{avspeakerbench}, JoinAVBench~\citep{jointavbench}; OmniVideoBench~\citep{OmniVideoBench}, Video-MME-v2~\citep{Video-MME-v2}, MMOU~\citep{MMOU}, and LVOmniBench~\citep{lvomni-bench} for reasoning over video; OmniCloze~\citep{omnicloze} and OmniCap-IF~\citep{OmniCap-IF} for captioning; and QIVD~\citep{qivd}, ODUbench~\citep{chen2026omnidemandunderstandingbenchmark}, ProactiveVideoQA~\citep{ProactiveVideoQA}, StreamingBench~\citep{StreamingBench}, OmniVChat-Bench~\citep{he2026omnivchatsynthesizingbenchmarkingtraining}, and Omni2Web~\citep{han_2026_22855767} for interaction; OmniEchoBench~\citep{liuOmniEcho} for audiovisual spatial intelligence. The video-reasoning results provide the reference setting for the agentic comparison in Section~\ref{sec:agentic-omni-understanding}.
+
+
+
+Compared with Qwen3.5-Omni-Plus, \method improves on OmniVideoBench from 53.8 to 63.4, Video-MME-v2 from 47.9 to 65.0, and LVOmniBench from 53.2 to 63.3. These results show stronger joint audio-visual performance across the evaluated tasks. Gemini 3.8 Flash nevertheless retains higher scores on the three video-reasoning benchmarks above, motivating the investigation of agentic inference rather than relying solely on direct input interpretation. Captioning and interaction also show substantial, though task-dependent, gains. On OmniCap-IF, CSR and ISR increase from 72.1 and 14.1 to 80.6 and 28.2, approaching Gemini 3.8 Flash's 81.9 and 28.3. StreamingBench improves from 57.1 to 80.8, and ProactiveVideoQA from 35.1 to 61.5. \method achieves the highest listed QIVD score of 69.6 and ties the previous generation on OmniVChat-Bench at 89.0. On Omni2Web, it scores 56.7 on Track A and 51.6 on Track B, compared with 29.6 and 49.1 previously. It also improves on both ODUbench settings significantly. In contrast, Seed 2.0 Lite remains ahead on ProactiveVideoQA. Beyond these tasks, we extend \method with omni-spatial intelligence, with its OmniEchoBench score increasing from 23.3 to 41.7.
+% Author check: supply dataset construction, splits, metrics, judging procedures,
+% and training-data separation for new/in-house benchmarks. Confirm audio/VA,
+% CSR/ISR, and Track A/B definitions before expanding their names in the text.
+
+\subsection{Omni Agentic Capabilities}
+\label{sec:omni-agent-evaluation}
+Building on these capability-specific evaluations, we focus on agent workflows that combine multimodal evidence with task-directed execution. We first evaluate multimodal tool use and web-search tasks, and then study whether an agent can improve audio-visual understanding by actively locating and verifying evidence. This section complements the text and visual agent tasks above by focusing on omni task execution and agentic perception.
+
+\subsubsection{Multimodal Agent Benchmarks}
+WildClawBench-MM~\citep{wildclawbench}, UniClawBench~\citep{uniclawbench}, and AgenticVBench~\citep{agenticvbench} assess multimodal tool use, while OmniGAIA~\citep{omnigaia} assesses tasks involving web search. WildClawBench-MM is restricted to WildClawBench tasks that involve images, video, or audio. WildClawBench-MM and AgenticVBench use Claude Code, UniClawBench uses OpenClaw, and OmniGAIA is evaluated without an external agent harness. These are distinct execution settings rather than a single shared harness.
+
+\input{posttrain_tables/omni_agent.tex}
+
+Table~\ref{tab:omni_agentic} shows improvements over Qwen3.5-Omni-Plus on all four benchmarks. WildClawBench-MM increases from 34.5 to 71.0, AgenticVBench from 14.5 to 36.8, and OmniGAIA from 57.2 to 74.0, corresponding to gains of 36.5, 22.3, and 16.8 points. UniClawBench improves from 67.1 to 69.6. \method leads the listed models on WildClawBench-MM and UniClawBench; Gemini 3.8 Flash leads on AgenticVBench and OmniGAIA with 45.0 and 78.6. The comparison demonstrates stronger multimodal agent execution than the previous generation while identifying remaining gaps relative to other models.
+% Author check: add benchmark versions, tool permissions, prompts, maximum steps,
+% run counts, and failure handling for each agent evaluation.
+
+\subsubsection{Agentic Omni Understanding}
+\label{sec:agentic-omni-understanding}
+Long audio-visual inputs often distribute relevant evidence across multiple segments. We compare two settings on OmniVideoBench, Video-MME-v2, and LVOmniBench: \textbf{Static}, in which the model directly interprets the input, and \textbf{Qwen Code}, in which an agent plans its approach, invokes tools, and iteratively locates and verifies relevant evidence. We apply both settings to \method and Gemini 3.8 Flash to examine how agentic execution changes each model's performance.
+
+% The two tables below remain in this file so the existing Overleaf file set is sufficient.
+\begin{table}[H]
+\centering
+\caption{\textbf{Agentic omni understanding performance under Static and Qwen Code settings.
+The highest scores are shown in bold.}}
+\vspace{-.1in}
+\label{tab:agentic_omni_understanding}
+\begin{adjustbox}{max width=\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\multicolumn{1}{c}{%
+\begin{tabular}[c]{@{}c@{}}
+\textbf{Benchmark}
+\end{tabular}}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-Omni-Flash}\\
+\textbf{(Static)}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-Omni-Flash}\\
+\textbf{(Qwen Code)}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Gemini 3.8 Flash}\\
+\textbf{(Static)}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Gemini 3.8 Flash}\\
+\textbf{(Qwen Code)}
+\end{tabular}
+\\ \midrule
+OmniVideoBench & 63.4 & 67.8          & 65.2 & \textbf{70.1} \\
+Video-MME-v2   & 65.0 & 71.3          & 71.0 & \textbf{72.7} \\
+LVOmniBench    & 63.3 & \textbf{73.6} & 70.7 & 70.7          \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] Static denotes direct interpretation of the input.
+Qwen Code denotes an agentic setting in which the model uses Qwen Code
+to plan its approach, call tools, and progressively locate and verify evidence.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\end{table}
+
+Table~\ref{tab:agentic_omni_understanding} shows that \method benefits from agentic execution on all three benchmarks: OmniVideoBench improves from 63.4 to 67.8, Video-MME-v2 from 65.0 to 71.3, and LVOmniBench from 63.3 to 73.6. The largest gain is on LVOmniBench, where the model moves from 7.4 points below Gemini 3.8 Flash in the Static setting to 2.9 points above it in the Qwen Code setting. Gemini 3.8 Flash also benefits on OmniVideoBench and Video-MME-v2, and retains the highest agentic scores on those two tasks. Thus, the benefit of agentic evidence gathering depends on both the model and the task.
+
+\paragraph{Token efficiency.}
+On OmniVideoBench, agentic understanding improves accuracy while reducing reported token consumption per query from 145,736 to 79,117, a reduction of approximately 45.7\% (Table~\ref{tab:agentic_omni_efficiency}). The agentic mode preserves context across turns. This result shows an improved accuracy--token trade-off in the evaluated setting; it does not establish a corresponding reduction in end-to-end latency or monetary cost.
+% Source for added harness settings and token results:
+% https://qwen.ai/blog?id=qwen3.8-omni-flash (read 2026-09-18).
+% Author check before publication: define tokens per query (input/output/reasoning,
+% cached tokens, all turns and subagents), aggregation and the evaluated subset.
+% Confirm Static/Qwen Code media access, prompts, tools and inference budgets.
+
+\begin{table}[H]
+\centering
+\caption{\textbf{Accuracy and token consumption of \method on OmniVideoBench
+under Static and agentic understanding settings.}}
+\vspace{-.1in}
+\label{tab:agentic_omni_efficiency}
+\begin{adjustbox}{max width=\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Metric} & \textbf{Static} & \textbf{Qwen Code} \\ \midrule
+Accuracy ($\uparrow$) & 63.4 & \textbf{67.8} \\
+Tokens per query ($\downarrow$) & 145,736 & \textbf{79,117} \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] Agentic understanding preserves context across turns.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\end{table}

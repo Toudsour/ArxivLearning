@@ -1,0 +1,271 @@
+
+\providecolor{xiaomiorange}{HTML}{FF6901}
+
+\section{Open Foundations for Agentic RL}
+\label{sec:open}
+
+The MiMo-V2.6 series demonstrates the potential of reinforcement learning to substantially advance agentic capabilities. Building on this progress requires capable models and high-quality RL environments that pair meaningful tasks with reliable verifiers. Sharing these resources alongside reproducible baselines supports continued research and innovation in the open-source community. 
+We therefore open-source MiMo-V2.6-Distill-Qwen-9B,\footnote{\url{https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B}} a small model distilled from MiMo as a shared starting point for further RL training. Alongside the model, we release high-quality RL environments and an end-to-end open-source RL framework. In this section, we establish domain-specific GRPO baselines using these released resources. We also conduct a separate multi-harness training experiment using coding as a case study, following the approach described for MiMo-V2.6. Our experiments show substantial gains across multiple domains, demonstrating the value of these resources for RL training.
+
+\subsection{Distillation from MiMo-V2.6}
+\label{sec:mimo-distilled-qwen-9b}
+
+
+
+Scaling RL computation and broadening the coverage of environments
+and harnesses create more opportunities for exploration and learning.
+Across these settings, effective exploration depends on coordinating
+actions and responding to environmental feedback. Realizing the
+potential of agentic RL therefore begins with a strong foundation
+of task-solving capabilities.
+
+To provide the open-source community with such a foundation,
+we develop MiMo-V2.6-Distill-Qwen-9B by transferring MiMo's agentic
+experience into a smaller model. We obtain the model by supervised
+fine-tuning Qwen3.5-9B~\citep{qwen3next2025} on MiMo-generated data spanning coding, general-domain, visual, and cybersecurity
+tasks. The mixture contains 77.4 billion total tokens, including
+27.2 billion loss tokens that contribute to the SFT objective.
+Table~\ref{tab:mimo-sft-data} summarizes the data composition.
+
+\begin{table}[t]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4.2pt}
+    \renewcommand{\arraystretch}{1.12}
+    \renewcommand{\tabularxcolumn}[1]{m{#1}}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X *{3}{>{\centering\arraybackslash}X}@{}}
+        \toprule
+        \textbf{Data source}
+                    & \makecell{\textbf{Total tokens}\\\textbf{(B)}}
+                    & \makecell{\textbf{Token share}\\\textbf{(\%)}}
+                    & \makecell{\textbf{Loss tokens}\\\textbf{(B)}} \\
+        \midrule
+        Code    & 23.2 & 29.9 & 7.3 \\
+        Cyber   & 11.0 & 14.2 & 4.8 \\
+        General & 22.0 & 28.5 & 5.7 \\
+        Visual  & 21.2 & 27.4 & 9.4 \\
+        \midrule
+        \textbf{Total} & \textbf{77.4} & \textbf{100.0} & \textbf{27.2} \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Weighted SFT data composition. Token counts are in billions.
+    Values are rounded to one decimal place; totals use unrounded
+    aggregate counts.}
+    \label{tab:mimo-sft-data}
+\end{table}
+
+The resulting MiMo-V2.6-Distill-Qwen-9B checkpoint improves over
+Qwen3.5-9B across the reported evaluations
+(Table~\ref{tab:open-rl-results}). For example, SWE-bench Pro~\citep{deng2025swe} increases from
+32.0 to 44.6, and AutomationBench from 5.0\% to 30.3\%.
+We view these strengthened task-solving capabilities as a
+promising foundation for further improvement through RL.
+We therefore use this checkpoint as the common initialization
+for the domain-specific GRPO experiments and the multi-harness
+coding experiment described below.
+
+\subsection{RL with Open Environments}
+\label{sec:open-rl}
+
+\begin{table}[!t]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4.2pt}
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l l c l@{}}
+        \toprule
+        \textbf{Domain}
+          & \textbf{Task Family}
+          & \textbf{Training Tasks}
+          & \textbf{Verifier} \\
+        \midrule
+        Code    & Software engineering & 3k & Executable tests \\
+        Cyber   & Vulnerability reproduction & 1k & Rule checks \\
+        General & Knowledge work & 1k & Rubric-based judging \\
+        Visual  & Web development & 2k & Visual grading \\
+        \bottomrule
+    \end{tabular*}
+    \caption{Overview of the released RL environments, including training
+    task counts and the verifiers used to evaluate task completion.
+    Task counts are approximate, based on distinct task identifiers in
+    each training set; k denotes one thousand.}
+    \label{tab:open-rl-environments}
+\end{table}
+
+\paragraph{Environments Overview}
+\label{sec:open-environments}
+Table~\ref{tab:open-rl-environments} summarizes the RL environments we
+release across coding, cybersecurity, general-domain, and visual tasks.
+The four training sets contain approximately 7k tasks in total,
+with the general-domain set focusing on knowledge work.
+The training resources additionally include approximately 1k
+music-generation tasks, which support the GRPO experiments reported below.
+
+
+\paragraph{RL Experiments}
+\label{sec:open-rl-experiments}
+Starting from the same MiMo-V2.6-Distill-Qwen-9B SFT checkpoint, we
+conduct GRPO training separately for coding, cybersecurity,
+general-domain, and visual tasks using the corresponding released
+environments. 
+Alongside public benchmarks, we evaluate on four internal sets:
+MiMo Code Bench (mini) for software engineering , MiMo Cyber Bench (mini)
+for vulnerability reproduction, MiMo General Bench (mini) for knowledge work, and MiMo Visual Coding (mini) for website development. These
+evaluation sets follow the same task distributions as their corresponding training sets.
+
+\begin{table}[t]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4.2pt}
+    \renewcommand{\arraystretch}{1.12}
+    \renewcommand{\tabularxcolumn}[1]{m{#1}}
+    \begin{tabularx}{\linewidth}{@{}l c | >{\centering\arraybackslash}X | *{2}{>{\centering\arraybackslash}X}@{}}
+        \toprule
+        \multirow{2}{*}{\textbf{Benchmark}}
+          & \multirow{2}{*}{\textbf{Metric}}
+          & \multicolumn{1}{c|}{\multirow{2}{*}{\textbf{Qwen3.5-9B}}}
+          & \multicolumn{2}{c}{\textbf{MiMo-V2.6-Distill-Qwen-9B}} \\
+        \cmidrule(lr){4-5}
+          & & \multicolumn{1}{c|}{}
+            & \multicolumn{1}{c}{\textbf{SFT}} & \textbf{RL} \\
+        \midrule
+       \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{5}{@{}l@{}}{\textbf{Code}} \\
+        SWE-bench Verified      & avg@3      & 60.0 & 61.1 & \textbf{66.2} \\
+        SWE-bench Pro           & avg@3      & 32.0 & 44.6 & \textbf{47.6} \\
+        MiMo Code Bench (mini)      & avg@3      & 19.5 & 51.6 & \textbf{59.9} \\
+        \midrule
+       \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{5}{@{}l@{}}{\textbf{Cyber}} \\
+        MiMo Cyber Bench (mini)        & avg@3      &  5.7 & 31.3 & \textbf{47.0} \\
+        \midrule
+       \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{5}{@{}l@{}}{\textbf{General}} \\
+        AutomationBench v1.0.6   & avg@1      &  5.0 & 30.3 & \textbf{33.1} \\
+        Terminal Bench 2.1 & avg@1      & 27.0 & 37.1 & \textbf{52.8} \\
+        Toolathlon-Verified          & avg@1      & 25.9 & 35.2 & \textbf{38.0} \\
+        OfficeQA Pro          & avg@1      &  9.0 & 19.5 & \textbf{24.8} \\
+        JobBench          & avg@1      &  2.6 & 18.3 & \textbf{25.2} \\
+        MiMo General Bench (mini)      & avg@1      & 28.5 & 62.2 & \textbf{70.6} \\
+        \midrule
+        \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{5}{@{}l@{}}{\textbf{Visual}} \\
+        MiMo Visual Coding (mini)       & avg@1      & 61.7 & 64.0 & \textbf{72.4} \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Evaluation of Qwen3.5-9B, MiMo-V2.6-Distill-Qwen-9B after SFT,
+    and the domain-specific checkpoints after further GRPO training (RL).
+    Code uses single-harness RL. The highest available
+    score in each row is \textbf{bolded}.}
+    \label{tab:open-rl-results}
+\end{table}
+
+% \FloatBarrier
+
+Table~\ref{tab:open-rl-results} shows that RL improves on the SFT
+checkpoint in all 11 evaluations reported in the table, spanning the
+four task domains. SWE-bench Verified~\citep{jimenez2024swebench} rises from 61.1 to 66.2, while
+Terminal~Bench~2.1~\citep{merrill2026terminalbench} improves from 37.1 to 52.8. OfficeQA Pro~\citep{officeqa} improves from 19.5 to 24.8, and Toolathlon-Verified~\citep{hkustnlp2026toolathlonverified} increases from 35.2 to 38.0. MiMo Visual Coding (mini) improves from
+64.0 to 72.4, and
+MiMo Cyber Bench (mini) increases from 31.3 to 47.0. Beyond the tasks reported in Table~\ref{tab:open-rl-results}, we also explore emerging tasks in artistic creation and design, such as music composition. On our internal music benchmark, the score improves substantially from 45.7 after SFT to 52.5 after RL. These results highlight the value
+of high-quality training data and a strong SFT initialization for
+further improvement through RL.
+
+\paragraph{Multi-Harness Training}
+\label{sec:open-multi-harness}
+The coding results in Table~\ref{tab:open-rl-results} are obtained through
+single-harness RL. We further investigate multi-harness training in a
+separate coding experiment, starting from the same
+MiMo-V2.6-Distill-Qwen-9B SFT checkpoint. Following the
+multi-harness training approach described for MiMo-V2.6,
+we jointly optimize the model across four mini-harnesses and evaluate
+it on these harnesses and three additional held-out harnesses.
+Table~\ref{tab:open-multi-harness} compares Qwen3.5-9B with
+MiMo-V2.6-Distill-Qwen-9B before and after multi-harness RL across three
+coding evaluations and seven agent harnesses.
+MiMo-V2.6-Distill-Qwen-9B improves on Qwen3.5-9B in all 21 dataset--harness
+pairs, and multi-harness RL further improves every pair. On MiMo Code Bench (mini), the additional gains over SFT range from 1.8 to 9.3 percentage
+points across the seven harnesses.
+
+\begin{table}[!t]
+    \centering
+    \small
+    \setlength{\tabcolsep}{3.8pt}
+    \renewcommand{\arraystretch}{1.12}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}l *{8}{>{\centering\arraybackslash}m{4.1em}}@{}}
+        \toprule
+        & \multicolumn{4}{c}{\textbf{Training harnesses}}
+        & \multicolumn{3}{c}{\textbf{Held-out harnesses}}
+        & \\
+        \cmidrule(lr){2-5}\cmidrule(lr){6-8}
+        \textbf{Model}
+          & {\footnotesize\makecell{\textbf{mini-}\\\textbf{harness1}}}
+          & {\footnotesize\makecell{\textbf{mini-}\\\textbf{harness2}}}
+          & {\footnotesize\makecell{\textbf{mini-}\\\textbf{harness3}}}
+          & {\footnotesize\makecell{\textbf{mini-}\\\textbf{harness4}}}
+          & {\footnotesize\textbf{codex}}
+          & {\footnotesize\makecell{\textbf{claude}\\\textbf{code}}}
+          & {\footnotesize\makecell{\textbf{mini-swe-}\\\textbf{agent}}}
+          & {\footnotesize\textbf{Mean}} \\
+        \midrule
+       \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{9}{@{}l@{}}{\textbf{SWE-bench Verified}} \\
+        Qwen3.5-9B
+          & 58.4 & 36.4 & 54.8 & 57.8
+          & 48.6 & 54.8 & 60.6 & 53.1 \\
+        MiMo-V2.6-Distill-Qwen-9B
+          & 61.7 & 63.9 & 61.7 & 63.1
+          & 58.5 & 61.7 & 65.3 & 62.3 \\
+        \quad + Multi-Harness RL
+          & \textbf{67.9} & \textbf{65.1} & \textbf{66.6} & \textbf{67.2}
+          & \textbf{61.1} & \textbf{65.3} & \textbf{66.7} & \textbf{65.7} \\
+        \midrule
+       \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{9}{@{}l@{}}{\textbf{SWE-bench Pro}} \\
+        Qwen3.5-9B
+          & 33.5 & 15.2 & 31.1 & 31.1
+          & 23.1 & 26.9 & 31.6 & 27.5 \\
+        MiMo-V2.6-Distill-Qwen-9B
+          & 45.2 & 46.6 & 45.1 & 45.5
+          & 40.3 & 42.2 & 45.6 & 44.4 \\
+        \quad + Multi-Harness RL
+          & \textbf{48.5} & \textbf{46.9} & \textbf{47.6} & \textbf{48.0}
+          & \textbf{42.6} & \textbf{43.1} & \textbf{48.4} & \textbf{46.5} \\
+        \midrule
+        \rowcolor{xiaomiorange!10}[0pt][0pt]
+        \multicolumn{9}{@{}l@{}}{\textbf{MiMo Code Bench (mini)}} \\
+        Qwen3.5-9B
+          & 19.0 & 7.5 & 16.5 & 22.5
+          & 10.5 & 13.5 & 17.5 & 15.3 \\
+        MiMo-V2.6-Distill-Qwen-9B
+          & 53.2 & 56.7 & 51.5 & 56.3
+          & 46.0 & 51.2 & 56.8 & 53.1 \\
+        \quad + Multi-Harness RL
+          & \textbf{62.5} & \textbf{64.5} & \textbf{57.0} & \textbf{63.3}
+          & \textbf{50.7} & \textbf{53.0} & \textbf{62.0} & \textbf{59.0} \\
+        \bottomrule
+    \end{tabular}}
+    \caption{Coding performance across agent harnesses.
+    Mean is the unweighted average of the seven harness scores, rounded
+    to one decimal place. The best result in each column within a
+    dataset is \textbf{bolded}.}
+    \label{tab:open-multi-harness}
+\end{table}
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/qwen_webdev_showcase.pdf}
+    \caption{Examples of website hero sections generated by Qwen3.5-9B, MiMo-V2.6-Distill-Qwen-9B (SFT), and MiMo-V2.6-Distill-Qwen-9B (RL). Each row (a–c) shows outputs from the three models for the same prompt.}
+    \label{fig:qwen_webdev_showcase}
+\end{figure}
+
+
+\paragraph{Case Study}
+\label{sec:open-case-study}
+To offer a more intuitive view of how our SFT and RL recipe progressively enhances model capabilities, we present a case study on web development (a domain where visual quality is immediately apparent), comparing websites generated by Qwen3.5-9B, MiMo-V2.6-Distill-Qwen-9B (SFT), and MiMo-V2.6-Distill-Qwen-9B (RL) in Figure~\ref{fig:qwen_webdev_showcase}. As shown in the left column, websites produced by Qwen3.5-9B appear relatively plain in visual design, with simplistic layouts and minimal use of imagery. Notably, the HR management interface in (c) suffers from clear layout issues. After distillation, MiMo-V2.6-Distill-Qwen-9B (SFT) (middle column) generates websites with noticeably richer content, more harmonious color palettes, and more effective incorporation of image assets, as exemplified by the photographic elements in the Ethiopia heritage page in (b). Following RL training (right column), the model takes a further step, delivering the most polished results with refined typography, visually striking hero sections (e.g., the sunset imagery in~(b)), and more complete, well-structured page layouts (e.g., the fully featured HR dashboard in~(c) with sidebar navigation, a calendar widget, and detailed statistics cards). These progressive qualitative improvements align with the quantitative
+trajectory ($61.7 \rightarrow 64.0 \rightarrow 72.4$) observed in Table~\ref{tab:open-rl-results}, jointly demonstrating the cumulative benefits of distillation from MiMo-V2.6 followed by RL in enhancing both the aesthetic quality and functional completeness of generated outputs.
+
+
+

@@ -114,7 +114,7 @@ def main():
     excluded=list({x['arxiv']:x for x in excluded}.values())
     keys=[x['key'] for x in included]
     if len(keys)!=len(set(keys)):raise ValueError('Duplicate stable keys')
-    (LIB/'catalog.json').write_text(json.dumps({'cutoff':'2026-09-19','included':included,'excluded':excluded},ensure_ascii=False,indent=2)+'\n')
+    (LIB/'catalog.json').write_text(json.dumps({'cutoff':'2026-11-29','included':included,'excluded':excluded},ensure_ascii=False,indent=2)+'\n')
     print('included',len(included),'excluded',len(excluded))
 
 if __name__=='__main__':main()

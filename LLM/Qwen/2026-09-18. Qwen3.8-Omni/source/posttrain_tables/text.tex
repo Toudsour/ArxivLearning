@@ -1,0 +1,85 @@
+% 导言区需要：
+% \usepackage{booktabs}
+% \usepackage{float}
+% \usepackage{graphicx}
+% \usepackage{threeparttable}
+
+\begin{table}[H]
+\centering
+\caption{\textbf{Text capability evaluation of Qwen3.8-Omni-Flash and baseline models. The highest
+scores are shown in bold.}}
+\vspace{-.1in}
+\label{tab:text_nonthink}
+\begin{adjustbox}{max width=\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\multicolumn{1}{c}{%
+\begin{tabular}[c]{@{}c@{}}
+\textbf{Benchmark}
+\end{tabular}}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-Omni-}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-}\\
+\textbf{27B}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.7-}\\
+\textbf{Plus}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{DeepSeek-}\\
+\textbf{V4-Flash-}\\
+\textbf{0731}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Claude-Opus-}\\
+\textbf{4.6 (Max)}
+\end{tabular}
+\\ \midrule
+\multicolumn{7}{c}{\textit{Coding and Agent}} \\ \midrule
+DeepSWE 1.1           & 57.8          & \textbf{58.7} & 42.2 & 16.5 & 54.4          & --            \\
+SWE-bench Pro          & \textbf{63.3} & 62.5          & 61.7 & 55.8 & 56.0          & 53.4          \\
+SWE-bench Multilingual & 80.5          & \textbf{81.0} & 73.8 & 75.8 & --            & 77.5          \\
+NL2Repo-Bench         & 48.9          & 48.1          & 42.3 & 41.1 & \textbf{54.2} & 47.6          \\
+CoWorkBench           & \textbf{75.3} & 73.9          & 70.7 & 65.1 & 45.1          & 68.2          \\ \midrule
+\multicolumn{7}{c}{\textit{General Text Capabilities}} \\ \midrule
+IFBench                        & \textbf{81.5} & 81.3          & 79.5 & 79.1 & 79.2          & 62.5          \\
+GPQA Diamond                   & 91.0          & \textbf{91.7} & 89.2 & 90.3 & 90.8          & 91.3          \\
+HLE                   & 36.5          & 35.9          & 30.8 & 34.7 & 33.8          & \textbf{40.0} \\
+LiveCodeBench v6               & \textbf{92.6} & 91.9          & 90.3 & 89.6 & 90.6          & 88.8          \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] DeepSWE 1.1: evaluated with the Claude Code and mini-SWE-agent harnesses,
+temperature = 1.0, top\_p = 0.95, and a 256K context window.
+We report the highest score across the two harnesses; notably,
+Qwen3.8-Flash performs best on mini-SWE-agent.
+\item[2] SWE-bench Pro: except for Claude-Opus-4.6 (Max), for which we report
+the officially published score, all models are evaluated with the Claude Code
+harness, temperature = 1.0, top\_p = 0.95, and a 256K context window.
+Problematic tasks were corrected, and all models evaluated with our harness
+were re-evaluated on the refined benchmark.
+% Author check: confirm whether the published Claude score uses the same task revision.
+\item[3] SWE-bench Multilingual: evaluated with the mini-SWE-agent harness,
+temperature = 1.0, top\_p = 0.95, and a 256K context window.
+\item[4] NL2Repo-Bench: evaluated with the Claude Code harness.
+To prevent reward hacking, we disable Bash commands that attempt to access
+the specific repository, such as \texttt{pip download}, \texttt{pip install},
+and \texttt{git clone}.
+\item[5] CoWorkBench: an in-house cowork benchmark for evaluating long-horizon
+office and productivity agent tasks across computer science, finance, law,
+medical, and other productivity domains.
+\item[6] HLE: judged by GPT-4o.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\end{table}

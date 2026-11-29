@@ -1,10 +1,10 @@
 # 主流 LLM 系统资料库
 
-截止日期：**2026-09-19**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo 和 MiniMax。
+截止日期：**2026-11-29**。从 GPT-2 开始，收录主流系列的通用模型主线资料，包括 MiMo 和 MiniMax。
 
 调用量仅决定优先级，不作为硬性排除门槛。首批九家厂商占 OpenRouter 2026-09-07 至 09-13 文本请求的 91.2%；仅代表该平台。详见 [筛选依据](_sources/selection.md)、[候选清单](catalog.json)、[待补清单](MISSING.md)。
 
-共 **175** 项资料、**15** 个系列。LaTeX 源码 **46**；仅 PDF **51**；官方 HTML **78**；待补 **0**。
+共 **205** 项资料、**15** 个系列。LaTeX 源码 **50**；仅 PDF **70**；官方 HTML **85**；待补 **0**。
 
 优先阅读各目录的 `source/`；原始源码包保留在同目录。仅 PDF 或 HTML 的资料已明确标注。源码包中的 PDF 图表属于原始资源，并非重复下载的整篇论文。
 
@@ -37,6 +37,10 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-06-30 [Claude Sonnet 5](Claude/2026-06-30.%20Claude%20Sonnet%205/README.md) — 仅 PDF
 - 2026-07-24 [Claude Opus 5](Claude/2026-07-24.%20Claude%20Opus%205/README.md) — 仅 PDF
 - 2026-09-01 [Claude Fable 5.1 and Mythos 5.1](Claude/2026-09-01.%20Claude%20Fable%205.1%20and%20Mythos%205.1/README.md) — 仅 PDF
+- 2026-09-22 [Claude Opus 5.5](Claude/2026-09-22.%20Claude%20Opus%205.5/README.md) — 仅 PDF
+- 2026-09-28 [Claude Sonnet 5.5](Claude/2026-09-28.%20Claude%20Sonnet%205.5/README.md) — 仅 PDF
+- 2026-10-07 [Claude Haiku 5.5](Claude/2026-10-07.%20Claude%20Haiku%205.5/README.md) — 仅 PDF
+- 2026-11-09 [Claude Fable 5.2 and Mythos 5.2](Claude/2026-11-09.%20Claude%20Fable%205.2%20and%20Mythos%205.2/README.md) — 仅 PDF
 
 ### DeepSeek
 
@@ -57,6 +61,7 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-07-31 [DeepSeek-V4-Flash-0731](DeepSeek/2026-07-31.%20DeepSeek-V4-Flash-0731/README.md) — 官方 HTML
 - 2026-08-13 [DeepSeek-V4-Pro-0813](DeepSeek/2026-08-13.%20DeepSeek-V4-Pro-0813/README.md) — 官方 HTML
 - 2026-09-17 [DeepSeek-V4.1-Flash](DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md) — LaTeX 源码
+- 2026-10-17 [DeepSeek-V4.1-Flash-1017](DeepSeek/2026-10-17.%20DeepSeek-V4.1-Flash-1017/README.md) — 官方 HTML
 
 ### GLM
 
@@ -71,6 +76,7 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-06-16 [GLM-5.2](GLM/2026-06-16.%20GLM-5.2/README.md) — 官方 HTML
 - 2026-08-14 [GLM-5.3](GLM/2026-08-14.%20GLM-5.3/README.md) — 官方 HTML
 - 2026-08-26 [GLM-5.3-Flash](GLM/2026-08-26.%20GLM-5.3-Flash/README.md) — 官方 HTML
+- 2026-11-23 [GLM-5.4](GLM/2026-11-23.%20GLM-5.4/README.md) — 官方 HTML
 
 ### GPT
 
@@ -100,6 +106,13 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-07-09 [GPT-5.6](GPT/2026-07-09.%20GPT-5.6/README.md) — 仅 PDF
 - 2026-08-06 [GPT-5.6 August Update](GPT/2026-08-06.%20GPT-5.6%20August%20Update/README.md) — 仅 PDF
 - 2026-09-03 [GPT-6 Astra](GPT/2026-09-03.%20GPT-6%20Astra/README.md) — 仅 PDF
+- 2026-09-22 [GPT-6 Sol and Luna](GPT/2026-09-22.%20GPT-6%20Sol%20and%20Luna/README.md) — 官方 HTML
+- 2026-09-29 [GPT-6.1 Sol](GPT/2026-09-29.%20GPT-6.1%20Sol/README.md) — 仅 PDF
+- 2026-10-07 [GPT-6 Sol and Luna October Update](GPT/2026-10-07.%20GPT-6%20Sol%20and%20Luna%20October%20Update/README.md) — 仅 PDF
+- 2026-10-26 [GPT-6.1 Terra](GPT/2026-10-26.%20GPT-6.1%20Terra/README.md) — 仅 PDF
+- 2026-10-29 [GPT-6 Luna Addendum](GPT/2026-10-29.%20GPT-6%20Luna%20Addendum/README.md) — 仅 PDF
+- 2026-11-17 [GPT-6.2](GPT/2026-11-17.%20GPT-6.2/README.md) — 仅 PDF
+- 2026-11-23 [GPT-6.2 in ChatGPT](GPT/2026-11-23.%20GPT-6.2%20in%20ChatGPT/README.md) — 仅 PDF
 
 ### Gemini
 
@@ -119,6 +132,10 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-07-21 [Gemini 3.6 Flash](Gemini/2026-07-21.%20Gemini%203.6%20Flash/README.md) — 仅 PDF
 - 2026-08-13 [Gemini 3.7 Flash](Gemini/2026-08-13.%20Gemini%203.7%20Flash/README.md) — 仅 PDF
 - 2026-09-02 [Gemini 3.8 Flash](Gemini/2026-09-02.%20Gemini%203.8%20Flash/README.md) — 仅 PDF
+- 2026-10-13 [Gemini 4 Argon](Gemini/2026-10-13.%20Gemini%204%20Argon/README.md) — 仅 PDF
+- 2026-11-10 [Gemini 4 Carbon](Gemini/2026-11-10.%20Gemini%204%20Carbon/README.md) — 仅 PDF
+- 2026-11-12 [Gemini 4 Hydrogen](Gemini/2026-11-12.%20Gemini%204%20Hydrogen/README.md) — 仅 PDF
+- 2026-11-18 [Gemini 4 Neon](Gemini/2026-11-18.%20Gemini%204%20Neon/README.md) — 仅 PDF
 
 ### Gemma
 
@@ -132,10 +149,12 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 
 - 2024-11-04 [Hunyuan-Large](Hunyuan/2024-11-04.%20Hunyuan-Large/README.md) — LaTeX 源码
 - 2025-05-21 [Hunyuan-TurboS](Hunyuan/2025-05-21.%20Hunyuan-TurboS/README.md) — LaTeX 源码
-- 2025-06-26 [Hunyuan-A13B](Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md) — 仅 PDF
+- 2025-06-26 [Hunyuan-A13B](Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md) — LaTeX 源码
 - 2026-04-23 [Hy3-preview](Hunyuan/2026-04-23.%20Hy3-preview/README.md) — 官方 HTML
 - 2026-07-02 [Hy3](Hunyuan/2026-07-02.%20Hy3/README.md) — 官方 HTML
 - 2026-08-27 [Hy4-preview](Hunyuan/2026-08-27.%20Hy4-preview/README.md) — 官方 HTML
+- 2026-11-04 [Hy4](Hunyuan/2026-11-04.%20Hy4/README.md) — 官方 HTML
+- 2026-11-16 [Hy4-flash](Hunyuan/2026-11-16.%20Hy4-flash/README.md) — 官方 HTML
 
 ### Llama
 
@@ -161,6 +180,7 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-03-18 [MiMo-V2-Pro](MiMo/2026-03-18.%20MiMo-V2-Pro/README.md) — 官方 HTML
 - 2026-04-22 [MiMo-V2.5](MiMo/2026-04-22.%20MiMo-V2.5/README.md) — 官方 HTML
 - 2026-04-27 [MiMo-V2.5-Pro](MiMo/2026-04-27.%20MiMo-V2.5-Pro/README.md) — 官方 HTML
+- 2026-10-08 [MiMo-V2.6](MiMo/2026-10-08.%20MiMo-V2.6/README.md) — LaTeX 源码
 
 ### MiniMax
 
@@ -174,6 +194,7 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-05-26 [MiniMax-M2 Series](MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md) — LaTeX 源码
 - 2026-06-01 [MiniMax-M3](MiniMax/2026-06-01.%20MiniMax-M3/README.md) — 官方 HTML
 - 2026-06-11 [MiniMax-M3 - MSA Architecture Report](MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/README.md) — LaTeX 源码
+- 2026-10-19 [MiniMax-M3.1-Flash](MiniMax/2026-10-19.%20MiniMax-M3.1-Flash/README.md) — 官方 HTML
 
 ### Mistral
 
@@ -195,11 +216,18 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2025-12-02 [Mistral 3](Mistral/2025-12-02.%20Mistral%203/README.md) — 官方 HTML
 - 2026-03-16 [Mistral Small 4](Mistral/2026-03-16.%20Mistral%20Small%204/README.md) — 官方 HTML
 - 2026-05-22 [Mistral Medium 3.5](Mistral/2026-05-22.%20Mistral%20Medium%203.5/README.md) — 官方 HTML
+- 2026-10-06 [Mistral Large 4](Mistral/2026-10-06.%20Mistral%20Large%204/README.md) — 仅 PDF
 
 ### Muse
 
 - 2026-04-08 [Muse Spark](Muse/2026-04-08.%20Muse%20Spark/README.md) — 仅 PDF
 - 2026-07-09 [Muse Spark 1.1](Muse/2026-07-09.%20Muse%20Spark%201.1/README.md) — 仅 PDF
+- 2026-08-05 [Muse Spark 1.2](Muse/2026-08-05.%20Muse%20Spark%201.2/README.md) — 仅 PDF
+- 2026-08-10 [Muse Glimmer](Muse/2026-08-10.%20Muse%20Glimmer/README.md) — 仅 PDF
+- 2026-09-02 [Muse Spark 1.3](Muse/2026-09-02.%20Muse%20Spark%201.3/README.md) — 仅 PDF
+- 2026-10-12 [Muse Wonder](Muse/2026-10-12.%20Muse%20Wonder/README.md) — 仅 PDF
+- 2026-10-15 [Muse Spark Open](Muse/2026-10-15.%20Muse%20Spark%20Open/README.md) — 仅 PDF
+- 2026-11-09 [Muse Ember](Muse/2026-11-09.%20Muse%20Ember/README.md) — 仅 PDF
 
 ### Qwen
 
@@ -228,7 +256,9 @@ HTML 为抓取时快照，未镜像外部资源；历史页面可能包含截止
 - 2026-05-20 [Qwen3.7-Max](Qwen/2026-05-20.%20Qwen3.7-Max/README.md) — 官方 HTML
 - 2026-06-01 [Qwen3.7-Plus](Qwen/2026-06-01.%20Qwen3.7-Plus/README.md) — 官方 HTML
 - 2026-08-03 [Qwen3.8-Max](Qwen/2026-08-03.%20Qwen3.8-Max/README.md) — 官方 HTML
-- 2026-08-26 [Qwen3.8-Flash-Next](Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md) — 仅 PDF
+- 2026-08-26 [Qwen3.8-Flash-Next](Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md) — LaTeX 源码
+- 2026-09-18 [Qwen3.8-Omni](Qwen/2026-09-18.%20Qwen3.8-Omni/README.md) — LaTeX 源码
+- 2026-11-16 [Qwen4-Max](Qwen/2026-11-16.%20Qwen4-Max/README.md) — 官方 HTML
 
 ### gpt-oss
 

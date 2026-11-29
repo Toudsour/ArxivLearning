@@ -1,0 +1,45 @@
+
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/mimo_mopd.pdf}
+    \caption{
+        Overview of MiMo MOPD2.
+        (a) Domain-specialized teachers are trained with MixRL on
+        verifiable tasks or with SFT on synthetic demonstrations
+        for open-domain tasks.
+        (b) Standard MOPD uses RL teachers to supervise full
+        student rollouts.
+        (c) Prefix-Conditioned OPD reuses trajectories from
+        teacher rollouts (Teacher-Prefix OPD) or SFT data
+        (SFT-Prefix OPD).
+        A source trajectory with $k$ assistant-turn decision
+        points yields $k$ complete history prefixes $h_i$,
+        each of which can initialize a separate student-generated
+        turn $y_i$ for token-level distillation by the relevant
+        domain teacher.
+        SFT data provide prefix contexts rather than fixed
+        continuation targets.
+    }
+    \label{fig:mimo_mopd}
+\end{figure*}
+
+\subsection{Broadening Capabilities via MOPD2}
+
+
+
+After mixed RL, we use Multi-Prefix Multi-Teacher On-Policy Distillation (MOPD2) to combine capabilities from teachers trained for different tasks, including tasks that are hard to verify. Building on MOPD from MiMo-V2-Flash~\citep{mimo2026v2flash,ma2026mopdmultiteacheronpolicydistillation}, we retain autonomous student rollouts in domains with suitable mixRL teachers (Standard MOPD) and add prefix-conditioned single-turn rollouts~\citep{liao2026multi}. Figure~\ref{fig:mimo_mopd} illustrates the teacher configurations and the standard and prefix-conditioned distillation workflows.
+
+
+Prefixes come from teacher rollouts (Teacher-Prefix OPD) or SFT data (SFT-Prefix OPD). A trajectory with $k$ assistant turns provides $k$ complete history prefixes, each ending before the corresponding turn. The student samples one new turn from each prefix without regenerating earlier interactions. A preassigned teacher provides token-level supervision conditioned on the same history and the student's preceding tokens.
+
+For open-domain tasks where reliable RL rewards are difficult to design, we train SFT teachers on high-quality synthetic demonstrations. Their training may provide limited coverage of histories reached after repeated student deviations in long-horizon tasks~\citep{xu2025speculative}. SFT-Prefix OPD therefore starts each rollout from a fixed demonstration prefix, limiting deviations before the sampled turn. Demonstrations supply the context, while the student generates its own continuation rather than imitating a fixed response.
+
+
+
+MOPD2 further extends the capabilities of the RL-trained model to domains where reliable training-time verification is challenging, including those with complex environments or verifiers that are difficult to design, such as long-horizon game development, scientific research, and embodied intelligence. 
+The final evaluation results of \mimox{} are reported in Table~\ref{tab:v26_final_eval}. The MiMo-V2.6 series delivers substantial improvements over MiMo-V2.5, achieving performance comparable to that of frontier models across various domains. 
+
+
+\input{tables/v26_ret}
+

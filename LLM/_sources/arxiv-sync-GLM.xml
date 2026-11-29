@@ -1,0 +1,631 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/sUUN2CW0hbT3q6mVEl20Z87Emcs</id>
+  <title>arXiv Query: search_query=(ti:GLM-5 OR ti:GLM-5.3 OR ti:GLM-5.4 OR ti:GLM-6) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.LG)&amp;id_list=&amp;start=0&amp;max_results=30</title>
+  <updated>2026-11-29T14:43:05Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=(ti:GLM-5+OR+(ti:GLM-5.3+OR+(ti:GLM-5.4+OR+ti:GLM-6)))+AND+(cat:cs.CL+OR+(cat:cs.AI+OR+cat:cs.LG))&amp;start=0&amp;max_results=30&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>30</opensearch:itemsPerPage>
+  <opensearch:totalResults>3</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2609.15030v1</id>
+    <title>Validating Hybrid-State Cache Recovery for GLM-5.3-Flash with vLLM and LMCache</title>
+    <updated>2026-09-14T04:46:09Z</updated>
+    <link href="https://arxiv.org/abs/2609.15030v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2609.15030v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>External cache transfers can succeed while a hybrid language model resumes from an inconsistent state. We examine the full 45-layer GLM-5.3-Flash model, using the RedHatAI/ GLM-5.3-Flash-NVFP4 quantized checkpoint with vLLM and LMCache under four-way tensor parallelism. A complete-hit recovery mismatch restored state for the full prompt while the scheduler credited one fewer token. We aligned recovery through strict-prefix lookup and established a numerical comparison using shared computation corrections, matched checkpoint scheduling, and fixed per-rank kernel configurations. In a nine-length serial workload, agreement with the modified recomputation control improved from 34/36 to 36/36 generations, each containing 64 token IDs. A separate instrumented run passed recorded transfer-page, effective-tail, and delayed-save checks. Three additional synthetic templates passed 72 paired 256-token continuations across two fresh-container runs. A subsequent serial performance study preserved output equality across 120 requests; among the measured trials, CPU reload reduced time to first token by 46-64% and total request time by 1.9-7.0% relative to modified cold recomputation. The contribution is an experimentally validated integration repair applying an existing checkpoint-alignment principle. The evidence is confined to one model revision and controlled configuration; it does not establish general determinism, task-quality equivalence, concurrent-serving gains, or capacity beyond GPU memory.</summary>
+    <category term="cs.DC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.PF" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-09-14T04:46:09Z</published>
+    <arxiv:comment>8 pages, 3 figures, 7 tables</arxiv:comment>
+    <arxiv:primary_category term="cs.DC"/>
+    <author>
+      <name>Frank Li</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.02518v1</id>
+    <title>GLM-5 Serving Parameter Tuning for OpenClaw: Single-Deployment MaaS Inference Optimization for Long-Context Agent Workloads</title>
+    <updated>2026-04-27T11:12:33Z</updated>
+    <link href="https://arxiv.org/abs/2607.02518v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.02518v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>OpenClaw requests are dominated by long, tool-augmented prefixes, including system prompts, conversation history, and tool outputs fed back into the context window. For this workload, with about 28k-30k input tokens and 500 output tokens per request, serving quality is governed by throughput, TTFT, and tail latency rather than short-prompt throughput alone.
+  This report studies GLM-5 serving-parameter tuning within a MaaS multi-model inference optimization architecture. The scope is the Single-Node Optimization block of the inference-optimization layer, where chunked prefill, tensor parallelism (TP), pipeline parallelism (PP), and request concurrency are tuned for one GLM-5 serving deployment; in this report, "Single-Node Optimization" denotes the architecture block, while experiments run on a two-node, sixteen-GPU cluster.
+  Within the tested space, the best configuration is chunked-prefill-size=3072, tp=4, pp-size=4, and max-running-requests=24. Compared with the conservative 2048/4/4/16 baseline, it increases request throughput from 0.43 to 0.48 req/s and total token throughput from 9029.64 to 9993.23 tok/s, while reducing average TTFT from 8.98 to 6.69 s and latency P90 from 40.23 to 32.64 s. Under the same hardware footprint, this corresponds to an estimated 10.4% lower serving cost per request and 9.6% lower cost per token. The results show that the optimum is workload-specific: larger chunk sizes and deeper queueing do not monotonically improve performance. We therefore recommend 3072 / tp4 / pp4 / max24 as the default OpenClaw deployment profile.</summary>
+    <category term="cs.DC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-04-27T11:12:33Z</published>
+    <arxiv:comment>10 pages, 3 figures, 2 tables; technical report</arxiv:comment>
+    <arxiv:primary_category term="cs.DC"/>
+    <author>
+      <name>Minjie Hua</name>
+    </author>
+    <author>
+      <name>Ning Wang</name>
+    </author>
+    <author>
+      <name>Peijun Yang</name>
+    </author>
+    <author>
+      <name>Kai Wang</name>
+    </author>
+    <author>
+      <name>Shiguo Lian</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2602.15763v2</id>
+    <title>GLM-5: from Vibe Coding to Agentic Engineering</title>
+    <updated>2026-02-24T10:44:44Z</updated>
+    <link href="https://arxiv.org/abs/2602.15763v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2602.15763v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present GLM-5, a next-generation foundation model designed to transition the paradigm of vibe coding to agentic engineering. Building upon the agentic, reasoning, and coding (ARC) capabilities of its predecessor, GLM-5 adopts DSA to significantly reduce training and inference costs while maintaining long-context fidelity. To advance model alignment and autonomy, we implement a new asynchronous reinforcement learning infrastructure that drastically improves post-training efficiency by decoupling generation from training. Furthermore, we propose novel asynchronous agent RL algorithms that further improve RL quality, enabling the model to learn from complex, long-horizon interactions more effectively. Through these innovations, GLM-5 achieves state-of-the-art performance on major open benchmarks. Most critically, GLM-5 demonstrates unprecedented capability in real-world coding tasks, surpassing previous baselines in handling end-to-end software engineering challenges. Code, models, and more information are available at https://github.com/zai-org/GLM-5.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-02-17T17:50:56Z</published>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name> GLM-5-Team</name>
+    </author>
+    <author>
+      <name> :</name>
+    </author>
+    <author>
+      <name>Aohan Zeng</name>
+    </author>
+    <author>
+      <name>Xin Lv</name>
+    </author>
+    <author>
+      <name>Zhenyu Hou</name>
+    </author>
+    <author>
+      <name>Zhengxiao Du</name>
+    </author>
+    <author>
+      <name>Qinkai Zheng</name>
+    </author>
+    <author>
+      <name>Bin Chen</name>
+    </author>
+    <author>
+      <name>Da Yin</name>
+    </author>
+    <author>
+      <name>Chendi Ge</name>
+    </author>
+    <author>
+      <name>Chenghua Huang</name>
+    </author>
+    <author>
+      <name>Chengxing Xie</name>
+    </author>
+    <author>
+      <name>Chenzheng Zhu</name>
+    </author>
+    <author>
+      <name>Congfeng Yin</name>
+    </author>
+    <author>
+      <name>Cunxiang Wang</name>
+    </author>
+    <author>
+      <name>Gengzheng Pan</name>
+    </author>
+    <author>
+      <name>Hao Zeng</name>
+    </author>
+    <author>
+      <name>Haoke Zhang</name>
+    </author>
+    <author>
+      <name>Haoran Wang</name>
+    </author>
+    <author>
+      <name>Huilong Chen</name>
+    </author>
+    <author>
+      <name>Jiajie Zhang</name>
+    </author>
+    <author>
+      <name>Jian Jiao</name>
+    </author>
+    <author>
+      <name>Jiaqi Guo</name>
+    </author>
+    <author>
+      <name>Jingsen Wang</name>
+    </author>
+    <author>
+      <name>Jingzhao Du</name>
+    </author>
+    <author>
+      <name>Jinzhu Wu</name>
+    </author>
+    <author>
+      <name>Kedong Wang</name>
+    </author>
+    <author>
+      <name>Lei Li</name>
+    </author>
+    <author>
+      <name>Lin Fan</name>
+    </author>
+    <author>
+      <name>Lucen Zhong</name>
+    </author>
+    <author>
+      <name>Mingdao Liu</name>
+    </author>
+    <author>
+      <name>Mingming Zhao</name>
+    </author>
+    <author>
+      <name>Pengfan Du</name>
+    </author>
+    <author>
+      <name>Qian Dong</name>
+    </author>
+    <author>
+      <name>Rui Lu</name>
+    </author>
+    <author>
+      <name> Shuang-Li</name>
+    </author>
+    <author>
+      <name>Shulin Cao</name>
+    </author>
+    <author>
+      <name>Song Liu</name>
+    </author>
+    <author>
+      <name>Ting Jiang</name>
+    </author>
+    <author>
+      <name>Xiaodong Chen</name>
+    </author>
+    <author>
+      <name>Xiaohan Zhang</name>
+    </author>
+    <author>
+      <name>Xuancheng Huang</name>
+    </author>
+    <author>
+      <name>Xuezhen Dong</name>
+    </author>
+    <author>
+      <name>Yabo Xu</name>
+    </author>
+    <author>
+      <name>Yao Wei</name>
+    </author>
+    <author>
+      <name>Yifan An</name>
+    </author>
+    <author>
+      <name>Yilin Niu</name>
+    </author>
+    <author>
+      <name>Yitong Zhu</name>
+    </author>
+    <author>
+      <name>Yuanhao Wen</name>
+    </author>
+    <author>
+      <name>Yukuo Cen</name>
+    </author>
+    <author>
+      <name>Yushi Bai</name>
+    </author>
+    <author>
+      <name>Zhongpei Qiao</name>
+    </author>
+    <author>
+      <name>Zihan Wang</name>
+    </author>
+    <author>
+      <name>Zikang Wang</name>
+    </author>
+    <author>
+      <name>Zilin Zhu</name>
+    </author>
+    <author>
+      <name>Ziqiang Liu</name>
+    </author>
+    <author>
+      <name>Zixuan Li</name>
+    </author>
+    <author>
+      <name>Bojie Wang</name>
+    </author>
+    <author>
+      <name>Bosi Wen</name>
+    </author>
+    <author>
+      <name>Can Huang</name>
+    </author>
+    <author>
+      <name>Changpeng Cai</name>
+    </author>
+    <author>
+      <name>Chao Yu</name>
+    </author>
+    <author>
+      <name>Chen Li</name>
+    </author>
+    <author>
+      <name>Chengwei Hu</name>
+    </author>
+    <author>
+      <name>Chenhui Zhang</name>
+    </author>
+    <author>
+      <name>Dan Zhang</name>
+    </author>
+    <author>
+      <name>Daoyan Lin</name>
+    </author>
+    <author>
+      <name>Dayong Yang</name>
+    </author>
+    <author>
+      <name>Di Wang</name>
+    </author>
+    <author>
+      <name>Ding Ai</name>
+    </author>
+    <author>
+      <name>Erle Zhu</name>
+    </author>
+    <author>
+      <name>Fangzhou Yi</name>
+    </author>
+    <author>
+      <name>Feiyu Chen</name>
+    </author>
+    <author>
+      <name>Guohong Wen</name>
+    </author>
+    <author>
+      <name>Hailong Sun</name>
+    </author>
+    <author>
+      <name>Haisha Zhao</name>
+    </author>
+    <author>
+      <name>Haiyi Hu</name>
+    </author>
+    <author>
+      <name>Hanchen Zhang</name>
+    </author>
+    <author>
+      <name>Hanrui Liu</name>
+    </author>
+    <author>
+      <name>Hanyu Zhang</name>
+    </author>
+    <author>
+      <name>Hao Peng</name>
+    </author>
+    <author>
+      <name>Hao Tai</name>
+    </author>
+    <author>
+      <name>Haobo Zhang</name>
+    </author>
+    <author>
+      <name>He Liu</name>
+    </author>
+    <author>
+      <name>Hongwei Wang</name>
+    </author>
+    <author>
+      <name>Hongxi Yan</name>
+    </author>
+    <author>
+      <name>Hongyu Ge</name>
+    </author>
+    <author>
+      <name>Huan Liu</name>
+    </author>
+    <author>
+      <name>Huanpeng Chu</name>
+    </author>
+    <author>
+      <name>Jia'ni Zhao</name>
+    </author>
+    <author>
+      <name>Jiachen Wang</name>
+    </author>
+    <author>
+      <name>Jiajing Zhao</name>
+    </author>
+    <author>
+      <name>Jiamin Ren</name>
+    </author>
+    <author>
+      <name>Jiapeng Wang</name>
+    </author>
+    <author>
+      <name>Jiaxin Zhang</name>
+    </author>
+    <author>
+      <name>Jiayi Gui</name>
+    </author>
+    <author>
+      <name>Jiayue Zhao</name>
+    </author>
+    <author>
+      <name>Jijie Li</name>
+    </author>
+    <author>
+      <name>Jing An</name>
+    </author>
+    <author>
+      <name>Jing Li</name>
+    </author>
+    <author>
+      <name>Jingwei Yuan</name>
+    </author>
+    <author>
+      <name>Jinhua Du</name>
+    </author>
+    <author>
+      <name>Jinxin Liu</name>
+    </author>
+    <author>
+      <name>Junkai Zhi</name>
+    </author>
+    <author>
+      <name>Junwen Duan</name>
+    </author>
+    <author>
+      <name>Kaiyue Zhou</name>
+    </author>
+    <author>
+      <name>Kangjian Wei</name>
+    </author>
+    <author>
+      <name>Ke Wang</name>
+    </author>
+    <author>
+      <name>Keyun Luo</name>
+    </author>
+    <author>
+      <name>Laiqiang Zhang</name>
+    </author>
+    <author>
+      <name>Leigang Sha</name>
+    </author>
+    <author>
+      <name>Liang Xu</name>
+    </author>
+    <author>
+      <name>Lindong Wu</name>
+    </author>
+    <author>
+      <name>Lintao Ding</name>
+    </author>
+    <author>
+      <name>Lu Chen</name>
+    </author>
+    <author>
+      <name>Minghao Li</name>
+    </author>
+    <author>
+      <name>Nianyi Lin</name>
+    </author>
+    <author>
+      <name>Pan Ta</name>
+    </author>
+    <author>
+      <name>Qiang Zou</name>
+    </author>
+    <author>
+      <name>Rongjun Song</name>
+    </author>
+    <author>
+      <name>Ruiqi Yang</name>
+    </author>
+    <author>
+      <name>Shangqing Tu</name>
+    </author>
+    <author>
+      <name>Shangtong Yang</name>
+    </author>
+    <author>
+      <name>Shaoxiang Wu</name>
+    </author>
+    <author>
+      <name>Shengyan Zhang</name>
+    </author>
+    <author>
+      <name>Shijie Li</name>
+    </author>
+    <author>
+      <name>Shuang Li</name>
+    </author>
+    <author>
+      <name>Shuyi Fan</name>
+    </author>
+    <author>
+      <name>Wei Qin</name>
+    </author>
+    <author>
+      <name>Wei Tian</name>
+    </author>
+    <author>
+      <name>Weining Zhang</name>
+    </author>
+    <author>
+      <name>Wenbo Yu</name>
+    </author>
+    <author>
+      <name>Wenjie Liang</name>
+    </author>
+    <author>
+      <name>Xiang Kuang</name>
+    </author>
+    <author>
+      <name>Xiangmeng Cheng</name>
+    </author>
+    <author>
+      <name>Xiangyang Li</name>
+    </author>
+    <author>
+      <name>Xiaoquan Yan</name>
+    </author>
+    <author>
+      <name>Xiaowei Hu</name>
+    </author>
+    <author>
+      <name>Xiaoying Ling</name>
+    </author>
+    <author>
+      <name>Xing Fan</name>
+    </author>
+    <author>
+      <name>Xingye Xia</name>
+    </author>
+    <author>
+      <name>Xinyuan Zhang</name>
+    </author>
+    <author>
+      <name>Xinze Zhang</name>
+    </author>
+    <author>
+      <name>Xirui Pan</name>
+    </author>
+    <author>
+      <name>Xu Zou</name>
+    </author>
+    <author>
+      <name>Xunkai Zhang</name>
+    </author>
+    <author>
+      <name>Yadi Liu</name>
+    </author>
+    <author>
+      <name>Yandong Wu</name>
+    </author>
+    <author>
+      <name>Yanfu Li</name>
+    </author>
+    <author>
+      <name>Yidong Wang</name>
+    </author>
+    <author>
+      <name>Yifan Zhu</name>
+    </author>
+    <author>
+      <name>Yijun Tan</name>
+    </author>
+    <author>
+      <name>Yilin Zhou</name>
+    </author>
+    <author>
+      <name>Yiming Pan</name>
+    </author>
+    <author>
+      <name>Ying Zhang</name>
+    </author>
+    <author>
+      <name>Yinpei Su</name>
+    </author>
+    <author>
+      <name>Yipeng Geng</name>
+    </author>
+    <author>
+      <name>Yong Yan</name>
+    </author>
+    <author>
+      <name>Yonglin Tan</name>
+    </author>
+    <author>
+      <name>Yuean Bi</name>
+    </author>
+    <author>
+      <name>Yuhan Shen</name>
+    </author>
+    <author>
+      <name>Yuhao Yang</name>
+    </author>
+    <author>
+      <name>Yujiang Li</name>
+    </author>
+    <author>
+      <name>Yunan Liu</name>
+    </author>
+    <author>
+      <name>Yunqing Wang</name>
+    </author>
+    <author>
+      <name>Yuntao Li</name>
+    </author>
+    <author>
+      <name>Yurong Wu</name>
+    </author>
+    <author>
+      <name>Yutao Zhang</name>
+    </author>
+    <author>
+      <name>Yuxi Duan</name>
+    </author>
+    <author>
+      <name>Yuxuan Zhang</name>
+    </author>
+    <author>
+      <name>Zezhen Liu</name>
+    </author>
+    <author>
+      <name>Zhengtao Jiang</name>
+    </author>
+    <author>
+      <name>Zhenhe Yan</name>
+    </author>
+    <author>
+      <name>Zheyu Zhang</name>
+    </author>
+    <author>
+      <name>Zhixiang Wei</name>
+    </author>
+    <author>
+      <name>Zhuo Chen</name>
+    </author>
+    <author>
+      <name>Zhuoer Feng</name>
+    </author>
+    <author>
+      <name>Zijun Yao</name>
+    </author>
+    <author>
+      <name>Ziwei Chai</name>
+    </author>
+    <author>
+      <name>Ziyuan Wang</name>
+    </author>
+    <author>
+      <name>Zuzhou Zhang</name>
+    </author>
+    <author>
+      <name>Bin Xu</name>
+    </author>
+    <author>
+      <name>Minlie Huang</name>
+    </author>
+    <author>
+      <name>Hongning Wang</name>
+    </author>
+    <author>
+      <name>Juanzi Li</name>
+    </author>
+    <author>
+      <name>Yuxiao Dong</name>
+    </author>
+    <author>
+      <name>Jie Tang</name>
+    </author>
+  </entry>
+</feed>

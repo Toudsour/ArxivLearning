@@ -1,0 +1,42 @@
+\section{Pretraining}
+
+
+\method is pre-trained on a diverse dataset that encompasses multiple languages and dialects as shown in Table~\ref{table:languages} and modalities, including image--text, video--text, audio--text, video--audio, video--audio--text, and pure-text corpora. Following Qwen3.5-Omni-Plus~\citep{qwen35omni2026}, we employ a wider range of natural-language prompts to enhance both the generalization ability and instruction-following capabilities. To achieve robust performance across all modalities, our training strategy incorporates both unimodal and cross-modal data from the early pretraining stage.
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{Supported languages and dialects in \method-Plus.}}
+\vspace{-1mm}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{lcp{11cm}}
+\toprule
+Modality & \# Varieties & Supported languages and dialects \\
+\midrule
+Text & 201 & See Qwen3.5 for the complete list of supported languages. \\
+Speech Input & 113 & \textbf{74 languages:} Afrikaans, Arabic, Asturian, Azerbaijani, Basque, Belarusian, Bengali, Bosnian, Bulgarian, Cantonese, Catalan, Cebuano, Chinese, Croatian, Czech, Danish, Dutch, English, Esperanto, Estonian, Filipino, Finnish, French, Galician, Georgian, German, Greek, Hebrew, Hindi, Hungarian, Icelandic, Indonesian, Interlingua, Italian, Japanese, Javanese, Kannada, Kazakh, Korean, Kyrgyz, Lingala, Latvian, Lithuanian, Macedonian, Malay, Malayalam, Maltese, Maori, Marathi, Mongolian, Norwegian Bokmål, Norwegian Nynorsk, Oriya, Persian, Polish, Portuguese, Punjabi, Romanian, Russian, Serbian, Slovak, Slovenian, Spanish, Swahili, Swedish, Tajiki, Tamil, Telugu, Thai, Turkish, Ukrainian, Urdu, Uyghur, and Vietnamese.
+
+\textbf{39 Chinese dialects:} Northeastern Mandarin, Guizhou dialect, Guangdong Cantonese, Henan dialect, Hong Kong Cantonese, Shanghainese, Shaanxi dialect, Tianjin dialect, Taiwanese Mandarin, Yunnan dialect, Anhui dialect, Fujian dialect, Gansu dialect, Guangdong Mandarin, Hubei dialect, Hunan dialect, Jiangxi dialect, Shandong dialect, Shanxi dialect, Sichuanese, Guangxi dialect, Hainan dialect, Chongqing dialect, Changsha dialect, Hangzhou dialect, Hefei dialect, Yinchuan dialect, Zhengzhou dialect, Shenyang dialect, Wenzhou dialect, Wuhan dialect, Kunming dialect, Taiyuan dialect, Nanchang dialect, Jinan dialect, Lanzhou dialect, Nanjing dialect, Hakka, and Southern Min. \\
+Speech Output & 36 & \textbf{29 languages:} Chinese, English, German, Italian, Portuguese, Spanish, Japanese, Korean, French, Russian, Thai, Indonesian, Arabic, Vietnamese, Turkish, Finnish, Polish, Hindi, Dutch, Czech, Urdu, Tagalog, Swedish, Danish, Hebrew, Icelandic, Malay, Norwegian, and Persian.
+
+\textbf{7 Chinese dialects:} Sichuanese, Beijing dialect, Tianjin dialect, Nanjing dialect, Shaanxi dialect, Cantonese, and Southern Min. \\
+\bottomrule
+\end{tabular}}
+\label{table:languages}
+\end{table}
+
+
+
+We retain the temporal modeling strategy of Qwen3.5-Omni-Plus~\citep{qwen35omni2026}, including its audio-visual timestamp representation, without modification. In this generation, spatial audio is introduced as an additional input modality. Spatial AuT representations are temporally aligned with the existing audio and video representations, allowing spatial information to be incorporated into the unified multimodal sequence while preserving the established timestamp convention.
+
+% \method consists of three training stages. 
+The pre-training of \method is structured into four distinct stages, all using a native sequence length of 262,144 tokens. In the first stage, we freeze the language model parameters and focus on aligning the vision encoder, AuT, and Spatial AuT using image--text, monaural audio--text, and multichannel audio--text data. In the second stage, we unfreeze all parameters and train with a wider range of multimodal data for more comprehensive learning. In the third stage, we keep the backbone fixed and warm up the QSA indexer using supervision from dense attention. In the final stage, we enable QSA and jointly optimize the backbone and indexer to adapt the model to sparse attention patterns:
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{Encoder Alignment Stage (S1)}: During the initial pretraining phase, the LLM component of \method is initialized with parameters from Qwen3.8-Next~\citep{qwen2026design}, while the vision encoder is adopted from Qwen3.5 and the audio encoders are initialized with AuT and Spatial AuT. The three encoders are trained separately on the fixed LLM, initially focusing on their respective adapters before training the encoders.
+
+    \item \textbf{General Stage (S2)}: The second phase of pretraining utilizes a large-scale dataset containing approximately 2.5 trillion tokens, with the following distribution across modalities: text (1.1 trillion), audio (0.7 trillion), image (0.35 trillion), video (0.15 trillion), and video--audio (0.3 trillion). The audio data include both monaural and multichannel audio. All model parameters are unfrozen during this stage. The introduction of more diverse multimodal data and tasks enhances the model's understanding and interaction capabilities in auditory, spatial-audio, visual, textual, and audio-visual information.
+
+    \item \textbf{QSA Warmup Stage (S3)}: In the third phase, we keep the pretrained backbone fixed and train the QSA indexer using the full-attention distributions of the backbone as supervision. Dense attention remains active during this stage, allowing the indexer to learn block-level context selection before sparse attention is enabled.
+
+    \item \textbf{QSA Stage (S4)}: In the final pretraining phase, we enable QSA in the corresponding attention layers and jointly train the backbone and indexer. This stage allows the model to adapt to sparse attention patterns while retaining its multimodal understanding and long-context capabilities.
+\end{enumerate}

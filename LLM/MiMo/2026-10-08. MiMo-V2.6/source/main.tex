@@ -1,0 +1,138 @@
+    \documentclass[11pt, a4paper, logo, copyright, nonumbering]{xiaomi}
+
+\usepackage[authoryear, sort&compress, round]{natbib}
+\usepackage{dblfloatfix}
+\usepackage{dcolumn,placeins}
+\usepackage{ulem}
+\usepackage{caption}
+\usepackage{dramatist}
+\usepackage{xspace}
+\usepackage{pifont} 
+\usepackage{multirow}
+\usepackage{tcolorbox}
+\usepackage{xltabular}
+\usepackage{longtable}
+\usepackage{hyperref}
+\interfootnotelinepenalty=10000
+\usepackage{wrapfig}
+
+
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{lineno}
+\usepackage{multirow}
+\usepackage{adjustbox}
+\definecolor{xiaomiorange}{HTML}{FF6901}
+\usepackage[bottom]{footmisc}
+\usepackage{dsfont}
+
+\usepackage{setspace}
+\usepackage{makecell}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{multicol} 
+
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
+
+\bibliographystyle{abbrvnat}
+
+\newcommand{\mimobase}{MiMo-V2}
+\newcommand{\rlsys}{Seamless Rollout Engine}
+\newcommand{\rone}{Deepseek-R1}
+\newcommand{\codereward}{test difficulty driven reward}
+
+\newcommand{\mimox}{MiMo-V2.6}
+\newcommand{\pro}{\mimox{}-Pro}
+\newcommand{\flash}{\mimox{}-Flash}
+
+\newcommand{\todo}[1]{{\color{red}{#1}}}
+\newcommand{\shijie}[1]{\textcolor{red}{shijie: #1}}
+\newcommand{\lilei}[1]{\textcolor{orange}{#1 -lilei}}
+\newcommand{\yizhao}[1]{\textcolor{red}{yizhao: #1}}
+
+\definecolor{xiaomiorange}{HTML}{FF6901}
+
+\title{\centering \mimox{}: Scaling Reinforcement Learning Towards Self-Improvement}
+
+\author{
+ LLM-Core Xiaomi
+}
+
+
+ 
+\begin{abstract}
+Reinforcement learning (RL) is the central training paradigm for advancing large foundation models towards self-improvement. This report introduces the MiMo-V2.6 series, an omni-modal family that pushes the frontier of model intelligence by scaling RL compute. Prior to RL, we conduct mid-training on a broad multimodal corpus to provide ample exploration space, and build a solid infrastructure on the pretrained hybrid-SWA architecture to support subsequent scale-up. We scale RL compute along three dimensions: (1) larger batches and higher throughput, with an asynchronous training that consumes 1,568 samples and 2.7$\sim$3.7B tokens per step at context lengths of up to 1M; (2) more diverse and complex environments, spanning code, general, visual, and cyber domains under a mixture of agent harnesses; and (3) more grader compute, via groupwise agentic grading that yields more accurate reward signals for long-horizon tasks and steers the model towards shorter, more token-efficient solutions. To keep training stable at scale, we freeze the MoE router and establish a multi-layer defense against reward hacking. We further build infrastructure for mixed-task agentic RL, including a unified trajectory representation, high-concurrency multi-framework rollout, decoupled control and data planes, and training–inference consistency. We open-source the training dynamics, RL environments, and RL framework to facilitate reproduction and further research on scaled RL and model self-improvement.
+
+
+\end{abstract}
+
+
+\begin{document}
+
+\begingroup
+\patchcmd{\maketitle}{\vskip20pt}{\vskip10pt}{}{}
+\patchcmd{\maketitle}{\vskip30pt}{\vskip12pt}{}{}
+\patchcmd{\abscontent}{\vspace{5ex}}{\vspace{2ex}}{}{}
+\maketitle
+\endgroup
+
+\par\vspace{0.5em}
+\noindent
+\begin{minipage}{\linewidth}
+    \centering
+    \captionsetup{skip=4pt, font=small}
+    \includegraphics[width=0.96\linewidth]{figures/rl_teaser.pdf}
+    \captionof{figure}{Benchmark score per task of MiMo-V2.6-Pro and MiMo-V2.6-Flash throughout RL training.}
+    \label{fig:rl_teaser}
+\end{minipage}
+\par
+
+
+\newpage
+
+\begin{spacing}{0.85}
+\tableofcontents
+\end{spacing}
+
+\newpage
+
+\input{1-intro}
+
+\input{2-arch}
+
+\input{3-pretrain}
+
+\input{4-rlscale}
+
+\input{5-yoro}
+
+\input{6-mopd}
+
+\input{7-infra}
+
+\input{8-open}
+
+\section{Conclusion}
+This report presents the MiMo-V2.6 series and a practical approach to advancing foundation models through large-scale agentic reinforcement learning. Building on an omni-capable foundation and agent-centric mid-training, we scale RL along three dimensions: training batch size and throughput, the diversity and complexity of environments and agent harnesses, and the compute devoted to groupwise agentic grading. These advances are supported by asynchronous training, mixed-task rollout infrastructure, training--inference consistency mechanisms, and safeguards against training drift and reward hacking. Together, they enable sustained optimization over long-horizon interactions while improving solution quality and token efficiency. Evaluations across public and internal benchmarks demonstrate the effectiveness of this approach, with MiMo-V2.6 achieving competitive performance against frontier models across a broad range of agentic tasks.
+
+To make this direction accessible to the research community, we release MiMo-V2.6-Distill-Qwen-9B alongside curated task environments, verifiers, an end-to-end RL framework, and composable mini-harnesses. Consistent RL gains across domains and harnesses highlight the value of these resources as a shared foundation for further experimentation. Our work takes a practical step toward model self-improvement, emphasizing the joint importance of broad exploration, informative feedback, and scalable training systems. We hope these open resources support reproducible research and cumulative progress toward increasingly capable, general-purpose agents.
+
+
+\bibliography{reference}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\appendix
+
+
+\newpage
+
+\input{author}
+
+
+\end{document}
+
+

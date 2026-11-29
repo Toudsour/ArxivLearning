@@ -1,0 +1,60 @@
+\section{Omni for Agentic Applications}
+
+
+\subsection{Long Video Understanding}
+Qwen3.8-Omni-Flash advances long-context audiovisual understanding across a range of capabilities, including active audiovisual perception, meeting understanding and follow-up task execution. These advances extend beyond longer temporal coverage to more precise evidence localization, deeper understanding, and more efficient execution.
+
+\paragraph{Native Omni Agent for Long Video}
+Conventional static approaches to long-video understanding feed all sampled frames and the accompanying audio in a single model invocation, even for videos lasting tens of minutes to several hours.
+Increasing video duration leads to approximately linear growth in token consumption and greater difficulty in reasoning over the full input. 
+However, reasoning may require evidence from only a few minutes of the video.
+With native agentic capabilities, \method plans its analysis based on the query and invokes tools to acquire relevant audio and visual evidence.
+Following a coarse-to-fine strategy, the model retrieves video and audio segments on demand through iterative tool calls.
+This enables more efficient use of the limited token budget.
+\method can also parallelize audio and visual analysis by delegating tasks to multiple subagents as needed.
+This enables efficient analysis of videos spanning several hours within the limited context window of the main agent. 
+By shifting long-video understanding from static processing to on-demand evidence gathering, native omni agent can improve accuracy while reducing token consumption.
+
+\paragraph{Meeting Minutes for Multispeaker}
+Multi-participant meetings are among the most complex audio-visual understanding scenarios: speakers take turns and overlap, while identities, references, and discussion topics continuously change. Traditional cascaded meeting analysis systems suffer from long and complex pipelines; even from the perspective of multi-speaker ASR alone, the sequential process of recognition, alignment, and diarization inevitably leads to severe error accumulation, further necessitating additional downstream models for content analysis. Qwen3.8-Omni-Flash jointly recognizes speakers across audio and video and natively supports up to one hour of audio-visual input. It can perform speaker segmentation, content transcription, and identity alignment end to end. Given a complete meeting video and a request, the model can map participant relationships, generate meeting minutes, identify action items, and analyze project risks, using visual information to resolve references and entity ambiguity in the audio. Combined with agents and tool use, it can also send emails, organize tasks, and even begin coding in response to meeting requirements, moving from understanding a meeting to acting on it.
+
+
+
+\subsection{Content Creation}
+
+Qwen3.8 Omni is taking audio-visual agents into a new stage: from understanding sounds and images to independently planning, calling tools, and delivering finished videos, bringing omnimodal intelligence into professional audio-visual content production workflows.
+
+\paragraph{Music-to-MV}
+
+We propose an agentic workflow for generating music videos from music tracks. Built on \flash and \textit{Qwen-MM-Plugins}, it offers a scalable solution for independent musicians and creators.
+Creating visual content that complements a music track requires a comprehensive understanding of its lyrics, structure, and musical elements. With its strong music-understanding capabilities, \flash can analyze an input song and produce time-aligned lyric transcriptions, a global music caption, and localized descriptions of salient musical events organized along the song’s structural timeline. This musical evidence provides creative grounding for the agent to develop a narrative script and design individual shots. \flash can also review the generated shots for visual quality and correspondence with the creative plan. Together, \flash and \textit{Qwen-MM-Plugins} form an integrated workflow for end-to-end music-to-video production.
+
+\paragraph{Drama Translation}
+Traditional video translation typically involves multiple stages, including speech transcription, text translation, dubbing, audio mixing, and post-production editing. Coordinating these stages across different tools increases system complexity and makes it difficult to maintain consistency in character voices, dialogue duration, and visual pacing. Built on Qwen3.8-Omni-Flash and \textit{Qwen-MM-Plugins}, we develop an agentic workflow for short-drama translation, providing developers with a reference for designing automated video localization systems. Given a user request, the agent autonomously plans the localization process, selects and coordinates the required capabilities, and makes context-aware decisions throughout execution. It supports speaker-aware dialogue recognition, conversational translation, character-consistent voice cloning and dubbing, audio remixing, and quality assessment. By integrating these capabilities through autonomous planning and orchestration, the workflow enables the automated delivery of localized short dramas for international audiences.
+
+\paragraph{Long-Form Movie Commentary}
+For movies with runtimes of two to three hours, \method combines multimodal understanding with long-horizon planning to generate commentary videos autonomously end-to-end. The model analyzes narrative structure, key plot turning points, and character arcs across the full runtime, using this global context to guide commentary generation. It further orchestrates synthesized narration, original film dialogue, on-screen visuals, and background music into a coherent audiovisual composition, interleaving commentary with selected dialogue excerpts to preserve narrative coherence and emotional immersion. By adapting narration pacing and audio levels to the scene context, the model enables smooth transitions among commentary, original audio, and music, maintaining a balanced audio mix throughout the resulting video.
+
+
+
+
+\subsection{Video for Research, Learning, and Automation}
+
+Videos encode rich audiovisual information, yet relevant content is often dispersed across time, requiring repeated playback and manual navigation to locate and consolidate. Building on its omnimodal understanding capabilities, \method transforms video content into structured knowledge artifacts, including interactive research reports, instructional notes, and reusable agent skills. These artifacts consolidate essential information while preserving visual evidence and procedural context, making the underlying knowledge more accessible to both human users and AI agents. This enables video content to support research, learning, and automated task execution.
+
+\paragraph{Omni-Deep Research}
+\method supports video-centric omni-deep research, enabling in-depth investigation grounded in both video content and external knowledge. Given a video and a user query, the model analyzes the audiovisual content, identifies key research anchors such as claims, procedures, parameters, entities, and unresolved questions, and retrieves relevant information from web pages, documents, images, and other videos. It then integrates and cross-checks these multimodal sources with the original video, and organizes the results into an interactive HTML report that interleaves text with visual and video evidence and links research findings back to relevant moments in the source video. This capability is particularly useful for understanding complex concepts, verifying claims, reproducing procedures, diagnosing practical problems, and supporting informed decisions.
+
+\paragraph{Video-to-Note}
+
+Built on the powerful omni-modal understanding capabilities of \method, we developed Omni Video2Note, an agentic tool designed to help users extract information efficiently from large collections of tutorial videos, making it well suited for a wide range of instructional scenarios, including STEM education, everyday how-to content, and medical or caregiving training. By leveraging omni-modal inputs, it can reconstruct the instructional flow of a video and surface the most important points. For steps that benefit from visual context, it automatically selects the most informative frames from the source video. It can also proactively adjust the crop region to improve visual clarity and readability.
+
+
+\paragraph{Skill Creator}
+Video demonstrations convey both procedural knowledge and domain-specific expertise. To translate this knowledge into executable agent capabilities, we introduce Omni Skill Creator, an open-source component of \textit{Qwen-MM-Plugins} that constructs reusable skills from omnimodal content. The system extracts standard operating procedures (SOPs) from task demonstrations and distills tool usage, decision criteria, and key insights from expert instruction. The resulting skills undergo verification and evaluation, enabling knowledge captured in a single demonstration to be transformed into a reusable and shareable capability for automated task execution.
+
+
+
+\subsection{Omni-Autoresearch}
+
+With \method, we explore autoresearch: using a native omni model’s multimodal understanding to drive model development autonomously. We tasked it with improving Qwen2.5-Omni-3B~\citep{qwen2.5omni}’s Sichuan dialect speech recognition within 12 hours and delivering a usable model—a practical test of automating the expertise-intensive work needed to adapt smaller models for cost-sensitive applications. Qwen3.8-Omni-Flash independently selected the WenetSpeech-Chuan evaluation set, fixed the evaluation criteria, and established a baseline. It then listened directly to audio samples, diagnosed recognition errors, and constructed targeted training data. Across four rounds of experiments, it created 3,413 training examples and refined its approach using evaluation feedback, retaining effective changes and rolling back unsuccessful attempts. The smaller model’s character error rate fell from 25.79\% to 15.30\% on the same evaluation set, a relative reduction of approximately 40.7\%. This experiment demonstrates how native omni models can connect multimodal perception, experimental planning, and iterative training in an autonomous research workflow, helping smaller models acquire specialized capabilities for real-world applications.

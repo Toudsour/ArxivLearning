@@ -1,0 +1,87 @@
+\section{Realtime Interaction}
+
+Realtime omni-modal interaction requires a careful balance between responsiveness, speech naturalness, and agentic functionality. To address these challenges, we enhance the Talker module to generate more expressive and realistic spoken responses under stringent latency constraints, design an efficient inference pipeline to support low-latency realtime generation, and develop \textit{Qwen-Live-Harness} to extend \realtime to practical live interaction scenarios with asynchronous tool use, proactive interaction, and persistent memory. Together, as shown in Figure~\ref{fig:ovewview_realtime}, these components form a unified framework for realtime omni-modal applications.
+
+
+
+\begin{figure}[tbh]
+    \centering
+    \includegraphics[width=1.0\textwidth]{figures/realtime.pdf}
+    \caption{The overview of \realtime and Qwen-Live-Harness. \realtime adopts the Thinker-Talker architecture. Thinker is tasked with text generation while Talker focuses on generating streaming speech tokens by receives high-level representations directly from Thinker. To achieve ultra–low-latency streaming, Talker autoregressively predicts a multi-codebook sequence. At each decoding step, an MTP module outputs the residual codebooks for the current frame, after which the Code2Wav renderer incrementally synthesizes the corresponding waveform, enabling frame-by-frame streaming generation.}
+    \label{fig:ovewview_realtime}
+\end{figure}
+
+\subsection{Talker}
+
+Inherited from Qwen3.5-Omni-Plus~\citep{qwen35omni2026}, Talker operates on Residual Vector Quantization (RVQ) tokens and employs a Multi-Token Prediction (MTP) module to model residual codebooks, ensuring precise control over acoustic details. In addition, we design a dedicated system prompt to specify target voice characteristics and incorporate ARIA for streaming speech generation. Furthermore, an upsampling pathway is integrated into the causal Code2Wav decoder, elevating waveform reconstruction from 24 kHz to 48 kHz and substantially improving high-frequency fidelity.
+
+We employ a five-stage training pipeline to enable Talker to adapt to the rich contextual representations from Thinker and generate natural spoken responses. In the initial pre-training stage, a dedicated data pipeline is established to build a comprehensive, balanced dataset. During continual pre-training (CPT), complex conversational context corpora are introduced to bolster Talker's contextual modeling capability. Following CPT, we train individual language experts and utilize Multi-Teacher On-Policy Distillation (MOPD)~\citep{MOPD} for multilingual speech generation, which effectively mitigates foreign accent artifacts induced by monolingual corpora. Subsequently, a lightweight speaker fine-tuning stage is conducted to capture target speaker characteristics. Finally, in the reinforcement learning stage, we fine-tune Thinker to align with human preferences and optimize Talker via GSPO~\citep{gspo} using reward signals from the aligned Thinker, further elevating overall performance.
+
+\subsection{Efficiency}
+\label{sec:realtime-efficiency}
+
+To support low-latency inference, \realtime combines chunk-wise streaming input processing in Thinker with incremental speech generation in Talker. Talker consumes streamed Thinker outputs and uses ARIA to adaptively align and interleave text and speech tokens, enabling speech continuation from partial text prefixes. At each acoustic frame, a multi-token prediction (MTP) module predicts the residual RVQ codebooks, followed by a causal Code2Wav decoder that incrementally reconstructs the waveform. Together, these mechanisms allow text generation, speech-token prediction, and waveform reconstruction to proceed progressively, enabling audio delivery before the complete response has been generated.
+
+
+\begin{table}[H]
+    \centering
+    \caption{\textbf{Realtime API efficiency of \realtime.}}
+    \label{tab:realtime-api-efficiency}
+    \small
+    \setlength{\tabcolsep}{5pt}
+    \begin{tabular}{@{}lccccc@{}}
+        \toprule
+        Input & Duration (s) & Text TPS & TTFT (ms) & TTFC (ms) & Generation RTF \\
+        \midrule
+        Audio       & 6  & 84.87 & 591.26 & 978.36  & 0.1538 \\
+        Audio       & 12 & 83.18 & 604.80 & 982.74  & 0.1537 \\
+        Audio       & 20 & 81.06 & 617.98 & 1026.39 & 0.1538 \\
+        \midrule
+        Audio-Video & 6  & 84.89 & 837.96 & 1214.73 & 0.1524 \\
+        Audio-Video & 12 & 84.33 & 911.85 & 1268.07 & 0.1527 \\
+        Audio-Video & 20 & 83.00 & 981.01 & 1350.49 & 0.1528 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+
+We evaluate the realtime API of \realtime using 6-, 12-, and 20-second audio-only and audio-video excerpts. Audio is transmitted as 16\,kHz mono PCM, with audio-video inputs additionally containing $1280\times720$ frames at 1 FPS. Each condition includes ten valid responses after one warm-up request, using fresh sessions and a fixed instruction requiring more than 200 output text tokens. Inputs are uploaded before explicit turn submission, with voice activity detection disabled.
+
+Time-to-first-text (TTFT) and time-to-first-audio-chunk (TTFC) are measured from client-side input commitment to the first nonempty output text and audio chunks, respectively. They include network transit and server-side processing but exclude connection establishment, input upload, and playback. Text TPS measures streaming text throughput using server-reported token counts. Audio generation real-time factor (RTF) is the interval between the first and last audio chunks divided by the generated waveform duration. Both generation metrics exclude the initial response waiting time.
+
+
+
+As shown in Table~\ref{tab:realtime-api-efficiency}, text throughput remains within 81.06--84.89 tokens per second. Reported first-audio latencies are approximately 0.98--1.03 seconds for audio-only inputs and 1.21--1.35 seconds for audio-video inputs. Visual input increases startup latency while sustained generation efficiency remains similar. Generation RTF stays near 0.153, corresponding to approximately $6.5\times$ realtime generation speed under the evaluated setting.
+
+
+\subsection{Harness for Realtime Application}
+\label{sec:realtime-harness}
+
+To connect realtime multimodal interaction with practical agentic workflows, we develop \textit{Qwen-Live-Harness}. The framework connects \realtime to desktop audio-visual inputs and external agent backends, combining low-latency conversation with asynchronous execution, proactive interaction, and persistent memory.
+
+\paragraph{Asynchronous tool use and sub-agent delegation.}
+The foreground agent delegates tasks to external backends, including Qwen Code, Codex, and Claude Code, through a unified adapter interface. Task submission returns an immediate acknowledgment, allowing the conversation to continue while backend execution proceeds independently. Progress and results are incorporated into the conversational context asynchronously, with concise spoken notifications delivered around ongoing speech and playback. Users can interrupt the current spoken response without cancelling delegated work, and backend tasks can continue after the realtime call ends.
+
+\paragraph{Proactive interaction.}
+The harness supports user-defined conditions over audio, visual input, and time. Perceptual monitoring tasks run in independent realtime sessions and produce textual event reports, which the foreground agent converts into spoken notifications when the conversation permits. Cooldowns and suppression of consecutive positive detections limit redundant notifications. This design supports screen monitoring, environmental observation, and scheduled reminders during live sessions.
+
+\paragraph{Persistent memory.}
+The harness combines recorded dialogue, explicit working memory, and selected user facts retained across conversations. Reusable information is consolidated into persistent profiles and retrieved through lexical search with optional embedding-based matching. When enabled, visual memory stores textual observations derived from captured frames. These mechanisms preserve relevant preferences and context across realtime sessions, supporting continuity in both conversation and task delegation.
+
+\subsection{Performance}
+
+We evaluate \realtime against \plus, Gemini 3.8 Flash, Seed 2.0 Lite, and Muse Spark 1.2 on several representative omni-modal interaction benchmarks. As shown in Table~\ref{tab:realtime_benchmarks}, the model delivers strong interaction performance, despite operating in a non-thinking mode to prioritize responsiveness.
+% \footnote{\realtime does not emit an extended reasoning trace before responding.}
+
+\input{posttrain_tables/realtime}
+
+
+In particular, it achieves substantial gains over Gemini 3.8 Flash on OmniVChat-Bench, ODUbench, and Omni2Web (Track B). On OmniVChat-Bench, which evaluates conversational ability in everyday interaction scenarios, the model obtains 82.3, significantly outperforming 65.6 from Gemini 3.8 Flash. This result highlights its strong omni-modal dialogue capability in practical user-facing settings. On ODUbench, which evaluates the understanding of user intent across omni-modal inputs, the model obtains the best listed scores in both the audio and audio-visual settings, demonstrating that it can accurately capture user intention even under realtime constraints. Meanwhile, Omni2Web (Track B) evaluates the understanding of GUI-based interactions, and the strong result indicates that \realtime can serve as a capable agent for GUI interaction, a key requirement of Qwen-Live-Harness. Overall, these results demonstrate that the model preserves strong interaction quality while maintaining realtime responsiveness, making it well suited for practical live agentic applications.
+
+\input{posttrain_tables/talker_clone}
+
+To evaluate real-time speech response capabilities, we benchmark \realtime against leading industry baselines, including SeedAudio, MiniMax-Speech-2.8, Gemini 3.1 TTS Flash, SeedTTS 2.0, and ElevenLabs V3, across both public and in-house evaluation suites. As detailed in Table~\ref{tab:realtime_voice_clone} and Table~\ref{tab:realtime_custom_voice}, \realtime demonstrates superior content stability, timbre consistency, controllability, and naturalness.
+\textbf{Voice Cloning}. In zero-shot voice cloning (Table~\ref{tab:realtime_voice_clone}), \realtime consistently achieves the best content stability (lowest WER/CER) and highest timbre similarity across the SEED, multilingual, cross-lingual, and accented speech benchmarks. Notably, for long-horizon generation, it substantially mitigates degradation, maintaining robust stability on both SwanBench-Speech and LongSpeechGeneration. In challenging in-the-wild evaluations (SpeechSuperClue), \realtime achieves overall cloning scores of 3.749 (multilingual) and 3.306 (cross-lingual), outperforming SeedAudio and MiniMax-Speech-2.8 by a clear margin.
+\textbf{Custom Voice}. As shown in Table~\ref{tab:realtime_custom_voice}, \realtime maintains leading content stability, excelling in phonetic precision (93.3\% accuracy on PhonePronunciation) and ultra-long speech generation (1.83 WER and 0.693 similarity). For stylistic controllability, \realtime attains a 95.0\% success rate, closely matching Gemini 3.1 TTS Flash (97.5\%). Furthermore, in speech naturalness arena, \realtime achieves a competitive 72.7\% win rate, approaching Gemini 3.1 TTS Flash (74.2\%) while significantly outperforming MiniMax 2.8 HD (48.0\%), SeedTTS 2.0 (66.2\%), and ElevenLabs V3 (23.1\%).
+
+\input{posttrain_tables/talker}

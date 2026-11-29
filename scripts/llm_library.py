@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / 'LLM'
-CUTOFF = '2026-09-19'
+CUTOFF = '2026-11-29'
 NS = {'a': 'http://www.w3.org/2005/Atom'}
 STATUS = {'source':'LaTeX 源码', 'pdf':'仅 PDF', 'html':'官方 HTML', 'pending':'待补'}
 
@@ -62,11 +62,13 @@ class Client:
         self.last[key] = time.monotonic()
         with tempfile.TemporaryDirectory(prefix='llm-fetch-') as td:
             out = Path(td)/'body'
-            p = subprocess.run(['curl','-sS','-L','--retry','2','--retry-delay','3','--retry-all-errors','--retry-max-time','55',
-                                '--connect-timeout','10','--max-time','40',
-                                '--proto','=https','--proto-redir','=https',
-                                '-o',str(out),'-w','%{http_code}\n%{url_effective}\n%{content_type}',url],
-                               capture_output=True, text=True)
+            base_cmd = ['curl','-sS','-L','--retry','2','--retry-delay','3','--retry-all-errors','--retry-max-time','55',
+                        '--connect-timeout','10','--max-time','40',
+                        '--proto','=https','--proto-redir','=https',
+                        '-o',str(out),'-w','%{http_code}\n%{url_effective}\n%{content_type}',url]
+            p = subprocess.run(base_cmd, capture_output=True, text=True)
+            if p.returncode == 35:
+                p = subprocess.run(['curl','--http1.1']+base_cmd[1:], capture_output=True, text=True)
             fields = p.stdout.splitlines()
             code = int(fields[0]) if fields and fields[0].isdigit() else 0
             event = {'url':url,'fetched_at':now(),'http_status':code,
@@ -103,6 +105,8 @@ class PageParser(HTMLParser):
             if self.anchor is not None:self.anchor[1]+=data
 
 def parse_page(data):
+    if data.startswith(b'\x1f\x8b'):
+        data=gzip.decompress(data)
     s=data.decode('utf-8',errors='replace')
     if not re.search(r'<(?:!doctype\s+html|html|head|body)\b',s,re.I):
         raise FetchError('Response is not HTML','invalid_content')
@@ -340,6 +344,8 @@ def download(item,client,retry=False):
                 elif valid_pdf(page_data):
                     pdf_url=item['page_url'];page_data=None
                 else:
+                    if page_data.startswith(b'\x1f\x8b'):
+                        page_data=gzip.decompress(page_data)
                     s,page,body=parse_page(page_data)
                     m['page_title']=' '.join(page.titles)
                     detected=page_date(s,page,body)
@@ -386,6 +392,10 @@ def download(item,client,retry=False):
     if old and old!=path:
         if list(path.iterdir()):raise ValueError('Target directory already populated')
         path.rmdir();old.rename(path)
+    if m['status']=='source':
+        for stale in ('paper.pdf','page.html','article.json'):
+            sp=path/stale
+            if sp.is_file():sp.unlink()
     for f in staging.iterdir():
         dest=path/f.name
         if dest.is_dir():shutil.rmtree(dest)

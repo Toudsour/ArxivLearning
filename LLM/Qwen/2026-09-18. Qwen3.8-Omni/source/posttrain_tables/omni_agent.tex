@@ -1,0 +1,49 @@
+
+\begin{table}[H]
+\centering
+\caption{\textbf{Omni agentic performance of Qwen3.8-Omni-Flash and baseline models.
+The highest scores are shown in bold.}}
+\vspace{-.1in}
+\label{tab:omni_agentic}
+\begin{adjustbox}{max width=\textwidth}
+\begin{threeparttable}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\multicolumn{1}{c}{%
+\begin{tabular}[c]{@{}c@{}}
+\textbf{Benchmark}
+\end{tabular}}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.8-Omni-}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Qwen3.5-Omni-}\\
+\textbf{Plus}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Gemini 3.8}\\
+\textbf{Flash}
+\end{tabular}
+& \begin{tabular}[c]{@{}c@{}}
+\textbf{Seed 2.0 Lite}
+\end{tabular}
+\\ \midrule
+% \multicolumn{5}{c}{\textit{Agentic Omni Intelligence}} \\ \midrule
+WildClawBench-MM & \textbf{71.0} & 34.5 & 58.9          & 41.9 \\
+UniClawBench     & \textbf{69.6} & 67.1 & 69.0          & 61.2 \\
+AgenticVBench    & 36.8          & 14.5 & \textbf{45.0} & 10.0 \\
+OmniGAIA         & 74.0          & 57.2 & \textbf{78.6} & 64.4 \\ \bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item[1] WildClawBench-MM: evaluated with Claude Code on the subset of
+WildClawBench tasks involving images, video, or audio.
+\item[2] UniClawBench: evaluated with OpenClaw.
+\item[3] AgenticVBench: evaluated with Claude Code.
+\item[4] OmniGAIA: evaluated without an external agent harness.
+\end{tablenotes}
+\end{threeparttable}
+\end{adjustbox}
+\end{table}

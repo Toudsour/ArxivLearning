@@ -1,0 +1,132 @@
+\section{Experiments: You Only RL Once}
+In this section, we describe the scaled RL training run, including training setup~(\S\ref{subsec:train_setting}), evaluation settings~(\S\ref{sec:evaluation_setup}), RL performance~(\S\ref{subsec:rl_perf}), expert load stability~(\S\ref{sec:rlinfra:freeze_router}) and analyze the failures~(\S\ref{sec:rlinfra:failure_analysis}).
+The running log can be found at \url{https://mimo.xiaomi.com/rl/mimo-v26}.
+\subsection{Training Setup}
+\label{subsec:train_setting}
+\paragraph{RL Settings} Our RL tasks span various domains, including agentic and competitive coding~(68\%), general tool use~(12\%), aesthetic design~(13\%), context following~(3\%), and cyber security~(4\%).
+We sample a prompt batch of 1568 with 16 rollouts per prompt, totaling a global train batch of 25K trajectories.
+Training uses GRPO with asynchronous partial rollouts at a staleness of 4.
+\paragraph{Optimizer} We use the Muown optimizer with a learning rate of
+$3\times 10^{-6}$, no weight decay or learning rate warmup, and a
+gradient clipping threshold of $1.0$. For the Muon component, we use a
+momentum coefficient of $0.95$ with Nesterov momentum enabled, perform
+$10$ Newton--Schulz iterations per update, and apply an additional update
+scaling factor of $0.5$. For the Adam component, we set
+$\beta_1=\beta_2=0.95$ and $\epsilon=10^{-8}$.
+To stabilize MXFP4 training, we
+initialize RL by carrying over the FP32 master weights and Muown's row state
+from the SFT checkpoint.
+During RL training, we freeze the router to maintain stable expert loads.
+
+\paragraph{Policy Optimization Algorithm}
+We adopt Group Relative Policy Optimization (GRPO) in Eq.~\eqref{eq:rl_formula}, with the advantage computation detailed in \S\ref{subsec:grader_compute}.
+For loss aggregation we use \textit{prompt-mean} aggregation, which averages the surrogate at the prompt level rather than over all response tokens; this prevents response length from growing too quickly during RL.
+For importance sampling, the ratio is computed per token: 
+$r_{t, i} = \mathrm{sg}[\pi_{\theta}(o_{i, t}) / \mu_{\theta_{\mathrm{old}}}(o_{i, t})]$.
+The training probability of each token is produced by the current model in the training framework, and the inference probability is the one produced by the rollout model when that token was generated; for partial rollouts we do not recompute inference probabilities.
+We clip the importance sampling ratio with four decoupled bounds, $\epsilon_{+}^{l},\epsilon_{+}^{h}$ for positive advantages and $\epsilon_{-}^{l},\epsilon_{-}^{h}$ for negative ones, giving the clip mask $M=\mathds{1}\big[(A\geq 0 \wedge \epsilon_{+}^{l}\le r\le \epsilon_{+}^{h}) \vee (A<0 \wedge \epsilon_{-}^{l}\le r\le \epsilon_{-}^{h})\big]$.
+Positive and negative bounds are both initialized to $[0.2,\,5.0]$ and tuned independently at runtime based on policy entropy: when entropy is too low, we widen the positive bounds and narrow the negative ones to pull entropy back to the normal range, and we do the opposite when entropy is too high.
+Throughout training we also monitor the token clipping rate of each direction.
+\subsection{Evaluation Settings}
+\label{sec:evaluation_setup}
+
+
+\paragraph{Benchmark Suite}
+We evaluate agentic capabilities across four categories: code agent, cybersecurity, general agent, and visual agent. Our evaluation combines public benchmarks with three internal benchmarks: MiMo Code Bench, MiMo Cyber Bench, and MiMo Visual Coding.
+
+\paragraph{Code Agent}
+We evaluate software-engineering capabilities using DeepSWE v1.1~\citep{DBLP:journals/corr/abs-2607-07946}, ProgramBench~\citep{DBLP:journals/corr/abs-2605-03546}, and MiMo Code Bench. DeepSWE focuses on long-horizon development tasks. ProgramBench assesses end-to-end software construction: agents must reconstruct a program from its compiled binary and documentation, producing an implementation that reproduces the reference program's behavior. MiMo Code Bench provides an additional in-house evaluation of coding agents across a diverse range of coding tasks.
+
+\paragraph{Cybersecurity}
+We evaluate complementary aspects of vulnerability reproduction and exploitation using CyberGym~\citep{DBLP:journals/corr/abs-2506-02548}\footnote{We corrected the flawed evaluation environments based on the method described in Section \ref{subsubsec:cyber_task}.}, ExploitGym~\citep{DBLP:journals/corr/abs-2605-11086}, ExploitBench~\citep{DBLP:journals/corr/abs-2605-14153}, SEC Bench Pro~\citep{DBLP:journals/corr/abs-2605-26548}, and MiMo Cyber Bench. CyberGym measures agents' ability to reproduce vulnerabilities in real-world software, while SEC Bench Pro emphasizes reproducing complex vulnerabilities from bug reports. ExploitGym assesses exploit development beyond merely reproducing a crash, and ExploitBench evaluates progress through multiple exploitation stages and the resulting security impact. MiMo Cyber Bench supplements these public benchmarks with an in-house cybersecurity evaluation.
+
+\paragraph{General Agent}
+We evaluate general-purpose agents across tool use, professional knowledge
+work, terminal-based problem solving, and computer use. 
+AutomationBench~\citep{shepard2026automationbench} evaluates
+cross-application workflow orchestration through REST APIs in simulated
+SaaS environments, including API discovery and adherence to business rules.
+Toolathlon-Verified~\citep{li2025toolathlon,hkustnlp2026toolathlonverified}
+evaluates long-horizon, multi-application workflows using diverse tools,
+including those exposed through the Model Context Protocol (MCP).
+GDPval-AA v2.1~\citep{patwardhan2025gdpval,artificialanalysis2026gdpvalaa},
+Artificial Analysis's evaluation framework for GDPval, assesses the quality
+of professional deliverables on economically valuable tasks.
+JobBench~\citep{li2026jobbench} evaluates workplace workflows that domain
+experts identify as high-priority for delegation to AI agents.
+Agents' Last Exam~\citep{sun2026agentslastexam} evaluates long-horizon,
+economically valuable professional tasks with verifiable outcomes.
+Terminal-Bench 4.0 and 2.1~\citep{marten2026terminalbench4,merrill2026terminalbench}
+evaluate the completion of complex tasks in terminal environments.
+OSWorld-Verified~\citep{xie2024osworld,xlang2025osworldverified} evaluates
+interactive computer use across real web and desktop applications.
+
+
+
+
+
+\paragraph{Visual Agent}
+We evaluate visual coding capabilities using MiMo Visual Coding, an internally developed benchmark spanning open-ended design and high-fidelity visual replication. The benchmark includes tasks such as WebDev and Image2Code, which involve building websites to fulfill user requests and translating reference images into visually faithful code implementations, respectively.
+
+\paragraph{Baseline Configuration}
+All baseline models with configurable reasoning effort are evaluated at the highest supported setting (\texttt{max}).
+
+
+
+\subsection{RL Performance}
+\label{subsec:rl_perf}
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=\linewidth]{figures/rl_training_progress.pdf}
+    \caption{Benchmark scores (top) and total token counts in thousands (bottom) during RL training on DeepSWE v1.1, AutomationBench v1.0.6, and our in-house MiMo Visual Coding benchmark. Light and dark orange curves represent Flash and Pro, respectively. }
+    \label{fig:rl-curve}
+\end{figure}
+The performance changes are monitored during the process to validate the scaled RL compute.
+As shown in Figure~\ref{fig:rl-curve}, both Flash and Pro achieve overall improvements on DeepSWE v1.1, AutomationBench v1.0.6, and MiMo Visual Coding during RL training, despite fluctuations between checkpoints. These gains generally accompany increasing total token counts, showing that stronger task performance develops alongside greater token usage. 
+We further investigate the effect of multi-harness training,
+with results demonstrated in Figure~\ref{fig:harness_comparison}. The dedicated training improves DeepSWE v1.1 performance across both the four training mini-harnesses and the three held-out harnesses: codex, claude code, and mini-swe-agent. Despite fluctuations between checkpoints, all three held-out harnesses improve over the course of training, with their mean Pass@1 increasing from approximately 50\% to 66\%. The gap between the mean performance on training and held-out harnesses also narrows, providing evidence that the learned coding capabilities transfer across harness implementations.
+These results support our design of using lightweight, modular mini-harnesses to introduce controlled diversity during RL.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/harness_comparison.pdf}
+    \caption{Pass@1 on DeepSWE v1.1 during Multi-Harness Training, evaluated with (a) training harnesses and (b) held-out harnesses. Lighter curves show individual harness results; thick orange curves show the mean within each panel.}
+    \label{fig:harness_comparison}
+\end{figure}
+
+
+
+
+
+\subsection{Router Freezing for Stable RL}
+\label{sec:rlinfra:freeze_router}
+
+
+Figure~\ref{fig:freeze_router_l9} compares two MiMo-V2.6-Pro RL runs that differ only in whether the MoE router is frozen, tracking three expert-load statistics at decoder layer~9: the coefficient of variation (CV), the peak load factor (max/mean), and the fraction of cold experts below $0.1\times$ the mean (loads normalized per step). We observe a severe load-collapse problem when the router is trainable: all three metrics rise monotonically over the first 20 steps, with CV increasing from $0.78$ to $2.0$, peak load from $6\times$ to $16\times$, and the cold-expert fraction from $0.5\%$ to $22\%$. To diagnose the cause, we restore the router parameters of the step-20 checkpoint to their initial pre-RL values while keeping all other parameters unchanged: load balance recovers to near-initial levels while benchmark performance remains unchanged, indicating that the collapse is driven by router drift rather than by degradation of the expert weights. We therefore freeze the router for RL training; the frozen-router run keeps all three statistics flat (CV $\approx 0.7$, peak load $\approx 5.5\times$, cold fraction near $1\%$) with benchmark performance growing normally.
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=\linewidth]{figures/L9_balance_panel_paper.pdf}
+    \caption{MiMo-V2.6-Pro expert-load balance at decoder layer 9 (384 experts) during RL, comparing runs with and without freezing the router. (a) Coefficient of variation of expert load. (b) Peak load factor (max/mean). (c) Fraction of cold experts with load below $0.1\times$ the mean.}
+    \label{fig:freeze_router_l9}
+\end{figure}
+\subsection{RL Failure Analysis}
+\label{sec:rlinfra:failure_analysis}
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=\linewidth]{figures/flash_pro_run_timeline.pdf}
+    \caption{MiMo-V2.6-Pro and MiMo-V2.6-Flash timelines over 30 training steps, aligned by elapsed time. Light orange denotes completed steps; other colors denote failure and recovery intervals by cause.}
+    \label{fig:flash_pro_run_timeline}
+\end{figure}
+
+Figure~\ref{fig:flash_pro_run_timeline} summarizes interruptions in the MiMo-V2.6-Pro and MiMo-V2.6-Flash training runs.
+%
+\textit{Infrastructure failures} were primarily GPU-memory double-bit errors (DBEs). Flash was also restarted after a Kubernetes failure caused pods in the Cyber-task cluster to crash between steps 15 and 16. Pro was restarted after the grader became unreachable over the network after step 14.
+%
+\textit{Rollout failures} arose in the partial-rollout setting: shorter rollouts completed first after startup, biasing length estimates in Predictive Rollout Dispatch (\S\ref{sec:mixrl_infra}) and exhausting both the GPU and pinned host-memory KV pools. Despite early refinements, one harness later produced rollouts less than half as long as those from other harnesses on the same code dataset, skewing estimates in the second and third steps after restart.
+%
+\textit{Training failures} were GPU out-of-memory (OOM) errors from MoE imbalance within a micro-batch: at one layer, an expert-parallel (EP) rank received over $30\times$ the mean token load despite a relatively balanced full batch. We adjusted parallelism to reduce activation memory and accommodate these peaks.
+%
+\textit{Driver failures} occurred during packing late in Flash as longer sequences increased per-node data volume beyond host-memory capacity. Although packing was distributed across nodes (\S\ref{sec:rlinfra:largebs}), local memory demand still caused CPU OOM and interrupted the run.

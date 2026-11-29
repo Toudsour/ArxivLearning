@@ -1,0 +1,121 @@
+\documentclass{article} %
+\usepackage{colm2024_conference}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{wrapfig}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{multicol}
+
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{colortbl}
+\usepackage[utf8]{inputenc}
+\definecolor{lightgray}{rgb}{0.9,0.9,0.9}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{setspace}
+\usepackage{url}
+\usepackage{multirow}
+\usepackage{colortbl}
+\usepackage{tabularx}
+\usepackage{blindtext}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18} 
+\usepackage{tikz}
+\usetikzlibrary{er,positioning,bayesnet}
+\usepackage{makecell}
+\usepackage{tipa}
+\usepackage{siunitx}
+\usepackage{nicefrac}
+\usepackage{tocloft}
+\usepackage{listings}
+\usepackage[raster,skins]{tcolorbox} %
+\usepackage{xltabular}
+\usepackage{adjustbox}
+\usepackage{xurl}
+\usepackage{setspace}
+
+\usepackage{lipsum}
+% \documentclass{article}
+% \usepackage{graphicx} % Required for inserting images
+% \usepackage{graphicx} % Required for inserting images
+\usepackage{arydshln} % For \cdashline
+\usepackage[table]{xcolor}
+% \usepackage{adjustbox}
+\usepackage{varwidth}
+
+
+\input{math_commands.tex}
+
+\newcommand{\specialcell}[2][c]{%
+  \begin{tabular}[#1]{@{}c@{}}#2\end{tabular}}
+
+\title{Hunyuan-A13B Technical Report}
+
+\author{
+\bf Tencent Hunyuan Team
+}
+
+
+
+% \newcommand{\fix}{\marginpar{FIX}}
+% \newcommand{\new}{\marginpar{NEW}}
+
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+
+
+We present Hunyuan-A13B, an open-source large language model employing a Mixture-of-Experts (MoE) architecture that optimizes the trade-off between computational efficiency and model performance. The architecture leverages 80 billion total parameters while activating only 13 billion parameters during inference, enabling cost-effective deployment without compromising capability. Specifically, Hunyuan-A13B is pretrained on a rigorously filtered 20T token corpus with enhanced STEM-focused data curation, which significantly improves its factual reliability and reasoning abilities. In the post-training stage, Hunyuan-A13B utilizes high-quality data for supervised fine-tuning (SFT) and large-scale reinforcement learning, comprehensively enhancing the model's performance in all dimensions. To enhance computational efficiency, we implement a dual-mode Chain-of-Thought (CoT) framework that dynamically adjusts reasoning depth based on task requirements. This framework provides a rapid ``fast-thinking'' mode that handles routine inquiries with low latency, and a deeper ``slow-thinking'' mode for more involved multi-step reasoning problems. Benchmark evaluations demonstrate that the Hunyuan-A13B achieves competitive performance across diverse domains including mathematical and scientific reasoning, programming, and general language tasks. In mathematical and scientific reasoning tasks, it achieves results comparable to state-of-the-art models with substantially larger parameter counts. The model also approaches the programming competency of these larger counterparts while exhibiting robust agent capabilities in task planning and tool utilization scenarios. Notably, our model exhibits superior inference throughput, making it particularly suitable for latency-sensitive applications. We release Hunyuan-A13B to the open-source community to encourage ongoing advancements in LLMs and to facilitate efficient, research-driven practical applications.
+
+
+
+\end{abstract}
+
+
+
+% \vfill
+
+% \begin{figure}[hbp]
+%     \centering
+%     \includegraphics[width=0.99\textwidth]{figures/Intro_P1.png}
+%     \caption{Benchmark performance of Hunyuan-TurboS.}
+%     \label{fig:intro}
+% \end{figure}
+
+% \vfill
+
+% \newpage
+
+% \begin{spacing}{0.9}
+% \tableofcontents
+% \end{spacing}
+
+% \newpage
+
+\input{content/intro.tex}
+\input{content/pretraining}
+\input{content/posttrain}
+% \input{content/rl.tex}
+\input{content/experiments.tex}
+% \input{content/arch.tex}
+\input{content/conclusion.tex}
+% \input{content/authors.tex}
+
+\clearpage
+\bibliography{biblio}
+\bibliographystyle{colm2024_conference}
+
+\clearpage
+% \appendix
+% \input{content/appendix.tex}
+
+
+\end{document}

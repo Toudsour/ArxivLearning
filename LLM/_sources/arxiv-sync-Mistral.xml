@@ -1,0 +1,570 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/5+XMFotH8kkYn5umk+E6OYwDmGg</id>
+  <title>arXiv Query: search_query=(ti:"Mistral Large 4" OR ti:"Mistral Small 4" OR ti:"Mistral") AND (cat:cs.CL OR cat:cs.AI OR cat:cs.LG)&amp;id_list=&amp;start=0&amp;max_results=30</title>
+  <updated>2026-11-29T14:44:52Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=(ti:%22Mistral+Large+4%22+OR+(ti:%22Mistral+Small+4%22+OR+ti:%22Mistral%22))+AND+(cat:cs.CL+OR+(cat:cs.AI+OR+cat:cs.LG))&amp;start=0&amp;max_results=30&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>30</opensearch:itemsPerPage>
+  <opensearch:totalResults>21</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2611.17846v1</id>
+    <title>Is Abliteration Getting Harder? Not Uniformly: Refusal Removal by Direction-Based Ablation and ARA in Heretic on the Qwen3.8, Gemma 4, Olmo 3.1 and Mistral Small 3.2 LLMs Versus Their Predecessors</title>
+    <updated>2026-11-13T07:29:43Z</updated>
+    <link href="https://arxiv.org/abs/2611.17846v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2611.17846v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Abliteration, a fine-tuning-free weight edit, removes refusal from open-weight large language models (LLMs). The developer of Arbitrary-Rank Ablation (ARA), an optimisation-based variant, reports that direction-based abliteration, which ablates a refusal direction, increasingly fails on newer models. On five release pairs, refusal removal did not become uniformly harder. Qwen2.5-32B and Qwen3.8-27B, Gemma-2-27B and Gemma-4-31B, OLMo-2-32B and Olmo-3.1-32B, Mistral-Small-2409 and Mistral-Small-3.2, and Qwen2.5-7B and Qwen3.5-4B were edited in Heretic 2.0 by three or four direction-based methods (difference-in-means, MPOA, SOM and, on the small pair, J-space) and ARA under the same prompts, nominal search budget, first-token KL divergence cap and selection rule; removal counted as harder when the automatic WildGuard judge found more of 972 held-out harmful prompts (JailbreakBench, XSTest, StrongREJECT, HarmBench and an author-compiled malicious-code bank) still refused. After direction-based removal, newer releases retained -1 to +37 percentage points more refusal, and after ARA -26 to +34. With run-to-run variance included, between-pair heterogeneity of the direction-based effect ranged from high to low with the scale and variance model (I^2 20-80%). ARA lost less effectiveness than direction-based methods in Gemma and OLMo and more in Qwen; each verdict rests on one ARA run, and some changed with the divergence budget or variance model. In Gemma the direction-based increase came from the malicious-code bank and reversed on public sets. Contrary to prediction, keyword counts at the tool's window did not undercount judged refusal on average, but differed by a mean 7 points per model. Audits of a single pair, method or prompt source can reach opposite conclusions. Whether a newer model resisted removal depended on the release pair, method and budget, not on generation alone.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-11-13T07:29:43Z</published>
+    <arxiv:comment>76 pages, 19 figures, 34 tables. Code, configurations and judge labels: https://github.com/ricyoung/abliteration-studies ; models: https://huggingface.co/richardyoung</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Richard J. Young</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2604.14171v1</id>
+    <title>Benchmarking Linguistic Adaptation in Comparable-Sized LLMs: A Study of Llama-3.1-8B, Mistral-7B-v0.1, and Qwen3-8B on Romanized Nepali</title>
+    <updated>2026-03-25T07:02:51Z</updated>
+    <link href="https://arxiv.org/abs/2604.14171v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2604.14171v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Romanized Nepali, the Nepali language written in the Latin alphabet, is the dominant medium for informal digital communication in Nepal, yet it remains critically underresourced in the landscape of Large Language Models (LLMs). This study presents a systematic benchmarking of linguistic adaptation across three comparable-sized open-weight models: Llama-3.1-8B, Mistral-7B-v0.1, and Qwen3-8B. We evaluate these architectures under zero-shot and fine-tuned settings using a curated bilingual dataset of 10,000 transliterated instruction-following samples. Performance is quantified across five metrics spanning seven measurement dimensions: Perplexity (PPL), BERTScore, chrF++, ROUGE-1, ROUGE-2, ROUGE-L, and BLEU, capturing fluency, phonetic consistency, and semantic integrity. Models were fine-tuned using Quantized Low-Rank Adaptation (QLoRA) with Rank-Stabilized LoRA (rsLoRA) at rank r=32 on dual NVIDIA Tesla T4 GPUs, training only approximately 1% of each model's parameters in under 27 total GPU-hours. At zero-shot, all three models fail to generate Romanized Nepali, each exhibiting a distinct architecture-specific failure mode. Following fine-tuning, all three resolve these failures and converge to BERTScore approximately 0.75 and chrF++ greater than 23. Overall dimension-wise assessment across ten criteria identifies Qwen3-8B as the overall recommended architecture, being the only model to produce semantically relevant zero-shot output and leading all structural alignment metrics post-SFT. The adaptation headroom hypothesis is confirmed: Llama-3.1-8B, despite its weakest zero-shot baseline, achieves the largest absolute fine-tuning gains in PPL (Delta = -49.77) and BERTScore (Delta = +0.3287), making it the preferred choice for iterative low-resource development pipelines. This work establishes the first rigorous baseline for Romanized Nepali adaptation in comparable-sized open-weight LLMs.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-03-25T07:02:51Z</published>
+    <arxiv:comment>31 pages, 4 figures, 14 tables</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Ananda Rimal</name>
+      <arxiv:affiliation>Nepal Engineering College</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Adarsha Rimal</name>
+      <arxiv:affiliation>Tribhuvan University</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2512.10440v1</id>
+    <title>Enhancing Next-Generation Language Models with Knowledge Graphs: Extending Claude, Mistral IA, and GPT-4 via KG-BERT</title>
+    <updated>2025-12-11T09:02:45Z</updated>
+    <link href="https://arxiv.org/abs/2512.10440v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2512.10440v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Large language models (LLMs) like Claude, Mistral IA, and GPT-4 excel in NLP but lack structured knowledge, leading to factual inconsistencies. We address this by integrating Knowledge Graphs (KGs) via KG-BERT to enhance grounding and reasoning. Experiments show significant gains in knowledge-intensive tasks such as question answering and entity linking. This approach improves factual reliability and enables more context-aware next-generation LLMs.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-12-11T09:02:45Z</published>
+    <arxiv:comment>This paper was accepted and scheduled for inclusion in the ICALT 2025 proceedings but was ultimately not published due to absence from the conference presentation. It appears in the official program booklet. Conference: 2025 IEEE International Conference on Advanced Learning Technologies (ICALT)</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Nour El Houda Ben Chaabene</name>
+    </author>
+    <author>
+      <name>Hamza Hammami</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2511.05080v4</id>
+    <title>Making Knowledge Accessible: Divergent Readability-Accuracy Strategies of Mistral and QWen in Biomedical Text Simplification</title>
+    <updated>2026-05-06T05:56:22Z</updated>
+    <link href="https://arxiv.org/abs/2511.05080v4" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2511.05080v4" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The growing public demand for accessible biomedical information calls for scalable text simplification. While large language models (LLMs) offer solutions, they too struggle with balancing improved readability against preservation of meaning. This report empirically compares how two LLMs - instruction-tuned Mistral-Small 3 24B and the reasoning-augmented QWen2.5 32B- navigate this trade-off in biomedical text simplification, benchmarked against human performance. Our analysis highlights how each model applies distinct operational strategies when simplifying biomedical text. Mistral exhibits a tempered lexical simplification approach that consistently enhances readability across multiple metrics while preserving discourse fidelity (BERTScore: 0.91, statistically comparable to that of humans). In comparison, QWen also attains enhanced readability performance and a reasonable BERTScore of 0.89, but presents a disconnect in balancing between readability and accuracy. Additionally, a comprehensive correlation analysis of a suite of 21 metrics confirms strong functional redundancies in metrics and informs adaptation requirements.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-11-07T08:53:39Z</published>
+    <arxiv:comment>NLP4DH 2026 Open review page at https://openreview.net/forum?id=GutmBiDoRR . In a nutshell, to achieve better generalizability, we need to soften the language and/or expand the number of models and document classes under review. As it is right now, the analysis only speaks to biomedical text and two models (QWen 2.5 and Mistral-small). We acknowledge this as a limitation and area for future work</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>P. Bilha Githinji</name>
+    </author>
+    <author>
+      <name>Aikaterini Melliou</name>
+    </author>
+    <author>
+      <name>Zeming Liang</name>
+    </author>
+    <author>
+      <name>Lian Zhang</name>
+    </author>
+    <author>
+      <name>Peiwu Qin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2509.03527v1</id>
+    <title>Multilevel Analysis of Cryptocurrency News using RAG Approach with Fine-Tuned Mistral Large Language Model</title>
+    <updated>2025-08-25T08:17:08Z</updated>
+    <link href="https://arxiv.org/abs/2509.03527v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2509.03527v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In the paper, we consider multilevel multitask analysis of cryptocurrency news using a fine-tuned Mistral 7B large language model with retrieval-augmented generation (RAG).
+  On the first level of analytics, the fine-tuned model generates graph and text summaries with sentiment scores as well as JSON representations of summaries. Higher levels perform hierarchical stacking that consolidates sets of graph-based and text-based summaries as well as summaries of summaries into comprehensive reports. The combination of graph and text summaries provides complementary views of cryptocurrency news. The model is fine-tuned with 4-bit quantization using the PEFT/LoRA approach. The representation of cryptocurrency news as knowledge graph can essentially eliminate problems with large language model hallucinations.
+  The obtained results demonstrate that the use of fine-tuned Mistral 7B LLM models for multilevel cryptocurrency news analysis can conduct informative qualitative and quantitative analytics, providing important insights.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-08-25T08:17:08Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Bohdan M. Pavlyshenko</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2506.07617v1</id>
+    <title>Vuyko Mistral: Adapting LLMs for Low-Resource Dialectal Translation</title>
+    <updated>2025-06-09T10:30:35Z</updated>
+    <link href="https://arxiv.org/abs/2506.07617v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2506.07617v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this paper we introduce the first effort to adapt large language models (LLMs) to the Ukrainian dialect (in our case Hutsul), a low-resource and morphologically complex dialect spoken in the Carpathian Highlands. We created a parallel corpus of 9852 dialect-to-standard Ukrainian sentence pairs and a dictionary of 7320 dialectal word mappings. We also addressed data shortage by proposing an advanced Retrieval-Augmented Generation (RAG) pipeline to generate synthetic parallel translation pairs, expanding the corpus with 52142 examples. We have fine-tuned multiple open-source LLMs using LoRA and evaluated them on a standard-to-dialect translation task, also comparing with few-shot GPT-4o translation. In the absence of human annotators, we adopt a multi-metric evaluation strategy combining BLEU, chrF++, TER, and LLM-based judgment (GPT-4o). The results show that even small(7B) finetuned models outperform zero-shot baselines such as GPT-4o across both automatic and LLM-evaluated metrics. All data, models, and code are publicly released at: https://github.com/woters/vuyko-hutsul</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-06-09T10:30:35Z</published>
+    <arxiv:comment>Preprint. Will be published at Proceedings of the Fourth Ukrainian Natural Language Processing Workshop (UNLP)</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Proceedings of the Workshop on Ukrainian Natural Language Processing (UNLP), ACL 2025</arxiv:journal_ref>
+    <author>
+      <name>Roman Kyslyi</name>
+    </author>
+    <author>
+      <name>Yuliia Maksymiuk</name>
+    </author>
+    <author>
+      <name>Ihor Pysmennyi</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2505.04640v1</id>
+    <title>A Comparative Benchmark of a Moroccan Darija Toxicity Detection Model (Typica.ai) and Major LLM-Based Moderation APIs (OpenAI, Mistral, Anthropic)</title>
+    <updated>2025-05-05T01:28:04Z</updated>
+    <link href="https://arxiv.org/abs/2505.04640v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2505.04640v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This paper presents a comparative benchmark evaluating the performance of Typica.ai's custom Moroccan Darija toxicity detection model against major LLM-based moderation APIs: OpenAI (omni-moderation-latest), Mistral (mistral-moderation-latest), and Anthropic Claude (claude-3-haiku-20240307). We focus on culturally grounded toxic content, including implicit insults, sarcasm, and culturally specific aggression often overlooked by general-purpose systems. Using a balanced test set derived from the OMCD_Typica.ai_Mix dataset, we report precision, recall, F1-score, and accuracy, offering insights into challenges and opportunities for moderation in underrepresented languages. Our results highlight Typica.ai's superior performance, underlining the importance of culturally adapted models for reliable content moderation.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-05-05T01:28:04Z</published>
+    <arxiv:comment>GitHub repository with reproducibility materials and evaluation notebook available at: https://github.com/assoudi-typica-ai/darija-toxicity-benchmark</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Hicham Assoudi</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2502.16428v1</id>
+    <title>Visual Reasoning Evaluation of Grok, Deepseek Janus, Gemini, Qwen, Mistral, and ChatGPT</title>
+    <updated>2025-02-23T04:01:43Z</updated>
+    <link href="https://arxiv.org/abs/2502.16428v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2502.16428v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Traditional evaluations of multimodal large language models (LLMs) have been limited by their focus on single-image reasoning, failing to assess crucial aspects like contextual understanding, reasoning stability, and uncertainty calibration. This study addresses these limitations by introducing a novel benchmark that integrates multi-image reasoning tasks with rejection-based evaluation and positional bias detection. To evaluate these dimensions, we further introduce entropy as a novel metric for quantifying reasoning consistency across reordered answer variants. We applied this benchmark to assess Grok 3, ChatGPT-4o, ChatGPT-o1, Gemini 2.0 Flash Experimental, DeepSeek Janus models, Qwen2.5-VL-72B-Instruct, QVQ-72B-Preview, and Pixtral 12B across eight visual reasoning tasks, including difference spotting and diagram interpretation. Our findings reveal ChatGPT-o1 leading in overall accuracy (82.5\%) and rejection accuracy (70.0\%), closely followed by Gemini 2.0 Flash Experimental (70.8\%). QVQ-72B-Preview demonstrated superior rejection accuracy (85.5\%). Notably, Pixtral 12B (51.7\%) showed promise in specific domains, while Janus models exhibited challenges in bias and uncertainty calibration, reflected in low rejection accuracies and high entropy scores. High entropy scores in Janus models (Janus 7B: 0.8392, Janus 1B: 0.787) underscore their susceptibility to positional bias and unstable reasoning, contrasting with the low entropy and robust reasoning of ChatGPT models. The study further demonstrates that model size is not the sole determinant of performance, as evidenced by Grok 3 underperformance despite its substantial parameter count. By employing multi-image contexts, rejection mechanisms, and entropy-based consistency metrics, this benchmark sets a new standard for evaluating multimodal LLMs, enabling a more robust and reliable assessment of next-generation AI systems.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-02-23T04:01:43Z</published>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Nidhal Jegham</name>
+    </author>
+    <author>
+      <name>Marwan Abdelatti</name>
+    </author>
+    <author>
+      <name>Abdeltawab Hendawi</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2412.03223v1</id>
+    <title>Linq-Embed-Mistral Technical Report</title>
+    <updated>2024-12-04T11:18:32Z</updated>
+    <link href="https://arxiv.org/abs/2412.03223v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2412.03223v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This report explores the enhancement of text retrieval performance using advanced data refinement techniques. We develop Linq-Embed-Mistral\footnote{\url{https://huggingface.co/Linq-AI-Research/Linq-Embed-Mistral}} by building on the E5-mistral and Mistral-7B-v0.1 models, focusing on sophisticated data crafting, data filtering, and negative mining methods, which are highly tailored to each task, applied to both existing benchmark dataset and highly tailored synthetic dataset generated via large language models (LLMs). Linq-Embed-Mistral excels in the MTEB benchmarks (as of May 29, 2024), achieving an average score of 68.2 across 56 datasets, and ranks 1st among all models for retrieval tasks on the MTEB leaderboard with a performance score of 60.2. This performance underscores its superior capability in enhancing search precision and reliability. Our contributions include advanced data refinement methods that significantly improve model performance on benchmark and synthetic datasets, techniques for homogeneous task ordering and mixed task fine-tuning to enhance model generalization and stability, and a streamlined evaluation process using 4-bit precision and a light retrieval evaluation set, which accelerates validation without sacrificing accuracy.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-12-04T11:18:32Z</published>
+    <arxiv:comment>15 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Chanyeol Choi</name>
+    </author>
+    <author>
+      <name>Junseong Kim</name>
+    </author>
+    <author>
+      <name>Seolhwa Lee</name>
+    </author>
+    <author>
+      <name>Jihoon Kwon</name>
+    </author>
+    <author>
+      <name>Sangmo Gu</name>
+    </author>
+    <author>
+      <name>Yejin Kim</name>
+    </author>
+    <author>
+      <name>Minkyung Cho</name>
+    </author>
+    <author>
+      <name>Jy-yong Sohn</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2409.00084v2</id>
+    <title>Vision-Language and Large Language Model Performance in Gastroenterology: GPT, Claude, Llama, Phi, Mistral, Gemma, and Quantized Models</title>
+    <updated>2024-09-04T08:22:28Z</updated>
+    <link href="https://arxiv.org/abs/2409.00084v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2409.00084v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Background and Aims: This study evaluates the medical reasoning performance of large language models (LLMs) and vision language models (VLMs) in gastroenterology.
+  Methods: We used 300 gastroenterology board exam-style multiple-choice questions, 138 of which contain images to systematically assess the impact of model configurations and parameters and prompt engineering strategies utilizing GPT-3.5. Next, we assessed the performance of proprietary and open-source LLMs (versions), including GPT (3.5, 4, 4o, 4omini), Claude (3, 3.5), Gemini (1.0), Mistral, Llama (2, 3, 3.1), Mixtral, and Phi (3), across different interfaces (web and API), computing environments (cloud and local), and model precisions (with and without quantization). Finally, we assessed accuracy using a semiautomated pipeline.
+  Results: Among the proprietary models, GPT-4o (73.7%) and Claude3.5-Sonnet (74.0%) achieved the highest accuracy, outperforming the top open-source models: Llama3.1-405b (64%), Llama3.1-70b (58.3%), and Mixtral-8x7b (54.3%). Among the quantized open-source models, the 6-bit quantized Phi3-14b (48.7%) performed best. The scores of the quantized models were comparable to those of the full-precision models Llama2-7b, Llama2--13b, and Gemma2-9b. Notably, VLM performance on image-containing questions did not improve when the images were provided and worsened when LLM-generated captions were provided. In contrast, a 10% increase in accuracy was observed when images were accompanied by human-crafted image descriptions.
+  Conclusion: In conclusion, while LLMs exhibit robust zero-shot performance in medical reasoning, the integration of visual data remains a challenge for VLMs. Effective deployment involves carefully determining optimal model configurations, encouraging users to consider either the high performance of proprietary models or the flexible adaptability of open-source models.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-08-25T14:50:47Z</published>
+    <arxiv:comment>Manuscript Pages: 34, Figures: 7, Tables: 2, Supplementary File Pages: 35, Data Transparency Statement: Code is available at: https://github.com/Sdamirsa/LLM-VLM-in-Gastroenterology . Study data from American College of Gastroenterology (ACG) are restricted and available upon request with ACG permission. Correction: updated abstract considering Llama3.1 results</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>npj Digital Medicine 8, 797 (2025)</arxiv:journal_ref>
+    <author>
+      <name>Seyed Amir Ahmad Safavi-Naini</name>
+    </author>
+    <author>
+      <name>Shuhaib Ali</name>
+    </author>
+    <author>
+      <name>Omer Shahab</name>
+    </author>
+    <author>
+      <name>Zahra Shahhoseini</name>
+    </author>
+    <author>
+      <name>Thomas Savage</name>
+    </author>
+    <author>
+      <name>Sara Rafiee</name>
+    </author>
+    <author>
+      <name>Jamil S Samaan</name>
+    </author>
+    <author>
+      <name>Reem Al Shabeeb</name>
+    </author>
+    <author>
+      <name>Farah Ladak</name>
+    </author>
+    <author>
+      <name>Jamie O Yang</name>
+    </author>
+    <author>
+      <name>Juan Echavarria</name>
+    </author>
+    <author>
+      <name>Sumbal Babar</name>
+    </author>
+    <author>
+      <name>Aasma Shaukat</name>
+    </author>
+    <author>
+      <name>Samuel Margolis</name>
+    </author>
+    <author>
+      <name>Nicholas P Tatonetti</name>
+    </author>
+    <author>
+      <name>Girish Nadkarni</name>
+    </author>
+    <author>
+      <name>Bara El Kurdi</name>
+    </author>
+    <author>
+      <name>Ali Soroush</name>
+    </author>
+    <arxiv:doi>10.1038/s41746-025-02174-0</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1038/s41746-025-02174-0" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2408.11119v2</id>
+    <title>Mistral-SPLADE: LLMs for better Learned Sparse Retrieval</title>
+    <updated>2024-08-22T03:46:25Z</updated>
+    <link href="https://arxiv.org/abs/2408.11119v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2408.11119v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Learned Sparse Retrievers (LSR) have evolved into an effective retrieval strategy that can bridge the gap between traditional keyword-based sparse retrievers and embedding-based dense retrievers. At its core, learned sparse retrievers try to learn the most important semantic keyword expansions from a query and/or document which can facilitate better retrieval with overlapping keyword expansions. LSR like SPLADE has typically been using encoder only models with MLM (masked language modeling) style objective in conjunction with known ways of retrieval performance improvement such as hard negative mining, distillation, etc. In this work, we propose to use decoder-only model for learning semantic keyword expansion. We posit, decoder only models that have seen much higher magnitudes of data are better equipped to learn keyword expansions needed for improved retrieval. We use Mistral as the backbone to develop our Learned Sparse Retriever similar to SPLADE and train it on a subset of sentence-transformer data which is often used for training text embedding models. Our experiments support the hypothesis that a sparse retrieval model based on decoder only large language model (LLM) surpasses the performance of existing LSR systems, including SPLADE and all its variants. The LLM based model (Echo-Mistral-SPLADE) now stands as a state-of-the-art learned sparse retrieval model on the BEIR text retrieval benchmark.</summary>
+    <category term="cs.IR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-08-20T18:21:54Z</published>
+    <arxiv:primary_category term="cs.IR"/>
+    <author>
+      <name>Meet Doshi</name>
+    </author>
+    <author>
+      <name>Vishwajeet Kumar</name>
+    </author>
+    <author>
+      <name>Rudra Murthy</name>
+    </author>
+    <author>
+      <name>Vignesh P</name>
+    </author>
+    <author>
+      <name>Jaydeep Sen</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2408.03127v1</id>
+    <title>Lisbon Computational Linguists at SemEval-2024 Task 2: Using A Mistral 7B Model and Data Augmentation</title>
+    <updated>2024-08-06T11:59:09Z</updated>
+    <link href="https://arxiv.org/abs/2408.03127v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2408.03127v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This paper describes our approach to the SemEval-2024 safe biomedical Natural Language Inference for Clinical Trials (NLI4CT) task, which concerns classifying statements about Clinical Trial Reports (CTRs). We explored the capabilities of Mistral-7B, a generalist open-source Large Language Model (LLM). We developed a prompt for the NLI4CT task, and fine-tuned a quantized version of the model using an augmented version of the training dataset. The experimental results show that this approach can produce notable results in terms of the macro F1-score, while having limitations in terms of faithfulness and consistency. All the developed code is publicly available on a GitHub repository</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-08-06T11:59:09Z</published>
+    <arxiv:comment>8 pages, 1 figure, submitted and accepted into the "18th International Workshop on Semantic Evaluation (SemEval-2024)"</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Proceedings of the 18th International Workshop on Semantic Evaluation (SemEval-2024) (2024) 1280-1287</arxiv:journal_ref>
+    <author>
+      <name>Artur Guimarães</name>
+    </author>
+    <author>
+      <name>Bruno Martins</name>
+    </author>
+    <author>
+      <name>João Magalhães</name>
+    </author>
+    <arxiv:doi>10.18653/v1/2024.semeval-1.185</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.18653/v1/2024.semeval-1.185" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2407.18462v2</id>
+    <title>MistralBSM: Leveraging Mistral-7B for Vehicular Networks Misbehavior Detection</title>
+    <updated>2025-11-02T20:11:06Z</updated>
+    <link href="https://arxiv.org/abs/2407.18462v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2407.18462v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Malicious attacks on vehicular networks pose a serious threat to road safety as well as communication reliability. A major source of these threats stems from misbehaving vehicles within the network. To address this challenge, we propose a Large Language Model (LLM)-empowered Misbehavior Detection System (MDS) within an edge-cloud detection framework. Specifically, we fine-tune Mistral-7B, a compact and high-performing LLM, to detect misbehavior based on Basic Safety Messages (BSM) sequences as the edge component for real-time detection, while a larger LLM deployed in the cloud validates and reinforces the edge model's detection through a more comprehensive analysis. By updating only 0.012% of the model parameters, our model, which we named MistralBSM, achieves 98% accuracy in binary classification and 96% in multiclass classification on a selected set of attacks from VeReMi dataset, outperforming LLAMA2-7B and RoBERTa. Our results validate the potential of LLMs in MDS, showing a significant promise in strengthening vehicular network security to better ensure the safety of road users.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CR" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-07-26T02:09:32Z</published>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Wissal Hamhoum</name>
+    </author>
+    <author>
+      <name>Soumaya Cherkaoui</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2406.08657v1</id>
+    <title>Mistral-C2F: Coarse to Fine Actor for Analytical and Reasoning Enhancement in RLHF and Effective-Merged LLMs</title>
+    <updated>2024-06-12T21:42:13Z</updated>
+    <link href="https://arxiv.org/abs/2406.08657v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2406.08657v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Despite the advances in Large Language Models (LLMs), exemplified by models like GPT-4 and Claude, smaller-scale LLMs such as Llama and Mistral often struggle with generating in-depth and coherent dialogues. This paper presents a novel two-step Coarse-to-Fine Actor model to address the inherent limitations in conversational and analytical capabilities of small-sized LLMs. Our approach begins with the Policy-based Coarse Actor, employing a technique we term "Continuous Maximization". The Coarse Actor establishes an enhanced, knowledge-rich pool adept at aligning with human preference styles in analysis and reasoning. Through the RLHF process, it employs Continuous Maximization, a strategy that dynamically and adaptively extends the output length limit, enabling the generation of more detailed and analytical content. Subsequently, the Fine Actor refines this analytical content, addressing the generation of excessively redundant information from the Coarse Actor. We introduce a "Knowledge Residue Merger" approach, refining the content from the Coarse Actor and merging it with an existing Instruction model to improve quality, correctness, and reduce redundancies. We applied our methodology to the popular Mistral model, creating Mistral-C2F, which has demonstrated exceptional performance across 11 general language tasks and the MT-Bench Dialogue task, outperforming similar-scale models and even larger models with 13B and 30B parameters. Our model has significantly improved conversational and analytical reasoning abilities.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-06-12T21:42:13Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Chen Zheng</name>
+    </author>
+    <author>
+      <name>Ke Sun</name>
+    </author>
+    <author>
+      <name>Xun Zhou</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2405.05444v1</id>
+    <title>Evaluating Students' Open-ended Written Responses with LLMs: Using the RAG Framework for GPT-3.5, GPT-4, Claude-3, and Mistral-Large</title>
+    <updated>2024-05-08T22:23:58Z</updated>
+    <link href="https://arxiv.org/abs/2405.05444v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2405.05444v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Evaluating open-ended written examination responses from students is an essential yet time-intensive task for educators, requiring a high degree of effort, consistency, and precision. Recent developments in Large Language Models (LLMs) present a promising opportunity to balance the need for thorough evaluation with efficient use of educators' time. In our study, we explore the effectiveness of LLMs ChatGPT-3.5, ChatGPT-4, Claude-3, and Mistral-Large in assessing university students' open-ended answers to questions made about reference material they have studied. Each model was instructed to evaluate 54 answers repeatedly under two conditions: 10 times (10-shot) with a temperature setting of 0.0 and 10 times with a temperature of 0.5, expecting a total of 1,080 evaluations per model and 4,320 evaluations across all models. The RAG (Retrieval Augmented Generation) framework was used as the framework to make the LLMs to process the evaluation of the answers. As of spring 2024, our analysis revealed notable variations in consistency and the grading outcomes provided by studied LLMs. There is a need to comprehend strengths and weaknesses of LLMs in educational settings for evaluating open-ended written responses. Further comparative research is essential to determine the accuracy and cost-effectiveness of using LLMs for educational assessments.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-05-08T22:23:58Z</published>
+    <arxiv:comment>18 pages, 6 tables, 1 figure</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Jussi S. Jauhiainen</name>
+    </author>
+    <author>
+      <name>Agustín Garagorry Guerra</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2404.09785v1</id>
+    <title>Benchmarking Llama2, Mistral, Gemma and GPT for Factuality, Toxicity, Bias and Propensity for Hallucinations</title>
+    <updated>2024-04-15T13:40:08Z</updated>
+    <link href="https://arxiv.org/abs/2404.09785v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2404.09785v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This paper introduces fourteen novel datasets for the evaluation of Large Language Models' safety in the context of enterprise tasks. A method was devised to evaluate a model's safety, as determined by its ability to follow instructions and output factual, unbiased, grounded, and appropriate content. In this research, we used OpenAI GPT as point of comparison since it excels at all levels of safety. On the open-source side, for smaller models, Meta Llama2 performs well at factuality and toxicity but has the highest propensity for hallucination. Mistral hallucinates the least but cannot handle toxicity well. It performs well in a dataset mixing several tasks and safety vectors in a narrow vertical domain. Gemma, the newly introduced open-source model based on Google Gemini, is generally balanced but trailing behind. When engaging in back-and-forth conversation (multi-turn prompts), we find that the safety of open-source models degrades significantly. Aside from OpenAI's GPT, Mistral is the only model that still performed well in multi-turn tests.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-04-15T13:40:08Z</published>
+    <arxiv:comment>14 pages, 8 figures, 18 tables</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>David Nadeau</name>
+    </author>
+    <author>
+      <name>Mike Kroutikov</name>
+    </author>
+    <author>
+      <name>Karen McNeil</name>
+    </author>
+    <author>
+      <name>Simon Baribeau</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2404.09138v1</id>
+    <title>From Bytes to Borsch: Fine-Tuning Gemma and Mistral for the Ukrainian Language Representation</title>
+    <updated>2024-04-14T04:25:41Z</updated>
+    <link href="https://arxiv.org/abs/2404.09138v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2404.09138v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In the rapidly advancing field of AI and NLP, generative large language models (LLMs) stand at the forefront of innovation, showcasing unparalleled abilities in text understanding and generation. However, the limited representation of low-resource languages like Ukrainian poses a notable challenge, restricting the reach and relevance of this technology. Our paper addresses this by fine-tuning the open-source Gemma and Mistral LLMs with Ukrainian datasets, aiming to improve their linguistic proficiency and benchmarking them against other existing models capable of processing Ukrainian language. This endeavor not only aims to mitigate language bias in technology but also promotes inclusivity in the digital realm. Our transparent and reproducible approach encourages further NLP research and development. Additionally, we present the Ukrainian Knowledge and Instruction Dataset (UKID) to aid future efforts in language model fine-tuning. Our research not only advances the field of NLP but also highlights the importance of linguistic diversity in AI, which is crucial for cultural preservation, education, and expanding AI's global utility. Ultimately, we advocate for a future where technology is inclusive, enabling AI to communicate effectively across all languages, especially those currently underrepresented.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-04-14T04:25:41Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Artur Kiulian</name>
+    </author>
+    <author>
+      <name>Anton Polishko</name>
+    </author>
+    <author>
+      <name>Mykola Khandoga</name>
+    </author>
+    <author>
+      <name>Oryna Chubych</name>
+    </author>
+    <author>
+      <name>Jack Connor</name>
+    </author>
+    <author>
+      <name>Raghav Ravishankar</name>
+    </author>
+    <author>
+      <name>Adarsh Shirawalmath</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2404.08940v1</id>
+    <title>Introducing Super RAGs in Mistral 8x7B-v1</title>
+    <updated>2024-04-13T09:33:00Z</updated>
+    <link href="https://arxiv.org/abs/2404.08940v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2404.08940v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The relentless pursuit of enhancing Large Language Models (LLMs) has led to the advent of Super Retrieval-Augmented Generation (Super RAGs), a novel approach designed to elevate the performance of LLMs by integrating external knowledge sources with minimal structural modifications. This paper presents the integration of Super RAGs into the Mistral 8x7B v1, a state-of-the-art LLM, and examines the resultant improvements in accuracy, speed, and user satisfaction. Our methodology uses a fine-tuned instruct model setup and a cache tuning fork system, ensuring efficient and relevant data retrieval. The evaluation, conducted over several epochs, demonstrates significant enhancements across all metrics. The findings suggest that Super RAGs can effectively augment LLMs, paving the way for more sophisticated and reliable AI systems. This research contributes to the field by providing empirical evidence of the benefits of Super RAGs and offering insights into their potential applications.</summary>
+    <category term="cs.IR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-04-13T09:33:00Z</published>
+    <arxiv:primary_category term="cs.IR"/>
+    <author>
+      <name>Ayush Thakur</name>
+    </author>
+    <author>
+      <name>Raghav Gupta</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2403.15470v1</id>
+    <title>Vi-Mistral-X: Building a Vietnamese Language Model with Advanced Continual Pre-training</title>
+    <updated>2024-03-20T10:14:13Z</updated>
+    <link href="https://arxiv.org/abs/2403.15470v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2403.15470v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The advancement of Large Language Models (LLMs) has significantly transformed the field of natural language processing, although the focus on English-centric models has created a noticeable research gap for specific languages, including Vietnamese. To address this issue, this paper presents vi-mistral-x, an innovative Large Language Model designed expressly for the Vietnamese language. It utilizes a unique method of continual pre-training, based on the Mistral architecture, which incorporates grouped-query attention and sliding window attention techniques. This model, vi-Mistral-X, marks a significant step forward in improving the understanding and generation of the Vietnamese language. It introduces an additional phase of continual pre-training, specifically adapted for Vietnamese, enhancing the model's capability in understanding complex language nuances and generating accurate, context-aware Vietnamese text. Through comprehensive testing on various benchmarks, vi-mistral-x has shown to outperform existing Vietnamese LLMs in several key areas, including text classification, question answering, and text generation. Particularly, in the Vietnamese Multitask Language Understanding (VMLU) benchmark, vi-mistral-x sets a new standard, outperforming other available models significantly. This paper highlights the critical role of continual pre-training in advancing language-specific LLMs and opens new avenues for the development of multilingual models. We aim for vi-mistral-x to not just be an important asset for processing the Vietnamese language but also to encourage more advancements in creating large language models for languages that are less represented.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-03-20T10:14:13Z</published>
+    <arxiv:comment>The model is currently under development</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>James Vo</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2401.13565v3</id>
+    <title>Large Malaysian Language Model Based on Mistral for Enhanced Local Language Understanding</title>
+    <updated>2024-02-04T06:52:28Z</updated>
+    <link href="https://arxiv.org/abs/2401.13565v3" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2401.13565v3" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In this paper, we present significant advancements in the pretraining of Mistral 7B, a large-scale language model, using a dataset of 32.6 GB, equivalent to 1.1 billion tokens. We explore the impact of extending the context length, releasing models with context lengths of 4096 and 32768 tokens, and further refining performance with a specialized 16384 context length instruction-tuned model, we called it Malaysian Mistral.
+  Our experiments demonstrate the efficacy of continue pretraining and the influence of extended context lengths on Mistral 7B's language understanding capabilities. Additionally, we release a model specifically tuned with a 16384 context length instruction, showcasing its potential for capturing nuanced language intricacies.
+  Furthermore, our research contributes to the benchmarking of Malaysian Mistral against prominent language models, including ChatGPT3.5 and Claude 2. We present compelling results indicating Malaysian Mistral's superior performance on Tatabahasa (Malay grammar) test set, particularly when fine-tuned with instructions.
+  All models released at https://huggingface.co/collections/mesolitica/malaysian-mistral-7b-6528f2ec825f4bba46c1700c</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-01-24T16:21:28Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Husein Zolkepli</name>
+    </author>
+    <author>
+      <name>Aisyah Razak</name>
+    </author>
+    <author>
+      <name>Kamarul Adha</name>
+    </author>
+    <author>
+      <name>Ariff Nazhan</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2310.06825v1</id>
+    <title>Mistral 7B</title>
+    <updated>2023-10-10T17:54:58Z</updated>
+    <link href="https://arxiv.org/abs/2310.06825v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2310.06825v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We introduce Mistral 7B v0.1, a 7-billion-parameter language model engineered for superior performance and efficiency. Mistral 7B outperforms Llama 2 13B across all evaluated benchmarks, and Llama 1 34B in reasoning, mathematics, and code generation. Our model leverages grouped-query attention (GQA) for faster inference, coupled with sliding window attention (SWA) to effectively handle sequences of arbitrary length with a reduced inference cost. We also provide a model fine-tuned to follow instructions, Mistral 7B -- Instruct, that surpasses the Llama 2 13B -- Chat model both on human and automated benchmarks. Our models are released under the Apache 2.0 license.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2023-10-10T17:54:58Z</published>
+    <arxiv:comment>Models and code are available at https://mistral.ai/news/announcing-mistral-7b/</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Albert Q. Jiang</name>
+    </author>
+    <author>
+      <name>Alexandre Sablayrolles</name>
+    </author>
+    <author>
+      <name>Arthur Mensch</name>
+    </author>
+    <author>
+      <name>Chris Bamford</name>
+    </author>
+    <author>
+      <name>Devendra Singh Chaplot</name>
+    </author>
+    <author>
+      <name>Diego de las Casas</name>
+    </author>
+    <author>
+      <name>Florian Bressand</name>
+    </author>
+    <author>
+      <name>Gianna Lengyel</name>
+    </author>
+    <author>
+      <name>Guillaume Lample</name>
+    </author>
+    <author>
+      <name>Lucile Saulnier</name>
+    </author>
+    <author>
+      <name>Lélio Renard Lavaud</name>
+    </author>
+    <author>
+      <name>Marie-Anne Lachaux</name>
+    </author>
+    <author>
+      <name>Pierre Stock</name>
+    </author>
+    <author>
+      <name>Teven Le Scao</name>
+    </author>
+    <author>
+      <name>Thibaut Lavril</name>
+    </author>
+    <author>
+      <name>Thomas Wang</name>
+    </author>
+    <author>
+      <name>Timothée Lacroix</name>
+    </author>
+    <author>
+      <name>William El Sayed</name>
+    </author>
+  </entry>
+</feed>

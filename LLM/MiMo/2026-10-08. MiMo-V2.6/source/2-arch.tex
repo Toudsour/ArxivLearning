@@ -1,0 +1,117 @@
+\section{Architecture}
+
+
+\subsection{Overall Architecture}
+
+
+As illustrated in Figure~\ref{fig:overall-architecture}, \mimox{} follows a standard Transformer~\citep{vaswani2017attention} backbone, augmented with visual and audio encoders connected through lightweight projectors. 
+
+
+The text backbone of \mimox{} is mainly composed of repeated hybrid blocks that interleave Local Sliding Window Attention (SWA) and Global Attention (GA).
+It stacks $M$ hybrid blocks, each structured with $N$ consecutive SWA blocks followed by a GA block. 
+The only exception is the very first Transformer block, which uses global attention with a dense Feed-Forward Network (FFN) to stabilize early representation learning. The sliding window size $W$ used in \mimox{} is $128$. Both the SWA block and the GA block utilize a sparse MoE FFN without shared experts. 
+\mimox{} also integrates an SWA and dense FFN based MTP~\citep{gloeckle2024better, liu2024deepseek, xia2025mimo} to improve model performance during pre-training.
+A more comprehensive description of the text backbone architecture can be found in \citet{mimo2026v2flash}.
+The model configurations are shown in Table~\ref{tab:model_config}.
+
+\begin{figure}[t!]
+  \centering
+  \includegraphics[width=\linewidth]{figures/architecture.pdf}
+  \caption{Overall architecture of \mimox{}. Audio, visual, and text inputs are mapped into a shared token sequence and processed by the MiMo Hybrid-SWA backbone, followed by the language-modeling head and multi-token prediction (MTP) blocks.}
+  \label{fig:overall-architecture}
+\end{figure}
+
+
+\begin{table*}[!t]
+  \small
+  \centering
+  \setlength{\tabcolsep}{8pt}
+  \resizebox{\textwidth}{!}{
+  \begin{tabular}{llcc}
+  \toprule
+  \textbf{Block} & \textbf{Configuration} & \textbf{MiMo-V2.6-Flash} & \textbf{MiMo-V2.6-Pro} \\
+  \midrule
+
+  \multirow{9}{*}{\textbf{Main Block}}
+  & Layers (Total/SWA/GA)            & $48 / 39 / 9$ & $70 / 60 / 10$ \\
+  & Hidden Size                     & $4096$        & $6144$ \\
+  & SWA Heads (Q/KV)                 & $64 / 8$      & $128 / 8$ \\
+  & Sliding Window Size             & $128$         & $128$ \\
+  & GA Heads (Q/KV)                  & $64 / 4$      & $128 / 8$ \\
+  & Head Dimensions (QK/V)           & $192 / 128$   & $192 / 128$ \\
+  & Experts (Total/Activated)        & $256 / 8$     & $384 / 8$ \\
+  & \# Total Parameters        & $310$B     & $1.02$T \\
+  & \# Active Parameters        & $15$B     & $42$B \\
+  \midrule
+
+  \multirow{8}{*}{\textbf{MiMo-ViT}}
+  & Layers (Total/SWA/GA)            & \multicolumn{2}{c}{$28 / 24 / 4$} \\
+  & Hidden Size                     & \multicolumn{2}{c}{$1280$} \\
+  & Attention Heads (Q/KV)           & \multicolumn{2}{c}{$32 / 8$} \\
+  & Head Dimension                  & \multicolumn{2}{c}{$64$} \\
+  & Patch Size ($T \times H \times W$)
+                                    & \multicolumn{2}{c}{$2 \times 16 \times 16$} \\
+  & Sliding Window Size (Left/Right)
+                                    & \multicolumn{2}{c}{$64 / 64$} \\
+  & Spatial Merge Size              & \multicolumn{2}{c}{$2 \times 2$} \\
+  & \# Parameters                   & \multicolumn{2}{c}{$681$M} \\
+  \midrule
+
+  \multirow{8}{*}{\shortstack[l]{\textbf{Audio Tokenizer Encoder}}}
+    & Layers (Total/SWA/GA)            & \multicolumn{2}{c}{$24 / 12 / 12$} \\
+    & Hidden Size                     & \multicolumn{2}{c}{$1024$} \\
+    & Attention Heads (Q/KV)          & \multicolumn{2}{c}{$16 / 16$} \\
+    & Head Dimension                  & \multicolumn{2}{c}{$64$} \\
+    & Mel Bins                        & \multicolumn{2}{c}{$128$} \\
+    & Sliding Window Size
+                                      & \multicolumn{2}{c}{$128$} \\
+    & Codebooks                       & \multicolumn{2}{c}{$20$} \\
+    & \# Parameters                   & \multicolumn{2}{c}{$308$M} \\
+    \midrule
+
+  \multirow{6}{*}{\textbf{Audio Patch Encoder}}
+  & Layers                          & \multicolumn{2}{c}{$6$} \\
+  & Hidden Size                     & \multicolumn{2}{c}{$1024$} \\
+  & Attention Heads (Q/KV)           & \multicolumn{2}{c}{$16 / 16$} \\
+  & Head Dimension                  & \multicolumn{2}{c}{$64$} \\
+  & Attention Group Size            & \multicolumn{2}{c}{$4$} \\
+  & \# Parameters                   & \multicolumn{2}{c}{$127$M} \\
+\midrule
+
+\multirow{6}{*}{\textbf{Speculative Decoder}}
+  & Layers (Total/SWA/GA) & $5 / 5 / 0$ & $5 / 5 / 0$ \\
+  & Hidden Size            & $4096$ & $6144$ \\
+  & SWA Heads (Q/KV)       & $64 / 8$ & $128 / 8$ \\
+  & Sliding Window Size   & $1024$ & $1024$ \\
+  & GA Heads (Q/KV)        & $64 / 4$ & $128 / 8$ \\
+  & Head Dimensions (QK/V) & $128 / 128$ & $128 / 128$ \\
+\bottomrule
+  \end{tabular}}
+  \caption{Detailed model configurations of MiMo-V2.6-Flash and MiMo-V2.6-Pro.
+  Main block layer counts exclude MTP modules.
+  Encoder parameter counts include input embeddings but exclude projectors. The audio tokenizer encoder parameter count excludes EMA codebooks.}
+  \label{tab:model_config}
+  \end{table*}
+
+
+
+\subsection{MiMo-ViT}
+MiMo-ViT adopts a hybrid attention architecture. It replaces fixed, non-overlapping window attention in MiMo-VL-7B~\citep{yue2025mimo} with sink-augmented SWA, enabling information exchange across window boundaries over successive layers and mitigating visual fragmentation. Local SWA layers alternate between row-major and column-major token serialization to support information propagation along both spatial axes. Finally, GA layers are inserted periodically to aggregate global context directly. This design substantially reduces the computational cost of high-resolution visual processing while achieving performance comparable to GA ViTs. Please refer to \citet{he2026semantic} for more analysis.
+To pre-train MiMo-ViT from scratch, we pair it with a small pre-trained LLM and optimize the resulting VLM solely on multimodal understanding data using a cross-entropy objective. This simple recipe avoids auxiliary objectives such as contrastive learning, making pre-training efficient and scalable. Crucially, the LLM remains trainable to provide stable, semantically meaningful gradients to the ViT. After pre-training on more than 4T image tokens, MiMo-ViT learns strong visual representations and serves as a robust foundation for MiMo-V2.6.
+
+\subsection{Audio Encoder}
+Audio encoding in \mimox{} consists of two stages: audio tokenization with the Audio Tokenizer, followed by patch encoding. The Audio Tokenizer encoder first processes log-mel spectrograms through a two-layer convolutional frontend that halves the
+frame rate. The resulting sequence is then passed through a Transformer with a causal hybrid attention architecture that interleaves SWA and GA layers. SWA layers capture local temporal dependencies, while GA layers aggregate context across the full
+preceding sequence. A subsequent downsampling convolution further halves the frame rate to $25$~Hz, after which a 20-layer residual vector quantizer (RVQ) represents each frame as $20$ discrete audio tokens. The Audio Tokenizer follows the training
+recipe of MiMo-Audio~\citep{xiaomi2025mimo} and is trained on 20 million hours of audio spanning speech, music, and other audio content.
+
+The audio patch encoder follows the architectural design of MiMo-Audio and is trained jointly with the text backbone. At each time step, the audio tokens are embedded using separate embedding tables, one per RVQ codebook, and the resulting embeddings
+are summed to form a single frame representation. Every four consecutive frames are grouped into an audio patch and processed by a Transformer with bidirectional self-attention confined to that patch. The four output representations are then
+concatenated and linearly projected into a single backbone input embedding, reducing the audio sequence rate from $25$~Hz to $6.25$~Hz.
+
+
+\subsection{Speculative Decoder}
+
+Speculative decoding in \mimox{} uses a multi-token prediction (MTP) module following the block diffusion design of DFlash~\citep{chen2026dflash}. The drafter comprises 5 Transformer layers with dense feed-forward networks. Conditioned on backbone hidden features and a clean anchor token, it predicts 7 subsequent tokens in a single forward pass for parallel verification by the backbone.
+All draft layers use sliding-window attention (SWA) with grouped queries to limit attention computation and KV-cache size. Tokens attend bidirectionally within their draft block and to at most $1{,}024$ backbone context positions preceding the anchor. 
+

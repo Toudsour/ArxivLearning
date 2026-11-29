@@ -1,0 +1,40 @@
+\section{Introduction}
+Recursive self-improvement (RSI) envisions models that expand their capabilities through sustained exploration and feedback.
+Realizing this vision requires agents, which couple models with interactive environments and thereby supply the multi-step trajectories and feedback signals that self-improvement depends on.
+Towards this goal, scaling reinforcement learning (RL) on complex agentic tasks thus opens a concrete path.
+However, realizing this potential faces two major challenges. First, RL for foundation models requires suitable model architectures and a sufficiently rich exploration space for agents. Second, scaling RL requires sophisticated solutions for infrastructure, environments and grader.
+In this report, we introduce the \mimox{} series, including \pro{}, a 1.02T-parameter Mixture-of-Experts model with 42B active parameters, and \flash{}, a 310B-parameter Mixture-of-Experts model with 15B active parameters, to bridge these gaps, taking a practical step in large-scale RL.
+
+
+
+The architecture, pre-training, and mid-training of \mimox{} jointly establish a powerful and efficient foundation model. 
+Motivated by the need to preserve global context at low computational cost, \mimox{} builds a hybrid sparse MoE Transformer backbone that interleaves Local Sliding Window Attention (SWA) with Global Attention (GA), augmented by a lightweight visual encoder, audio encoders.
+In addition, large-scale pre-training equips the model with extensive knowledge and versatile multimodal understanding across text, audio, and video. 
+We further introduce an agent-centric mid-training phase that expands the exploration space for agentic tasks, enabling the model to discover more effective task-solving trajectories during post-training.
+
+
+Next, we scale the RL compute through a systematic, co-designed framework spanning three key components.
+First, we scale batch size and training throughput through fully asynchronous training, processing thousands of long-horizon rollouts and billions of tokens per step at context lengths of up to 1M.  
+Second, we scale the diversity and complexity of RL environments across coding, general, visual, and cybersecurity tasks, using diverse agent harnesses and strengthening safeguards against reward hacking.
+Varying both the harness and the task improves the model generalization. 
+Third, we introduce groupwise agentic grading to provide more informative reward signals beyond binary test cases. Instead of assigning the same reward to all solutions that pass the test cases, we compare solutions within each group to distinguish problem-solving quality and behaviors. Through our proposed Groupwise Reward Synthesis (GRS) and Groupwise Advantage Redistribution (GAR), these fine-grained distinctions are converted into more informative learning signals, guiding the model toward more accurate and efficient solutions.
+
+
+Realizing these at scale presents both research and engineering challenges for infrastructure.
+To support flexible agentic interaction scenarios, we design a unified trajectory representation and a penalty mechanism that together refine the learning signal.
+To handle large training batches, we sustain high-concurrency interaction across diverse agent frameworks through a pool of harness, and decouple the control plane from the data plane to buffer and transfer massive trajectories carrying routing and multi-modal payloads.
+A sample mixing mechanism, working together with dynamic sampling and partial rollout, stabilizes per-task sample composition in train batches.
+We align the training and inference engines on MoE routing and top-\textit{p} sampling candidate sets, and optimize both engines for RL workloads.
+
+
+
+Scaling RL compute substantially unlocks model potential on both verifiable tasks such as coding and less verifiable tasks such as web development.
+As shown in Figure~\ref{fig:rl_teaser}, both MiMo-V2.6-Pro and MiMo-V2.6-Flash steadily improve their performance across the reported benchmarks as training steps increase.
+Moreover, these gains are not confined to a single domain, but hold consistently across diverse tasks spanning coding on DeepSWE~\citep{DBLP:journals/corr/abs-2607-07946}, general workflows on AutomationBench~\citep{shepard2026automationbench}, visual tasks on MiMo Visual Coding, and cybersecurity on MiMo Cyber Bench.
+These gains indicate that \mimox{} is capable of stronger complex problem solving and more reliable performance in daily co-work scenarios, reflecting more general agentic intelligence.
+
+
+
+To promote research in agentic RL, we open-source a comprehensive suite covering the key components of the RL development stack, including the lightweight model MiMo-V2.6-Distill-Qwen-9B, curated task environments with verifiers across multiple domains, an end-to-end RL training framework, and a composable mini-harness for flexible agentic interactions. Together, these components provide a unified and accessible platform for studying agentic RL under diverse tasks, environments, and agent configurations, while reducing the engineering barriers to reproducing and extending large-scale RL experiments. Experiments with MiMo-V2.6-Distill-Qwen-9B demonstrate consistent RL gains across diverse tasks and agent harnesses, validating the effectiveness and generality of the proposed suite. We hope this open-source suite can serve as a fair, strong, and reproducible baseline for the community, enabling systematic investigation of agentic RL and advancing research toward recursive self-improvement.
+
+

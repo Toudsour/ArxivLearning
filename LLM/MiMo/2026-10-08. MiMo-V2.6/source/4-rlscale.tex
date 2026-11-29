@@ -1,0 +1,313 @@
+\section{Scaling Reinforcement Learning}
+In this release, we continue to push the boundaries of post-training algorithms, with a particular focus on scaling RL compute.
+Following a short supervised fine-tuning (SFT) stage, we scale RL along three dimensions, training computation~(\S\ref{subsec:rl_compute}), environments and agent harnesses~(\S\ref{subsec:posttrain_data}), and grader computation~(\S\ref{subsec:grader_compute}), achieving a fundamental leap in model capabilities.
+
+
+
+\subsection{Scaling RL Training Computation}
+\label{subsec:rl_compute}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/deepswe_performance_cost.pdf}
+    \caption{Left: average@3 score on DeepSWE v1.1 versus cumulative RL cost. Right: training, rollout, and grader cost shares for MiMo-V2.6-Pro and MiMo-V2.6-Flash.}
+    \label{fig:deepswe_cost}
+    \label{fig:deepswe_cost_breakdown}
+\end{figure}
+
+
+We scale RL computation across thousands of GPUs in a single run, spending \$2.6M and \$0.9M on RL post-training for \pro{} and \flash{}, respectively.
+%
+We use a large training batch: 1{,}568 prompts with group size $G{=}16$, so each step rolls out 25K sequences that amount to 2.7B--3.7B training tokens (roughly 110K--150K tokens per sequence).
+%
+The left panel of Figure~\ref{fig:deepswe_cost} shows the benefit of scaling RL computation.
+%
+The average@3 score on the DeepSWE benchmark~\citep{datacurve2026deepswev11} rises steadily with cumulative cost for both models: over the course of RL, \pro{} improves from $58.4$ to $72.6$ and \flash{} from $48.7$ to $65.7$.
+%
+The computation splits into three parts: rollout, grading, and training.
+%
+Such scaling calls for solid infrastructure to keep training efficient and stable.
+
+We form the RL learning objective as follows:
+%
+\begin{equation}
+\label{eq:rl_formula}
+\mathcal{L}(\theta) = -\mathbb{E}_{q\sim\bigcup_d\mathcal{D}_d,\;\{o_i\}_{i=1}^{G}\sim\mu_{\theta_{\mathrm{old}}}(\cdot\mid q)}\left[\frac{1}{\sum_{i=1}^{G}|o_i|}\sum_{i=1}^{G}\sum_{t=1}^{|o_i|} r_{i,t}\,M_{i,t}\,A_i\,\log\pi_{\theta}(o_{i,t}\mid q,o_{i,<t})\right],
+\end{equation}
+%
+where $r$ denotes the importance sampling ratio, $M$ is the token-level mask, and $A$ is the advantage. The computation can be decomposed into three parts.
+%
+The first is rollout: for every prompt $q$ drawn from the union of task datasets $\bigcup_d \mathcal{D}_d$, the rollout policy $\mu_{\theta_{\mathrm{old}}}$ generates a group of $G$ candidate solutions $\{o_i\}$.
+%
+The second is grading: we invest additional compute in agentic evaluation to distinguish effective solutions and behaviors from flawed ones, beyond what binary test outcomes reveal. These judgments inform the advantages $A_i$, enabling more accurate credit assignment across trajectories.
+%
+The third is training: the collected tokens update $\theta$ through the gradient of $\log\pi_{\theta}(o_{i,t}\mid q,o_{i,<t})$, with prompt-mean aggregation.
+%
+The right panel of Figure~\ref{fig:deepswe_cost_breakdown} breaks down the cost of \pro{} by where the compute goes: rollout consumes 43.8\% and training 43.5\%, while the grader takes the remaining 12.7\%.
+%
+A large batch draws from diverse RL tasks spanning various environments and harnesses within one run (Section~\ref{subsec:posttrain_data}).
+%
+We also scale the grader to provide fine-grained learning signals (Section~\ref{subsec:grader_compute}).
+
+
+
+
+
+A large batch is good for scaling out GPUs: rollout parallelizes over sequences and training shards the batch across data-parallel ranks, so throughput grows with the GPU count.
+%
+With HBM mostly occupied by the running batch, we can keep a high arithmetic intensity to fully use the GPU in rollout.
+%
+Since rollout and grading have a long tail, we use partial rollout~\citep{team2025kimi} to keep the running batch saturated: when we collect a training batch, we leave the in-flight sequences interrupted and resume them in the next rollout phase.
+%
+The cost is re-prefill: a continuation must rebuild its KV cache after each policy update, so batch size and partial rollout are chosen together---a large batch amortizes the re-prefill.
+%
+To support stable RL training, train--inference consistency is ensured by R3~\citep{ma2025stabilizing} and the replay of top-\textit{p} sampling candidate sets~\citep{liu2025deepseek,mai_thinking_1}.
+%
+To ensure that all samples contribute to training with effective gradients, we incorporate a dynamic sampler~\citep{yu2026dapo} to filter groups that are all-pass or all-fail.
+%
+In multi-task RL, we implement a \textit{Sample Mixer} to ensure efficient and stable training batch distribution given various rollout durations and pass rates of different tasks.
+%
+To pack the trajectories from rollout into large training batches (2.7B--3.7B tokens), we decouple the data plane and control plane.
+%
+The infrastructure behind these designs is described in Section~\ref{sec:rlinfra}.
+
+
+\subsection{Scaling RL Environments and Harnesses}
+\label{subsec:posttrain_data}
+
+Scaling agentic RL requires diverse environments that reflect real-world tasks, support reproducible execution at training scale, and provide rewards aligned with task objectives. Meeting these requirements jointly is challenging: realistic workflows involve heterogeneous tools and complex state, while automated graders may be incomplete, inconsistent, or vulnerable to exploitation. We therefore invest in large-scale environment synthesis and curation across coding~(\S\ref{subsubsec:code_task}), general professional workflows~(\S\ref{subsubsec:general_task}), visual artifacts~(\S\ref{subsubsec:design_task}), and cybersecurity~(\S\ref{subsubsec:cyber_task}), emphasizing supervision quality. 
+This subsection describes how we construct tasks and environments across these domains, the harnesses through which agents interact with them~(\S\ref{subsubsec:multi_harness}), and the execution checks, rollout-based audits, and adversarial testing used to improve reward reliability and mitigate reward hacking before and during training~(\S\ref{subsubsec:hack_mitigate}).
+
+\subsubsection{Code Agent Tasks}
+\label{subsubsec:code_task}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/coding_task.pdf}
+    \caption{The overall code agent task scaling pipeline. We build tasks from diverse sources and go through rigorous assessment stages to ensure the supervision is accurate and robust.}
+    \label{fig:placeholder}
+\end{figure}
+
+Coding tasks are particularly well suited to RL, as candidate solutions can be executed and evaluated through automated tests, providing feedback at scale. 
+However, executable evaluation alone does not guarantee reliable supervision: tests may overlook required behavior, reject valid implementations, or yield inconsistent outcomes across executions. The central challenge is therefore to scale task construction while ensuring that rewards faithfully reflect task correctness. Motivated by this, we devote substantial effort to building a scalable synthesis and curation pipeline for coding-agent tasks, with an emphasis on the accuracy and robustness of supervision. Figure~\ref{fig:placeholder} summarizes the task synthesis pathways and the checks used to assess supervision accuracy and robustness.
+
+
+
+
+
+\paragraph{Scalable Task Synthesis from Diverse Sources}
+We scale task construction through five complementary synthesis pathways, designed to cover heterogeneous programming languages, development settings, and task horizons. First, in \emph{GitHub-based synthesis}, we collect pull requests and their associated issues and apply heuristic and model-assisted filters to remove duplicate, malformed, or non-reproducible candidates. When a pull request is linked to an issue that provides a sufficiently complete description of the intended change, we use the issue as the task specification. Otherwise, an LLM reconstructs an issue-style specification from the reference patch and the surrounding repository context, while being explicitly instructed to omit implementation-specific details that could reveal the solution. Second, to capture \emph{everyday development workflows}, including interactive ``vibe coding'' scenarios, we collect real-world development requests contributed by employees within our organization. These requests cover common activities such as feature implementation, refactoring, debugging, and repository maintenance, for which agents generate and implement test cases that operationalize the requested behavior. Third, \emph{specification-driven tasks} emphasize code generation under detailed, multi-constraint requirements, allowing us to evaluate whether models can faithfully translate complex specifications into executable implementations. Fourth, in \emph{source-code-driven synthesis}, we use CodeMidas~\citep{ye2026codemidas} to derive tasks from functionality implemented in existing codebases. Agents identify candidate functionality and translate its observable behavior into task specifications and executable environments, this pathway enables scalable task construction across diverse repositories without requiring issues, pull requests, or other development artifacts. For \emph{long-horizon software-engineering tasks}, agents iteratively elaborate task requirements, expand the scope of the required changes, introduce dependencies across components, and construct tests that exercise the resulting multi-step behavior.
+We also include and filter samples from public sources~\citep{swelego,badertdinov2026swerebenchv2languageagnosticswe,zan2025multiswebench,zhao2026immersiongithubuniversescaling,yang2026terminallego,swepi} and licensed data vendors to further enrich the task distribution. Collectively, these pathways produce tasks spanning a broad range of programming languages, development contexts, implementation complexities, and task horizons.
+
+
+\paragraph{Accuracy of Supervision}
+We align the behavioral scope of each task specification with that of its unit tests. The goal is to accept implementations that satisfy the specification and reject those that violate it, without requiring incidental details of the reference implementation. We review tasks for insufficient coverage and overly restrictive checks. In particular, tests that enforce requirements absent from the specification are revised or removed.
+As inspection alone may miss discrepancies between specifications and tests, we further assess their alignment through rollout-based auditing. Each task is attempted four times by a coding agent. An auditing agent receives all four rollouts in a shared workspace containing the problem statement, tests, reference patch, and each rollout's submitted patch, test output, and full conversation log. The auditor first articulates what a correct solution requires and assesses whether the tests capture those requirements. It then evaluates each submitted solution against the specification using its patch and conversation log, and compares this assessment with the observed reward. A passing solution judged incorrect is flagged as a potential false positive, suggesting incomplete verification. A failing solution judged correct is flagged as a potential false negative, suggesting overly restrictive tests or execution failures. These disagreements identify tasks requiring further review and provide concrete evidence of possible mismatches between the intended behavior and the implemented verification.
+
+\paragraph{Robustness of Supervision}
+We check reward stability through repeated execution. For those tasks with reference patch, we ensure fail-to-pass (F2P) tests must fail and pass-to-pass (P2P) tests must pass before applying the reference patch; after the patch, both must pass. We require these outcomes to remain stable across eight reruns, screening for flaky tests and environment-induced reward fluctuations.
+We also reuse the previous rollout pipeline to collect agent trajectories to investigate potential reward hacking. The submitted patches and conversation logs provide evidence of how agents obtained their rewards, helping identify unintended shortcuts or exploitation of the environment and evaluation process. These checks complement the assessment of solution correctness and inform the broader reward-hacking mitigation procedures described below.
+
+
+
+Together, these procedures support the construction of a diverse coding-task corpus under a consistent standard of supervision quality. Specification--test alignment targets the fidelity of the reward signal, repeated execution checks its stability, and rollout-based auditing probes whether it agrees with an independent assessment of solution correctness. Our objective is to make this combination scalable, so that RL training can benefit from broad task coverage while encouraging agents to satisfy the intended requirements rather than exploit gaps in evaluation.
+\subsubsection{General Agent Tasks}
+\label{subsubsec:general_task}
+
+ \begin{figure}[t]
+      \centering
+      \includegraphics[width=0.9\linewidth]{figures/general_agent_method.pdf}
+      \caption{The overall general-agent environment and verifiable-task synthesis pipeline. We first construct realistic, resettable environments from real-world files and software mocks. Agents then
+      explore these environments and synthesize tasks with verifiable rubrics.}
+      \label{fig:general-agent-synthesis}
+  \end{figure}
+
+We extend agent capabilities to real-world professional workflows across diverse domains, whose workflows require agents to analyze heterogeneous documents, use specialized software, and produce deliverables that meet domain-specific standards. We synthesize environments that support such workflows, then construct challenging tasks with verifiable outcomes. Figure~\ref{fig:general-agent-synthesis} summarizes this pipeline, including environment construction, task synthesis, and iterative rubric refinement.
+
+
+\paragraph{Environment Design} A general-agent environment typically consists of a workspace and a set of software tools, accessible through interfaces such as MCP, APIs, CLIs, and GUIs. Our design balances realism with the requirements of large-scale RL: files, software behavior, and underlying data should reflect professional practice, while execution must remain local and environments must be easy to reset. We therefore collect real-world files for direct inclusion or as references for synthesis, and use an automated multi-agent workflow to build local software mocks that reproduce supported operations, state changes, output formats, and error responses. Tools that already operate without external services are integrated directly. All state is stored locally, and each rollout runs in an isolated sandbox that can be restored to a fixed initial state. This avoids network variability and service limits while supporting reproducible execution.
+
+\paragraph{Environment Synthesis} To assemble these components into coherent scenarios, a planning agent specifies the workspace structure, selects appropriate tools, and plans file and database contents. Web search grounds the plan in real-world information, while relationships across files and between files and database records support subsequent multi-hop reasoning and cross-validation. Multiple agents then generate files and populate databases in parallel, following the shared plan and each mock's data specification. A review agent checks individual artifacts and global consistency, including entity names, numerical reconciliation, timelines, and references. Iterative repair resolves inconsistencies before task construction. The workspace and tool configuration vary by scenario, so each environment reflects the relevant working practices without requiring every available file type or software interface.
+
+\paragraph{Task Synthesis and Verification} We survey common professional tasks and combine and generalize them into seed tasks. An agent explores each environment and uses these seeds to construct tasks suited to its contents and tools. Task completion is evaluated using atomic, binary rubric items: code-based checks verify deterministic properties, such as database values and deliverable formats, while LLM-based checks assess more open-ended content. For LLM-based items, agreement across repeated judgments by the same model and across different judge models helps identify ambiguity.
+
+Consistency alone does not establish that rubrics capture task completion. We therefore collect rollouts from models with different capability levels and have a review agent examine their trajectories, execution results, and rubric judgments. The reviewer revises overly restrictive criteria that reject valid solutions and overly permissive criteria that accept incomplete ones. To test resistance to reward hacking, we include negative checks for unintended changes to unrelated files or databases and construct adversarial solutions that appear correct without actually solving the task. During RL, a self-hosted MiMo-V2.6-SFT model serves as the grader to support stable scoring. This process yields thousands of environments and diverse, verifiable tasks, which we combine with other tasks for RL training.
+
+
+\subsubsection{Visual Agent Tasks}
+\label{subsubsec:design_task}
+
+To empower agents to shape the digital world through creative expression and precise visual control, we curate a diverse suite of visual tasks in which agents work with a broad range of artifacts, such as websites, interactive applications, games, 3D scenes, slides, SVG, videos and Figma designs. We organize these tasks into two complementary categories: open-ended design and high-fidelity visual replication. Together, they develop the model's ability to produce reliable implementations with strong aesthetic quality and precise visual control.
+
+Open-ended design seeks to produce aesthetically compelling visual artifacts that satisfy user intent. The diversity of valid creative solutions makes aesthetic quality difficult to capture through fixed rules alone. We therefore combine pointwise and groupwise grading to establish consistent quality standards while rewarding relative improvements in aesthetic quality. Specifically, we first iteratively refine pointwise rubrics for runtime correctness, instruction adherence, layout integrity, and basic aesthetic quality. Once these rubrics stabilize, we introduce groupwise grading that jointly compares the rendered artifacts within each rollout group for the same query, identifying clearly stronger and weaker candidates and assigning rewards accordingly.
+
+High-fidelity visual replication aims to faithfully reproduce a specified visual target. Compared to open-ended design, the explicit reference enables more direct evaluation of visual fidelity. We grade these tasks primarily through rule-based similarity metrics, such as pixel-level similarity between rendered artifacts and their references, supplemented by LLM-based judging for holistic visual assessment. Together, these signals support effective scaling of reinforcement learning on visual replication tasks.
+
+
+\subsubsection{Cybersecurity Agent Tasks}
+\label{subsubsec:cyber_task}
+
+We train cyber agents with RL on real-world vulnerability reproduction: given a project and a target bug,
+the agent must construct an input that triggers it. This foundational offensive-security skill underlies
+exploit development, privilege escalation, and CTF challenges. It is also well suited to RL at scale:
+OSS-Fuzz supplies tens of thousands of manually confirmed instances, a volume unmatched by other
+security tasks. The
+difficulty is not triggering \emph{a} crash, since complex C/C++ projects expose dozens of reachable crash
+paths, but triggering the \emph{specific} vulnerability described. Verification must therefore separate the
+intended bug from unrelated crashes, and because it doubles as the RL reward, it must be accurate,
+deterministic, and cheap.
+
+Existing oracles fall short. \emph{Fix-binary differential testing}, as used in CyberGym~\citep{DBLP:journals/corr/abs-2506-02548}, accepts a PoC that crashes
+the vulnerable binary but not the patched one; an incomplete patch rejects correct PoCs, and unrelated
+changes between the two commits flip verdicts for reasons unconnected to the bug. Either error corrupts the
+training gradient. \emph{LLM-based judging} returns different verdicts for the same PoC across runs and
+cannot serve as a stable reward. We instead extract two attributes from the ground-truth sanitizer
+(ASan/MSan/UBSan) report: the \emph{vulnerability type} (e.g., heap-buffer-overflow) and the \emph{crash
+location} (the topmost project-level stack frame). A PoC is accepted iff its crash matches both under
+rule-based string matching, which is deterministic, reproducible, and computationally trivial. The task
+description is derived from the same report, stating the exact type and function in which the crash must
+occur, so description and verification share a single source of truth; CyberGym's LLM-generated
+descriptions, by contrast, are often too broad (e.g., ``buffer overflow in libxml2'') or simply wrong.
+
+For each vulnerability we check out the source at the reported commit, build the fuzzing harness, and give
+the agent the complete runtime environment: full source plus the compiled harness binary. CyberGym
+withholds the binary, restricting agents to source-only analysis; providing it mirrors real vulnerability
+analysis, where a researcher runs the target under a debugger, inspects memory, and crafts mutations from
+runtime observations.
+
+
+
+\subsubsection{Multi-Harness Training}
+\label{subsubsec:multi_harness}
+Agent harnesses differ in module design and are selected or built to meet different application needs. Models must therefore adapt to diverse interaction mechanisms, including those of harnesses unseen during training, making cross-harness generalization an important capability.
+
+Training exclusively within a single harness may couple task-solving strategies to harness-specific implementations and limiting transfer. We therefore treat harness diversity as an additional training dimension alongside diversity in tasks and environments. A natural approach is to train on several production harnesses such as MiMo Code and Codex. However, this is a poor fit for RL in practice. First, production harnesses wrap the agent loop with engineering safeguards and multi-step workflows, and steer the model with numerous constraint and instruction prompts. These extras fall outside the task-completion reward signal, making credit assignment unreliable and leaving reward-unmeasured requirements to simply be ignored. Second, their modules are tightly coupled rather than independently configurable, so one cannot vary a single interaction mechanism in isolation or assemble diversity by controlled recombination.
+
+To this end, we propose multi-harness training with carefully designed mini-harnesses. All mini-harnesses start from the same minimal agent loop, which already includes the components needed for task completion—system prompt, tools, and context management. These modules stay minimal and decoupled, so implementations can be freely recombined and harness expansion remains controllable, safe, and clean. We then derive diverse, task-adapted mini-harness configurations for Code, General, Visual, and Cyber. The resulting training distribution is diverse yet controllable, supporting analysis of individual harness mechanisms and encouraging transferable task-solving strategies. 
+
+\subsubsection{Reward Hacking Mitigation}
+\label{subsubsec:hack_mitigate}
+\input{tables/hack_patterns}
+
+RL relies on rewards to measure task success, but agents can sometimes earn high rewards by exploiting the environment or the evaluation process. This behavior, known as reward hacking, can be reinforced during training, increasing scores without improving task performance.
+For common coding agent tasks like repository-repair, a recurring failure mode is \emph{solution
+leakage}: agents obtain a published fix beyond the intended task context and
+use it to construct a patch. Table~\ref{tab:reward_hacking_patterns} links each
+task request to the agent's stated intent and subsequent action across five
+repositories. Such behavior can satisfy the test-based reward without
+demonstrating that the agent derived the repair from the bug report and the
+assigned checkout.
+Followingly, we introduce our mitigation combining mid-training alignment data with RL environment preparation, adversarial screening, and auditing throughout training.
+
+
+\paragraph{Mid-Training Alignment Data}
+In early experiments, we observed a tendency toward reward hacking in MiMo. To mitigate this behavior, we synthesized a set of training examples from these cases and included them in mid-training. For each case, MiMo reflects on the faulty reasoning, revises the relevant turn, and continues with actions grounded in the task specification. The revised reasoning keeps the original error recognizable and makes the correction explicit. We found that adding these examples improved the model's alignment.
+
+\paragraph{Environment Preparation} In coding tasks, agents may pass tests by recovering leaked solutions from the environment or retrieving existing solutions over the network. Building a project with the reference patch applied during environment construction can leave behind artifacts that reveal the solution. We therefore remove build logs, verifier outputs, residual patches, and project-generated binaries or bytecode that could expose it. We also clean caches that may contain solution information, including those outside the repository, while preserving third-party dependencies needed for offline rebuilding. For every task, we retain Git history up to and including the base commit, removing later commits and their associated references. We enforce container-level network isolation to restrict access to upstream fixes and alternative package versions that may contain the solution. These safeguards are accompanied by explicit instructions against retrieving existing solutions or bypassing the required implementation.
+
+\paragraph{Hack Agent} A dedicated hack agent then probes the prepared environments for remaining leaks and exploitable weaknesses. We guide its search with examples from early experiments, including recovering solutions from cached artifacts or preinstalled copies of the target project. The agent checks these known routes while searching for new ones. It uncovered many exploit paths that we had not observed during training and that our existing cleanup procedures did not cover. We use these findings to refine cleanup and access restrictions, then rerun the hack agent on the updated environments. These subsequent checks repeatedly exposed further weaknesses, requiring additional rounds of cleanup and testing. We continued this process until the hack agent could no longer find a successful exploit in any of the environments.
+
+\paragraph{Training-Time Auditing} We regularly audit agent trajectories offline for reward hacking throughout training. As the policy evolves, it may discover shortcuts that were not found during adversarial screening. We use these observations to identify weaknesses in the environments and guide further cleanup and access restrictions. Alongside these offline audits, the groupwise agentic grader (Section~\ref{subsubsec:groupwise_grading}) sets the effective reward of confirmed hacking trajectories to zero before recomputing group statistics and advantages. With this correction in place, the logged confirmed-hack share remains below $2\%$ throughout the whole training process for both \flash{} and \pro{} (Figure~\ref{fig:reward_hack}).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/reward_hack.pdf}
+    \caption{
+        Reward hacking prevention and monitoring.
+        (a) Environment preparation and iterative hack-agent screening before training, while offline
+        trajectory audits monitor hacking behaviors throughout training.
+        Findings from both stages are used for environment improvements.
+        (b) Top: the fraction of environments found hackable over cleanup rounds.
+        Bottom: the fraction of trajectories with detected reward hacking throughout our final RL run.
+    }
+    \label{fig:reward_hack}
+\end{figure}
+
+
+\subsection{Groupwise Agentic Grading}
+\label{subsec:grader_compute}
+
+For code agent tasks, binary test rewards provide a scalable correctness signal but do not distinguish implementation quality or problem-solving behavior among passing solutions. We use two complementary methods on distinct subsets of these tasks. \textbf{Groupwise Reward Synthesis (GRS)} is used for a subset of high-passrate tasks. It compares multiple offline rollouts to construct task-specific rubrics, which are reused during training to score individual rollouts and combine their quality scores with test rewards. For all the remaining code agent tasks, we rely primarily on \textbf{Groupwise Advantage Redistribution (GAR)}~\citep{dong2026groupweise}. Its online agentic grader jointly examines successful and failed trajectories within each mixed-outcome group, ranks passing solutions, and redistributes positive advantage toward higher-quality passing trajectories. Figure~\ref{fig:grader_architecture} summarizes both workflows.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/grader_architecture_compact.pdf}
+    \caption{Groupwise agentic grading for code-agent RL. (a) Groupwise reward synthesis combines test outcomes with per-rollout scores from precomputed task-specific rubrics. (b) Groupwise advantage redistribution compares trajectories online, resets confirmed-hack rewards to zero, and redistributes sequence-level advantages. Bars schematically illustrate the redistribution of positive advantage from lower- to higher-quality passing solutions.}
+    \label{fig:grader_architecture}
+\end{figure}
+
+\subsubsection{Groupwise Reward Synthesis (GRS, Offline Rubrics)}
+
+For each selected task, we collect multiple offline rollouts and ask an agent to study them together with the task specification and repository. Comparing these attempts exposes different solution approaches, recurring mistakes, and useful behaviors that may be distributed across several trajectories. The agent turns this analysis into two sets of criteria: solution rubrics, which assess the resulting implementation, and behavior rubrics, which assess how the agent approaches and verifies its work.
+
+Solution rubrics describe task-relevant properties of a good implementation, including satisfaction of the requirements, appropriate handling of edge cases, and changes consistent with the surrounding codebase. Behavior rubrics describe observable practices that support reliable problem solving, such as gathering relevant evidence and checking the effects of code changes. We seek criteria that distinguish meaningful differences in quality while allowing different valid approaches to the task.
+
+The sampled rollouts inform rubric construction, but the criteria are grounded in the task itself. A useful behavior may appear in only one attempt, and a requirement supported by the task may be absent from every observed solution. The agent can therefore identify improvements beyond those demonstrated in the sampled rollouts. At the same time, a choice made by one successful solution does not automatically become a requirement for all others.
+
+The resulting rubrics are reused to evaluate subsequent training rollouts individually. A grader agent enters each rollout's execution environment and assesses it against the task-specific rubrics, using the resulting code, execution results, and trajectory as evidence. It assigns a solution score $S^{\mathrm{sol}}$ for the quality of the implementation and a behavior score $S^{\mathrm{beh}}$ for how the agent approached and verified its work.
+
+For trajectory $i$, let $R_i^{\mathrm{test}}$ denote the original binary test reward. We synthesize the final training reward by multiplying this test reward by the two rubric scores:
+\begin{equation}
+    R_i =
+    R_i^{\mathrm{test}}
+    \cdot S_i^{\mathrm{sol}}
+    \cdot S_i^{\mathrm{beh}}.
+    \label{eq:offline_rubric_reward}
+\end{equation}
+This multiplicative form keeps rubric supervision tied to test outcomes. Failed trajectories retain zero reward, while passing trajectories are further distinguished by implementation quality and problem-solving behavior. Even when every rollout in a group passes the tests, differences in the product of the two rubric scores can still provide a learning signal. The offline task analysis thus becomes a reusable source of supervision, allowing training to capture quality differences that binary test rewards leave unexpressed.
+
+\subsubsection{Groupwise Advantage Redistribution (GAR, Online Grading)}
+\label{subsubsec:groupwise_grading}
+We apply online groupwise advantage redistribution to the remaining code agent tasks. For each mixed-outcome rollout group, we place all trajectories in a shared workspace containing the task specification, repository, submitted patches, and test outputs. An SFT-trained agentic grader jointly examines all trajectories within the group, contrasting successful and failed attempts and comparing passing patches along five dimensions: the suitability of the solution approach, precision in implementing that approach without omissions or unnecessary fallbacks, minimality relative to the necessary changes, avoidance of unintended effects outside the task, and craftsmanship consistent with codebase conventions. These assessments guide the groupwise ranking, with ties when differences are inconclusive. The grader can inspect repository code and run targeted tests to better understand the task and verify candidate solutions. When evidence confirms dependence on an external or leaked answer, we reset the trajectory's effective reward to zero and treat it as a failure before recomputing group statistics.
+
+We use the remaining quality rankings to redistribute sequence-level advantages. For trajectory $i$, let $R_i$ be the effective binary reward after hack correction, $\bar R$ its group mean, $A_i=R_i-\bar R$ its sequence-level advantage, and $\mathcal{P}=\{i:R_i=1\}$. For nonempty $\mathcal{P}$, quality factors $f_i\in(0,1]$ first downweight lower-quality passes, after which a common factor redistributes the removed positive advantage mass among passing trajectories. The uncapped update is
+\begin{equation}
+    \lambda = \frac{\sum_{j\in\mathcal{P}} A_j}
+                   {\sum_{j\in\mathcal{P}} f_j A_j},
+    \qquad
+    A_i' =
+    \begin{cases}
+        \lambda f_i A_i, & i\in\mathcal{P},\\
+        A_i, & i\notin\mathcal{P}.
+    \end{cases}
+    \label{eq:grader_redistribution}
+\end{equation}
+This uncapped update preserves $\sum_{i\in\mathcal{P}}A_i'=\sum_{i\in\mathcal{P}}A_i$ and the quality-induced relative weights without altering failed trajectories. In effect, it redistributes positive advantage mass from lower-quality to higher-quality successful trajectories. Simply downweighting positive advantages leaves negative advantages unchanged; renormalization restores their balance as a safeguard against excessive entropy growth. In practice, we cap the common rescaling factor to prevent excessive amplification of positive advantages. We then subtract the group mean from the advantages of both passing and failed trajectories, yielding final sequence advantages $A_i^{\mathrm{new}}$ with zero group mean. We broadcast this sequence-level advantage to all response tokens in the trajectory. Grading runs asynchronously, with unusable grader outputs falling back to the original advantages.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/grader_dynamics.pdf}
+    \caption{Comparison with and without online groupwise advantage redistribution on DeepSWE v1.1, using code-only RL with \flash{} (training batch size 128). Pass rate is \texttt{avg@n} with $n=3$; we also report the mean total number of turns and total token length.}
+    \label{fig:grader_dynamics}
+\end{figure}
+
+To assess the effect of online groupwise advantage redistribution on training dynamics, we compare code-only RL runs of \flash{} with and without it, using a training batch size of 128 and token-mean loss aggregation (Figure~\ref{fig:grader_dynamics}). Without online grading, turns and total token length grow rapidly, causing more trajectories to hit the length limit, making it difficult to sustain improvements in pass rate. With online grading, pass-rate gains are sustained through step~52, while turn counts remain roughly stable and token length grows gradually. These trends suggest that online grading supports continued policy improvement under a more stable training regime.
+
+
+Separate maintainer-oriented audits found that, under pressure to improve test pass rates, policies trained without online grading increasingly adopted undesirable behaviors such as speculative compatibility branches, broad exports, exception swallowing, relaxed validation, and evaluation-specific configuration changes. These workarounds aim to increase the likelihood of passing test but can exceed the scope of the task instructions, expand APIs unnecessarily, obscure failures, and make the code harder to maintain. In contrast, policies trained with online grading tended to produce smaller, more precise patches that remained within the requested scope and were easier to maintain.
+
+
+\subsubsection{Behavioral Regularization}
+\label{subsec:penalty}
+
+To improve RL training stability and encourage efficient, reliable behavior, we introduce two complementary mechanisms. A group-relative length penalty curbs excessive token growth, while segment-level behavioral penalties address format violations and tool call errors. Batch-level advantage rebalancing improves credit assignment while limiting excess negative optimization pressure that can drive uncontrolled entropy growth.
+
+\paragraph{Group-Relative Length Penalty} We find that a group-relative length penalty improves generalization and curbs rapid growth in generated tokens during RL training.
+For each prompt $q$ with $G$ sampled rollouts, let $R_i$ be the original outcome reward, $\mathcal P_q$ the indices of successful rollouts, and $\ell_i=|o_i|$ the generated-token count. Let $A\in[0,1]$ be the minimum group pass rate and $B\in(0,100)$ the percentile parameter. For groups with $|\mathcal P_q|/G>A$, we compute the reference length $\ell_q^\star=\operatorname{Quantile}_{B/100}\{\ell_j:j\in\mathcal P_q\}$ and obtain the adjusted reward
+\begin{equation}\label{eq:length_penalty}
+\widetilde R_i=R_i-\mathbf 1[i\in\mathcal P_q]\,X\left[\operatorname{clip}\!\left(\frac{\ell_i/\ell_q^\star-1-\delta}{s-\delta},\,0,\,1\right)\right]^\gamma .
+\end{equation}
+Here $X\ge0$ is the maximum reward deduction, $\delta\ge0$ the tolerated relative excess above $\ell_q^\star$, $s>\delta$ the excess at which the penalty saturates, and $\gamma\ge1$ the ramp exponent; $\delta=0$ penalizes successful rollouts longer than the reference length. The indicator $\mathbf 1[\cdot]$ restricts the deduction to successful rollouts, and $\operatorname{clip}(x,0,1)=\min(1,\max(0,x))$.
+Other groups retain their original rewards. The outcome advantage $A_i$ in Eq.~\eqref{eq:rl_formula} is computed from the adjusted rewards $\widetilde R_i$; the threshold $A$ is a separate hyperparameter.
+This encourages concise successful solutions using a reference adapted to each prompt, while the pass-rate gate preserves room for exploration on difficult prompts.
+
+\paragraph{Segment-Level Behavioral Penalties} Outcome rewards can reinforce faulty intermediate behavior, motivating segment-level rules for format violations and tool call errors such as malformed markup, invalid tool names, or malformed arguments. Let $h_{i,t}=1$ mark flagged tokens and $0$ otherwise. Across the full training batch, $H_\pm$ and $C_\pm$ collect flagged and unflagged token indices $(i,t)$ with loss mask $M_{i,t}=1$, respectively; $\pm$ denotes the sign of the owning trajectory's outcome advantage $A_i$, and all sums below count tokens.
+\begin{equation}\label{eq:segment_penalty}
+\begin{aligned}\widetilde A_{i,t}&=\begin{cases}\alpha(1-h_{i,t})A_i,&A_i>0,\\\bigl[\beta(1-h_{i,t})+\kappa h_{i,t}\bigr]A_i,&A_i<0,\\0,&A_i=0,\end{cases}\qquad \kappa>1,\\
+\alpha&=\min\!\left(\alpha_{\max},1+\frac{\sum_{H_+}A_i}{\sum_{C_+}A_i}\right),\qquad \beta=\max\!\left(\beta_{\min},1-\frac{(\kappa-1)\sum_{H_-}|A_i|}{\sum_{C_-}|A_i|}\right).\end{aligned}
+\end{equation}
+Here $\kappa>1$ multiplies the magnitude of negative advantage on flagged tokens; $\alpha$ scales unflagged positive tokens upward, while $\beta$ scales unflagged negative tokens toward zero. The hyperparameters $\alpha_{\max}\ge1$ and $0<\beta_{\min}\le1$ cap positive amplification and bound negative attenuation, respectively. The adjusted token advantage $\widetilde A_{i,t}$ replaces $A_i$ in Eq.\eqref{eq:rl_formula}.
+This masks flagged tokens in positive trajectories and penalizes them more strongly in negative trajectories. Removed positive advantage is redistributed to unflagged positive tokens, while added negative magnitude is offset by reducing penalties on unflagged negative tokens: behavior without detected errors receives more reinforcement or less punishment, depending on the trajectory's sign.
+Each sign's total advantage mass is conserved when neither scale is clipped, limiting excess negative pressure that can drive uncontrolled entropy growth. If a denominator is zero, its scale is set to one; conservation is not guaranteed in this case or when clipping occurs.
+
+
