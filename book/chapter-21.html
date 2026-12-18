@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 21 章　FP8 混合精度训练：如何省下一半算力却不掉点？ · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c21-bitbar { display: flex; gap: 3px; max-width: 420px; margin: 0.35rem 0 0.7rem; }
+  .c21-bit {
+    flex: 1;
+    text-align: center;
+    padding: 0.25rem 0;
+    border-radius: 4px;
+    font: 700 0.78rem/1.2 var(--mono);
+    color: #fff;
+  }
+  .c21-b-s { background: #162425; }
+  .c21-b-e { background: #a64624; }
+  .c21-b-m { background: #0f6b61; }
+
+  .c21-compare {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+  }
+  @media (max-width: 720px) { .c21-compare { grid-template-columns: 1fr; } }
+  .c21-panel {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 0.7rem 0.75rem;
+  }
+  .c21-panel h4 {
+    margin: 0 0 0.35rem;
+    font-size: 0.86rem;
+    color: var(--ink);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.4rem;
+  }
+  .c21-panel h4 span { font: 600 0.72rem/1 var(--mono); color: var(--muted); }
+  .c21-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    margin-top: 0.4rem;
+  }
+  .c21-group-box {
+    border: 1.5px dashed #c5dbd1;
+    border-radius: 5px;
+    padding: 4px;
+    margin-bottom: 5px;
+    background: #fff;
+  }
+  .c21-group-box.has-out { border-color: #a64624; background: #fff9f7; }
+  .c21-group-hdr {
+    display: flex;
+    justify-content: space-between;
+    font: 600 0.69rem/1.3 var(--mono);
+    color: var(--muted);
+    margin-bottom: 3px;
+    padding: 0 2px;
+  }
+  .c21-cell {
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    padding: 0.28rem 0.2rem;
+    text-align: center;
+    background: #fff;
+    cursor: pointer;
+    transition: transform 0.08s, border-color 0.12s;
+    font-family: var(--mono);
+    line-height: 1.25;
+  }
+  .c21-cell:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .c21-cell.is-out { background: #a64624; border-color: #7d3116; color: #fff; }
+  .c21-cell.is-zero { background: #f8ede6; border-color: #d87a56; color: #912018; }
+  .c21-cell.is-sub { background: #fbf4e4; border-color: #d9b566; color: #6e4b0c; }
+  .c21-cell.is-ok { background: #eaf2ee; border-color: #c5dbd1; color: #0a4f47; }
+  .c21-cell .v-orig { font-size: 0.72rem; font-weight: 700; display: block; }
+  .c21-cell .v-hat { font-size: 0.67rem; opacity: 0.92; display: block; }
+  .c21-cell .v-err { font-size: 0.62rem; opacity: 0.78; display: block; }
+  .c21-cell.is-out .v-hat, .c21-cell.is-out .v-err { color: #f8ede6; }
+  .c21-pstat {
+    display: flex;
+    justify-content: space-between;
+    font: 600 0.74rem/1.4 var(--mono);
+    margin-top: 0.45rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--line);
+    color: var(--ink-soft);
+  }
+  .c21-pstat strong.bad { color: #b42318; }
+  .c21-pstat strong.good { color: #0a4f47; }
+  .c21-qbtns { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  .c21-capstone {
+    margin: 2rem 0 1.4rem;
+    padding: 1.15rem 1.25rem;
+    background: var(--surface);
+    border: 1.5px solid var(--accent);
+    border-radius: 10px;
+  }
+  .c21-capstone h2 { margin-top: 0; border-bottom-color: var(--tint-border); }
+</style>
+</head>
+<body data-chapter="21">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 04 篇 · 第 21 章</div>
+    <h1>FP8 混合精度训练：如何省下一半算力却不掉点？</h1>
+    <p class="lead-q"><strong>核心问题：</strong>8 个比特最多只能表示 256 个不同的数，怎么可能用来稳定训练 671B 的大模型？</p>
+    <p class="ch-intro">从 BF16 降到 FP8，Hopper Tensor Core 的理论矩阵算力直接翻倍，激活缓存与通信带宽占用几乎减半。但 8 比特的动态范围窄如走钢丝——只要张量里混进一个离群异常值（Outlier），整块矩阵的小数值就会被瞬间压扁。本章拆解首个公开原生 FP8 训出顶流 671B 模型的 <strong>DeepSeek-V3</strong>，并收官绘制整张第 04 篇的单步训练剖析图。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 05、19、20 章</b></span>
+      <span>代表模型：<b>DeepSeek-V3 / Llama 3 / DeepSeek-V4</b></span>
+      <span><a href="#c21-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">21.1</span>FP8 格式：E4M3 vs E5M2</h2>
+  <p>浮点数永远在“<strong>指数位（动态范围）</strong>”与“<strong>尾数位（数值精度）</strong>”之间做零和博弈。2<sup>8</sup> = 256 个编码拿掉 1 位符号位 <var>S</var> 后，只剩 7 个比特可供分配。OCP / IEEE 生态最终收敛出两种标准 FP8 格式：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>格式</th>
+          <th class="num">位宽 (S/E/M)</th>
+          <th class="num">指数偏置 Bias</th>
+          <th class="num">最大正规数</th>
+          <th class="num">最小正规数</th>
+          <th class="num">最小次正规数</th>
+          <th>特殊编码 / 传统分工</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>FP32</td><td class="num">1 / 8 / 23</td><td class="num">127</td><td class="num">3.4 × 10<sup>38</sup></td><td class="num">2<sup>−126</sup></td><td class="num">2<sup>−149</sup></td><td>Master 权重、高精度累加</td></tr>
+        <tr><td>BF16</td><td class="num">1 / 8 / 7</td><td class="num">127</td><td class="num">3.4 × 10<sup>38</sup></td><td class="num">2<sup>−126</sup></td><td class="num">2<sup>−133</sup></td><td>现代训练默认格式</td></tr>
+        <tr><td>FP16</td><td class="num">1 / 5 / 10</td><td class="num">15</td><td class="num">65,504</td><td class="num">2<sup>−14</sup></td><td class="num">2<sup>−24</sup></td><td>易溢出，需 Loss Scaling</td></tr>
+        <tr><td><strong>FP8 E5M2</strong></td><td class="num">1 / 5 / 2</td><td class="num">15</td><td class="num">57,344</td><td class="num">2<sup>−14</sup></td><td class="num">2<sup>−16</sup></td><td>含 ±Inf 与 NaN；传统用于梯度</td></tr>
+        <tr><td><strong>FP8 E4M3FN</strong></td><td class="num">1 / 4 / 3</td><td class="num">7</td><td class="num"><strong>448</strong></td><td class="num">2<sup>−6</sup></td><td class="num">2<sup>−9</sup></td><td><strong>无 Inf</strong>（仅 <code>S.1111.111</code>=NaN），253 个不同实数</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>为什么 <code>E4M3FN</code>（Finite, No Inf）的最大值是 <strong>448</strong>？因为它干脆取消了无穷大编码，把指数全 1（<var>e</var> = 15）里的 7 个尾数（<code>000</code>–<code>110</code>）全部拿来存正规数，只留 <code>111</code> 给 NaN：</p>
+  <div class="eq">
+    max(E4M3FN) = (1 + <span class="frac"><span>6</span><span>8</span></span>) × 2<sup>15 − 7</sup> = 1.75 × 256 = <strong>448</strong>
+    &emsp;|&emsp;
+    min<sub>sub</sub> = <span class="frac"><span>1</span><span>8</span></span> × 2<sup>1 − 7</sup> = 2<sup>−9</sup> ≈ <strong>0.001953</strong>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:1.2rem;margin:0.8rem 0">
+    <div style="flex:1;min-width:220px">
+      <div style="font:700 0.78rem/1.3 var(--mono);color:#162425">E4M3FN（精度高 · 最大 448）</div>
+      <div class="c21-bitbar">
+        <span class="c21-bit c21-b-s">S</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-m">M</span><span class="c21-bit c21-b-m">M</span><span class="c21-bit c21-b-m">M</span>
+      </div>
+    </div>
+    <div style="flex:1;min-width:220px">
+      <div style="font:700 0.78rem/1.3 var(--mono);color:#162425">E5M2（范围大 · 最大 57,344）</div>
+      <div class="c21-bitbar">
+        <span class="c21-bit c21-b-s">S</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-e">E</span><span class="c21-bit c21-b-m">M</span><span class="c21-bit c21-b-m">M</span>
+      </div>
+    </div>
+  </div>
+
+  <p>此前的混合 FP8 方案（如 NVIDIA Transformer Engine、FP8-LM）普遍采用“前向 <code>Fprop</code> 用 E4M3、反向 <code>Dgrad/Wgrad</code> 用 E5M2”，理由是梯度的动态范围太大。但 <strong>DeepSeek-V3 反其道而行之——所有三个核心 GEMM（<code>Fprop</code>、<code>Dgrad</code>、<code>Wgrad</code>）全部统一用 E4M3！</strong> 原则叫 <strong>Mantissa over Exponents（宁保尾数，不保指数）</strong>：E5M2 只有 2 位尾数，相邻可表示数间距高达 25%；只要用下面讲的细粒度分组缩放给每小块配一个专属 FP32 缩放因子（相当于“共享指数位”），就能既享有巨大动态范围，又留住 E4M3 珍贵的 3 位尾数（间距 12.5%）。</p>
+
+  <h2 id="s2"><span class="sec-tag">21.2</span>Fine-Grained Quantization：为什么逐张量缩放不行？</h2>
+  <p>要把一块 BF16 张量 <var>X</var> 塞进 <code>[−448, +448]</code>，最朴素的办法是 <strong>Per-Tensor Scaling（逐张量缩放）</strong>：找整个张量的绝对值最大值 <var>a</var><sub>max</sub> = max|<var>X</var>|，令缩放因子 <var>s</var> = <var>a</var><sub>max</sub> / 448，把每个元素量化为 <var>q</var><sub>i</sub> = Q<sub>E4M3</sub>(<var>x</var><sub>i</sub> / <var>s</var>)。</p>
+
+  <p>大语言模型的激活值里偏偏经常冒出极少数<strong>离群值（Outliers）</strong>——幅值可以是正常元素的几十到上千倍。举个具体数字：假设 16 个激活里大多落在 <code>[−1.2, 1.4]</code>，其中一个正常小值是 <code>0.004</code>，而另一个元素飙到了 <code>280</code>（200×）。逐张量缩放下，<var>s</var> = 280 / 448 = <strong>0.625</strong>，整个张量能分辨的最小非零步长瞬间被撑大到 0.625 × 2<sup>−9</sup> ≈ <strong>0.00122</strong>；此时 <code>0.004 / 0.625 = 0.0064</code> 跌入次正规区，被硬生生舍入为 <code>3/512</code>，反量化后变成 <code>0.00366</code>（相对误差 <strong>8.5%</strong>）。若离群值进一步飙到 <code>1,400</code>（1000×），<var>s</var> = <strong>3.125</strong>，最小非零步长变成 <strong>0.00610</strong>，<code>0.002</code>、<code>0.003</code> 这类小于半步长（0.00305）的微弱信号会直接<strong>下溢归零</strong>——反向梯度与精细语义特征瞬间灰飞烟灭（即使 <code>0.004</code> 也会被粗暴拉高到 <code>0.0061</code>，相对误差超过 52%）。</p>
+
+  <p>DeepSeek-V3 提出了<strong>细粒度在线量化（Fine-Grained Online Quantization）</strong>，把离群值的杀伤力关进极小的笼子里：</p>
+  <ul>
+    <li><strong>激活（Activation）—— <code>1 × 128</code> Tile-wise</strong>：按单个 Token、每 128 个通道（沿 GEMM 内维 <var>K</var>）分一组，各自独立算 <var>a</var><sub>max</sub> 与缩放因子 <var>s</var><sub>x</sub>。</li>
+    <li><strong>权重（Weight）—— <code>128 × 128</code> Block-wise</strong>：每 128 输入通道 × 128 输出通道分一块，配一个缩放因子 <var>s</var><sub>w</sub>（注意：额外存储 1 个 FP32 scale 均摊到 16,384 个权重上，显存开销不到 0.03%！）。</li>
+    <li><strong>在线而非延迟（Online vs Delayed）</strong>：旧框架为省一次遍历，用前几步的历史 <var>a</var><sub>max</sub> 猜当前步的 scale（Delayed Scaling），一旦本步突发 Outlier 就会直接溢出截断；DeepSeek-V3 直接在线实时计算每小块的 <var>a</var><sub>max</sub>，彻底消除历史滞后。</li>
+  </ul>
+
+  <section class="widget" id="c21-demo1">
+    <span class="widget-kicker">交互实验 · 21.1</span>
+    <h3>离群值挤压实验：Per-Tensor vs 细粒度分组（精确 E4M3FN）</h3>
+    <p class="widget-desc">下方是一组 16 个正常小激活值（含若干贴近 0 的真实微弱值）。<strong>点击任意一个格子</strong>将它设为离群值，再拖动倍率滑块观察精确 <code>E4M3FN</code>（max = 448）量化后的重构误差：每格三行依次为 <code>原始值 / 重构值 / 相对误差</code>。</p>
+
+    <div class="widget-controls">
+      <label>离群值倍率: <strong id="c21-mult-val" class="mono">200×</strong>
+        <input type="range" id="c21-mult" min="1" max="1000" step="1" value="200">
+      </label>
+      <div class="c21-qbtns" role="group" aria-label="快捷倍率">
+        <button type="button" class="btn-w" data-mult="1">1× 正常</button>
+        <button type="button" class="btn-w" data-mult="50">50×</button>
+        <button type="button" class="btn-w is-active" data-mult="200">200×</button>
+        <button type="button" class="btn-w" data-mult="1000">1000× 极端</button>
+      </div>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c21-compare">
+        <div class="c21-panel">
+          <h4>Per-Tensor (1 × 16 共享 1 个 scale) <span id="c21-pt-scale">—</span></h4>
+          <div class="c21-grid" id="c21-pt-grid"></div>
+          <div class="c21-pstat">
+            <span>MSE: <strong id="c21-pt-mse">—</strong></span>
+            <span>最大相对误差: <strong id="c21-pt-mre">—</strong></span>
+          </div>
+        </div>
+        <div class="c21-panel">
+          <h4>Fine-Grained (4 组 × 4 元素各自缩放) <span>4 个 scale</span></h4>
+          <div id="c21-fg-grid"></div>
+          <div class="c21-pstat">
+            <span>MSE: <strong id="c21-fg-mse">—</strong></span>
+            <span>最大相对误差: <strong id="c21-fg-mre">—</strong></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前离群格 / 数值</small><strong id="c21-st-out">—</strong></div>
+      <div class="stat-card" id="c21-st-zero-card"><small>Per-Tensor 归零 / 次正规</small><strong id="c21-st-ptz">—</strong></div>
+      <div class="stat-card"><small>细粒度 归零 / 次正规</small><strong id="c21-st-fgz">—</strong></div>
+      <div class="stat-card"><small>平均相对误差改善</small><strong id="c21-st-gain">—</strong></div>
+    </div>
+    <p class="widget-note" id="c21-note"></p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">21.3</span>高精度累加与“不可量化”的保留项</h2>
+  <p>如果只做了细粒度量化，在 Hopper H800/H100 上直接调默认 FP8 GEMM 依然会训偏！DeepSeek 团队挖出了一个极其隐蔽的<strong>硬件底层坑</strong>：虽然 Hopper 的 <code>WGMMA</code>（Warpgroup-level Matrix Multiply-Accumulate）指令号称“FP32 累加输出”，但它在 Tensor Core 内部累加器里实际<strong>仅保留约 14 位有效精度</strong>（远低于真正的 FP32 23 位尾数）！</p>
+
+  <p>当矩阵乘法的内维 <var>K</var> 很大时（大模型里 <var>K</var> 常为 4,096–7,168），成千上万个微小的乘积不断往一个低精度累加器里加，舍入误差会持续累积。DeepSeek-V3 实测：两个 <var>K</var> = 4,096 的随机矩阵做默认 FP8 GEMM，<strong>最大相对误差竟逼近 2%</strong>！</p>
+
+  <p>绝妙的是，细粒度缩放与高精度累加正好可以<strong>一石二鸟</strong>地合二为一：每在 Tensor Core 上连续执行 <strong>4 次 WGMMA</strong>（对应内维 <strong><var>N</var><sub>C</sub> = 128 个元素</strong>，正好等于一个 <code>1 × 128</code> Tile 与 <code>128 × 128</code> Block 的宽度！），就把局部累加结果搬运（Promote）到 <strong>CUDA Core 的真 FP32 寄存器</strong>里，顺手乘上该块的反量化缩放因子 <var>s</var><sub>x</sub> · <var>s</var><sub>w</sub>，再累加进最终的 FP32 输出！而且 Hopper 允许两个 Warpgroup 并发驻留——当 A 组在 CUDA Core 做 FP32 晋升累加时，B 组正好在 Tensor Core 跑 WGMMA，几乎隐藏掉全部搬运开销。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 278" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepSeek-V3 1x128 与 128x128 细粒度量化及每 128 元素 CUDA Core FP32 累加">
+      <defs>
+        <marker id="c21-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+        </marker>
+        <marker id="c21-arrt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="820" height="278" rx="8" fill="#faf9f6"/>
+
+      <!-- Left: (a) 1x128 x 128x128 -->
+      <g transform="translate(14,14)">
+        <rect x="0" y="0" width="404" height="250" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+        <text x="14" y="22" font-size="12.5" font-weight="700" fill="#162425">(a) 细粒度缩放（Fprop 示例）</text>
+
+        <!-- Activation matrix -->
+        <text x="20" y="45" font-size="10.5" font-weight="700" fill="#0a4f47">激活 X (1 × 128 Tile)</text>
+        <rect x="20" y="54" width="168" height="48" rx="3" fill="#f2f4f1" stroke="#c2cac4"/>
+        <rect x="20" y="64" width="42" height="14" fill="#0f6b61" stroke="#fff"/>
+        <rect x="62" y="64" width="42" height="14" fill="#1f8a7e" stroke="#fff"/>
+        <rect x="104" y="64" width="42" height="14" fill="#4fa89d" stroke="#fff"/>
+        <rect x="146" y="64" width="42" height="14" fill="#90cbc3" stroke="#fff"/>
+        <text x="41" y="74" font-size="8" fill="#fff" text-anchor="middle">128</text>
+        <text x="12" y="74" font-size="8.5" fill="#162425" text-anchor="middle">1</text>
+        <!-- scales sx -->
+        <text x="20" y="118" font-size="9.5" fill="#526365">Scale sₓ:</text>
+        <rect x="70" y="108" width="22" height="13" rx="2" fill="#0f6b61"/>
+        <rect x="95" y="108" width="22" height="13" rx="2" fill="#1f8a7e"/>
+        <rect x="120" y="108" width="22" height="13" rx="2" fill="#4fa89d"/>
+        <rect x="145" y="108" width="22" height="13" rx="2" fill="#90cbc3"/>
+        <text x="81" y="117.5" font-size="7.5" fill="#fff" text-anchor="middle">s₁</text>
+        <text x="106" y="117.5" font-size="7.5" fill="#fff" text-anchor="middle">s₂</text>
+        <text x="131" y="117.5" font-size="7.5" fill="#fff" text-anchor="middle">s₃</text>
+        <text x="156" y="117.5" font-size="7.5" fill="#162425" text-anchor="middle">s₄</text>
+
+        <text x="207" y="82" font-size="16" font-weight="700" fill="#162425" text-anchor="middle">×</text>
+
+        <!-- Weight matrix -->
+        <text x="228" y="45" font-size="10.5" font-weight="700" fill="#a64624">权重 W (128 × 128 Block)</text>
+        <rect x="228" y="54" width="112" height="112" rx="3" fill="#f2f4f1" stroke="#c2cac4"/>
+        <rect x="228" y="54" width="38" height="28" fill="#a64624" stroke="#fff"/>
+        <rect x="228" y="82" width="38" height="28" fill="#c4623e" stroke="#fff"/>
+        <rect x="228" y="110" width="38" height="28" fill="#dc8b6c" stroke="#fff"/>
+        <rect x="228" y="138" width="38" height="28" fill="#edc0ae" stroke="#fff"/>
+        <text x="247" y="71" font-size="7.5" fill="#fff" text-anchor="middle">128²</text>
+        <!-- scales sw -->
+        <text x="350" y="64" font-size="9" fill="#526365">s_w</text>
+        <rect x="350" y="69" width="22" height="13" rx="2" fill="#a64624"/>
+        <rect x="350" y="85" width="22" height="13" rx="2" fill="#c4623e"/>
+        <rect x="350" y="101" width="22" height="13" rx="2" fill="#dc8b6c"/>
+        <rect x="350" y="117" width="22" height="13" rx="2" fill="#edc0ae"/>
+        <text x="361" y="78.5" font-size="7.5" fill="#fff" text-anchor="middle">w₁</text>
+        <text x="361" y="94.5" font-size="7.5" fill="#fff" text-anchor="middle">w₂</text>
+        <text x="361" y="110.5" font-size="7.5" fill="#fff" text-anchor="middle">w₃</text>
+        <text x="361" y="126.5" font-size="7.5" fill="#162425" text-anchor="middle">w₄</text>
+
+        <!-- Result box -->
+        <rect x="18" y="182" width="368" height="52" rx="5" fill="#eaf2ee" stroke="#c5dbd1"/>
+        <text x="202" y="203" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">输出块 = ∑ₖ ( Tileₖ(FP8) × Blockₖ(FP8) ) · sₓ,ₖ · s_w,ₖ</text>
+        <text x="202" y="222" font-size="9.5" fill="#526365" text-anchor="middle">每块大小 N_C = 128；反量化标量乘法在 CUDA Core 累加时顺手完成</text>
+      </g>
+
+      <!-- Right: (b) WGMMA 14-bit -> CUDA Core FP32 -->
+      <g transform="translate(434,14)">
+        <rect x="0" y="0" width="372" height="250" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+        <text x="14" y="22" font-size="12.5" font-weight="700" fill="#162425">(b) Tensor Core → CUDA Core FP32 晋升</text>
+
+        <!-- Tensor Core zone -->
+        <rect x="18" y="38" width="336" height="86" rx="5" fill="#f8ede6" stroke="#e1b8a6" stroke-dasharray="4 3"/>
+        <text x="28" y="55" font-size="10" font-weight="700" fill="#a64624">Hopper Tensor Core（内部累加器仅 ≈ 14-bit）</text>
+
+        <rect x="30" y="66" width="60" height="44" rx="4" fill="#a64624"/>
+        <text x="60" y="85" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">WGMMA 1</text>
+        <text x="60" y="99" font-size="8.2" fill="#f8ede6" text-anchor="middle">k = 0..31</text>
+
+        <rect x="98" y="66" width="60" height="44" rx="4" fill="#a64624"/>
+        <text x="128" y="85" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">WGMMA 2</text>
+        <text x="128" y="99" font-size="8.2" fill="#f8ede6" text-anchor="middle">k = 32..63</text>
+
+        <rect x="166" y="66" width="60" height="44" rx="4" fill="#a64624"/>
+        <text x="196" y="85" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">WGMMA 3</text>
+        <text x="196" y="99" font-size="8.2" fill="#f8ede6" text-anchor="middle">k = 64..95</text>
+
+        <rect x="234" y="66" width="60" height="44" rx="4" fill="#a64624"/>
+        <text x="264" y="85" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">WGMMA 4</text>
+        <text x="264" y="99" font-size="8.2" fill="#f8ede6" text-anchor="middle">k = 96..127</text>
+
+        <rect x="304" y="72" width="40" height="32" rx="4" fill="#fff" stroke="#a64624" stroke-width="1.4"/>
+        <text x="324" y="91" font-size="8.5" font-weight="700" fill="#a64624" text-anchor="middle">部分和</text>
+
+        <!-- Promote arrow down -->
+        <path d="M 324 106 L 324 148 L 200 148 L 200 153" stroke="#0f6b61" stroke-width="2" fill="none" marker-end="url(#c21-arrt)"/>
+        <text x="176" y="141" font-size="9.2" font-weight="700" fill="#0f6b61" text-anchor="middle">每满 4 次 WGMMA (N_C = 128) 搬运</text>
+
+        <!-- CUDA Core zone -->
+        <rect x="18" y="154" width="336" height="80" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-dasharray="4 3"/>
+        <text x="28" y="172" font-size="10" font-weight="700" fill="#0a4f47">CUDA Core（完整 FP32 寄存器累加）</text>
+
+        <rect x="34" y="182" width="120" height="38" rx="4" fill="#0f6b61"/>
+        <text x="94" y="199" font-size="10" font-weight="700" fill="#fff" text-anchor="middle">acc_fp32 +=</text>
+        <text x="94" y="212" font-size="8.8" fill="#eaf2ee" text-anchor="middle">part · (sₓ · s_w)</text>
+
+        <line x1="156" y1="201" x2="188" y2="201" stroke="#162425" stroke-width="1.5" marker-end="url(#c21-arr)"/>
+        <rect x="192" y="182" width="146" height="38" rx="4" fill="#ffffff" stroke="#0f6b61"/>
+        <text x="265" y="198" font-size="9.5" font-weight="700" fill="#0a4f47" text-anchor="middle">清零 Tensor Core 累加器</text>
+        <text x="265" y="211" font-size="8.5" fill="#526365" text-anchor="middle">双 Warpgroup 交替掩盖延迟</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 21-1　DeepSeek-V3 原生 FP8 GEMM 核心机制（复绘自论文）。</strong> 将 <code>1×128</code> / <code>128×128</code> 细粒度缩放与每 4 次 WGMMA（<var>N</var><sub>C</sub> = 128）晋升到 CUDA Core 做 FP32 累加合二为一，最终将相对 Loss 误差压在 BF16 基线的 0.25% 以内。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/fp8-128accumulatorv4.pdf" target="_blank" rel="noopener">查看 fp8-128accumulatorv4.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/fp8-frameworkv3.pdf" target="_blank" rel="noopener">查看 fp8-frameworkv3.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/fp8-v.s.-bf16.pdf" target="_blank" rel="noopener">查看 Loss 对比 PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · 内维 128 分块 FP8 GEMM + FP32 累加伪代码</span><button type="button" class="code-copy">复制</button></div>
+<pre>def fp8_gemm_promoted(X_q, W_q, s_x, s_w, K, N_C=128):
+    # X_q: [M, K] (E4M3), s_x: [M, K // 128] (FP32)
+    # W_q: [K, N] (E4M3), s_w: [K // 128, N // 128] (FP32)
+    acc_fp32 = zeros((M, N), dtype=fp32)        # 驻留 CUDA Core 真 FP32
+    for g in range(0, K // N_C):                # 每步跨 4 次 WGMMA (128 元素)
+        k0, k1 = g * N_C, (g + 1) * N_C
+        # 1. Tensor Core 上高速跑 FP8 WGMMA（内部 ~14-bit 累加，k=128 内误差极小）
+        part = wgmma_fp8(X_q[:, k0:k1], W_q[k0:k1, :])
+        # 2. 搬到 CUDA Core，顺手乘上该块反量化缩放因子并累加进 FP32
+        acc_fp32 += part.to(fp32) * (s_x[:, g:g+1] * s_w[g:g+1, :])
+    return acc_fp32.to(bf16)</pre>
+  </div>
+
+  <div class="callout intuition">
+    <div class="callout-title">一石二鸟 · 为什么必须搬到 CUDA Core 才能乘缩放因子？</div>
+    <p>标准 Hopper FP8 Tensor Core GEMM 只允许在整条内维 <var>K</var> 全部乘加完毕后，在出口处统一乘上<strong>一个</strong>全局标量 scale。一旦我们沿内维 <var>K</var> 每 128 个元素换一次缩放因子 <var>s</var><sub>x,k</sub> · <var>s</var><sub>w,k</sub>，数学上必须把<strong>每一小段的部分和分别反量化后再相加</strong>，而不能把不同尺度的 FP8 乘积直接混在一起累加。因此，每 4 次 WGMMA 晋升到 CUDA Core 不仅绕开了 Tensor Core 的 ~14-bit 累加精度陷阱，还顺带“白嫖”了逐块反量化乘法——这正是标准 <strong>Microscaling（微缩放，如 MXFP8 / MXFP4）</strong>的核心思想，也已在 NVIDIA 下一代 Blackwell 架构中被直接做进了硬件 Tensor Core 指令里。</p>
+  </div>
+
+  <p>在 <strong>16B（1.33T Token）</strong>与 <strong>230B（0.9T Token）</strong>两组对照实验上，DeepSeek-V3 的 FP8 训练相对 BF16 基线的 <strong>Loss 相对误差始终低于 0.25%</strong>，完全落在训练随机波动区间内。</p>
+
+  <p>当然，并非所有算子都值得或能够放进 FP8。本着“只量化算力大头，保住敏感小头”的原则，DeepSeek-V3 把以下模块坚决留在 <strong>BF16 / FP32</strong>：</p>
+  <ul>
+    <li><strong>核心保留算子（BF16 / FP32）</strong>：Embedding 层、Output Head（LM Head）、MoE Gating（Router）、归一化算子（RMSNorm）以及 Attention 算子。</li>
+    <li><strong>优化器与主状态</strong>：<strong>Master Weights 与权重梯度</strong>保留在 <strong>FP32</strong>；AdamW 的一阶/二阶动量 <var>m, v</var> 则大胆降为 <strong>BF16</strong>（省掉一半优化器状态显存，无可见精度损失）。</li>
+    <li><strong>两处特殊激活缓存</strong>：(1) Attention 输出后线性层的输入激活（同时供 Attention 反向使用，极为敏感）改用定制 <strong><code>E5M6</code></strong> 格式，缩放因子取 2 的整数次幂（避免 <code>1×128</code> 转 <code>128×1</code> 重排时引入额外量化误差）；(2) MoE 中 SwiGLU 的输入以 FP8 缓存，反向时重算 SwiGLU 输出。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">概念区分 · Llama 3 405B 的 FP8 是“推理量化”，不是“训练量化”！</div>
+    <p>读技术报告时切勿混淆：<strong>Llama 3 405B 全程用 BF16 训练</strong>，仅在<strong>推理部署</strong>时启用 H100 FP8（跳过首尾两层与 Self-Attention，采用 Row-wise 动态缩放并将 scale 上限钳制在 <code>1200</code> 以防日期等高困惑度 Token 触发下溢）。即便如此，如图 21-2 所示，FP8 把 405B 权重从 ~810 GB 砍到 ~405 GB，正好塞进<strong>单台 8 卡 H100 节点（TP8 FP8*）</strong>，免去了 BF16 跨 2 机（TP8/PP2）的 PP 通信，Decode 吞吐/卡直接翻倍且延迟大降。</p>
+  </div>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/decode_fp8.png" alt="Llama 3 405B 在 FP8 推理与 BF16 推理下的 Decode 吞吐与延迟对比" loading="lazy">
+    <figcaption><strong>图 21-2　Llama 3 405B 推理期 FP8 vs BF16 的 Decode 吞吐-延迟曲线（Llama 3 原图）。</strong> 注意标注 <code>*</code>：FP8 让 405B 塞进单机 8 卡（<code>TP8 FP8</code>），相比 2 机 16 卡的 <code>TP8/PP2 BF16</code> 单卡吞吐翻倍、延迟更低。这展示的是<strong>推理量化</strong>的内存红利；而 DeepSeek-V3 更进一步，把 FP8 带入了整条 <strong>14.8T Token 的原生训练</strong>链路。</figcaption>
+  </figure>
+
+  <h2 id="s4"><span class="sec-tag">21.4</span>低精度通信、数值确定性与 2026 演进</h2>
+  <p>既然 <code>All-to-All Dispatch</code> 之后紧接着就是 FP8 的 MoE 上投影矩阵乘法，DeepSeek-V3 干脆把<strong>量化提前到发送之前</strong>：前向在 <code>Dispatch</code> 前把激活直接量化为 FP8（缩放因子取 2 的整数次幂），反向同样在发往专家前把激活梯度量化为 FP8——跨机 IB 流量瞬间再减半！不过，前向与反向的 <strong><code>Combine</code> 归约</strong>仍刻意保留在 <strong>BF16</strong>，以守住多专家加权求和的数值精度。</p>
+
+  <p>这套“FP8 计算 + FP8 Dispatch + DualPipe + 64 路 EP”的组合拳，最终交出了载入史册的成本账单：在 <strong>2,048 张 H800</strong> 上，DeepSeek-V3 每训练 1T Token 仅需 <strong>180K GPU 小时</strong>（约 <strong>3.7 天</strong>）；完整预训练 <strong>14.8T Token</strong> 耗时 <strong>2,664K</strong> GPU 小时，加上上下文扩展（32K→128K，<strong>119K</strong>）与 Post-Training（<strong>5K</strong>），全流程总计仅 <strong>2.788M H800 GPU 小时</strong>（按 $2/GPU·h 估算约 <strong>$5.576M</strong>），且全程<strong>零不可恢复的 Loss Spike、零回滚</strong>。</p>
+
+  <p>不过，低精度也悄悄放大了一个微妙的幽灵——<strong>浮点非结合律与非确定性（Non-Determinism）</strong>。在计算机里 <code>(a + b) + c ≠ a + (b + c)</code>；精度越低，加法顺序对末位舍入的影响就越大。即便模型权重完全一致，当 Batch Size 改变、矩阵乘法切分采用 <code>split-k</code> 并行归约、或多个 SM 并发写入 MoE 反向缓冲区时，算出的 Logits 都会产生微小漂移。这种漂移正是后续 <strong>第 32–34 章 RL（强化学习）训练/推理引擎策略不一致（Train-Inference Mismatch）</strong>的隐蔽元凶之一。在 <strong>2026 年的 DeepSeek-V4</strong> 中，团队不仅推进到 <strong>FP4 (MXFP4) QAT</strong>（在后训练阶段对 MoE 专家权重与 CSA Indexer 的 QK 路径做 FP4 量化感知训练，并对 KV Cache 采用“RoPE 维度 BF16 + 其余维度 FP8”混合存储），还专门为 <strong>Batch-Invariant / 确定性算子</strong>投入了大量工程——例如在 MoE 反向前做 Token 顺序预处理并给各 Rank 隔离累加缓冲，在 <code>mHC</code> 极窄 <code>split-k</code> 矩阵乘中先分块输出再按固定顺序归约。</p>
+
+  <section class="c21-capstone" id="capstone">
+    <span class="widget-kicker">第 04 篇产出 · 全景收官</span>
+    <h2><span class="sec-tag">21.5</span>DeepSeek-V3 单步训练剖析全景（串起第 17–21 章）</h2>
+    <p>把第 04 篇五章的所有拼图按真实比例扣在一起，下面这张图与表就是 <strong>DeepSeek-V3（671B 总参 / 37B 激活，61 层，隐藏维 7,168）</strong>在 2,048 张 H800 上跑一个 Training Step 的完整解剖图：</p>
+
+    <figure class="svg-fig" style="margin:1rem 0">
+      <svg viewBox="0 0 820 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepSeek-V3 单步训练全景剖析图：集群并行边界、SM 与 DualPipe/FP8、80GB HBM 显存分布">
+        <rect x="0" y="0" width="820" height="340" rx="8" fill="#faf9f6"/>
+
+        <!-- Band 1: Cluster & Parallelism -->
+        <g transform="translate(14,12)">
+          <rect x="0" y="0" width="792" height="90" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+          <text x="14" y="20" font-size="12" font-weight="700" fill="#162425">① 集群拓扑与并行边界：2,048 × H800（256 节点 × 8 卡）· TP = 1 · PP = 16 · EP = 64 · ZeRO-1 DP = 128</text>
+          <!-- PP stages -->
+          <rect x="16" y="30" width="166" height="48" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+          <text x="99" y="48" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">PP Stage 0 (128 卡)</text>
+          <text x="99" y="64" font-size="8.8" fill="#526365" text-anchor="middle">EP=64 (8 节点) × DP_exp=2</text>
+
+          <text x="200" y="58" font-size="11" font-weight="700" fill="#8a6116" text-anchor="middle">⇄ P2P</text>
+
+          <rect x="218" y="30" width="166" height="48" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+          <text x="301" y="48" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">PP Stage 1 (128 卡)</text>
+          <text x="301" y="64" font-size="8.8" fill="#526365" text-anchor="middle">每卡 4 路由专家 (×2 份)</text>
+
+          <text x="406" y="58" font-size="13" font-weight="700" fill="#526365" text-anchor="middle">···</text>
+
+          <rect x="428" y="30" width="166" height="48" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+          <text x="511" y="48" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">PP Stage 15 (128 卡)</text>
+          <text x="511" y="64" font-size="8.8" fill="#526365" text-anchor="middle">Embedding 与 Head 共驻</text>
+
+          <!-- Bandwidth callout -->
+          <rect x="610" y="30" width="166" height="48" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
+          <text x="693" y="47" font-size="9.5" font-weight="700" fill="#a64624" text-anchor="middle">机内 NVLink: 160 GB/s</text>
+          <text x="693" y="61" font-size="9.5" font-weight="700" fill="#a64624" text-anchor="middle">跨机 IB: 50 GB/s (M=4)</text>
+          <text x="693" y="73" font-size="8.2" fill="#526365" text-anchor="middle">比值 3.2× · 无 TP All-Reduce</text>
+        </g>
+
+        <!-- Band 2: Inside 1 H800 GPU -->
+        <g transform="translate(14,114)">
+          <rect x="0" y="0" width="792" height="110" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+          <text x="14" y="20" font-size="12" font-weight="700" fill="#162425">② 单张 H800 GPU 内部（132 SMs）：DualPipe F&amp;B 块与数值精度边界</text>
+
+          <rect x="16" y="32" width="118" height="30" rx="4" fill="#162425"/>
+          <text x="75" y="51" font-size="9.8" font-weight="700" fill="#fff" text-anchor="middle">112 SMs · 计算流</text>
+          <rect x="142" y="32" width="128" height="30" rx="3" fill="#0f6b61"/>
+          <text x="206" y="46" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">MLA / Norm / Router</text>
+          <text x="206" y="57" font-size="7.8" fill="#eaf2ee" text-anchor="middle">BF16 / FP32 保留</text>
+          <rect x="274" y="32" width="212" height="30" rx="3" fill="#a64624"/>
+          <text x="380" y="46" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">Linear Fprop / Dgrad / Wgrad</text>
+          <text x="380" y="57" font-size="7.8" fill="#f8ede6" text-anchor="middle">FP8 E4M3 (1×128 · 128×128) 算力 2×</text>
+          <rect x="490" y="32" width="154" height="30" rx="3" fill="#235789"/>
+          <text x="567" y="46" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">WGMMA → CUDA Core</text>
+          <text x="567" y="57" font-size="7.8" fill="#edf3f9" text-anchor="middle">每 128 元素晋升 FP32 累加</text>
+          <rect x="648" y="32" width="128" height="30" rx="3" fill="#8a6116"/>
+          <text x="712" y="46" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">SwiGLU / Attn 激活</text>
+          <text x="712" y="57" font-size="7.8" fill="#fbf4e4" text-anchor="middle">FP8 / E5M6 缓存或重算</text>
+
+          <rect x="16" y="69" width="118" height="30" rx="4" fill="#526365"/>
+          <text x="75" y="88" font-size="9.8" font-weight="700" fill="#fff" text-anchor="middle">20 SMs · 通信流</text>
+          <rect x="142" y="69" width="210" height="30" rx="3" fill="#eaf2ee" stroke="#0f6b61"/>
+          <text x="247" y="83" font-size="9" font-weight="700" fill="#0a4f47" text-anchor="middle">All-to-All Dispatch (前/反向)</text>
+          <text x="247" y="94" font-size="7.8" fill="#526365" text-anchor="middle">FP8 传输（2ⁿ scale）· 10 通道</text>
+          <rect x="358" y="69" width="210" height="30" rx="3" fill="#f8ede6" stroke="#a64624"/>
+          <text x="463" y="83" font-size="9" font-weight="700" fill="#a64624" text-anchor="middle">All-to-All Combine (前/反向)</text>
+          <text x="463" y="94" font-size="7.8" fill="#526365" text-anchor="middle">BF16 传输归约 · 保精度</text>
+          <rect x="574" y="69" width="202" height="30" rx="3" fill="#fbf4e4" stroke="#8a6116"/>
+          <text x="675" y="83" font-size="9" font-weight="700" fill="#8a6116" text-anchor="middle">PP Send/Recv + ZeRO-1 RS</text>
+          <text x="675" y="94" font-size="7.8" fill="#526365" text-anchor="middle">定制 PTX 减 L2 干扰 · 近零暴露</text>
+        </g>
+
+        <!-- Band 3: Per-GPU 80 GB HBM Memory -->
+        <g transform="translate(14,236)">
+          <rect x="0" y="0" width="792" height="92" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+          <text x="14" y="20" font-size="12" font-weight="700" fill="#162425">③ 单卡 80 GB HBM 显存分布估算（含 DualPipe 2× 副本、V3 实配 FP32 梯度 + BF16 AdamW）</text>
+          <!-- Stacked bar width = 620px representing 80 GB (7.75 px/GB) -->
+          <!-- Weights ~6.8 GB = 53px, FP32 grads ~13.6 GB = 105px, Opt (FP32 master + BF16 m,v, sharded) ~5.3 GB = 41px, Act+Buf ~54.3 GB = 421px -->
+          <rect x="16" y="34" width="53" height="30" fill="#0f6b61"/>
+          <text x="42" y="52" font-size="8.5" font-weight="700" fill="#fff" text-anchor="middle">6.8G</text>
+          <rect x="69" y="34" width="105" height="30" fill="#235789"/>
+          <text x="121" y="52" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">FP32 梯度 ~13.6G</text>
+          <rect x="174" y="34" width="41" height="30" fill="#a64624"/>
+          <text x="194" y="52" font-size="8" font-weight="700" fill="#fff" text-anchor="middle">5.3G</text>
+          <rect x="215" y="34" width="421" height="30" fill="#eaf2ee" stroke="#c5dbd1"/>
+          <text x="425" y="52" font-size="10" font-weight="700" fill="#0a4f47" text-anchor="middle">激活值（P+1=17 份，MLA/RMSNorm 重算 + FP8/E5M6 缓存）+ 缓冲 ≈ 54 GB 余量</text>
+          <line x1="636" y1="28" x2="636" y2="70" stroke="#b42318" stroke-width="2" stroke-dasharray="3 2"/>
+
+          <!-- CPU RAM box -->
+          <rect x="652" y="32" width="124" height="34" rx="4" fill="#edf3f9" stroke="#235789"/>
+          <text x="714" y="47" font-size="9" font-weight="700" fill="#235789" text-anchor="middle">CPU 主存</text>
+          <text x="714" y="59" font-size="7.8" fill="#526365" text-anchor="middle">异步 EMA 权重</text>
+
+          <text x="16" y="81" font-size="8.8" fill="#526365">静态小计 ≈ 25.7 GB（权重 ~6.8 + FP32 梯度 ~13.6 + ZeRO-1 分片 Master/BF16-AdamW ~5.3）；右端红线 = 80 GB HBM。</text>
+        </g>
+      </svg>
+      <figcaption><strong>图 21-3　DeepSeek-V3 单步训练剖析图。</strong> 静态显存按约 654B 路由专家 + 17B 非路由参数、<code>PP=16</code>、<code>EP=64</code>、<code>DP=128</code>、DualPipe <code>2×</code> 参数副本估算（若为单份标准 16 B/param 见第 19 章互动器，仅约 11 GB）。</figcaption>
+    </figure>
+
+    <div class="tbl-wrap" style="margin-bottom:0.4rem">
+      <table class="book-tbl">
+        <thead>
+          <tr><th>章节</th><th>解决的核心瓶颈</th><th>DeepSeek-V3 核心机制</th><th>实测 / 量化收益</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>第 17 章</td><td>稠密模型 FLOPs 随参数暴涨</td><td>256 路由 + 1 共享细粒度 MoE（58 层）</td><td>671B 总参仅激活 <strong>37B</strong></td></tr>
+          <tr><td>第 18 章</td><td>Routing Collapse 与 Aux Loss 干扰</td><td>Auxiliary-Loss-Free 动态偏置 <var>b</var><sub>i</sub></td><td>零主梯度干扰、负载近乎均匀</td></tr>
+          <tr><td>第 19 章</td><td>10 TB+ 静态状态与单卡 80 GB</td><td><code>PP=16, EP=64, ZeRO-1 DP=128, TP=1</code></td><td>静态压至 <strong>~25.7 GB/卡</strong>，彻底去 TP</td></tr>
+          <tr><td>第 20 章</td><td>跨 8 节点 All-to-All (1:1) 与气泡</td><td>Node-Limited (M=4) + DualPipe + 20 SM</td><td>通信近零暴露，气泡骤降</td></tr>
+          <tr><td>第 21 章</td><td>Tensor Core 算力与通信/显存</td><td>FP8 E4M3 (<code>1×128</code>/<code>128×128</code>) + <code>N_C=128</code> FP32</td><td>相对误差 <strong>&lt; 0.25%</strong>，全训仅 <strong>2.788M GPU·h</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <p>至此，<strong>第 04 篇《MoE 与超大规模训练系统》</strong>圆满收官——我们不仅能把模型扩展到 671B，还能把它高效地装进千卡集群并压低到 8 比特训练。但哪怕用上了 FlashAttention 与 MLA，标准 Attention 的计算量依然是 <var>O</var>(<var>N</var><sup>2</sup>)。当上下文迈向 1M Token，下一篇<strong>第 05 篇</strong>将开启超长序列架构大战——先从第 22 章的 <strong>Sliding Window Attention 与 Attention Sink</strong> 看起。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>E4M3FN vs E5M2：</strong>E4M3FN 取消 Inf、最大正规数 <strong>448</strong>、拥有 3 位尾数（精度更高）；DeepSeek-V3 凭借细粒度缩放把 <code>Fprop</code>、<code>Dgrad</code>、<code>Wgrad</code> 全部统一为 <strong>E4M3</strong>（Mantissa over Exponents）。</li>
+      <li><strong>细粒度在线量化：</strong>激活按 <strong><code>1 × 128</code> Tile</strong>、权重按 <strong><code>128 × 128</code> Block</strong> 实时在线计算 <var>a</var><sub>max</sub> 缩放因子，把离群值的影响锁死在局部小格内，消除延迟缩放的历史滞后风险。</li>
+      <li><strong>破解 14-bit 累加坑：</strong>Hopper Tensor Core 上 FP8 WGMMA 内部累加仅保留约 <strong>14 位</strong>（<var>K</var> = 4,096 时误差近 2%）。每 <strong>4 次 WGMMA（<var>N</var><sub>C</sub> = 128）</strong>晋升到 CUDA Core 做真 FP32 累加并顺手乘 scale，将相对 Loss 误差压在 <strong>&lt; 0.25%</strong>。</li>
+      <li><strong>精度边界与低精度通信：</strong>Embedding、Output Head、Router、Norm、Attention 及 FP32 Master/梯度留高精度；AdamW <var>m, v</var> 用 BF16；<code>All-to-All Dispatch</code> 用 FP8 传输，<code>Combine</code> 留 BF16。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 E4M3FN 的最大正规数是 448，而不是像标准 IEEE 格式那样只有 240？</summary>
+      <div class="q-ans">
+        如果像 IEEE 那样把全 1 指数（<code>e = 1111</code>，即 15）全部保留给 Inf 和 NaN，最大正规指数就只能是 <code>e = 14</code>，最大值为 <span class="mono">(1 + 7/8) × 2<sup>14−7</sup> = 1.875 × 128 = 240</span>。<code>E4M3FN</code> 干脆放弃了 Inf，只把 <code>S.1111.111</code> 留作 NaN，把 <code>e = 15, m = 0..6</code> 全部释放为正规数，于是最大值几乎翻倍到 <span class="mono">(1 + 6/8) × 2<sup>8</sup> = 448</span>。
+      </div>
+    </details>
+    <details>
+      <summary>2. DeepSeek-V3 为什么把 FP8 量化用于 All-to-All Dispatch，却把 All-to-All Combine 保留在 BF16？</summary>
+      <div class="q-ans">
+        <code>Dispatch</code> 只是把单个 Token 向量原样搬运到目标专家，且到达后紧接着就是 <strong>FP8</strong> 的 MoE 上投影矩阵乘——提前量化既无额外损失，又省一半跨机 IB 带宽。而 <code>Combine</code> 是将 8 个专家的输出乘以路由门控权重后<strong>做归约求和</strong>（反向同理），直接汇入主残差流；且不同专家输出幅值差异大，保留 BF16 可防止低精度累加破坏残差流精度。
+      </div>
+    </details>
+    <details>
+      <summary>3. 在 DeepSeek-V3 中，如果把权重和激活都改成 128 × 128 Block-wise 缩放（而不是激活 1 × 128 Tile-wise），会有什么隐患？</summary>
+      <div class="q-ans">
+        128 × 128 Block 会把 <strong>128 个不同 Token</strong>（以及 128 个通道）捆绑共享同一个缩放因子。大模型中常常出现极少数“高困惑度”或特殊 Token（如 <code>&lt;bos&gt;</code>、分隔符、日期）携带巨大离群值，一旦混进一个 128×128 激活块，就会把同块里另外 127 个正常 Token 的精度全部拖垮（DeepSeek-V3 附录也明确报告了激活使用 Block-wise 导致的训练不稳定）。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 Technical Report (2024)</a>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 Technical Report (2026)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">The Llama 3 Herd of Models (2024)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2409.12517" target="_blank" rel="noopener">Scaling FP8 Training to Trillion-Token LLMs (Fishman et al., 2024)</a>
+      <a href="https://arxiv.org/abs/2412.19437v2" target="_blank" rel="noopener">DeepSeek-V3 on arXiv (2024)</a>
+      <a href="https://arxiv.org/abs/2606.19348v1" target="_blank" rel="noopener">DeepSeek-V4 on arXiv (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+
+  // Build exact non-negative E4M3FN lookup table (127 values: 0, 7 subnormals, 14*8 normals, 7 e=15 normals)
+  const E4M3 = [0];
+  for (let m = 1; m <= 7; m++) E4M3.push((m / 8) * Math.pow(2, -6));
+  for (let e = 1; e <= 14; e++) {
+    for (let m = 0; m <= 7; m++) E4M3.push((1 + m / 8) * Math.pow(2, e - 7));
+  }
+  for (let m = 0; m <= 6; m++) E4M3.push((1 + m / 8) * Math.pow(2, 15 - 7));
+  const E4M3_MAX = 448;
+  const E4M3_MIN_NORM = Math.pow(2, -6);
+
+  function nearestE4M3(v) {
+    const sign = v < 0 ? -1 : 1;
+    const a = Math.min(Math.abs(v), E4M3_MAX);
+    let lo = 0, hi = E4M3.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (E4M3[mid] < a) lo = mid + 1; else hi = mid;
+    }
+    let idx = lo;
+    if (lo > 0) {
+      const dLo = Math.abs(E4M3[lo] - a);
+      const dPr = Math.abs(E4M3[lo - 1] - a);
+      if (dPr < dLo || (dPr === dLo && ((lo - 1) & 1) === 0)) idx = lo - 1;
+    }
+    return { q: sign * E4M3[idx], isZero: idx === 0 && a > 0, isSub: idx > 0 && E4M3[idx] < E4M3_MIN_NORM };
+  }
+
+  function quantGroup(arr) {
+    const amax = Math.max(...arr.map(Math.abs));
+    const scale = amax > 0 ? amax / E4M3_MAX : 1;
+    const items = arr.map(x => {
+      const r = nearestE4M3(x / scale);
+      const xhat = r.q * scale;
+      const err = Math.abs(x - xhat);
+      const rel = Math.abs(x) > 0 ? err / Math.abs(x) : 0;
+      return { x, xhat, err, rel, isZero: r.isZero, isSub: r.isSub };
+    });
+    return { scale, items };
+  }
+
+  // 16 realistic activations in [-1.2, 1.4] including a few near-zero small entries
+  const BASE = [
+    0.004, -0.42, 0.88, -0.002,
+    0.31, -1.18, 0.003, 0.74,
+    -0.27, 1.40, -0.63, 0.22,
+    0.92, -0.015, 0.51, -0.002,
+  ];
+  let outIdx = 9; // default on 1.40 -> 280 at 200x
+
+  const fmt = v => {
+    const a = Math.abs(v);
+    if (a === 0) return '0';
+    if (a >= 100) return v.toFixed(1);
+    if (a >= 10) return v.toFixed(2);
+    if (a >= 0.1) return v.toFixed(3);
+    return v.toFixed(4);
+  };
+  const fmtSci = v => v === 0 ? '0' : v < 1e-3 ? v.toExponential(2) : v.toFixed(4);
+
+  function cellHtml(it, idx, isOut) {
+    const cls = isOut ? 'is-out' : it.isZero ? 'is-zero' : it.isSub ? 'is-sub' : 'is-ok';
+    const tag = it.isZero ? '→ 0!' : it.isSub ? '次正规' : '';
+    return `<button type="button" class="c21-cell ${cls}" data-idx="${idx}" title="点击将第 ${idx + 1} 个元素设为离群值">
+      <span class="v-orig">${fmt(it.x)}</span>
+      <span class="v-hat">${it.isZero ? '0.0000' : fmt(it.xhat)}</span>
+      <span class="v-err">${tag || ((it.rel * 100).toFixed(1) + '%')}</span>
+    </button>`;
+  }
+
+  function render() {
+    const mult = Number($('c21-mult').value);
+    $('c21-mult-val').textContent = mult + '×';
+    const vals = BASE.map((v, i) => i === outIdx ? v * mult : v);
+
+    // Per-Tensor
+    const pt = quantGroup(vals);
+    $('c21-pt-scale').textContent = `s = ${fmtSci(pt.scale)}`;
+    $('c21-pt-grid').innerHTML = pt.items.map((it, i) => cellHtml(it, i, i === outIdx && mult > 1)).join('');
+
+    // Fine-Grained (4 groups x 4)
+    const fgItems = [];
+    let fgHtml = '';
+    for (let g = 0; g < 4; g++) {
+      const sub = vals.slice(g * 4, g * 4 + 4);
+      const qg = quantGroup(sub);
+      const hasOut = mult > 1 && Math.floor(outIdx / 4) === g;
+      fgHtml += `<div class="c21-group-box ${hasOut ? 'has-out' : ''}">
+        <div class="c21-group-hdr"><span>组 ${g + 1}${hasOut ? '（含离群）' : '（隔离保护）'}</span><span>s = ${fmtSci(qg.scale)}</span></div>
+        <div class="c21-grid">${qg.items.map((it, j) => cellHtml(it, g * 4 + j, g * 4 + j === outIdx && mult > 1)).join('')}</div>
+      </div>`;
+      fgItems.push(...qg.items);
+    }
+    $('c21-fg-grid').innerHTML = fgHtml;
+
+    const stats = items => {
+      const mse = items.reduce((a, it) => a + it.err * it.err, 0) / items.length;
+      const meanRel = (items.reduce((a, it) => a + it.rel, 0) / items.length) * 100;
+      const mre = Math.max(...items.map(it => it.rel)) * 100;
+      const zeros = items.filter(it => it.isZero).length;
+      const subs = items.filter(it => it.isSub).length;
+      return { mse, meanRel, mre, zeros, subs };
+    };
+    const sp = stats(pt.items), sf = stats(fgItems);
+
+    $('c21-pt-mse').textContent = fmtSci(sp.mse);
+    $('c21-pt-mre').textContent = sp.mre.toFixed(1) + '%';
+    $('c21-pt-mre').className = sp.mre > 10 ? 'bad' : 'good';
+
+    $('c21-fg-mse').textContent = fmtSci(sf.mse);
+    $('c21-fg-mre').textContent = sf.mre.toFixed(1) + '%';
+    $('c21-fg-mre').className = sf.mre > 10 ? 'bad' : 'good';
+
+    $('c21-st-out').textContent = `#${outIdx + 1} (${fmt(vals[outIdx])})`;
+    $('c21-st-ptz').textContent = `${sp.zeros} 归零 / ${sp.subs} 次正规`;
+    $('c21-st-zero-card').classList.toggle('warn', sp.zeros + sp.subs > sf.zeros + sf.subs);
+    $('c21-st-fgz').textContent = `${sf.zeros} 归零 / ${sf.subs} 次正规`;
+    const gain = sf.meanRel > 0 ? sp.meanRel / sf.meanRel : 1;
+    $('c21-st-gain').textContent = `${sp.meanRel.toFixed(1)}% → ${sf.meanRel.toFixed(1)}% (${gain.toFixed(1)}×)`;
+
+    $('c21-note').textContent = mult === 1
+      ? '无离群值时，所有 16 个数共享同一尺度，Per-Tensor 与细粒度分组的最大相对误差均贴近 E4M3 尾数理论上限（~6.25%）。点击 #10（1.40）并拉高倍率！'
+      : `第 ${outIdx + 1} 格放大至 ${fmt(vals[outIdx])} 后，Per-Tensor 被迫把全局最小步长拉大到 ${fmtSci(pt.scale * Math.pow(2, -9))}，导致 ${sp.zeros} 个小数归零、${sp.subs} 个跌入次正规区；而细粒度分组把离群值隔离在第 ${Math.floor(outIdx / 4) + 1} 组，其余 12 个元素依然保持高精度！（注：最大单格绝对误差若落在离群格本身，两组 MSE 接近，但非离群元素的相对误差差距悬殊。）`;
+
+    document.querySelectorAll('#c21-demo1 .c21-cell').forEach(btn => {
+      btn.addEventListener('click', () => { outIdx = Number(btn.dataset.idx); render(); });
+    });
+  }
+
+  $('c21-mult').addEventListener('input', () => {
+    const m = $('c21-mult').value;
+    document.querySelectorAll('#c21-demo1 [data-mult]').forEach(b => b.classList.toggle('is-active', b.dataset.mult === m));
+    render();
+  });
+  document.querySelectorAll('#c21-demo1 [data-mult]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $('c21-mult').value = btn.dataset.mult;
+      document.querySelectorAll('#c21-demo1 [data-mult]').forEach(b => b.classList.toggle('is-active', b === btn));
+      render();
+    });
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

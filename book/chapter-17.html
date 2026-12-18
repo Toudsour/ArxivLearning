@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 17 章　MoE 架构演进：让模型学会“术业有专攻” · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 17 scoped styles */
+  .c17-tok-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.85rem;
+  }
+  .c17-tok {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0.34rem 0.62rem;
+    border: 1.5px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--surface-soft);
+    font: 600 0.88rem/1.2 var(--mono);
+    color: var(--ink);
+    transition: border-color 0.15s, background 0.15s, transform 0.1s;
+    min-width: 3.4rem;
+  }
+  .c17-tok small {
+    font: 400 0.67rem/1.3 var(--sans);
+    color: var(--muted);
+    margin-top: 0.12rem;
+  }
+  .c17-tok:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .c17-tok.is-sel {
+    background: var(--accent);
+    border-color: var(--accent-dark);
+    color: #fff;
+  }
+  .c17-tok.is-sel small { color: #d8efea; }
+  .c17-grid-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  @media (max-width: 720px) {
+    .c17-grid-wrap { grid-template-columns: 1fr; }
+  }
+  .c17-subhead {
+    font: 700 0.78rem/1.4 var(--sans);
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin: 0 0 0.45rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .c17-exp-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.42rem;
+  }
+  .c17-exp {
+    border: 1.5px solid var(--line);
+    border-radius: 6px;
+    padding: 0.36rem 0.42rem;
+    background: var(--surface);
+    text-align: center;
+    font: 600 0.78rem/1.25 var(--mono);
+    color: var(--muted);
+    transition: all 0.15s;
+  }
+  .c17-exp span { display: block; font-size: 0.7rem; font-weight: 400; margin-top: 0.12rem; }
+  .c17-exp.is-shared {
+    background: var(--warm-bg);
+    border-color: var(--warm-border);
+    color: var(--warm);
+  }
+  .c17-exp.is-hit {
+    background: var(--tint);
+    border-color: var(--accent);
+    color: var(--accent-dark);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .c17-exp.is-dim { opacity: 0.48; }
+  .c17-pipe-badge {
+    margin: 0.5rem 0;
+    padding: 0.3rem 0.55rem;
+    border-radius: 5px;
+    background: var(--blue-bg);
+    border: 1px dashed var(--blue);
+    color: var(--blue);
+    font: 600 0.74rem/1.4 var(--mono);
+    text-align: center;
+  }
+  .c17-bars .bar-row {
+    grid-template-columns: 3.1rem minmax(0, 1fr) 2.9rem;
+    margin: 0.22rem 0;
+    font-size: 0.75rem;
+  }
+  .c17-bars .bar-track { height: 11px; }
+  .c17-calc-box {
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--tint-border);
+  }
+  .c17-calc-note {
+    margin: 0.45rem 0 0;
+    font-size: 0.79rem;
+    color: var(--ink-soft);
+    line-height: 1.55;
+  }
+</style>
+</head>
+<body data-chapter="17">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 04 篇 · 第 17 章</div>
+    <h1>MoE 架构演进：让模型学会“术业有专攻”</h1>
+    <p class="lead-q"><strong>核心问题：</strong>为什么现在的旗舰模型动辄总参数上万亿，每个 Token 实际只算几十 B？</p>
+    <p class="ch-intro">在上一篇的 Scaling Laws 里，我们看到模型参数越大、见过的 Token 越多，损失就越低。但在传统的 Dense Transformer 中，参数翻倍意味着每次前向与反向传播的算力同步翻倍，很快就会撞上成本与延迟的天花板。如果把 Feed-Forward Network (FFN) 比作一家公司的员工：Dense 模型是每来一个问题，全公司一千人一起开会；而 Mixture-of-Experts (MoE) 则在前台加一个轻量 Router，每次只叫 2 到 16 位最对口的专家进会议室——脑容量暴增，单次算力却几乎纹丝不动。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 2、5、12 章</b></span>
+      <span>代表模型：<b>Mixtral · DeepSeekMoE / V2 / V3 · Qwen1.5-MoE · Hunyuan-A13B · Kimi K3</b></span>
+      <span><a href="#c17-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <!-- 17.1 -->
+  <h2 id="s1"><span class="sec-tag">17.1</span>稀疏门控 MoE 的基本结构</h2>
+  <p>现代 MoE 大语言模型并不是把整座 Transformer 复制好几份，而是做一次非常精准的“局部替换”：<strong>保留共享的 Embedding、Self-Attention 与归一化层，只把每一层的 Dense FFN 替换成一组并行的独立专家 FFN（记为 <var>E</var><sub>1</sub>, …, <var>E</var><sub><var>N</var></sub>）外加一个极轻量的线性 Router（门控网络）。</strong></p>
+
+  <p>为什么偏偏替换 FFN，而不是 Attention？因为 FFN 占据了 Dense Transformer 绝大多数参数（在采用 Grouped-Query Attention (GQA) 后甚至接近 80%），而且 FFN 是逐 Token 独立计算的（Position-wise），天然扮演着存储事实与模式映射的“知识库”；相反，Attention 负责跨 Token 信息搬运并维护 Key-Value Cache (KV Cache)，一旦稀疏化就会牵连整个上下文的依赖关系，工程收益远不如替换 FFN 干脆。</p>
+
+  <p>给定第 <var>t</var> 个 Token 离开 Attention 残差块后的隐藏向量 <var>x</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var></sup>，一个标准的稀疏门控 MoE 层分三步完成计算：</p>
+  <div class="eq">
+    <var>z</var><sub><var>t</var></sub> = <var>W</var><sub><var>g</var></sub> <var>x</var><sub><var>t</var></sub> ∈ ℝ<sup><var>N</var></sup> , &nbsp;&nbsp;
+    <var>s</var><sub><var>i,t</var></sub> = Softmax(<var>z</var><sub><var>t</var></sub>)<sub><var>i</var></sub>
+    <span class="eq-note">（Router 打分；DeepSeek-V3 等改用 Sigmoid）</span>
+  </div>
+  <div class="eq">
+    <var>y</var><sub><var>t</var></sub> = <span class="hl-a">∑</span><sub><var>i</var> ∈ Top-<var>k</var>(<var>s</var><sub><var>t</var></sub>)</sub> <var>g</var><sub><var>i,t</var></sub> · <var>E</var><sub><var>i</var></sub>(<var>x</var><sub><var>t</var></sub>) , &nbsp;&nbsp;
+    <var>g</var><sub><var>i,t</var></sub> = <span class="frac"><span><var>s</var><sub><var>i,t</var></sub></span><span>∑<sub><var>j</var> ∈ Top-<var>k</var></sub> <var>s</var><sub><var>j,t</var></sub></span></span>
+  </div>
+  <p>把张量形状串起来看会更清晰：假设输入批量张量 <var>X</var> 的形状为 <code>[B, S, d]</code>，先展平为 <code>[T, d]</code>（<var>T</var> = <var>B</var> · <var>S</var>）。Router 权重矩阵 <var>W</var><sub><var>g</var></sub> 只有 <code>[d, N]</code>——以 <var>d</var> = 4096、<var>N</var> = 8 为例，每层仅 32,768 个参数，几乎免费。它输出 <code>[T, N]</code> 的 Logits，选出每行最大的 <var>K</var> 个索引 <code>[T, K]</code> 及归一化权重 <code>[T, K]</code>。每个 Token 只真正穿过这 <var>K</var> 个 SwiGLU 专家网络，其余 <var>N</var> − <var>K</var> 个专家完全跳过，最后按权重 <var>g</var><sub><var>i,t</var></sub> 加权求和还原为 <code>[T, d]</code>。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/smoe.png" alt="Mixtral 8x7B 稀疏门控 MoE 层示意图：Router 从 8 个专家中选中 2 个并加权求和" loading="lazy">
+    <figcaption><strong>图 17.1　稀疏门控 MoE 层（Mixtral 8×7B 原图）。</strong>输入 Token 先经过 Router，从 8 个候选专家中挑选 2 个激活（实线框），其余 6 个保持休眠（虚线淡化框）；Router 同时输出 2 个 gating weights（虚线箭头），在末端 ⊕ 处对选中专家的输出做加权求和。</figcaption>
+  </figure>
+
+  <p>MoE 由此把原本绑定在一起的两个指标彻底拆开：<strong>总参数量（Total Parameters）</strong>包含全部 <var>N</var> 个专家，决定了模型的知识容量上限与部署时必须常驻显存的权重体积；<strong>激活参数量（Active Parameters）</strong>只计入共享层加上被选中的 <var>K</var> 个专家，决定了处理单个 Token 所需的 Floating Point Operations (FLOPs) 与理论计算速度。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉与隐形陷阱：显存看总参、算力看激活——但 Decode 带宽另算</div>
+    <p>很多初学者会误以为“激活 13B 的 MoE 在任何场景下都和 Dense 13B 一样快”。在计算受限的 Prefill 阶段或 Batch Size = 1 的 Decode 阶段，这基本成立。但线上服务在 Decode 阶段通常会拼成一个大 Batch（比如同时生成 64 个用户的下一个 Token）：虽然每个 Token 只点名 2 个专家，这 64 个 Token 合起来很可能把 8 个专家<strong>全部点名一遍</strong>！此时 GPU 必须把全部专家权重从 High Bandwidth Memory (HBM) 搬进片上缓存，吞吐与延迟就会向总参数量靠拢。</p>
+  </div>
+
+  <!-- 17.2 -->
+  <h2 id="s2"><span class="sec-tag">17.2</span>从 Switch Transformer 到 Mixtral</h2>
+  <p>稀疏路由的想法可以追溯到 Shazeer 等人（2017），但真正把它推入大模型主舞台的是 Google 的两步棋：2020 年的 <strong>GShard</strong> 首次采用 Top-2 路由把模型扩到 600B 级；2021 年的 <strong>Switch Transformer</strong> 更进一步，大胆质疑“一定要选两个专家吗？”，改为极简的 <strong>Top-1 路由</strong>。只选一个专家的好处立竿见影：跨卡分发（Dispatch）的数据量直接减半、路由计算最简、专家容量缓冲更小；配合输入 Multiplicative Jitter（乘性抖动）和辅助均衡损失，Switch Transformer 成功训练出万亿参数模型，但在开源生态中长期偏重编码器-解码器与研究验证。</p>
+
+  <p>真正让业界意识到“开源稀疏模型可以在推理成本极低时打平 70B Dense”的里程碑，是 2024 年 1 月发布的 <strong>Mixtral 8×7B</strong>。它把路由重新拉回 <strong>Top-2</strong>——在每个时间步让 Router 从 8 个专家中选 2 个。为什么 Top-2 在解码器自回归大模型上如此讨喜？一方面，两个专家的权重经过归一化 <var>g</var><sub>1</sub> + <var>g</var><sub>2</sub> = 1 形成直接的相对竞争，Router 在反向传播时能获得更平滑的梯度信号；另一方面，每个 Token 可以同时组合两位专家的特征（例如“缩进语法”+“Python 关键词”），表达更细腻。</p>
+
+  <p>值得注意的是 Mixtral 8×7B 在数学细节上的一个小技巧：它并非先对全部 8 个 Logits 做 Softmax 再截断，而是<strong>先 Top-k 再 Softmax</strong>（<code>Softmax(TopK(x · W_g))</code>，未选中的 Logits 视为 −∞），等价于先 Softmax 再对选中项重归一化，但实现更简洁且数值更稳定。</p>
+
+  <p><strong>算一笔硬账：为什么 8×7B 不是 56B，而是 46.7B？</strong>根据 Mixtral 8×7B 论文表 1 的精确配置：层数 <var>L</var> = 32，隐藏维 <var>d</var> = 4096，Attention 头数 <var>h</var> = 32（每头 <var>d</var><sub><var>h</var></sub> = 128），GQA 键值头数 <var>h</var><sub>kv</sub> = 8，词表 <var>V</var> = 32,000（Embedding 与 LM Head 不共享权重），SwiGLU 中间维 <var>d</var><sub>ff</sub> = 14,336，专家数 <var>N</var> = 8，激活 <var>K</var> = 2。逐项展开：</p>
+  <ul>
+    <li><strong>Embedding + LM Head（共享，不复制）：</strong>2 × 32,000 × 4,096 = 262.1M ≈ <strong>0.262B</strong></li>
+    <li><strong>GQA Attention × 32 层（共享，不复制）：</strong>每层包含 <var>W</var><sub><var>Q</var></sub> (4096²)、<var>W</var><sub><var>K</var></sub> 与 <var>W</var><sub><var>V</var></sub> (各 4096×1024)、<var>W</var><sub><var>O</var></sub> (4096²)，合计 41.94M；乘 32 层 ≈ <strong>1.342B</strong></li>
+    <li><strong>单个 SwiGLU 专家 × 32 层：</strong>SwiGLU 有 3 个矩阵（gate / up / down），每层 3 × 4096 × 14,336 = 176.16M；乘 32 层 ≈ <strong>5.637B</strong></li>
+    <li><strong>Router + RMSNorm：</strong>32 × 4096 × 8 ≈ 1.05M，RMSNorm 约 0.27M，合计仅 <strong>0.001B</strong></li>
+  </ul>
+  <p>如果是单专家的 Dense Mistral 7B，总参数为 0.262 + 1.342 + 5.637 ≈ <strong>7.24B</strong>；如果粗暴乘以 8 会得到 57.9B（或按 7B 粗算得 56B），错把 Embedding 和 Attention 重复算了 8 遍。真正只复制 8 份 FFN 后：</p>
+  <div class="eq">
+    Total = 0.262 + 1.342 + <span class="hl-w">8</span> × 5.637 + 0.001 ≈ <strong>46.70B</strong>（论文四舍五入记为 47B）<br>
+    Active = 0.262 + 1.342 + <span class="hl-a">2</span> × 5.637 + 0.001 ≈ <strong>12.88B</strong>（论文四舍五入记为 13B）
+  </div>
+  <p>仅激活约 12.9B 参数（占总参 27.6%），Mixtral 8×7B 就能在 32K 上下文下于多项 Benchmark 上追平乃至超越 Dense 70B 的 Llama 2 70B。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/routing-sample.png" alt="Mixtral 8x7B 在第 0、15、31 层对 Python 代码、算术题和英文物理选择题的 Token 首选专家着色图" loading="lazy">
+    <figcaption><strong>图 17.2　Mixtral 8×7B 的真实路由可视化（第 0、15、31 层）。</strong>每个 Token 按其首选（Top-1）专家着色，三行样本分别为 Python 代码（<code>MoeLayer</code>）、算术问答与英文物理选择题。注意左侧代码块的缩进空格（大片粉色/黄色/绿色）与 <code>self</code>、括号、标点在不同层反复落在同一专家上。</figcaption>
+  </figure>
+
+  <div class="callout paper">
+    <div class="callout-title">论文实证：专家真的按“数学家 / 程序员 / 文学家”分工吗？</div>
+    <p>直观想象里，MoE 应该自动分化出“数学专家”和“代码专家”。但 Mixtral 8×7B 论文对 Python 代码、算术与英文文本统计后发现，<strong>专家在学科领域上的分布惊人地接近均匀，反而在表层句法结构上高度一致</strong>——尤其是在最浅层（Layer 0）与最深层（Layer 31），缩进空白、<code>self</code>、逗号、冒号等 Token 会被稳定地送往同一位专家。更偏语义的分化往往发生在中层，且需要更细粒度的专家划分才会充分浮现。</p>
+  </div>
+
+  <!-- 17.3 -->
+  <h2 id="s3"><span class="sec-tag">17.3</span>DeepSeekMoE：细粒度拆分 + Shared Expert</h2>
+  <p>就在 Mixtral 发布三天后（2024 年 1 月 11 日），<strong>DeepSeekMoE</strong> 直指传统粗粒度 MoE（如 8 选 2 或 16 选 2）的两个结构性痛点：</p>
+  <ul>
+    <li><strong>知识混杂（Knowledge Hybridity）：</strong>专家总数太少，导致同一个庞大的专家被迫塞进大量毫不相干的知识，内部权重互相挤占，难以真正“专精”。</li>
+    <li><strong>知识冗余（Knowledge Redundancy）：</strong>无论代码、数学还是诗歌，都需要基础语法、高频连接词和标点规律。缺乏公共通道时，所有专家都被迫各自重复背诵同一份通用常识，白白浪费宝贵的稀疏容量。</li>
+  </ul>
+
+  <p>DeepSeekMoE 用两把手术刀同时解开了这两个死结：</p>
+  <p><strong>第一刀：细粒度专家拆分（Fine-Grained Expert Segmentation）。</strong>保持总参数与激活参数完全不变！把每个专家的 FFN 中间维缩小为原来的 1/<var>m</var>，专家总数扩大为 <var>mN</var>，同时把每个 Token 激活的专家数扩大为 <var>mK</var>。算力没变、显存没变，为什么效果飙升？因为<strong>激活专家的组合空间从 C(<var>N</var>, <var>K</var>) 发生了指数级爆炸：</strong>从 Mixtral 的 C(8, 2) = <strong>28</strong> 种，跃升到 DeepSeekMoE 16B 的 C(64, 6) ≈ <strong>7.50 × 10<sup>7</sup></strong> 种、DeepSeek-V3 的 C(256, 8) ≈ <strong>4.10 × 10<sup>14</sup></strong> 种，再到 Kimi K3 的 C(896, 16) ≈ <strong>7.21 × 10<sup>33</sup></strong> 种！模型像拼乐高一样，能为每个具体 Token 精准拼出最贴合的微型知识子集。</p>
+
+  <p><strong>第二刀：共享专家隔离（Shared Expert Isolation）。</strong>直接划出 <var>N</var><sub><var>s</var></sub> 个永远激活的 Shared Expert——它们不经过 Router，所有 Token 必走一遍，专门承接通用语法与高频常识；剩余 <var>N</var><sub><var>r</var></sub> 个 Routed Expert 只需激活 <var>K</var><sub><var>r</var></sub> = <var>mK</var> − <var>N</var><sub><var>s</var></sub> 个，得以彻底腾出脑容量去吸收长尾专精知识。前向公式随之演进为：</p>
+  <div class="eq">
+    <var>h</var><sub><var>t</var></sub> = <var>u</var><sub><var>t</var></sub> + <span class="hl-w">∑</span><sub><var>j</var>=1</sub><sup><var>N</var><sub><var>s</var></sub></sup> FFN<sub><var>j</var></sub><sup>(shared)</sup>(<var>u</var><sub><var>t</var></sub>) + <span class="hl-a">∑</span><sub><var>i</var>=1</sub><sup><var>N</var><sub><var>r</var></sub></sup> <var>g</var><sub><var>i,t</var></sub> · FFN<sub><var>i</var></sub><sup>(routed)</sup>(<var>u</var><sub><var>t</var></sub>)
+  </div>
+  <p>这一范式迅速成为 2024–2026 年几乎所有主流开源旗舰 MoE 的共同蓝图。值得注意的是，<strong>Qwen1.5-MoE-A2.7B</strong> 在采用 4 共享 + 60 路由（选 4）细粒度结构的同时，还展示了 <strong>Upcycling</strong>（从已训好的 Dense 模型 Qwen-1.8B 复制并注入随机扰动来初始化 MoE）的省钱路径；而 <strong>Hunyuan-A13B</strong> 的消融实验则指出，Shared Expert 从 0 个增至 1 个会带来显著的验证损失下降，但继续堆叠超过 1 个后收益迅速递减，因此采用 1 共享 + 64 路由（选 8）的精炼配比。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>代表模型（日期）</th>
+          <th class="num">总参 / 激活</th>
+          <th class="num">层数 (Dense首层)</th>
+          <th>专家配置 (共享 + 路由 / Top-<var>k</var>)</th>
+          <th class="num">路由组合数 C(<var>N</var><sub><var>r</var></sub>, <var>K</var><sub><var>r</var></sub>)</th>
+          <th>关键演进</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Mixtral 8×7B (2024.01)</td>
+          <td class="num">46.7B / 12.9B</td>
+          <td class="num">32 (0)</td>
+          <td>0 + 8 / Top-2</td>
+          <td class="num">28</td>
+          <td>粗粒度 Top-2，先 Top-k 后 Softmax</td>
+        </tr>
+        <tr>
+          <td>DeepSeekMoE 16B (2024.01)</td>
+          <td class="num">16.4B / 2.8B</td>
+          <td class="num">28 (1)</td>
+          <td>2 + 64 / Top-6</td>
+          <td class="num">7.50 × 10<sup>7</sup></td>
+          <td>0.25× 细粒度 + 共享专家</td>
+        </tr>
+        <tr>
+          <td>DeepSeekMoE 145B (2024.01)</td>
+          <td class="num">144.6B / 22.2B</td>
+          <td class="num">62 (1)</td>
+          <td>4 + 128 / Top-12</td>
+          <td class="num">2.37 × 10<sup>16</sup></td>
+          <td>0.125× 更细拆分，约 28.5% 算力追平 67B</td>
+        </tr>
+        <tr>
+          <td>Qwen1.5-MoE-A2.7B (2024.03)</td>
+          <td class="num">14.3B / 2.7B</td>
+          <td class="num">—</td>
+          <td>4 + 60 / Top-4</td>
+          <td class="num">4.88 × 10<sup>5</sup></td>
+          <td>从 Qwen-1.8B Upcycling，约 1/3 激活追平 7B</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-V2 (2024.05)</td>
+          <td class="num">236B / 21B</td>
+          <td class="num">60 (1)</td>
+          <td>2 + 160 / Top-6</td>
+          <td class="num">2.12 × 10<sup>10</sup></td>
+          <td>配合 MLA，<var>d</var><sub>ff</sub> = 1536</td>
+        </tr>
+        <tr>
+          <td>Hunyuan-Large (2024.11)</td>
+          <td class="num">389B / 52B</td>
+          <td class="num">64 (—)</td>
+          <td>1 + 16 / Top-1</td>
+          <td class="num">16</td>
+          <td>Recycle Routing + 专家专属学习率</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-V3 (2024.12)</td>
+          <td class="num">671B / 37B</td>
+          <td class="num">61 (3)</td>
+          <td>1 + 256 / Top-8</td>
+          <td class="num">4.10 × 10<sup>14</sup></td>
+          <td>Sigmoid 门控 + 无辅助损失均衡，<var>d</var><sub>ff</sub> = 2048</td>
+        </tr>
+        <tr>
+          <td>Hunyuan-A13B (2025.06)</td>
+          <td class="num">80B / 13B</td>
+          <td class="num">32 (—)</td>
+          <td>1 + 64 / Top-8</td>
+          <td class="num">4.43 × 10<sup>9</sup></td>
+          <td><var>d</var> = 4096，<var>d</var><sub>ff</sub> = 3072，轻量化部署</td>
+        </tr>
+        <tr>
+          <td>Kimi K3 (2026.07)</td>
+          <td class="num">2.78T / 104.2B</td>
+          <td class="num">93 (1)</td>
+          <td>2 + 896 / Top-16</td>
+          <td class="num">7.21 × 10<sup>33</sup></td>
+          <td>Stable LatentMoE（<var>ℓ</var> = 3584）+ SiTU-GLU</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：为什么最前面 1–3 层常常保留 Dense FFN？</div>
+    <p>留意上表“Dense 首层”一列：DeepSeekMoE、DeepSeek-V2 与 Kimi K3 都把第 1 层保留为 Dense，DeepSeek-V3 甚至把前 3 层全部设为 Dense。原因是刚离开 Embedding 的底层表征还很粗糙，Token 的路由极易被高频词面垄断（正如 Mixtral 第 0 层所示），不仅负载均衡收敛最慢，而且很容易在训练初期把流量全堵在少数几个专家上；先用 1–3 层 Dense 充分混匀语义后再做稀疏路由，整个网络的收敛稳定性会好上一截。</p>
+  </div>
+
+  <!-- 17.4 -->
+  <h2 id="s4"><span class="sec-tag">17.4</span>LatentMoE：把专家搬进更窄的潜空间</h2>
+  <p>细粒度拆分不是没有代价的。当专家池一路膨胀到 <strong>Kimi K3</strong> 的 <strong>896 个路由专家、每 Token 激活 16 个</strong>（稀疏度高达 896 / 16 = 56，总参约 2.78T / 激活 104.2B，论文概述记为 2.8T / 104B）时，两堵系统高墙迎面撞来：</p>
+  <ol>
+    <li><strong>跨卡通信膨胀：</strong>在常规 MoE 中，每个被选中的专家都要接收完整的 <var>d</var> 维 Token 向量。激活数 <var>K</var><sub><var>r</var></sub> 从 2 涨到 16，经 All-to-All 发往不同 GPU 再收回来（Dispatch + Combine）的数据总量也跟着暴涨。</li>
+    <li><strong>专家权重访存膨胀：</strong>每个专家的矩阵规模与输入宽度 <var>d</var> 成正比，Decode 阶段 HBM 读取 16 个专家的带宽压力成倍放大。</li>
+  </ol>
+
+  <p>2026 年的 <strong>LatentMoE</strong> 给出了与 Multi-Head Latent Attention (MLA) 异曲同工的思路：<strong>把主干隐藏宽度 <var>d</var> 与路由专家的工作宽度 <var>ℓ</var> 解耦。</strong>共享专家依然保留完整的 <var>d</var> 维通道；而所有路由分支的 Token 先经过一个共享的降维矩阵 <var>W</var><sup>↓</sup> ∈ ℝ<sup><var>ℓ</var>×<var>d</var></sup> 压进更窄的潜空间，再分发给 <var>K</var><sub><var>r</var></sub> 个只工作在 ℝ<sup><var>ℓ</var></sup> 中的路由专家，加权聚合后最后通过 <var>W</var><sup>↑</sup> ∈ ℝ<sup><var>d</var>×<var>ℓ</var></sup> 升回主干维度。</p>
+
+  <p>拿 Kimi K3 的真实维度算一笔账：主干 <var>d</var> = 7,168，潜空间 <var>ℓ</var> = 3,584（恰好 <strong>0.5×</strong>），每个路由专家中间维 <var>d</var><sub>ff</sub> = 3,072。降维后，每个 Token 跨卡 All-to-All 传输的向量直接减半；单个路由 SwiGLU 专家的参数量从全宽的 3 × 7168 × 3072 ≈ <strong>66.1M</strong> 降为 3 × 3584 × 3072 ≈ <strong>33.0M</strong>（同样减半！），从而在同等通信与显存带宽预算下，塞进了 896 选 16 的超高稀疏度。而共享的 <var>W</var><sup>↓</sup> 与 <var>W</var><sup>↑</sup> 两块投影矩阵合起来每层仅 2 × 7168 × 3584 ≈ 51.4M，与数百个专家的总量相比微乎其微。</p>
+
+  <p>然而，把原生 LatentMoE 直接推到 2.8T 参数、56 倍稀疏度时，路由支路会串联起 <var>W</var><sup>↓</sup> → 门控专家 FFN（两层矩阵乘）→ <var>W</var><sup>↑</sup>，形成近乎<strong>四连矩阵相乘</strong>的病态结构，极易引发内部激活爆炸；同时近千个专家的负载均衡也会失效。Kimi K3 因此提出了 <strong>Stable LatentMoE</strong>，引入三项关键稳定机制（其中第三项 <strong>Quantile Balancing (QB)</strong> 将在下一章详述）：</p>
+  <ol>
+    <li><strong>Normalized LatentMoE（升维前归一化）：</strong>聚合后的潜向量 <var>u</var> ∈ ℝ<sup><var>ℓ</var></sup> 会随选中专家组合不同而尺度剧烈波动，Kimi K3 在 <var>W</var><sup>↑</sup> 之前插入 Root Mean Square Normalization (RMSNorm)，把路由分支与全宽共享分支的量级稳稳锁住：
+      <div class="eq">
+        <var>u</var> = ∑<sub><var>i</var> ∈ 𝒯<sub><var>k</var></sub>(<var>x</var>)</sub> <var>p</var><sub><var>i</var></sub> <var>E</var><sub><var>i</var></sub><sup>routed</sup>(<var>W</var><sup>↓</sup><var>x</var>) , &nbsp;&nbsp;
+        <var>y</var> = ∑<sub><var>j</var>=1</sub><sup>2</sup> <var>E</var><sub><var>j</var></sub><sup>shared</sup>(<var>x</var>) + <var>W</var><sup>↑</sup> <span class="hl-a">RMSNorm</span>(<var>u</var>)
+      </div>
+    </li>
+    <li><strong>Sigmoid Tanh Unit GLU (SiTU-GLU)：</strong>标准 SwiGLU 的两条相乘支路——Swish(<var>W</var><sub><var>g</var></sub><var>x</var>) 与 <var>W</var><sub><var>u</var></sub><var>x</var>——在正半轴都是无界的，一旦偶然同时撞上大数值，乘积就会以平方级爆出离群值，冲击低精度训练。SiTU-GLU 对两条支路的线性因子分别套上平滑上限 softcap(<var>x</var>, <var>β</var>) = <var>β</var> tanh(<var>x</var> / <var>β</var>)：
+      <div class="eq">
+        SiTU-GLU(<var>x</var>) = [ <var>β</var><sub>1</sub> tanh(<span class="frac"><span><var>W</var><sub><var>g</var></sub><var>x</var></span><span><var>β</var><sub>1</sub></span></span>) ⊙ <var>σ</var>(<var>W</var><sub><var>g</var></sub><var>x</var>) ] ⊙ [ <var>β</var><sub>2</sub> tanh(<span class="frac"><span><var>W</var><sub><var>u</var></sub><var>x</var></span><span><var>β</var><sub>2</sub></span></span>) ]
+      </div>
+      Kimi K3 取 <var>β</var><sub>1</sub> = 4、<var>β</var><sub>2</sub> = 25：在原点附近紧贴 SwiGLU 曲线，保留其优异表达力；而在极端大输入下被严格封顶在 |<var>f</var>(<var>x</var>)| ≤ <var>β</var><sub>1</sub><var>β</var><sub>2</sub> = <strong>100</strong>，从根源上掐灭了激活爆炸。
+    </li>
+  </ol>
+
+  <!-- Inline SVG: 4-stage MoE architecture comparison -->
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 288" role="img" aria-label="四种 FFN 与 MoE 架构演进对比图：Dense、Mixtral、DeepSeekMoE、Stable LatentMoE">
+      <defs>
+        <marker id="c17-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#162425"/>
+        </marker>
+        <marker id="c17-arr-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c17-arr-w" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Panel backgrounds -->
+      <rect x="8" y="10" width="170" height="266" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <rect x="192" y="10" width="194" height="266" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <rect x="400" y="10" width="214" height="266" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <rect x="628" y="10" width="224" height="266" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4"/>
+
+      <!-- Panel Titles -->
+      <text x="93" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">1. Dense FFN</text>
+      <text x="93" y="48" text-anchor="middle" font-size="10.5" fill="#526365">全员激活 · 无路由</text>
+
+      <text x="289" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">2. 粗粒度 MoE</text>
+      <text x="289" y="48" text-anchor="middle" font-size="10.5" fill="#526365">Mixtral (8 选 2)</text>
+
+      <text x="507" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">3. DeepSeekMoE</text>
+      <text x="507" y="48" text-anchor="middle" font-size="10.5" fill="#526365">细粒度拆分 + 共享专家</text>
+
+      <text x="740" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6b61">4. Stable LatentMoE</text>
+      <text x="740" y="48" text-anchor="middle" font-size="10.5" fill="#0a4f47">Kimi K3 (潜空间 ℓ = 0.5d)</text>
+
+      <!-- Panel 1: Dense -->
+      <rect x="52" y="232" width="82" height="24" rx="4" fill="#f2f4f1" stroke="#162425" stroke-width="1"/>
+      <text x="93" y="248" text-anchor="middle" font-size="11" fill="#162425">输入 x ∈ ℝᵈ</text>
+      <line x1="93" y1="232" x2="93" y2="188" stroke="#162425" stroke-width="1.4" marker-end="url(#c17-arr)"/>
+      <rect x="33" y="114" width="120" height="70" rx="6" fill="#0f6b61"/>
+      <text x="93" y="146" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">巨型 FFN</text>
+      <text x="93" y="164" text-anchor="middle" font-size="10.5" fill="#eaf2ee">100% 参数激活</text>
+      <line x1="93" y1="114" x2="93" y2="90" stroke="#162425" stroke-width="1.4" marker-end="url(#c17-arr)"/>
+      <rect x="52" y="64" width="82" height="22" rx="4" fill="#f2f4f1" stroke="#162425" stroke-width="1"/>
+      <text x="93" y="79" text-anchor="middle" font-size="11" fill="#162425">输出 y ∈ ℝᵈ</text>
+
+      <!-- Panel 2: Mixtral -->
+      <rect x="248" y="232" width="82" height="24" rx="4" fill="#f2f4f1" stroke="#162425" stroke-width="1"/>
+      <text x="289" y="248" text-anchor="middle" font-size="11" fill="#162425">输入 x ∈ ℝᵈ</text>
+      <rect x="253" y="196" width="72" height="22" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="289" y="211" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">Router (d→N)</text>
+      <line x1="289" y1="232" x2="289" y2="220" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <!-- 4 representative big experts -->
+      <rect x="206" y="122" width="36" height="48" rx="4" fill="#0f6b61"/>
+      <text x="224" y="150" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">E₁</text>
+      <rect x="249" y="122" width="36" height="48" rx="4" fill="#ffffff" stroke="#c2cac4" stroke-dasharray="3,2"/>
+      <text x="267" y="150" text-anchor="middle" font-size="10" fill="#8b9a9c">E₂</text>
+      <rect x="292" y="122" width="36" height="48" rx="4" fill="#0f6b61"/>
+      <text x="310" y="150" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">E₃</text>
+      <rect x="335" y="122" width="36" height="48" rx="4" fill="#ffffff" stroke="#c2cac4" stroke-dasharray="3,2"/>
+      <text x="353" y="150" text-anchor="middle" font-size="10" fill="#8b9a9c">…E₈</text>
+      <line x1="274" y1="196" x2="228" y2="173" stroke="#0f6b61" stroke-width="1.6" marker-end="url(#c17-arr-a)"/>
+      <line x1="300" y1="196" x2="308" y2="173" stroke="#0f6b61" stroke-width="1.6" marker-end="url(#c17-arr-a)"/>
+      <line x1="224" y1="122" x2="281" y2="99" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="310" y1="122" x2="296" y2="99" stroke="#0f6b61" stroke-width="1.4"/>
+      <circle cx="289" cy="94" r="9" fill="#ffffff" stroke="#162425" stroke-width="1.2"/>
+      <text x="289" y="98" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">+</text>
+      <line x1="289" y1="85" x2="289" y2="75" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <text x="289" y="69" text-anchor="middle" font-size="10.5" fill="#162425">输出 y ∈ ℝᵈ</text>
+
+      <!-- Panel 3: DeepSeekMoE -->
+      <rect x="466" y="232" width="82" height="24" rx="4" fill="#f2f4f1" stroke="#162425" stroke-width="1"/>
+      <text x="507" y="248" text-anchor="middle" font-size="11" fill="#162425">输入 x ∈ ℝᵈ</text>
+      <!-- Shared branch left -->
+      <rect x="414" y="124" width="38" height="46" rx="4" fill="#a64624"/>
+      <text x="433" y="144" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">共享</text>
+      <text x="433" y="158" text-anchor="middle" font-size="9" fill="#f8ede6">常开</text>
+      <path d="M466,244 L433,244 L433,173" fill="none" stroke="#a64624" stroke-width="1.5" marker-end="url(#c17-arr-w)"/>
+      <!-- Router right -->
+      <rect x="498" y="196" width="68" height="22" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="532" y="211" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624">Router</text>
+      <path d="M532,232 L532,220" fill="none" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <!-- 2x4 fine-grained grid -->
+      <rect x="466" y="124" width="20" height="20" rx="3" fill="#0f6b61"/>
+      <rect x="490" y="124" width="20" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="514" y="124" width="20" height="20" rx="3" fill="#0f6b61"/>
+      <rect x="538" y="124" width="20" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="562" y="124" width="20" height="20" rx="3" fill="#0f6b61"/>
+      <rect x="586" y="124" width="16" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="466" y="150" width="20" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="490" y="150" width="20" height="20" rx="3" fill="#0f6b61"/>
+      <rect x="514" y="150" width="20" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="538" y="150" width="20" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <rect x="562" y="150" width="20" height="20" rx="3" fill="#0f6b61"/>
+      <rect x="586" y="150" width="16" height="20" rx="3" fill="#fff" stroke="#c2cac4" stroke-dasharray="2,2"/>
+      <text x="534" y="184" text-anchor="middle" font-size="9.5" fill="#526365">细粒度路由专家 (1/m 宽)</text>
+      <line x1="532" y1="196" x2="532" y2="173" stroke="#0f6b61" stroke-width="1.3" marker-end="url(#c17-arr-a)"/>
+      <line x1="433" y1="124" x2="498" y2="97" stroke="#a64624" stroke-width="1.4"/>
+      <line x1="534" y1="124" x2="515" y2="97" stroke="#0f6b61" stroke-width="1.4"/>
+      <circle cx="507" cy="94" r="9" fill="#ffffff" stroke="#162425" stroke-width="1.2"/>
+      <text x="507" y="98" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">+</text>
+      <line x1="507" y1="85" x2="507" y2="75" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <text x="507" y="69" text-anchor="middle" font-size="10.5" fill="#162425">输出 y ∈ ℝᵈ</text>
+
+      <!-- Panel 4: Stable LatentMoE -->
+      <rect x="699" y="232" width="82" height="24" rx="4" fill="#ffffff" stroke="#162425" stroke-width="1"/>
+      <text x="740" y="248" text-anchor="middle" font-size="11" fill="#162425">输入 x ∈ ℝᵈ</text>
+      <!-- Full-width shared branch -->
+      <rect x="642" y="128" width="40" height="58" rx="4" fill="#a64624"/>
+      <text x="662" y="150" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">共享</text>
+      <text x="662" y="164" text-anchor="middle" font-size="8.5" fill="#f8ede6">全宽 d</text>
+      <text x="662" y="176" text-anchor="middle" font-size="8.5" fill="#f8ede6">(Nₛ=2)</text>
+      <path d="M699,244 L662,244 L662,189" fill="none" stroke="#a64624" stroke-width="1.5" marker-end="url(#c17-arr-w)"/>
+      <!-- Down projection -->
+      <rect x="708" y="196" width="122" height="22" rx="4" fill="#235789"/>
+      <text x="769" y="211" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">W↓ 降维 (d → ℓ)</text>
+      <path d="M769,232 L769,220" fill="none" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <!-- Latent dashed zone -->
+      <rect x="702" y="136" width="134" height="50" rx="5" fill="#ffffff" stroke="#235789" stroke-width="1.1" stroke-dasharray="4,2"/>
+      <text x="769" y="149" text-anchor="middle" font-size="8.8" font-weight="700" fill="#235789">潜空间 ℝˡ · 通信减半</text>
+      <rect x="711" y="156" width="14" height="22" rx="2" fill="#0f6b61"/>
+      <rect x="729" y="156" width="14" height="22" rx="2" fill="#dde1dc"/>
+      <rect x="747" y="156" width="14" height="22" rx="2" fill="#0f6b61"/>
+      <rect x="765" y="156" width="14" height="22" rx="2" fill="#dde1dc"/>
+      <rect x="783" y="156" width="14" height="22" rx="2" fill="#0f6b61"/>
+      <rect x="801" y="156" width="26" height="22" rx="2" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="814" y="170" text-anchor="middle" font-size="8" fill="#526365">896</text>
+      <line x1="769" y1="196" x2="769" y2="188" stroke="#235789" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <!-- RMSNorm + W^up -->
+      <rect x="708" y="106" width="122" height="22" rx="4" fill="#0f6b61"/>
+      <text x="769" y="120" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">RMSNorm + W↑ (ℓ→d)</text>
+      <line x1="769" y1="136" x2="769" y2="130" stroke="#0f6b61" stroke-width="1.2" marker-end="url(#c17-arr-a)"/>
+      <line x1="662" y1="128" x2="731" y2="95" stroke="#a64624" stroke-width="1.4"/>
+      <line x1="769" y1="106" x2="748" y2="95" stroke="#0f6b61" stroke-width="1.4"/>
+      <circle cx="740" cy="91" r="8.5" fill="#ffffff" stroke="#162425" stroke-width="1.2"/>
+      <text x="740" y="95" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">+</text>
+      <line x1="740" y1="82" x2="740" y2="74" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
+      <text x="740" y="68" text-anchor="middle" font-size="10.5" fill="#162425">输出 y ∈ ℝᵈ</text>
+    </svg>
+    <figcaption><strong>图 17.3　MoE 架构的四代演进。</strong>从全员激活的 Dense FFN，到粗粒度稀疏的 Mixtral，再到拆分专家并抽出共享通道的 DeepSeekMoE，最终演进为把海量路由专家装入潜空间并辅以 RMSNorm + SiTU-GLU 稳态化的 Stable LatentMoE。<a class="fig-src" href="../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/source/figures/deepseek_moe.pdf" target="_blank" rel="noopener">查看 DeepSeekMoE 论文原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">权衡提示：潜空间不是越窄越好</div>
+    <p><var>W</var><sup>↓</sup> 是所有路由专家共用的前端瓶颈。如果为了省通信把 <var>ℓ</var> 压缩到 <var>d</var> 的 1/8 甚至更低，不同 Token 之间的细微语义差异在进入专家前就会被低秩投影抹平，细粒度路由的收益也会随之中断。因此 Kimi K3 折中选取 <var>ℓ</var> = 0.5<var>d</var> = 3584，同时保留 2 个全宽 <var>d</var> = 7168 的共享专家，保证高带宽信息通路不受挤压。</p>
+  </div>
+
+  <!-- Interactive Widget: #c17-demo1 -->
+  <section class="widget" id="c17-demo1">
+    <span class="widget-kicker">Interactive Demo · 17.1</span>
+    <h3>MoE 路由模拟器与参数账本</h3>
+    <p class="widget-desc">切换三种 MoE 架构，点击任意一个 Token 查看它激活的专家与归一化权重，并实时观察 8 个 Token 在专家池上的负载分布与真实旗舰模型的参数账本。</p>
+
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" data-c17-mode="mixtral" id="c17-btn-mixtral">Mixtral (8 选 2)</button>
+      <button type="button" class="btn-w" data-c17-mode="deepseek" id="c17-btn-ds">DeepSeekMoE (16 细粒度 + 2 共享, 选 4)</button>
+      <button type="button" class="btn-w" data-c17-mode="latent" id="c17-btn-latent">LatentMoE (潜空间降维)</button>
+      <label id="c17-ratio-wrap" hidden>
+        潜空间压缩比 <var>ℓ</var>/<var>d</var>：<strong class="mono" id="c17-ratio-val">0.50×</strong>
+        <input type="range" id="c17-ratio" min="0.25" max="1.00" step="0.05" value="0.50">
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c17-subhead">
+        <span>输入序列（点击 Token 查看路由）</span>
+        <span class="mono" id="c17-sel-info">已选：def</span>
+      </div>
+      <div class="c17-tok-row" id="c17-tok-row"></div>
+
+      <div class="c17-grid-wrap">
+        <div>
+          <div class="c17-subhead">
+            <span>专家池激活状态</span>
+            <span class="mono" id="c17-active-summary"></span>
+          </div>
+          <div id="c17-shared-box"></div>
+          <div id="c17-down-badge" class="c17-pipe-badge" hidden>↓ W^↓ 降维：d → ℓ（All-to-All 载荷 0.50×）</div>
+          <div class="c17-exp-grid" id="c17-exp-grid"></div>
+          <div id="c17-up-badge" class="c17-pipe-badge" hidden>↑ RMSNorm + W^↑ 升维：ℓ → d</div>
+        </div>
+        <div>
+          <div class="c17-subhead">
+            <span>8 个 Token 累计负载</span>
+            <span class="mono" id="c17-load-tag"></span>
+          </div>
+          <div class="c17-bars" id="c17-bars"></div>
+        </div>
+      </div>
+
+      <div class="c17-calc-box">
+        <div class="c17-subhead">
+          <span>真实模型参数与组合空间账本</span>
+          <label style="display:inline-flex;align-items:center;gap:0.4rem;text-transform:none;font-weight:500;">
+            切换规格：
+            <select id="c17-preset">
+              <option value="mixtral">Mixtral 8×7B (8 选 2)</option>
+              <option value="ds16">DeepSeekMoE 16B (2+64 选 6)</option>
+              <option value="qwen">Qwen1.5-MoE-A2.7B (4+60 选 4)</option>
+              <option value="dsv2">DeepSeek-V2 (2+160 选 6)</option>
+              <option value="dsv3">DeepSeek-V3 (1+256 选 8)</option>
+              <option value="ha13">Hunyuan-A13B (1+64 选 8)</option>
+              <option value="k3">Kimi K3 (2+896 选 16, Latent)</option>
+            </select>
+          </label>
+        </div>
+        <div class="widget-stats" id="c17-stats"></div>
+        <p class="c17-calc-note" id="c17-calc-note"></p>
+      </div>
+    </div>
+
+    <p class="widget-note">提示：为了在屏幕上直观展示细粒度拆分，演示区的 DeepSeekMoE / LatentMoE 面板采用 16 个路由专家 + 2 个共享专家的缩微模型；下方参数账本则使用各模型论文的真实规模与精确组合数 C(<var>N</var><sub><var>r</var></sub>, <var>K</var><sub><var>r</var></sub>)。</p>
+  </section>
+
+  <p>把专家拆得越细、塞得越多，模型的理论上限固然越高；但一个幽灵从诞生第一天起就缠着所有 MoE：<strong>如果 Router 在训练初期发现某位专家稍微好用一点，就把 90% 的 Token 全塞给它，会发生什么？</strong>下一章我们直面 MoE 训练最棘手的工程难题——负载均衡与路由塌缩。</p>
+
+  <!-- Summary -->
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>MoE 的本质：</strong>保持 Embedding、Attention 与归一化共享，只把 FFN 替换为 <var>N</var> 个独立专家与轻量线性 Router，从而将<strong>总参数（显存/容量）</strong>与<strong>激活参数（单 Token FLOPs）</strong>解耦。</li>
+      <li><strong>粗粒度时代（Switch → Mixtral）：</strong>Top-1 极致简洁，Top-2 提供更平滑的梯度与组合能力；Mixtral 8×7B 总参约 46.7B（非 56B）、激活约 12.9B，且专家在首尾层更贴合表层句法而非学科主题。</li>
+      <li><strong>细粒度 + 共享（DeepSeekMoE）：</strong>把专家缩窄 1/<var>m</var> 并扩大数量与激活数，在算力不变的前提下让组合数 C(<var>N</var><sub><var>r</var></sub>, <var>K</var><sub><var>r</var></sub>) 指数爆炸，化解知识混杂；抽出常开 Shared Expert 承接通用常识，消除知识冗余。</li>
+      <li><strong>潜空间时代（Stable LatentMoE）：</strong>在 896 选 16 的极端稀疏下，先把 Token 投影到潜空间 <var>ℓ</var> = 0.5<var>d</var> 再路由进专家，直接将 All-to-All 通信与路由专家访存减半；并用升维前 RMSNorm、有界激活 SiTU-GLU（|<var>f</var>| ≤ 100）与 Quantile Balancing 稳住训练。</li>
+    </ul>
+  </section>
+
+  <!-- Quiz -->
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么把 8 个 7B 模型“做成 MoE”得到的 Mixtral 8×7B 只有约 46.7B 参数，而不是 56B？如果把词表从 32K 扩到 160K，总参数和激活参数各增加多少？</summary>
+      <div class="q-ans">因为 Embedding、LM Head、GQA Attention 和 RMSNorm 全部是共享的，只有 32 层的 SwiGLU FFN 被复制了 8 份（单份 5.637B × 8 + 共享 1.605B ≈ 46.70B）。若词表扩增 Δ<var>V</var> = 128,000（不共享权重、<var>d</var> = 4096），则增加 2 × 128,000 × 4,096 ≈ <strong>1.05B</strong>；由于词表层每次前向都参与，总参数和激活参数（按口径计入 Embedding/LM Head 时）都会同步增加约 1.05B。</div>
+    </details>
+    <details>
+      <summary>2. DeepSeekMoE 把 16 个大专家（Top-2）按 m = 4 拆成 64 个小专家（Top-8），且总参数与激活参数不变。相比拆分前，它最大的数学收益和潜在工程代价分别是什么？</summary>
+      <div class="q-ans">数学收益是专家组合空间从 C(16, 2) = 120 暴增至 C(64, 8) ≈ 4.43 × 10<sup>9</sup>，每个 Token 能拼出更精准的特化子集。潜在工程代价有三点：（1）单个专家矩阵变窄，GPU Tensor Core 的算术强度与计算效率可能下降；（2）每个 Token 被发往 4 倍数量的专家，跨卡 All-to-All 通信与内核调度开销上升；（3）专家数量越多，负载均衡（避免冷热不均与专家死亡）越困难。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 Kimi K3 的 Stable LatentMoE 要把 SiTU-GLU 的两条支路同时用 β tanh(x/β) 封顶，而不是只对其中一条加裁剪？</summary>
+      <div class="q-ans">因为门控单元输出是两条支路的逐元素乘积：如果只封顶 gate 支路，当 up 支路 <var>W</var><sub><var>u</var></sub><var>x</var> 在“W<sup>↓</sup> → 专家 → W<sup>↑</sup>”的四连矩阵乘中出现极端大值时，整个输出依然无界；反之亦然。同时对 gate（<var>β</var><sub>1</sub> = 4）与 up（<var>β</var><sub>2</sub> = 25）套用平滑 softcap，既在原点附近保持 SwiGLU 的近似线性响应与光滑梯度（避免硬截断梯度归零），又严格保证输出不超过 4 × 25 = 100。</div>
+    </details>
+  </div>
+
+  <!-- Refs -->
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/README.md" target="_blank" rel="noopener">Mixtral 8×7B (2024.01)</a>
+      <a href="../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/README.md" target="_blank" rel="noopener">DeepSeekMoE (2024.01)</a>
+      <a href="../LLM/Qwen/2024-03-28.%20Qwen1.5-MoE/README.md" target="_blank" rel="noopener">Qwen1.5-MoE (2024.03)</a>
+      <a href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md" target="_blank" rel="noopener">DeepSeek-V2 (2024.05)</a>
+      <a href="../LLM/Hunyuan/2024-11-04.%20Hunyuan-Large/README.md" target="_blank" rel="noopener">Hunyuan-Large (2024.11)</a>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 (2024.12)</a>
+      <a href="../LLM/Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md" target="_blank" rel="noopener">Hunyuan-A13B (2025.06)</a>
+      <a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3 (2026.07)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2101.03961" target="_blank" rel="noopener">Switch Transformers (Fedus et al., 2021)</a>
+      <a href="https://arxiv.org/abs/2601.18089" target="_blank" rel="noopener">LatentMoE (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { softmax, esc } = window.BookUI;
+
+  const TOKENS = [
+    { text: "def",  tag: "关键词" },
+    { text: "solve", tag: "标识符" },
+    { text: "(",    tag: "左括号" },
+    { text: "␠␠",   tag: "缩进" },
+    { text: "3.14", tag: "数值" },
+    { text: "+",    tag: "运算符" },
+    { text: "面积",  tag: "名词" },
+    { text: "。",   tag: "句末标点" }
+  ];
+
+  // Raw logits crafted so syntax tokens cluster naturally (echoing Mixtral findings)
+  const LOGITS_8 = [
+    [2.6, 0.2, 1.4, -0.3, 0.1, -0.5, 0.4, 0.0], // def -> E0, E2
+    [0.8, 0.3, 2.3, 0.1, 1.5, -0.2, 0.5, -0.4], // solve -> E2, E4
+    [0.1, 2.5, -0.2, 1.6, 0.0, 0.3, -0.4, 0.7], // ( -> E1, E3
+    [0.0, 2.2, -0.5, 0.4, -0.1, 1.9, -0.3, 0.2], // indent -> E1, E5
+    [-0.3, 0.2, 0.1, 0.5, 0.0, -0.2, 2.7, 1.5], // 3.14 -> E6, E7
+    [0.4, 0.9, -0.2, 1.7, -0.4, 0.1, 2.4, 0.6], // + -> E6, E3
+    [-0.2, 0.0, 1.1, 0.3, 2.8, 0.2, 0.5, 1.4],  // 面积 -> E4, E7
+    [0.1, 2.1, -0.3, 1.8, 0.2, 0.5, -0.4, 0.0]  // 。 -> E1, E3
+  ];
+
+  // 16 fine-grained routed experts (shared experts absorb common syntax)
+  const LOGITS_16 = [
+    [2.9, 1.8, 0.2, 2.1, 0.1, -0.2, 0.4, 1.5, 0.0, -0.3, 0.2, 0.1, -0.4, 0.3, 0.1, -0.1],
+    [0.9, 2.4, 0.3, 0.5, 2.7, 1.9, 0.1, 0.2, 1.6, 0.0, -0.2, 0.4, 0.1, -0.3, 0.2, 0.0],
+    [0.1, 0.2, 2.8, 0.4, 0.0, 0.1, 2.2, 0.3, -0.1, 1.9, 0.2, 1.5, 0.0, 0.3, -0.2, 0.1],
+    [0.0, -0.2, 2.5, 0.1, -0.3, 0.2, 1.7, 0.0, -0.1, 2.4, 0.3, 0.1, -0.2, 1.8, 0.0, 0.2],
+    [-0.2, 0.1, 0.0, 0.3, 0.2, -0.1, 0.4, 0.0, 0.1, -0.2, 2.9, 0.5, 2.3, 0.2, 2.0, 1.6],
+    [0.3, 0.0, 0.5, 1.9, 0.1, 0.2, 0.4, 0.3, 0.0, 0.1, 2.6, 1.7, 2.1, -0.2, 0.4, 0.3],
+    [0.2, 1.4, -0.1, 0.0, 2.3, 2.8, 0.1, 0.4, 2.5, -0.2, 0.3, 0.0, 0.1, 1.9, 0.2, -0.1],
+    [0.1, 0.0, 2.3, 0.2, 0.1, 0.3, 2.0, 0.1, 0.2, 0.4, -0.2, 1.7, 0.0, 0.5, 0.1, 2.2]
+  ];
+
+  const PRESETS = {
+    mixtral: {
+      name: "Mixtral 8×7B",
+      total: "46.7B",
+      active: "12.9B",
+      ratio: "27.6%",
+      nr: 8, kr: 2, ns: 0,
+      comb: "28",
+      payload: "1.00×",
+      note: "共享层（Embedding + LM Head 0.262B + 32 层 GQA Attention 1.342B + Norm/Router 0.001B）共 1.605B；单份 SwiGLU FFN 约 5.637B。8 份合计 46.70B（论文记 47B），激活 2 份合计 12.88B（论文记 13B）。若把单专家 Mistral 7B (7.24B) 粗暴 ×8 会误算成 57.9B（或 56B）。"
+    },
+    ds16: {
+      name: "DeepSeekMoE 16B",
+      total: "16.4B",
+      active: "2.8B",
+      ratio: "17.1%",
+      nr: 64, kr: 6, ns: 2,
+      comb: "7.50 × 10⁷",
+      payload: "1.00×",
+      note: "28 层（第 1 层 Dense），每层 2 个共享专家 + 64 个 0.25× 细粒度路由专家，每 Token 激活 2 共享 + 6 路由（等效 2 个标准 FFN）。论文实测以约 40% 计算量追平 Llama 2 7B。"
+    },
+    qwen: {
+      name: "Qwen1.5-MoE-A2.7B",
+      total: "14.3B",
+      active: "2.7B",
+      ratio: "18.9%",
+      nr: 60, kr: 4, ns: 4,
+      comb: "487,635",
+      payload: "1.00×",
+      note: "4 个共享专家 + 60 个路由专家（Top-4），非嵌入激活参数约 2.0B（约为 Qwen1.5-7B 的 1/3）。通过从 Qwen-1.8B 进行 Upcycling 初始化大幅降低训练开销。"
+    },
+    dsv2: {
+      name: "DeepSeek-V2",
+      total: "236B",
+      active: "21B",
+      ratio: "8.9%",
+      nr: 160, kr: 6, ns: 2,
+      comb: "2.12 × 10¹⁰",
+      payload: "1.00×",
+      note: "60 层（第 1 层 Dense），d = 5120，每专家中间维 1536。2 个共享专家 + 160 选 6 路由专家，并首次结合 MLA 将 KV Cache 大幅压缩。"
+    },
+    dsv3: {
+      name: "DeepSeek-V3",
+      total: "671B",
+      active: "37B",
+      ratio: "5.5%",
+      nr: 256, kr: 8, ns: 1,
+      comb: "4.10 × 10¹⁴",
+      payload: "1.00×",
+      note: "61 层（前 3 层 Dense），d = 7168，每专家中间维 2048。1 个共享专家 + 256 选 8 路由专家，配合 Sigmoid 门控、无辅助损失负载均衡与节点受限路由（每 Token 最多发往 4 个节点）。"
+    },
+    ha13: {
+      name: "Hunyuan-A13B",
+      total: "80B",
+      active: "13B",
+      ratio: "16.3%",
+      nr: 64, kr: 8, ns: 1,
+      comb: "4.43 × 10⁹",
+      payload: "1.00×",
+      note: "32 层，d = 4096，每专家中间维 3072。1 个共享专家 + 64 选 8 细粒度路由专家；消融显示 0 → 1 个共享专家收益显著，继续增加则边际递减。"
+    },
+    k3: {
+      name: "Kimi K3 (Stable LatentMoE)",
+      total: "2.78T",
+      active: "104.2B",
+      ratio: "3.7%",
+      nr: 896, kr: 16, ns: 2,
+      comb: "7.21 × 10³³",
+      payload: "0.50×",
+      note: "93 层（第 1 层 Dense），d = 7168，潜空间 ℓ = 3584 (0.5×)，每路由专家中间维 3072。2 个全宽共享专家 + 896 选 16 潜空间路由专家（稀疏度 56）；单专家权重从 66.1M 降至 33.0M，All-to-All 通信载荷减半。"
+    }
+  };
+
+  let mode = "mixtral";
+  let selectedTok = 0;
+
+  const tokRow = document.getElementById("c17-tok-row");
+  const expGrid = document.getElementById("c17-exp-grid");
+  const sharedBox = document.getElementById("c17-shared-box");
+  const barsEl = document.getElementById("c17-bars");
+  const statsEl = document.getElementById("c17-stats");
+  const calcNote = document.getElementById("c17-calc-note");
+  const selInfo = document.getElementById("c17-sel-info");
+  const activeSummary = document.getElementById("c17-active-summary");
+  const loadTag = document.getElementById("c17-load-tag");
+  const ratioWrap = document.getElementById("c17-ratio-wrap");
+  const ratioSlider = document.getElementById("c17-ratio");
+  const ratioVal = document.getElementById("c17-ratio-val");
+  const downBadge = document.getElementById("c17-down-badge");
+  const upBadge = document.getElementById("c17-up-badge");
+  const presetSel = document.getElementById("c17-preset");
+  const modeBtns = [
+    document.getElementById("c17-btn-mixtral"),
+    document.getElementById("c17-btn-ds"),
+    document.getElementById("c17-btn-latent")
+  ];
+
+  function topKWeights(logits, k) {
+    const idx = logits.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).slice(0, k);
+    const probs = softmax(idx.map(o => o.v));
+    const map = new Map();
+    idx.forEach((o, j) => map.set(o.i, probs[j]));
+    return map;
+  }
+
+  function renderTokens() {
+    tokRow.innerHTML = TOKENS.map((t, i) =>
+      `<button type="button" class="c17-tok${i === selectedTok ? " is-sel" : ""}" data-ti="${i}">${esc(t.text)}<small>${esc(t.tag)}</small></button>`
+    ).join("");
+    tokRow.querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedTok = Number(btn.dataset.ti);
+        renderAll();
+      });
+    });
+  }
+
+  function renderRouting() {
+    const isMix = mode === "mixtral";
+    const isLat = mode === "latent";
+    const nr = isMix ? 8 : 16;
+    const kr = isMix ? 2 : 4;
+    const ns = isMix ? 0 : 2;
+    const table = isMix ? LOGITS_8 : LOGITS_16;
+    const latRatio = Number(ratioSlider.value);
+
+    ratioWrap.hidden = !isLat;
+    downBadge.hidden = !isLat;
+    upBadge.hidden = !isLat;
+    ratioVal.textContent = latRatio.toFixed(2) + "×";
+    downBadge.textContent = `↓ W↓ 降维：d → ${latRatio.toFixed(2)}d（All-to-All 载荷 ${latRatio.toFixed(2)}×）`;
+    upBadge.textContent = `↑ RMSNorm + W↑ 升维：${latRatio.toFixed(2)}d → d`;
+
+    const tok = TOKENS[selectedTok];
+    const allMaps = table.map(row => topKWeights(row, kr));
+    const curMap = allMaps[selectedTok];
+
+    // Load counts
+    const loads = new Array(nr).fill(0);
+    allMaps.forEach(m => m.forEach((_, ei) => { loads[ei] += 1; }));
+    const maxLoad = Math.max(...loads, 1);
+    const ideal = (TOKENS.length * kr / nr).toFixed(1);
+
+    const picksStr = Array.from(curMap.entries())
+      .map(([ei, w]) => `E${ei}:${(w * 100).toFixed(0)}%`)
+      .join(" ");
+    selInfo.textContent = `已选：${tok.text} → ${picksStr}`;
+    activeSummary.textContent = ns > 0 ? `${ns} 共享 + ${kr}/${nr} 路由` : `${kr}/${nr} 路由`;
+    loadTag.textContent = `均摊 ${ideal}/专家`;
+
+    // Shared experts
+    if (ns > 0) {
+      sharedBox.innerHTML = `<div class="c17-exp-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:0.45rem;">` +
+        Array.from({ length: ns }, (_, s) =>
+          `<div class="c17-exp is-shared">S${s} 共享专家<span>常开 · 全宽 d · 权重 1.00</span></div>`
+        ).join("") + `</div>`;
+    } else {
+      sharedBox.innerHTML = "";
+    }
+
+    // Routed experts
+    expGrid.innerHTML = Array.from({ length: nr }, (_, ei) => {
+      const hit = curMap.has(ei);
+      const w = hit ? (curMap.get(ei) * 100).toFixed(1) + "%" : "休眠";
+      const dimTag = isLat ? ` · ℓ` : "";
+      return `<div class="c17-exp${hit ? " is-hit" : " is-dim"}">E${ei}${dimTag}<span>${w}</span></div>`;
+    }).join("");
+
+    // Load bars (show all 8 or 16 compactly)
+    barsEl.innerHTML = loads.map((cnt, ei) => {
+      const pct = (cnt / Math.max(maxLoad, 3)) * 100;
+      const hot = cnt >= Math.ceil(TOKENS.length * kr / nr) + 1;
+      return `<div class="bar-row"><span>E${ei}</span><span class="bar-track"><i class="${hot ? "warm" : ""}" style="width:${pct.toFixed(1)}%"></i></span><output>${cnt} tok</output></div>`;
+    }).join("");
+  }
+
+  function renderPreset() {
+    const p = PRESETS[presetSel.value];
+    const latRatio = Number(ratioSlider.value);
+    const payloadDisp = (mode === "latent" && presetSel.value === "k3")
+      ? `${latRatio.toFixed(2)}×`
+      : p.payload;
+
+    statsEl.innerHTML = `
+      <div class="stat-card"><small>总参数量 (显存)</small><strong>${esc(p.total)}</strong></div>
+      <div class="stat-card"><small>激活参数 (单 Token)</small><strong>${esc(p.active)}</strong></div>
+      <div class="stat-card"><small>激活占比</small><strong>${esc(p.ratio)}</strong></div>
+      <div class="stat-card"><small>组合空间 C(${p.nr},${p.kr})</small><strong>${esc(p.comb)}</strong></div>
+      <div class="stat-card${payloadDisp !== "1.00×" ? "" : " warn"}"><small>通信/权重宽比</small><strong>${esc(payloadDisp)}</strong></div>
+    `;
+    let extra = "";
+    if (mode === "latent" && presetSel.value === "k3" && Math.abs(latRatio - 0.5) > 0.001) {
+      const singleM = (3 * (7168 * latRatio) * 3072 / 1e6).toFixed(1);
+      extra = `（当前滑块 <var>ℓ</var>/<var>d</var> = ${latRatio.toFixed(2)}× 时，单路由专家约 ${singleM}M，Kimi K3 实测采用 0.50×。）`;
+    }
+    calcNote.innerHTML = `<strong>${esc(p.name)}：</strong>${esc(p.note)}${extra}`;
+  }
+
+  function renderAll() {
+    renderTokens();
+    renderRouting();
+    renderPreset();
+  }
+
+  modeBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      mode = btn.dataset.c17Mode;
+      modeBtns.forEach(b => b.classList.toggle("is-active", b === btn));
+      if (mode === "mixtral") presetSel.value = "mixtral";
+      else if (mode === "deepseek") presetSel.value = "dsv3";
+      else presetSel.value = "k3";
+      renderAll();
+    });
+  });
+
+  ratioSlider.addEventListener("input", () => {
+    renderRouting();
+    renderPreset();
+  });
+
+  presetSel.addEventListener("change", renderPreset);
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

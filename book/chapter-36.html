@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 36 章　视觉与多模态融合：从外挂投影到 Native Multimodal · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c36-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+  .c36-presets .c36-lbl { font-size: 0.78rem; color: var(--muted); margin-right: 0.2rem; }
+  .c36-bars { margin-top: 0.75rem; }
+  .c36-bars .bar-row { grid-template-columns: 9.2rem minmax(0, 1fr) 7.4rem; }
+  .c36-out { font-family: var(--mono); font-weight: 700; color: var(--ink); }
+  @media (max-width: 600px) {
+    .c36-bars .bar-row { grid-template-columns: 7rem minmax(0, 1fr) 5.8rem; font-size: 0.74rem; }
+  }
+</style>
+</head>
+<body data-chapter="36">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 08 篇 · 第 36 章</div>
+    <h1>视觉与多模态融合：从外挂投影到 Native Multimodal</h1>
+    <p class="lead-q"><strong>核心问题：</strong>一张 1080p 的图片，是怎么和文字一起塞进同一个 Transformer 里计算的？</p>
+    <p class="ch-intro">经过前七篇的演进，Large Language Model (LLM) 已经具备了强大的长上下文与深度推理能力，但只读文字的它仍像“缸中之脑”。从本章起进入第 08 篇，我们先给模型装上眼睛：把二维像素切成一排视觉 Token，拼进同一个序列。真正拉开几代多模态模型差距的，只有两个决定——<strong>怎么切</strong>（分辨率与 Token 预算）和<strong>什么时候融合</strong>（外挂嫁接、原生联合，还是彻底去掉独立编码器）。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 2、8、17、27 章</b></span>
+      <span>代表模型：<b>LLaVA · Gemini 1.0 · Llama 4 · Kimi K2.5 · Gemma 4</b></span>
+      <span><a href="#c36-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">36.1</span>ViT + Projector：最经典的外挂路线（LLaVA）</h2>
+
+  <p>在 Transformer 眼里，世界没有“汉字”和“像素”之分，只有一条形状为 <code>(B, L, d<sub>model</sub>)</code> 的浮点向量序列。2020 年 Vision Transformer (ViT) 用极其朴素的思路打破了图像与序列的壁垒：把一张 RGB 图像 <var>I</var> ∈ ℝ<sup><var>H</var>×<var>W</var>×<var>C</var></sup> 像切豆腐一样，按边长 <var>P</var> 切成互不重叠的方形 <strong>Patch</strong>，每个 Patch 展平成长度为 <var>P</var><sup>2</sup><var>C</var> 的向量，再经一次线性投影映射到视觉隐藏维 <var>d</var><sub>v</sub>，加上二维位置信息后送入标准 Self-Attention 编码器：</p>
+
+  <div class="eq">
+    <var>N</var> = <span class="frac"><span><var>H</var></span><span><var>P</var></span></span> · <span class="frac"><span><var>W</var></span><span><var>P</var></span></span>, &emsp;
+    <var>Z</var><sub>v</sub> = <span class="hl-a">ViT</span>(<span class="hl-w">PatchFlatten</span>(<var>I</var>) · <var>W</var><sub>e</sub> + <var>E</var><sub>pos</sub>) ∈ ℝ<sup><var>N</var>×<var>d</var><sub>v</sub></sup>
+    <span class="eq-note">工程上 <code>PatchFlatten + W<sub>e</sub></code> 等价于一次卷积核为 <var>P</var>×<var>P</var>、步长为 <var>P</var> 的 <code>Conv2d(C, d<sub>v</sub>)</code>；与因果 LLM 不同，ViT 内部使用双向（non-causal）Attention。</span>
+  </div>
+
+  <p>2023 年 GPT-4 率先展示了令人震撼的图文推理能力，随后开源社区迅速摸索出性价比最高的多模态方案——<strong>LLaVA (Large Language-and-Vision Assistant)</strong>。既然已经有现成的预训练视觉编码器（如图文对比预训练的 CLIP ViT-L/14）和现成的强文本 LLM（如 LLaMA / Vicuna），最直接的做法就是在这两个大模块之间插一根轻量的“转接线”——<strong>Projector</strong>（LLaVA 初版是单层线性矩阵，后续版本升级为两层带 GELU 的 Multilayer Perceptron (MLP)）：</p>
+
+  <div class="eq">
+    <var>H</var><sub>v</sub> = <span class="hl-a">Projector</span>(<var>Z</var><sub>v</sub>) = GELU(<var>Z</var><sub>v</sub><var>W</var><sub>1</sub> + <var>b</var><sub>1</sub>)<var>W</var><sub>2</sub> + <var>b</var><sub>2</sub> ∈ ℝ<sup><var>N</var>×<var>d</var><sub>model</sub></sup>
+    <span class="eq-note">对齐完成后，直接沿序列维把视觉向量 <var>H</var><sub>v</sub> 与系统/用户文本 Embedding <var>H</var><sub>sys</sub>, <var>H</var><sub>txt</sub> 拼接为 <code>[H<sub>sys</sub>; H<sub>v</sub>; H<sub>txt</sub>]</code> 送入 LLM。</span>
+  </div>
+
+  <p><strong>手算张量形状示例：</strong>以常见的 336×336×3 RGB 图像搭配 <code>CLIP ViT-L/14</code>（<var>P</var> = 14, <var>d</var><sub>v</sub> = 1024）和 7B LLM（<var>d</var><sub>model</sub> = 4096）为例（LLaVA 初版用 224×224，仅 16×16 = 256 个 Patch）：</p>
+  <ol>
+    <li><strong>切块展平：</strong>沿高宽各切 336 / 14 = 24 块，得到 <var>N</var> = 24×24 = <strong>576</strong> 个 Patch；每块含 14×14×3 = <strong>588</strong> 个原始像素值，张量形状 <code>(1, 576, 588)</code>。</li>
+    <li><strong>ViT 编码：</strong>经 <code>W<sub>e</sub> ∈ ℝ<sup>588×1024</sup></code> 与多层 Transformer 后输出 <code>(1, 576, 1024)</code>（通常取倒数第二层特征，保留更丰富的局部空间细节而非高度压缩的全局语义）。</li>
+    <li><strong>MLP 投影：</strong>经过 <code>1024 → 4096 → 4096</code> 投影后变为 <code>(1, 576, 4096)</code>。整个两层 MLP 仅约 <code>1024×4096 + 4096×4096 ≈ 21M</code> 参数，不到 7B 主干的 0.3%。</li>
+    <li><strong>序列拼接：</strong>若用户提问占 32 个文本 Token，送入 LLM 做 Prefill 的总序列长为 32 + 576 = <strong>608</strong>，形状 <code>(1, 608, 4096)</code>。一张图在 LLM 内部就像“一段 576 个词的特殊外语”。</li>
+  </ol>
+
+  <p>外挂路线的训练分两阶段（<strong>Late Fusion</strong>），刻意避开让随机初始化的 Projector 摧毁已训好的 LLM 权重：<strong>Stage 1（特征对齐）</strong>冻结 ViT 与 LLM，仅用图文对训练 Projector，把“视觉坐标系”旋转平移到 LLM 的词向量空间；<strong>Stage 2（视觉指令微调）</strong>保持 ViT 冻结，同时解冻 Projector 与 LLM，在多轮图文问答、Optical Character Recognition (OCR) 与描述数据上做 Supervised Fine-Tuning (SFT)。这种路线训练成本极低，但隐患也很明显：一是 ViT 在对比学习目标下主要记住“这张图大概是只猫”，容易丢弃细粒度文字、计数和空间方位；二是后期硬塞进来的视觉信号，与文本主干长期磨合不足，稍不留神还会拉低纯文本能力。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 336" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="三种多模态架构范式对比">
+      <defs>
+        <marker id="c36-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#162425"/>
+        </marker>
+        <marker id="c36-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c36-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Col 1: Late Fusion -->
+      <rect x="14" y="14" width="252" height="308" rx="10" fill="#ffffff" stroke="#dde1dc" stroke-width="1.5"/>
+      <rect x="14" y="14" width="252" height="42" rx="10" fill="#eaf2ee"/>
+      <rect x="14" y="42" width="252" height="14" fill="#eaf2ee"/>
+      <text x="140" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">1. 外挂投影 (Late Fusion)</text>
+      <text x="140" y="49" text-anchor="middle" font-size="10.5" fill="#0f6b61">代表：LLaVA</text>
+
+      <rect x="36" y="72" width="84" height="34" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="78" y="93" text-anchor="middle" font-size="11" fill="#162425">固定分辨率图像</text>
+      <rect x="156" y="72" width="84" height="34" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="198" y="93" text-anchor="middle" font-size="11" fill="#162425">文本 Prompt</text>
+
+      <line x1="78" y1="106" x2="78" y2="124" stroke="#a64624" stroke-width="1.4" marker-end="url(#c36-arr-w)"/>
+      <rect x="34" y="128" width="88" height="38" rx="6" fill="#f4f6f4" stroke="#8a9695" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <text x="78" y="145" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">ViT Encoder</text>
+      <text x="78" y="159" text-anchor="middle" font-size="9.5" fill="#526060">通常冻结 (CLIP)</text>
+
+      <line x1="78" y1="166" x2="78" y2="184" stroke="#a64624" stroke-width="1.4" marker-end="url(#c36-arr-w)"/>
+      <rect x="36" y="188" width="84" height="28" rx="5" fill="#a64624"/>
+      <text x="78" y="206" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">MLP Projector</text>
+
+      <line x1="198" y1="106" x2="198" y2="230" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c36-arr-a)"/>
+      <path d="M 78 216 L 78 224 L 112 224 L 112 230" fill="none" stroke="#a64624" stroke-width="1.4" marker-end="url(#c36-arr-w)"/>
+
+      <rect x="38" y="234" width="204" height="44" rx="7" fill="#0f6b61"/>
+      <text x="140" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">已预训练文本 LLM</text>
+      <text x="140" y="269" text-anchor="middle" font-size="9.8" fill="#eaf2ee">Stage 1 冻结 · Stage 2 解冻 SFT</text>
+
+      <text x="140" y="298" text-anchor="middle" font-size="10" fill="#526060">优点：训练极省算力，复用强文本底座</text>
+      <text x="140" y="313" text-anchor="middle" font-size="10" fill="#a64624">局限：跨模态磨合浅，易丢细节与降文本</text>
+
+      <!-- Col 2: Native Early Fusion -->
+      <rect x="284" y="14" width="252" height="308" rx="10" fill="#ffffff" stroke="#0f6b61" stroke-width="1.8"/>
+      <rect x="284" y="14" width="252" height="42" rx="10" fill="#0f6b61"/>
+      <rect x="284" y="42" width="252" height="14" fill="#0f6b61"/>
+      <text x="410" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">2. 原生早期融合 (Early Fusion)</text>
+      <text x="410" y="49" text-anchor="middle" font-size="10.5" fill="#eaf2ee">Gemini 1.0 · Llama 4 · Kimi K2.5</text>
+
+      <rect x="300" y="72" width="66" height="32" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="333" y="92" text-anchor="middle" font-size="10.5" fill="#162425">原图 / 视频</text>
+      <rect x="377" y="72" width="66" height="32" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="410" y="92" text-anchor="middle" font-size="10.5" fill="#162425">文本 / 代码</text>
+      <rect x="454" y="72" width="66" height="32" rx="5" fill="#f4f6f4" stroke="#162425" stroke-width="1.2"/>
+      <text x="487" y="92" text-anchor="middle" font-size="10.5" fill="#162425">音频流</text>
+
+      <line x1="333" y1="104" x2="333" y2="122" stroke="#a64624" stroke-width="1.3" marker-end="url(#c36-arr-w)"/>
+      <line x1="410" y1="104" x2="410" y2="122" stroke="#0f6b61" stroke-width="1.3" marker-end="url(#c36-arr-a)"/>
+      <line x1="487" y1="104" x2="487" y2="122" stroke="#162425" stroke-width="1.3" marker-end="url(#c36-arr)"/>
+
+      <rect x="298" y="126" width="70" height="32" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="333" y="140" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">动态 ViT</text>
+      <text x="333" y="152" text-anchor="middle" font-size="8.8" fill="#526060">+ Adapter</text>
+
+      <rect x="377" y="126" width="66" height="32" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="410" y="146" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">Embedding</text>
+
+      <rect x="454" y="126" width="66" height="32" rx="5" fill="#f4f6f4" stroke="#162425" stroke-width="1.2"/>
+      <text x="487" y="140" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">Audio Enc</text>
+      <text x="487" y="152" text-anchor="middle" font-size="8.8" fill="#526060">+ Adapter</text>
+
+      <!-- Interleaved strip -->
+      <line x1="333" y1="158" x2="368" y2="177" stroke="#a64624" stroke-width="1.2"/>
+      <line x1="410" y1="158" x2="410" y2="177" stroke="#0f6b61" stroke-width="1.2"/>
+      <line x1="487" y1="158" x2="452" y2="177" stroke="#162425" stroke-width="1.2"/>
+      <rect x="308" y="180" width="204" height="28" rx="14" fill="#ffffff" stroke="#162425" stroke-width="1.2"/>
+      <rect x="320" y="188" width="24" height="12" rx="4" fill="#0f6b61"/>
+      <rect x="350" y="188" width="28" height="12" rx="4" fill="#a64624"/>
+      <rect x="384" y="188" width="22" height="12" rx="4" fill="#0f6b61"/>
+      <rect x="412" y="188" width="24" height="12" rx="4" fill="#162425"/>
+      <rect x="442" y="188" width="28" height="12" rx="4" fill="#a64624"/>
+      <rect x="476" y="188" width="24" height="12" rx="4" fill="#0f6b61"/>
+
+      <line x1="410" y1="208" x2="410" y2="230" stroke="#162425" stroke-width="1.4" marker-end="url(#c36-arr)"/>
+      <rect x="308" y="234" width="204" height="44" rx="7" fill="#162425"/>
+      <text x="410" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">统一 Transformer / MoE</text>
+      <text x="410" y="269" text-anchor="middle" font-size="9.8" fill="#eaf2ee">预训练即交错输入 · 联合端到端优化</text>
+
+      <text x="410" y="298" text-anchor="middle" font-size="10" fill="#0f6b61">优点：图文相互增强，支持跨模态迁移</text>
+      <text x="410" y="313" text-anchor="middle" font-size="10" fill="#526060">代价：需万亿级联合预训练与负载均衡</text>
+
+      <!-- Col 3: Encoder-Free -->
+      <rect x="554" y="14" width="252" height="308" rx="10" fill="#ffffff" stroke="#dde1dc" stroke-width="1.5"/>
+      <rect x="554" y="14" width="252" height="42" rx="10" fill="#f8ede6"/>
+      <rect x="554" y="42" width="252" height="14" fill="#f8ede6"/>
+      <text x="680" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">3. 无独立编码器 (Encoder-Free)</text>
+      <text x="680" y="49" text-anchor="middle" font-size="10.5" fill="#a64624">代表：Gemma 4 12B / Fuyu 路线</text>
+
+      <rect x="572" y="72" width="96" height="36" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="620" y="88" text-anchor="middle" font-size="10" font-weight="700" fill="#162425">原始 RGB Patch</text>
+      <text x="620" y="101" text-anchor="middle" font-size="9" fill="#526060">48×48×3 像素块</text>
+
+      <rect x="692" y="72" width="96" height="36" rx="6" fill="#f4f6f4" stroke="#162425" stroke-width="1.2"/>
+      <text x="740" y="88" text-anchor="middle" font-size="10" font-weight="700" fill="#162425">原始音频波形</text>
+      <text x="740" y="101" text-anchor="middle" font-size="9" fill="#526060">40 ms = 640 维</text>
+
+      <line x1="620" y1="108" x2="620" y2="146" stroke="#a64624" stroke-width="1.4" marker-end="url(#c36-arr-w)"/>
+      <line x1="740" y1="108" x2="740" y2="146" stroke="#162425" stroke-width="1.4" marker-end="url(#c36-arr)"/>
+      <text x="680" y="131" text-anchor="middle" font-size="9.5" fill="#a64624">省略 ViT / Conformer</text>
+
+      <rect x="572" y="150" width="96" height="40" rx="6" fill="#a64624"/>
+      <text x="620" y="167" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">单次线性投影</text>
+      <text x="620" y="180" text-anchor="middle" font-size="8.8" fill="#f8ede6">+ 2D 坐标位置编码</text>
+
+      <rect x="692" y="150" width="96" height="40" rx="6" fill="#162425"/>
+      <text x="740" y="167" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">单次线性投影</text>
+      <text x="740" y="180" text-anchor="middle" font-size="8.8" fill="#eaf2ee">直接入主干空间</text>
+
+      <line x1="620" y1="190" x2="650" y2="230" stroke="#a64624" stroke-width="1.3" marker-end="url(#c36-arr-w)"/>
+      <line x1="740" y1="190" x2="710" y2="230" stroke="#162425" stroke-width="1.3" marker-end="url(#c36-arr)"/>
+
+      <rect x="578" y="234" width="204" height="44" rx="7" fill="#0f6b61"/>
+      <text x="680" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">单一统一 Transformer</text>
+      <text x="680" y="269" text-anchor="middle" font-size="9.8" fill="#eaf2ee">从零联合训练 · 无独立编码器碎片</text>
+
+      <text x="680" y="298" text-anchor="middle" font-size="10" fill="#0f6b61">优点：架构极简，消除显存碎片</text>
+      <text x="680" y="313" text-anchor="middle" font-size="10" fill="#a64624">权衡：需足够 Token 预算与底层训练算力</text>
+    </svg>
+    <figcaption><strong>图 36.1　三种多模态融合范式对比。</strong>演进主线从“冻结视觉编码器 + 轻量转接线”（左），走向“预训练阶段多模态 Token 交错联合优化”（中），再探索“彻底去掉独立视觉/音频编码器、由单一线性投影直通统一主干”（右）。</figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">36.2</span>动态分辨率与 Token 预算</h2>
+
+  <p>早期模型把所有图片强行缩成 <code>224×224</code> 或 <code>336×336</code> 正方形。看风景猫狗尚可，一旦遇到一张 <code>1920×1080</code> 的财报截图或代码编辑器界面，不仅长宽比被压扁变形，原本 12 像素高的小字更是直接糊成 1–2 个像素的噪点。于是 2024–2026 年的视觉前端围绕两条路线演化：</p>
+
+  <ul>
+    <li><strong>动态切图（AnyRes，如 LLaVA-NeXT）：</strong>沿用固定分辨率 ViT，把大图按最优网格切成若干 336×336 子图，再附带一张整图缩略图提供全局视野。缺点是子图边界被硬生生切开，且大量冗余背景白边也会占满整张子图。</li>
+    <li><strong>原生分辨率 ViT（Native Resolution ViT）：</strong>以 <strong>NaViT</strong> 的“Patch n' Pack”为蓝本，放弃固定方形输入，直接按原图长宽比切分 Patch，并用二维旋转位置编码 Rotary Position Embedding (2D-RoPE) 告诉每个 Patch 自己的行列坐标；训练时把多张不同大小图片的 Patch 拼装进同一条 1D 序列（配合块对角 Attention Mask 互不串扰）。例如 <strong>Kimi K2.5</strong> 的 <strong>MoonViT-3D</strong>（从 SigLIP-SO-400M 初始化）采用原生分辨率 Packing，不再做繁琐的子图切分与拼接；处理视频时还把最多连续 4 帧打包成时空体共享同一套 2D/3D 权重，在 MLP 投影前做轻量时间池化实现 <strong>4×</strong> 时间压缩。</li>
+  </ul>
+
+  <p>但原生分辨率立刻带来“Token 爆炸”问题。<strong>手算一张 1080p 截图：</strong>若 <code>1920×1080</code> 按 <var>P</var> = 14 切块，向上取整对齐后需要 ⌈1920/14⌉ × ⌈1080/14⌉ = 138 × 78 = <strong>10,764</strong> 个视觉 Token——单这一张图就已经撑爆 8K Context Window！为了把开销压回合理范围，现代模型普遍在 ViT 之后加一步<strong>空间合并池化（Spatial Merge / Pooling）</strong>：把相邻 <var>k</var>×<var>k</var> 个 Patch 的向量拼接或平均合并成 1 个 Token（常见 <var>k</var> = 2 降 4×，上述 1080p 图像从 10,764 骤降至 <strong>2,691</strong> 个 Token）。</p>
+
+  <p><strong>Gemma 4 (2026)</strong> 把“保长宽比 + 预算封顶”写成了一个非常优雅的缩放算法：其 150M / 550M ViT 使用 <var>P</var> = 16、轴向 2D-RoPE 加 2D 绝对位置编码，并把单图最大视觉 Token 数 <var>N</var><sub>max</sub> 离散限定在 <code>{70, 140, 280, 560, 1120}</code> 五档。设池化核大小为 <var>k</var>（论文示意 <var>k</var> = 3，合并后超级块边长 <var>m</var> = <var>k</var>·<var>P</var> = 48 px，降 <strong>9×</strong>），只需按目标面积缩放并向下取整到 <var>m</var> 的整数倍即可：<a class="fig-src" href="../LLM/Gemma/2026-07-02.%20Gemma%204/source/assets/varasp_varres_resize.pdf" target="_blank" rel="noopener">查看 Gemma 4 缩放原图 PDF ↗</a></p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · GEMMA 4 风格保长宽比预算缩放</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math
+
+def aspect_preserving_resize(H: int, W: int, p: int = 16, k: int = 3, n_max: int = 1120):
+    m = k * p                                # 单个池化后视觉 Token 对应的像素边长 (48px)
+    target_pixels = n_max * (m ** 2)         # 目标像素总预算
+    scale = math.sqrt(target_pixels / (H * W))
+    h_tgt = max(m, math.floor(scale * H / m) * m)
+    w_tgt = max(m, math.floor(scale * W / m) * m)
+    raw_patches = (h_tgt // p) * (w_tgt // p)
+    soft_tokens = (h_tgt // m) * (w_tgt // m)  # 保证 &lt;= n_max 且接近原图长宽比
+    return (h_tgt, w_tgt), raw_patches, soft_tokens</pre>
+  </div>
+
+  <div class="callout paper">
+    <div class="callout-title">论文实证：分辨率预算对哪类任务最致命？（Gemma 4）</div>
+    <p>对比 Gemma 4 在 <var>N</var><sub>max</sub> = 280 与 <var>N</var><sub>max</sub> = 1120 两档视觉预算下的表现（Thinking 模式）：在 31B 模型上，偏概念推理的 <strong>MMMU Pro</strong> 仅微升 <code>75.8 → 76.9</code>（+1.1）；但高度依赖小字的 <strong>InfographicVQA</strong> 从 <code>82.8</code> 跃升至 <code>92.0</code>（+9.2），文档解析 <strong>OmniDocBench 1.5</strong>（越低越好）从 <code>0.201</code> 降至 <code>0.131</code>。也就是说，<strong>多模态预算必须按任务分配</strong>：日常看图 70–280 Token 足够，读财报和 Dense OCR 必须给足 1120+ Token。</p>
+  </div>
+
+  <section class="widget" id="c36-demo1">
+    <span class="widget-kicker">交互演示 · 36.1</span>
+    <h3>图像 Patch 切分与 Token 预算器</h3>
+    <p class="widget-desc">切换分辨率预设或拖动宽高，对比 <code>Naive 224×224</code> 硬缩放与 <code>AnyRes / Native Resolution</code> 按原图切分，实时观察原始 Patch、空间合并后 Token 数、8K/128K Context Window 占比及 Prefill Attention 开销。</p>
+
+    <div class="widget-controls">
+      <div class="c36-presets">
+        <span class="c36-lbl">预设：</span>
+        <button type="button" class="btn-w" data-res="448,448">448×448</button>
+        <button type="button" class="btn-w" data-res="1024,1024">1024×1024</button>
+        <button type="button" class="btn-w is-active" data-res="1920,1080">1920×1080</button>
+        <button type="button" class="btn-w" data-res="2560,1440">2560×1440</button>
+      </div>
+      <div class="c36-presets">
+        <span class="c36-lbl">模式：</span>
+        <button type="button" class="btn-w" id="c36-mode-naive">Naive 224×224</button>
+        <button type="button" class="btn-w is-active" id="c36-mode-native">AnyRes / Native</button>
+      </div>
+    </div>
+
+    <div class="widget-controls">
+      <label>宽度 W：<span class="c36-out" id="c36-w-val">1920 px</span>
+        <input type="range" id="c36-w" min="224" max="3840" step="16" value="1920">
+      </label>
+      <label>高度 H：<span class="c36-out" id="c36-h-val">1080 px</span>
+        <input type="range" id="c36-h" min="224" max="2160" step="16" value="1080">
+      </label>
+      <label>Patch 大小 P
+        <select id="c36-p">
+          <option value="14" selected>14 × 14 (CLIP / SigLIP-14)</option>
+          <option value="16">16 × 16 (ViT / Gemma 4)</option>
+          <option value="28">28 × 28 (粗粒度 Patch)</option>
+        </select>
+      </label>
+      <label>空间合并池化
+        <select id="c36-merge">
+          <option value="1">1×1 无合并</option>
+          <option value="2" selected>2×2 降 4×</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <svg id="c36-svg" viewBox="0 0 760 268" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="图像 Patch 网格切分预览"></svg>
+      <div class="c36-bars">
+        <div class="bar-row">
+          <span>占 8K (8,192)</span>
+          <span class="bar-track"><i id="c36-bar-8k" style="width:0%"></i></span>
+          <output id="c36-pct-8k">0%</output>
+        </div>
+        <div class="bar-row">
+          <span>占 128K (131,072)</span>
+          <span class="bar-track"><i id="c36-bar-128k" style="width:0%"></i></span>
+          <output id="c36-pct-128k">0%</output>
+        </div>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>原始 Patch 数</small>
+        <strong id="c36-stat-raw">—</strong>
+      </div>
+      <div class="stat-card" id="c36-card-tok">
+        <small>合并后视觉 Token</small>
+        <strong id="c36-stat-tok">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>128K 最多塞几张</small>
+        <strong id="c36-stat-fit">—</strong>
+      </div>
+      <div class="stat-card" id="c36-card-attn">
+        <small>N² Prefill 注意力倍率</small>
+        <strong id="c36-stat-attn">—</strong>
+      </div>
+    </div>
+    <p class="widget-note" id="c36-note">注：当宽/高不能被 <code>m = P × merge</code> 整除时，Native 模式向上补齐至 <code>m</code> 的整数倍；注意力倍率以经典 <code>224×224, P=14, 1×1</code>（256 Token）为 1× 基准。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">36.3</span>Native Multimodal（原生早期融合）</h2>
+
+  <p>把视觉当成“训完文本再补打的补丁”，真的不如从一开始就一起学吗？2023 年底发布的 <strong>Gemini 1.0</strong> 率先在工业级规模上给出了原生多模态（Native Multimodal / Early Fusion）的范本：它基于 32K Context Window、带 Multi-Query Attention (MQA) 的 Transformer 解码器（分 Ultra、Pro，以及面向端侧、4-bit 量化部署的 Nano-1 1.8B / Nano-2 3.25B），<strong>从预训练起点就吞吐交错排列的文本、图像、16 kHz Universal Speech Model (USM) 音频特征与视频帧序列</strong>，甚至能借助离散图像 Token 原生输出图文交错的结果。随后 <strong>Claude 3 (2024-03)</strong> 进一步拓宽了图表与文档多模态边界，2025 年 4 月开源的 <strong>Llama 4</strong> 则把原生早期融合与 Mixture-of-Experts (MoE) 结合：<strong>Llama 4 Scout</strong>（17B 激活 / 16 专家 / 109B 总参，约 40T Token 训练，支持 10M Context Window）与 <strong>Llama 4 Maverick</strong>（17B 激活 / 128 专家 / 400B 总参，约 22T Token 训练，1M Context Window）均以早期融合处理多语言文本与图像。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Gemini/2023-12-19.%20Gemini%201.0/source/figs/tech_fig_architecture.png" alt="Gemini 1.0 原生多模态架构图" loading="lazy">
+    <figcaption><strong>图 36.2　Gemini 1.0 原生多模态架构示意。</strong>文本（蓝）、音频（红）、图像（绿）与视频（黄）在进入统一 Transformer 之前即被编码并交错拼成同一条 Token 序列，输出端同样支持交错生成图像（经离散图像 Token 解码）与文本。来源：Gemini 1.0 Technical Report (2023)。</figcaption>
+  </figure>
+
+  <p>然而，早期融合究竟好在哪里？<strong>Kimi K2.5 (2026-02)</strong> 给出了教科书级的对照消融。它在 Kimi K2（1.04T 总参 / 32B 激活，384 专家每 Token 激活 8 个，MuonClip 优化器）的基础上，先用 1T Token 通过纯生成式 Caption Cross-Entropy Loss 将 MoonViT-3D 与 Moonlight-16B-A3B 对齐，随后在约 <strong>15T</strong> 混合视觉-文本 Token 上联合预训练（最后经 500B → 200B 联合 Mid-training 配合 YaRN 将 Context Window 从 32,768 拉长至 262,144）。在<strong>严格固定总视觉 Token 与总文本 Token 预算</strong>的前提下，团队对比了三种视觉注入时机与比例：<a class="fig-src" href="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/source/figures/vision-joint.pdf" target="_blank" rel="noopener">查看训练曲线 PDF ↗</a></p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>策略</th>
+          <th>视觉注入时机</th>
+          <th>视觉 : 文本比例</th>
+          <th class="num">Vision Know.</th>
+          <th class="num">Vision Reason.</th>
+          <th class="num">OCR</th>
+          <th class="num">Text Know.</th>
+          <th class="num">Text Reason.</th>
+          <th class="num">Code</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Early</strong></td>
+          <td>0%</td>
+          <td>10% : 90%</td>
+          <td class="num"><strong>25.8</strong></td>
+          <td class="num"><strong>43.8</strong></td>
+          <td class="num"><strong>65.7</strong></td>
+          <td class="num"><strong>45.5</strong></td>
+          <td class="num">58.5</td>
+          <td class="num"><strong>24.8</strong></td>
+        </tr>
+        <tr>
+          <td>Mid</td>
+          <td>50%</td>
+          <td>20% : 80%</td>
+          <td class="num">25.0</td>
+          <td class="num">40.7</td>
+          <td class="num">64.1</td>
+          <td class="num">43.9</td>
+          <td class="num"><strong>58.6</strong></td>
+          <td class="num">24.0</td>
+        </tr>
+        <tr>
+          <td>Late</td>
+          <td>80%</td>
+          <td>50% : 50%</td>
+          <td class="num">24.2</td>
+          <td class="num">39.0</td>
+          <td class="num">61.5</td>
+          <td class="num">43.1</td>
+          <td class="num">57.8</td>
+          <td class="num">24.0</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>结果颠覆了“最后阶段猛灌 50% 视觉数据”的传统直觉：<strong>越早以较低比例融入视觉（10% : 90%），不仅视觉知识、视觉推理（+4.8 vs Late）和 OCR（+4.2 vs Late）全面胜出，连纯文本知识（45.5 vs 43.1）和代码（24.8 vs 24.0）也一并更高</strong>。原因很直观：在同样多的视觉 Token 下，把它们平摊到漫长的协同优化过程中，网络有充足的梯度步把两种模态的表示对齐到同一个语义流形，避免末期突击带来的灾难性遗忘。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">跨模态迁徙：Zero-Vision SFT 与“视觉 RL 反哺文本”</div>
+    <p>深度联合预训练还带来了一个意想不到的红利。高质量、多样化的视觉 Chain-of-Thought (CoT) 标注数据非常稀缺，人工写的模板往往只剩机械的 <code>crop / rotate / flip</code>。Kimi K2.5 提出了 <strong>Zero-Vision SFT</strong>：在 Post-Training 冷启动阶段<strong>只用纯文本 SFT 数据</strong>，把所有图像操作代理成 <code>IPython</code> 程序调用（例如二值化测尺寸、写脚本计数），居然就能直接激活看图写代码、定位与 OCR 能力，且效果优于手工拼凑的图文 SFT。</p>
+    <p>紧接着做基于结果的视觉 Reinforcement Learning (RL)（覆盖定位计数、图表文档、视觉 STEM 三类任务，并按“能力”而非“模态”划分领域配合 Generative Reward Model (GRM) 联合优化），团队惊讶地发现<strong>纯文本 Benchmark 反而显著涨分</strong>：MMLU-Pro 从 <code>84.7% → 86.4%</code>（+1.7）、GPQA-Diamond 从 <code>84.3% → 86.4%</code>（+2.1）、LongBench v2 从 <code>56.7% → 58.9%</code>（+2.2）。视觉任务逼迫模型学会精确的结构化信息提取与置信度校准，这份内功直接迁移回了纯文本推理。<a class="fig-src" href="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/source/figures/k25_visionzerorl_curves.pdf" target="_blank" rel="noopener">查看 RL 曲线 PDF ↗</a></p>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">系统细节：Decoupled Encoder Process (DEP)</div>
+    <p>把 ViT 塞进千卡级 Pipeline Parallelism (PP) 训练时，有一个极其头疼的工程坑：ViT 挂在 PP Stage-0，但不同 micro-batch 的图片数量与分辨率剧烈波动，导致 Stage-0 的显存和算力成为整条流水线的“泡泡制造机”。Kimi K2.5 提出了 <strong>DEP</strong>：利用 ViT 仅位于前向起点、反向终点的拓扑特性，把小巧的 ViT 复制到所有 GPU 上先做全局负载均衡的视觉前向，<strong>丢弃中间激活只把输出汇聚到 Stage-0</strong>；接着完整复用为纯文本高度优化好的主干并行策略跑完前/反向；最后再对 ViT 做一次重计算与反向。这一招让多模态训练保持了纯文本训练 <strong>90%</strong> 的吞吐效率。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">36.4</span>Encoder-Free 探索</h2>
+
+  <p>既然 DEP 都在想方设法绕开独立 ViT 带来的调度麻烦，一个更激进的问题自然浮现：<strong>能不能连独立的 ViT 和音频编码器都一起删掉？</strong>毕竟独立编码器既固化了预训练时的归纳偏置与分辨率瓶颈，又会在训练流水线与端侧部署时造成显存碎片。早期 Fuyu 等工作做过纯线性投影尝试，但在前沿性能上长期落后于带 ViT 的模型。</p>
+
+  <p><strong>Gemma 4 12B (2026-07)</strong> 将 Encoder-Free 真正推进到了具备强推理能力的实用区间。与同家族 E2B/E4B（150M ViT + 305M 音频编码器）和 26B-A4B/31B（550M ViT）不同，Gemma 4 12B 从零开始以完全统一的无编码器范式训练：</p>
+
+  <ul>
+    <li><strong>视觉直通：</strong>直接切取原始 <code>48×48×3</code> RGB Patch（每块 48×48×3 = <strong>6,912</strong> 个像素标量——恰好对应同家族 <code>P=16, k=3</code> 池化后的物理感受野！），用<strong>单次大矩阵乘法（35M 参数）</strong>取代整个 550M ViT，叠加 2D 坐标位置编码与最终 LayerNorm 后直接喂给主干。</li>
+    <li><strong>音频直通：</strong>彻底丢弃 305M USM Conformer 编码器，把 16 kHz 原始音频切成 <code>40 ms</code> 片段（16,000 × 0.04 = <strong>640</strong> 维向量），线性投影进同一 Embedding 空间；由于音频本身是一维时间流，无需额外位置编码。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">工程权衡：省掉 ViT 的代价是什么？</div>
+    <p>没有免费午餐。对比 Gemma 4 12B（无编码器）与 26B-A4B / 31B（带 550M ViT）的评测数据可以一眼看出取舍：在<strong>高预算（<var>N</var><sub>max</sub> = 1120）</strong>下，12B 表现极强，MMMU Pro <code>69.1</code>、MATH-Vision <code>79.7</code>、InfographicVQA <code>88.4</code>、OmniDocBench 1.5 <code>0.164</code>，直逼 26B-A4B（<code>73.8 / 82.4 / 89.3 / 0.149</code>）；可一旦把预算压到 <strong><var>N</var><sub>max</sub> = 280</strong>，12B 的密集文本任务断崖式下滑——InfographicVQA 从 <code>88.4</code> 跌到 <code>58.7</code>（−29.7！），OmniDocBench 1.5 从 <code>0.164</code> 恶化到 <code>0.408</code>（而带 550M ViT 的 31B 仅 <code>92.0 → 82.8</code>）。</p>
+    <p>背后机理很清楚：传统 ViT 会在 <code>3×3</code> 池化前先用 27 层 Self-Attention 从 16×16 细块里提炼笔画与字符结构；而 Encoder-Free 直接把整块 48×48 原始像素压进一条线性投影，<strong>把底层边缘/纹理提取的负担转嫁给了 LLM 自身的前几层</strong>，既吃从零预训练的算力与数据，也对低分辨率预算更为敏感。因此当下两条路线并存：追求极简统一与端侧零碎片时 Encoder-Free 极具魅力，追求极致低 Token 信息密度时原生分辨率 ViT 仍是主力。</p>
+  </div>
+
+  <p>至此，模型已经能够高效、清晰地“看懂”静态图片与离散文档。但真实世界是连续流动的：当你举起手机边走边拍、同时开口提问，甚至在模型回答到一半时突然打断它——静态的 Patch 预算不再是唯一难题，<strong>跨模态时间同步</strong>与<strong>毫秒级语音延迟</strong>将成为下一章的主角。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>统一序列思想：</strong>无论哪种路线，最终都是把图像切为 Patch 映射成与文本同维的向量 <code>ℝ<sup>N×d<sub>model</sub></sup></code>，与文本 Token 拼接后交给同一个 Transformer 处理。</li>
+      <li><strong>分辨率与预算：</strong>硬缩 <code>224×224</code> 会毁掉小字与长宽比；现代模型通过原生分辨率 Packing（如 NaViT / MoonViT-3D）配合 2D-RoPE 与 <var>k</var>×<var>k</var> 空间池化（如 Gemma 4 将预算封顶在 70–1120 Token），在清晰度与 <var>O</var>(<var>N</var><sup>2</sup>) Prefill 开销间取得平衡。</li>
+      <li><strong>早期融合优于后期突击：</strong>固定总 Token 预算下，Kimi K2.5 证明从预训练早期以较低比例（10% : 90%）融入视觉能同时提升视觉与文本/代码指标；深度协同还解锁了 Zero-Vision SFT 与视觉 RL 反哺文本的跨模态迁移。</li>
+      <li><strong>Encoder-Free 的取舍：</strong>Gemma 4 12B 用 35M 单次线性投影取代 550M ViT 并丢弃音频编码器，高分辨率下竞争力十足且消除显存碎片，但将底层感知负担交给主干前几层，对低 Token 预算下的密集文档更为敏感。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 LLaVA 两阶段训练中，为什么 Stage 1 不能直接把 LLM 和随机初始化的 MLP Projector 一起解冻训练？</summary>
+      <div class="q-ans">Stage 1 开始时，Projector 输出的是与 LLM 词向量空间完全错位的随机噪声向量。如果立刻放开整个 LLM 的梯度，巨大的交叉熵损失反向传播会剧烈扰动预训练好的语言权重，导致模型发生严重的灾难性遗忘（语言能力崩塌）。先冻结 ViT 与 LLM 单独把 Projector “校准”到同一语义空间，再在 Stage 2 联合微调，训练才稳定。</div>
+    </details>
+    <details>
+      <summary>2. 若一张 2560×1440 的图像按 P=16 切分并做 2×2 空间合并池化，最终会产生多少视觉 Token？若不合并，仅靠 8K Context Window 能放下吗？</summary>
+      <div class="q-ans">2560 / 16 = 160，1440 / 16 = 90，均正好为偶数。不合并时原始 Patch 数为 160 × 90 = <strong>14,400</strong>，远超 8K（8,192）Context Window，单张图都放不下；经 2×2 空间合并后（等价超级块边长 32 px），Token 数降为 80 × 45 = <strong>3,600</strong>，约占 8K 的 43.9% 或 128K 的 2.75%。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 Kimi K2.5 的 Zero-Vision SFT 仅靠纯文本 IPython 数据就能激活视觉推理，而在传统外挂 VLM 上通常很难奏效？</summary>
+      <div class="q-ans">关键前提是 Kimi K2.5 经历了 15T Token 的原生多模态联合预训练，文本推理与视觉表征已经共享高度对齐的语义空间。纯文本 SFT 通过 IPython 代理操作教会模型“如何把复杂问题拆解为程序化的检验与计算步骤”，由于两个模态在底座中已经打通，这种推理策略能直接泛化到真实图像输入上；而后再由基于结果的视觉 RL 修正“偶尔忽略图像、盲猜答案”的失效模式。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2023-03-15.%20GPT-4/README.md" target="_blank" rel="noopener">GPT-4 Technical Report (2023)</a>
+      <a href="../LLM/Gemini/2023-12-19.%20Gemini%201.0/README.md" target="_blank" rel="noopener">Gemini 1.0 (2023)</a>
+      <a href="../LLM/Claude/2024-03-04.%20Claude%203/README.md" target="_blank" rel="noopener">Claude 3 (2024)</a>
+      <a href="../LLM/Llama/2025-04-05.%20Llama%204/page.html" target="_blank" rel="noopener">Llama 4 Model Card (2025)</a>
+      <a href="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/README.md" target="_blank" rel="noopener">Kimi K2.5 (2026)</a>
+      <a href="../LLM/Gemma/2026-07-02.%20Gemma%204/README.md" target="_blank" rel="noopener">Gemma 4 Technical Report (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">ViT (Dosovitskiy et al., 2020)</a>
+      <a href="https://arxiv.org/abs/2304.08485" target="_blank" rel="noopener">LLaVA (Liu et al., 2023)</a>
+      <a href="https://arxiv.org/abs/2307.06304" target="_blank" rel="noopener">NaViT: Patch n' Pack (2023)</a>
+      <a href="https://arxiv.org/abs/2303.15343" target="_blank" rel="noopener">SigLIP (2023)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { clamp } = window.BookUI;
+  const wEl = document.getElementById('c36-w');
+  const hEl = document.getElementById('c36-h');
+  const pEl = document.getElementById('c36-p');
+  const mEl = document.getElementById('c36-merge');
+  const wVal = document.getElementById('c36-w-val');
+  const hVal = document.getElementById('c36-h-val');
+  const btnNaive = document.getElementById('c36-mode-naive');
+  const btnNative = document.getElementById('c36-mode-native');
+  const presetBtns = [...document.querySelectorAll('#c36-demo1 [data-res]')];
+  const svg = document.getElementById('c36-svg');
+  const bar8k = document.getElementById('c36-bar-8k');
+  const bar128k = document.getElementById('c36-bar-128k');
+  const pct8k = document.getElementById('c36-pct-8k');
+  const pct128k = document.getElementById('c36-pct-128k');
+  const statRaw = document.getElementById('c36-stat-raw');
+  const statTok = document.getElementById('c36-stat-tok');
+  const statFit = document.getElementById('c36-stat-fit');
+  const statAttn = document.getElementById('c36-stat-attn');
+  const cardTok = document.getElementById('c36-card-tok');
+  const cardAttn = document.getElementById('c36-card-attn');
+  const noteEl = document.getElementById('c36-note');
+
+  let mode = 'native'; // 'native' | 'naive'
+  const CTX_8K = 8192;
+  const CTX_128K = 131072;
+  const BASE_TOK = 256; // 224x224, P=14, 1x1
+
+  function fmt(n) { return n.toLocaleString('en-US'); }
+
+  function render() {
+    const W = Number(wEl.value);
+    const H = Number(hEl.value);
+    const P = Number(pEl.value);
+    const merge = Number(mEl.value);
+    const m = P * merge;
+
+    wVal.textContent = `${W} px`;
+    hVal.textContent = `${H} px`;
+
+    const effW = mode === 'naive' ? 224 : W;
+    const effH = mode === 'naive' ? 224 : H;
+
+    const tokCols = Math.ceil(effW / m);
+    const tokRows = Math.ceil(effH / m);
+    const rawCols = tokCols * merge;
+    const rawRows = tokRows * merge;
+    const rawPatches = rawCols * rawRows;
+    const pooled = tokCols * tokRows;
+
+    const p8 = (pooled / CTX_8K) * 100;
+    const p128 = (pooled / CTX_128K) * 100;
+    const fit128 = Math.floor(CTX_128K / pooled);
+    const attnRatio = (pooled / BASE_TOK) ** 2;
+    const attnFlopsG = (4 * pooled * pooled * 4096) / 1e9; // 1 layer QK^T + AV @ d=4096
+
+    bar8k.style.width = `${clamp(p8, 0.5, 100).toFixed(1)}%`;
+    bar8k.classList.toggle('warm', p8 > 50);
+    pct8k.textContent = p8 >= 100 ? `${p8.toFixed(0)}% 超出` : `${p8.toFixed(1)}%`;
+
+    bar128k.style.width = `${clamp(p128, 0.5, 100).toFixed(1)}%`;
+    bar128k.classList.toggle('warm', p128 > 25);
+    pct128k.textContent = `${p128.toFixed(2)}%`;
+
+    statRaw.textContent = `${fmt(rawPatches)} (${rawCols}×${rawRows})`;
+    statTok.textContent = `${fmt(pooled)} (${tokCols}×${tokRows})`;
+    statFit.textContent = fit128 >= 1 ? `${fmt(fit128)} 张` : '0 张（溢出）';
+    statAttn.textContent = attnRatio >= 10 ? `${attnRatio.toFixed(0)}×` : `${attnRatio.toFixed(2)}×`;
+    cardTok.classList.toggle('warn', pooled > 4096);
+    cardAttn.classList.toggle('warn', attnRatio > 100);
+
+    // Draw SVG
+    const boxMaxW = 420;
+    const boxMaxH = 196;
+    const boxCx = 236;
+    const boxCy = 136;
+    const dispAspect = mode === 'naive' ? 1 : (W / H);
+    let drawW, drawH;
+    if (dispAspect >= boxMaxW / boxMaxH) {
+      drawW = boxMaxW;
+      drawH = boxMaxW / dispAspect;
+    } else {
+      drawH = boxMaxH;
+      drawW = boxMaxH * dispAspect;
+    }
+    const bx = boxCx - drawW / 2;
+    const by = boxCy - drawH / 2;
+
+    // Mock content inside image to visualize aspect distortion
+    const padX = (rawCols * P - effW) / (rawCols * P);
+    const padY = (rawRows * P - effH) / (rawRows * P);
+    const activeW = drawW * (1 - padX);
+    const activeH = drawH * (1 - padY);
+
+    let out = '';
+    // Left canvas backdrop
+    out += `<rect x="12" y="12" width="448" height="244" rx="8" fill="#f7faf8" stroke="#dde1dc"/>`;
+    out += `<text x="236" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">${mode === 'naive' ? '送入模型的图像：强行压扁为 224×224' : `送入模型的图像：${W}×${H}（对齐至 ${rawCols * P}×${rawRows * P}）`}</text>`;
+
+    // Padding frame
+    out += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${drawW.toFixed(1)}" height="${drawH.toFixed(1)}" fill="#e4e8e5" stroke="#162425" stroke-width="1.4"/>`;
+    // Active image area
+    out += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${activeW.toFixed(1)}" height="${activeH.toFixed(1)}" fill="#ffffff"/>`;
+
+    // Stylized mock UI/chart blocks inside active area
+    const sx = activeW / 100;
+    const sy = activeH / 100;
+    out += `<rect x="${(bx + 6 * sx).toFixed(1)}" y="${(by + 8 * sy).toFixed(1)}" width="${(88 * sx).toFixed(1)}" height="${(12 * sy).toFixed(1)}" rx="2" fill="#d9e8e2"/>`;
+    out += `<rect x="${(bx + 6 * sx).toFixed(1)}" y="${(by + 27 * sy).toFixed(1)}" width="${(38 * sx).toFixed(1)}" height="${(58 * sy).toFixed(1)}" rx="2" fill="#f3e1d6"/>`;
+    out += `<circle cx="${(bx + 25 * sx).toFixed(1)}" cy="${(by + 56 * sy).toFixed(1)}" r="${(Math.min(sx, sy) * 14).toFixed(1)}" fill="none" stroke="#a64624" stroke-width="2" opacity="0.65"/>`;
+    for (let i = 0; i < 4; i++) {
+      const bh = [26, 44, 34, 52][i];
+      out += `<rect x="${(bx + (52 + i * 10) * sx).toFixed(1)}" y="${(by + (85 - bh) * sy).toFixed(1)}" width="${(7 * sx).toFixed(1)}" height="${(bh * sy).toFixed(1)}" fill="#0f6b61" opacity="0.35"/>`;
+    }
+
+    // Draw grid lines (throttle raw/pooled if too dense so SVG remains crisp)
+    const maxLines = 48;
+    const stepTokX = Math.max(1, Math.ceil(tokCols / maxLines));
+    const stepTokY = Math.max(1, Math.ceil(tokRows / maxLines));
+    for (let c = stepTokX; c < tokCols; c += stepTokX) {
+      const x = bx + (c / tokCols) * drawW;
+      out += `<line x1="${x.toFixed(1)}" y1="${by.toFixed(1)}" x2="${x.toFixed(1)}" y2="${(by + drawH).toFixed(1)}" stroke="#0f6b61" stroke-width="${stepTokX > 1 ? 0.65 : 0.9}" opacity="${stepTokX > 1 ? 0.55 : 0.72}"/>`;
+    }
+    for (let r = stepTokY; r < tokRows; r += stepTokY) {
+      const y = by + (r / tokRows) * drawH;
+      out += `<line x1="${bx.toFixed(1)}" y1="${y.toFixed(1)}" x2="${(bx + drawW).toFixed(1)}" y2="${y.toFixed(1)}" stroke="#0f6b61" stroke-width="${stepTokY > 1 ? 0.65 : 0.9}" opacity="${stepTokY > 1 ? 0.55 : 0.72}"/>`;
+    }
+
+    // Highlight one merged token cell in top-left
+    const cellW = Math.max(6, (drawW / tokCols) * (stepTokX > 1 ? stepTokX : 1));
+    const cellH = Math.max(6, (drawH / tokRows) * (stepTokY > 1 ? stepTokY : 1));
+    out += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${Math.min(cellW, drawW).toFixed(1)}" height="${Math.min(cellH, drawH).toFixed(1)}" fill="#a64624" fill-opacity="0.28" stroke="#a64624" stroke-width="1.5"/>`;
+
+    const gridHint = (stepTokX > 1 || stepTokY > 1)
+      ? `网格抽稀绘制（每 ${stepTokX}×${stepTokY} 个 Token 画 1 线）；实际 ${tokCols}×${tokRows} = ${fmt(pooled)} Token`
+      : `实线为合并后 Token 网格：${tokCols} 列 × ${tokRows} 行 = ${fmt(pooled)} Token`;
+    out += `<text x="236" y="249" text-anchor="middle" font-size="9.8" fill="#526060">${gridHint}</text>`;
+
+    // Right panel: single visual token anatomy + FLOPs summary
+    out += `<rect x="476" y="12" width="272" height="244" rx="8" fill="#ffffff" stroke="#dde1dc"/>`;
+    out += `<text x="612" y="34" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">单个输出视觉 Token 放大</text>`;
+
+    const zx = 504, zy = 54, zs = 84;
+    out += `<rect x="${zx}" y="${zy}" width="${zs}" height="${zs}" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.8"/>`;
+    if (merge === 2) {
+      out += `<line x1="${zx + zs / 2}" y1="${zy}" x2="${zx + zs / 2}" y2="${zy + zs}" stroke="#0f6b61" stroke-width="1.3" stroke-dasharray="3 2"/>`;
+      out += `<line x1="${zx}" y1="${zy + zs / 2}" x2="${zx + zs}" y2="${zy + zs / 2}" stroke="#0f6b61" stroke-width="1.3" stroke-dasharray="3 2"/>`;
+      out += `<text x="${zx + zs / 4}" y="${zy + zs / 4 + 4}" text-anchor="middle" font-size="10" fill="#162425">${P}²</text>`;
+      out += `<text x="${zx + 3 * zs / 4}" y="${zy + zs / 4 + 4}" text-anchor="middle" font-size="10" fill="#162425">${P}²</text>`;
+      out += `<text x="${zx + zs / 4}" y="${zy + 3 * zs / 4 + 4}" text-anchor="middle" font-size="10" fill="#162425">${P}²</text>`;
+      out += `<text x="${zx + 3 * zs / 4}" y="${zy + 3 * zs / 4 + 4}" text-anchor="middle" font-size="10" fill="#162425">${P}²</text>`;
+    } else {
+      out += `<text x="${zx + zs / 2}" y="${zy + zs / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">${P} × ${P}</text>`;
+    }
+    out += `<text x="${zx + zs / 2}" y="${zy + zs + 16}" text-anchor="middle" font-size="9.5" fill="#526060">感受野 ${m}×${m} px</text>`;
+
+    // Arrow to 1 token
+    out += `<line x1="${zx + zs + 10}" y1="${zy + zs / 2}" x2="${zx + zs + 46}" y2="${zy + zs / 2}" stroke="#162425" stroke-width="1.6"/>`;
+    out += `<polygon points="${zx + zs + 46},${zy + zs / 2 - 4} ${zx + zs + 54},${zy + zs / 2} ${zx + zs + 46},${zy + zs / 2 + 4}" fill="#162425"/>`;
+    out += `<text x="${zx + zs + 30}" y="${zy + zs / 2 - 8}" text-anchor="middle" font-size="9" fill="#0f6b61">${merge}×${merge}</text>`;
+
+    out += `<rect x="${zx + zs + 62}" y="${zy + 18}" width="66" height="48" rx="6" fill="#0f6b61"/>`;
+    out += `<text x="${zx + zs + 95}" y="${zy + 39}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1 Token</text>`;
+    out += `<text x="${zx + zs + 95}" y="${zy + 54}" text-anchor="middle" font-size="9" fill="#eaf2ee">ℝ^(d_model)</text>`;
+
+    // Text metrics box
+    out += `<line x1="494" y1="168" x2="730" y2="168" stroke="#dde1dc"/>`;
+    const ratio = (W / H).toFixed(2);
+    const dist = mode === 'naive' && Math.abs(W / H - 1) > 0.08
+      ? `形变比 ${Math.max(W / H, H / W).toFixed(2)}×（文字被严重压缩）`
+      : '长宽比完整保留（无压扁失真）';
+    out += `<text x="496" y="189" font-size="10.2" fill="#162425">原图长宽比：<tspan font-weight="700">${ratio}:1</tspan></text>`;
+    out += `<text x="496" y="207" font-size="10" fill="${mode === 'naive' && Math.abs(W / H - 1) > 0.08 ? '#a64624' : '#0f6b61'}">${dist}</text>`;
+    out += `<text x="496" y="226" font-size="10" fill="#526060">单层 Attention 估算 (d=4096)：<tspan font-weight="700" fill="#162425">${attnFlopsG >= 100 ? attnFlopsG.toFixed(0) : attnFlopsG.toFixed(2)} GFLOPs</tspan></text>`;
+    out += `<text x="496" y="244" font-size="9.5" fill="#526060">（仅含 QKᵀ 与 AV = 4·N²·d，不含 FFN）</text>`;
+
+    svg.innerHTML = out;
+
+    const padInfo = mode === 'native' && (rawCols * P !== effW || rawRows * P !== effH)
+      ? `已将 ${W}×${H} 向上补齐至 ${rawCols * P}×${rawRows * P}（${m} 的整数倍）。`
+      : '';
+    noteEl.textContent = mode === 'naive'
+      ? `Naive 模式把任意图片硬缩至 224×224（${fmt(pooled)} Token），极省算力，但 ${W}×${H} 的细节与长宽比几乎丧失。`
+      : `${padInfo}每张图含 ${fmt(rawPatches)} 个原始 ${P}×${P} Patch；${merge === 2 ? '2×2 空间合并后降至 1/4' : '未启用空间合并'}。单层 N² 注意力倍率以 256 Token 为 1× 基准。`;
+
+    btnNaive.classList.toggle('is-active', mode === 'naive');
+    btnNaive.classList.toggle('is-warm', mode === 'naive');
+    btnNative.classList.toggle('is-active', mode === 'native');
+    presetBtns.forEach(b => {
+      b.classList.toggle('is-active', b.dataset.res === `${W},${H}`);
+    });
+  }
+
+  presetBtns.forEach(b => b.addEventListener('click', () => {
+    const [w, h] = b.dataset.res.split(',');
+    wEl.value = w;
+    hEl.value = h;
+    render();
+  }));
+  btnNaive.addEventListener('click', () => { mode = 'naive'; render(); });
+  btnNative.addEventListener('click', () => { mode = 'native'; render(); });
+  [wEl, hEl, pEl, mEl].forEach(el => el.addEventListener('input', render));
+  render();
+})();
+</script>
+</body>
+</html>

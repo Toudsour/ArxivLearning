@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 07 章　升级 Decoder Block：RMSNorm、SwiGLU 与 QK-Norm · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c07-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.7rem;
+    margin-bottom: 0.75rem;
+  }
+  .c07-chk {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.28rem 0.62rem;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    font-size: 0.81rem !important;
+    color: var(--ink) !important;
+    cursor: pointer;
+    user-select: none;
+  }
+  .c07-chk input { accent-color: var(--accent); margin: 0; }
+  .c07-chk.is-on {
+    background: #dff0e9;
+    border-color: var(--accent);
+    color: var(--accent-dark) !important;
+    font-weight: 600;
+  }
+  .c07-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.75rem;
+  }
+  .c07-diff {
+    margin: 0.8rem 0 0;
+    padding: 0.75rem 0.9rem;
+    background: #1d2627;
+    color: #d9e4e2;
+    border-radius: 6px;
+    font: 0.79rem/1.58 var(--mono);
+    overflow-x: auto;
+  }
+  .c07-diff .dl { display: block; padding: 0 0.35rem; border-radius: 3px; white-space: pre; }
+  .c07-diff .dl.add { background: rgba(45, 168, 148, 0.2); color: #a7f0e2; }
+  .c07-diff .dl.del { background: rgba(196, 92, 55, 0.22); color: #f4b7a2; text-decoration: line-through; opacity: 0.82; }
+  .c07-diff .dl.ctx { color: #b7c7c5; }
+  .c07-diff .dl.cm { color: #7e9694; font-style: italic; }
+  .c07-bar-wrap .bar-row { grid-template-columns: 8.6rem minmax(0, 1fr) 7.4rem; }
+  .c07-badge {
+    display: inline-block;
+    font: 600 0.72rem/1.3 var(--mono);
+    padding: 0.08rem 0.38rem;
+    border-radius: 4px;
+    background: var(--tint);
+    color: var(--accent-dark);
+    margin-left: 0.3rem;
+  }
+  .c07-badge.warn { background: var(--warm-bg); color: var(--warm); }
+</style>
+</head>
+<body data-chapter="7">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 02 篇 · 第 07 章</div>
+    <h1>升级 Decoder Block：RMSNorm、SwiGLU 与 QK-Norm</h1>
+    <p class="lead-q"><strong>核心问题：</strong>为什么 LLaMA 之后，几乎所有开源大模型都放弃了 LayerNorm 和 GELU？</p>
+    <p class="ch-intro">如果把 2019 年的 GPT-2 和 2023 年的 LLaMA 源码并排打开，你会发现整张计算图的主干几乎没变：依然是 Pre-LN 的 Decoder-Only 堆叠，每层一个 Self-Attention 加一个 Feed-Forward Network (FFN)。真正发生变化的，是藏在 Block 内部的几个“小零件”——归一化层、激活门控、偏置项与 Logits 稳定机制。这一章我们逐一拆解，并亲手算清它们的参数量与浮点运算量。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 03–04 章</b></span>
+      <span>代表模型：<b>LLaMA / PaLM / Gemma 2 / Qwen3</b></span>
+      <span><a href="#c07-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">07.1</span>从 LayerNorm 到 RMSNorm</h2>
+  <p>在第 4 章搭起 GPT-2 Block 时，我们在每个子层入口都放了一层 <strong>LayerNorm</strong>（Layer Normalization）。它对单个 Token 的特征向量 <var>x</var> ∈ ℝ<sup><var>d</var></sup> 做两件事：先减去均值 <var>μ</var>（中心化，Re-centering），再除以标准差 <var>σ</var>（缩放，Re-scaling），最后乘上可学习权重 <var>γ</var> 并加上偏置 <var>β</var>：</p>
+
+  <div class="eq">
+    <var>μ</var> = <span class="frac"><span>1</span><span><var>d</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>d</var></sup> <var>x<sub>i</sub></var>, &nbsp;&nbsp;
+    <var>σ</var><sup>2</sup> = <span class="frac"><span>1</span><span><var>d</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>d</var></sup> (<var>x<sub>i</sub></var> − <var>μ</var>)<sup>2</sup>, &nbsp;&nbsp;
+    LayerNorm(<var>x</var>) = <span class="frac"><span><var>x</var> − <var>μ</var></span><span>√(<var>σ</var><sup>2</sup> + <var>ε</var>)</span></span> ⊙ <var>γ</var> + <var>β</var>
+    <span class="eq-note">LayerNorm 同时依赖均值 μ（平移不变性）与方差 σ²（缩放不变性），每层包含 2d 个可学习参数（γ 与 β）。</span>
+  </div>
+
+  <p>问题是：<strong>“减均值”真的必要吗？</strong>Zhang &amp; Sennrich (2019) 在提出 <strong>Root Mean Square Layer Normalization (RMSNorm)</strong> 时给出了一个干净的假设——LayerNorm 真正稳定训练的功臣是<strong>缩放不变性</strong>（把向量长度压回同一量级，防止前向激活与反向梯度爆炸），而不是中心化。更何况，现代 Transformer 中各层隐藏态经过线性投影后本身就近似零均值，减均值往往只是做无用功。</p>
+
+  <p>于是 RMSNorm 直接删掉了均值 <var>μ</var> 和偏置 <var>β</var>，只用均方根把向量重新缩放：</p>
+
+  <div class="eq">
+    RMS(<var>x</var>) = √<span style="font-size:1.05em">(</span><span class="frac"><span>1</span><span><var>d</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>d</var></sup> <var>x<sub>i</sub></var><sup>2</sup> + <var>ε</var><span style="font-size:1.05em">)</span>, &nbsp;&nbsp;
+    RMSNorm(<var>x</var>) = <span class="frac"><span><var>x</var></span><span><span class="hl-a">RMS(<var>x</var>)</span></span></span> ⊙ <var>γ</var>
+    <span class="eq-note">去掉 μ 与 β 后，每层参数量从 2d 降为 d（仅保留缩放向量 γ，通常初始化为全 1）。</span>
+  </div>
+
+  <p>从绝对 FLOPs 看，归一化层在大模型里只占不到 1%，那为什么工程上依然人人抢着用 RMSNorm？核心瓶颈不是算力，而是 <strong>HBM 显存带宽与归约同步</strong>。在 GPU 上计算 LayerNorm 时，即使采用 Welford 单趟融合算法，也必须同时维护一阶矩和二阶矩、在 Warp/Block 间做两次跨线程归约，并把 <var>μ</var>、<var>σ</var><sup>−1</sup> 都写回缓存供反向传播使用；RMSNorm 只需一次平方和归约，少读一份 <var>β</var>、少存一份均值，反向传播导数也更简洁。在 Transformer 的大量实测中（Zhang &amp; Sennrich 2019），RMSNorm 在保持同等精度的前提下，能把归一化算子本身加速约 7%–64%，且在 LLaMA、Gemma、Qwen 等系列中成为了绝对标配。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：BF16/FP16 下必须用 FP32 算 RMS</div>
+    <p>在 BF16 或 FP16 混合精度训练中，千万不要直接对低精度张量做 <code>x.pow(2).mean()</code>。一旦某些激活通道出现 Outlier（例如数值达到 300），在 FP16 下平方 <code>300² = 90,000</code> 立刻溢出 <code>65,504</code> 变成 <code>inf</code>；在 BF16 下则会因尾数只有 7 位导致累加精度严重丢失。标准写法是先转成 FP32 做归一化，再 cast 回原始精度乘以权重 <code>γ</code>（同时把 <code>eps</code> 设为 <code>1e-5</code> 或 <code>1e-6</code>）。</p>
+  </div>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PyTorch RMSNorm</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+import torch.nn as nn
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))  # 只有 γ，没有偏置 β
+
+    def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+        # x: [B, T, d]；内部升级为 FP32 防止平方溢出与累加误差
+        norm_x = x.float()
+        rms = torch.rsqrt(norm_x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        return (norm_x * rms).type_as(x) * self.weight</pre>
+  </div>
+
+  <p>除了把 LayerNorm 换成 RMSNorm，归一化层的<strong>摆放位置</strong>也有小幅演进。LLaMA 与 Qwen3 延续了经典的 Pre-LN（只在 Attention 和 FFN <strong>入口</strong>各放一个 RMSNorm）；而 <strong>Gemma 2 (2024)</strong> 为了在更深更宽的网络中进一步稳住残差流，在每个子层的<strong>入口和出口同时</strong>加上了 RMSNorm（即 Pre-Norm + Post-Norm 的“三明治”结构），注意出口 RMSNorm 放在加回 Residual <em>之前</em>，从而仍保留一条直通底层的无阻尼残差通路。</p>
+
+  <h2 id="s2"><span class="sec-tag">07.2</span>从 GELU 到 SwiGLU</h2>
+  <p>把归一化层瘦身之后，接下来是占据整个 Transformer 约三分之二参数量的大头——<strong>FFN</strong>。在 GPT-2 里，FFN 是一个标准的“先升维、再激活、后降维”两矩阵结构：</p>
+
+  <div class="eq">
+    FFN<sub>GELU</sub>(<var>x</var>) = GELU(<var>x</var> <var>W</var><sub>1</sub>) <var>W</var><sub>2</sub>, &nbsp;&nbsp;
+    <var>W</var><sub>1</sub> ∈ ℝ<sup><var>d</var> × 4<var>d</var></sup>, &nbsp; <var>W</var><sub>2</sub> ∈ ℝ<sup>4<var>d</var> × <var>d</var></sup>
+  </div>
+
+  <p>2020 年，Noam Shazeer 在 <em>GLU Variants Improve Transformer</em> 中系统对比了多种 <strong>Gated Linear Unit (GLU)</strong> 变体。GLU 的直觉非常朴素：普通 FFN 用一个固定激活函数对每个隐藏神经元“按幅度开关”，而 GLU 把升维拆成<strong>两条并行支路</strong>——一条负责携带<strong>内容</strong>（<code>x W<sub>up</sub></code>），另一条经过平滑非线性激活后充当<strong>动态门控</strong>（<code>act(x W<sub>gate</sub>)</code>），两者逐元素相乘后再用 <code>W<sub>down</sub></code> 压回 <var>d</var> 维。这让 FFN 在不同上下文下能够有选择地放大或屏蔽特定特征通道，表达能力比单路 GELU 高出一个台阶。</p>
+
+  <p>当门控分支的激活函数选用 <strong>SiLU</strong>（Sigmoid Linear Unit，即 <var>β</var> = 1 时的 Swish）时，就得到了 <strong>SwiGLU</strong>：</p>
+
+  <div class="eq">
+    SwiGLU(<var>x</var>) = <span style="font-size:1.05em">(</span><span class="hl-a">SiLU(<var>x</var> <var>W</var><sub>gate</sub>)</span> ⊙ (<var>x</var> <var>W</var><sub>up</sub>)<span style="font-size:1.05em">)</span> <var>W</var><sub>down</sub>, &nbsp;&nbsp;
+    SiLU(<var>z</var>) = <var>z</var> · σ(<var>z</var>) = <span class="frac"><span><var>z</var></span><span>1 + e<sup>−<var>z</var></sup></span></span>
+    <span class="eq-note">注：Gemma (2024) 与 Gemma 2 采用的 GeGLU 只是把门控分支的 SiLU 替换为近似版 GELU，三矩阵骨架完全相同。</span>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 250" role="img" aria-label="两矩阵 GELU FFN 与三矩阵 SwiGLU FFN 结构对比">
+      <defs>
+        <marker id="c07-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+        </marker>
+        <marker id="c07-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+      </defs>
+      <!-- Left panel: GELU FFN -->
+      <rect x="10" y="10" width="330" height="230" rx="10" fill="#faf9f6" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="175" y="34" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">GPT-2：2 矩阵 GELU FFN</text>
+      <text x="175" y="51" text-anchor="middle" font-size="11" fill="#526365">参数量 = 2 × 4d² = 8d²</text>
+
+      <rect x="26" y="114" width="60" height="36" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="56" y="130" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">x</text>
+      <text x="56" y="143" text-anchor="middle" font-size="9.5" fill="#526365">[B, T, d]</text>
+
+      <line x1="86" y1="132" x2="108" y2="132" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <rect x="110" y="108" width="68" height="48" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="144" y="128" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">W₁ (升维)</text>
+      <text x="144" y="144" text-anchor="middle" font-size="10" fill="#526365">d → 4d</text>
+
+      <line x1="178" y1="132" x2="196" y2="132" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <rect x="198" y="116" width="46" height="32" rx="16" fill="#ffffff" stroke="#a64624" stroke-width="1.4"/>
+      <text x="221" y="136" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624">GELU</text>
+
+      <line x1="244" y1="132" x2="262" y2="132" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <rect x="264" y="108" width="62" height="48" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="295" y="128" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">W₂</text>
+      <text x="295" y="144" text-anchor="middle" font-size="10" fill="#526365">4d → d</text>
+
+      <text x="175" y="200" text-anchor="middle" font-size="10.5" fill="#526365">d = 4096 时：4d = 16,384</text>
+      <text x="175" y="218" text-anchor="middle" font-size="10.5" fill="#a64624">单层 FFN 权重 = 134.22M</text>
+
+      <!-- Right panel: SwiGLU FFN -->
+      <rect x="360" y="10" width="370" height="230" rx="10" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="545" y="34" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">LLaMA：3 矩阵 SwiGLU FFN</text>
+      <text x="545" y="51" text-anchor="middle" font-size="11" fill="#0a4f47">参数量 = 3 d · d_ff ≈ 8d²（d_ff = round₂₅₆(8d/3)）</text>
+
+      <rect x="374" y="114" width="54" height="36" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="401" y="130" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">x</text>
+      <text x="401" y="143" text-anchor="middle" font-size="9.5" fill="#526365">[B,T,d]</text>
+
+      <!-- split paths -->
+      <path d="M 428 124 L 444 124 L 444 90 L 458 90" fill="none" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c07-arr-a)"/>
+      <path d="M 428 140 L 444 140 L 444 166 L 458 166" fill="none" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <!-- W_gate -->
+      <rect x="460" y="68" width="76" height="44" rx="6" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="498" y="86" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f6b61">W_gate</text>
+      <text x="498" y="101" text-anchor="middle" font-size="9.5" fill="#526365">d → d_ff</text>
+
+      <line x1="536" y1="90" x2="550" y2="90" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c07-arr-a)"/>
+
+      <rect x="552" y="75" width="44" height="30" rx="15" fill="#0f6b61"/>
+      <text x="574" y="94" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">SiLU</text>
+
+      <!-- W_up -->
+      <rect x="460" y="144" width="76" height="44" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="498" y="162" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">W_up</text>
+      <text x="498" y="177" text-anchor="middle" font-size="9.5" fill="#526365">d → d_ff</text>
+
+      <!-- merge into circle -->
+      <path d="M 596 90 L 622 90 L 622 115" fill="none" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c07-arr-a)"/>
+      <path d="M 536 166 L 622 166 L 622 149" fill="none" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <circle cx="622" cy="132" r="14" fill="#ffffff" stroke="#0f6b61" stroke-width="1.8"/>
+      <text x="622" y="137" text-anchor="middle" font-size="15" font-weight="700" fill="#0f6b61">⊙</text>
+
+      <line x1="636" y1="132" x2="650" y2="132" stroke="#162425" stroke-width="1.4" marker-end="url(#c07-arr)"/>
+
+      <!-- W_down -->
+      <rect x="652" y="108" width="66" height="48" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="685" y="128" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">W_down</text>
+      <text x="685" y="144" text-anchor="middle" font-size="9.5" fill="#526365">d_ff → d</text>
+
+      <text x="545" y="210" text-anchor="middle" font-size="10.5" fill="#0a4f47">d = 4096 时：d_ff = 11,008（对齐 256）</text>
+      <text x="545" y="227" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">单层 FFN 权重 = 135.27M（仅 +0.78%）</text>
+    </svg>
+    <figcaption><strong>图 7.1　两矩阵 GELU FFN 与三矩阵 SwiGLU FFN 对比。</strong>SwiGLU 多出一条门控支路 <code>W_gate</code> + <code>SiLU</code>，通过逐元素乘法 ⊙ 动态筛选内容支路 <code>W_up</code> 的输出；为了与原版 <code>8d²</code> 参数量保持公平，中间宽度从 <code>4d</code> 收缩到约 <code>8/3 d</code>。</figcaption>
+  </figure>
+
+  <h3 id="s2-align">为什么中间宽度是 8/3 d 并对齐到 256？</h3>
+  <p>既然 SwiGLU 多了一个权重矩阵，如果还让中间宽度保持 <code>4d</code>，参数量就会暴涨 50%（从 <code>8d²</code> 变成 <code>12d²</code>），对比就不公平。设 SwiGLU 的中间维度为 <var>d</var><sub>ff</sub>，让三矩阵参数量等于两矩阵参数量：</p>
+
+  <div class="eq">
+    3 · <var>d</var> · <var>d</var><sub>ff</sub> = 2 · <var>d</var> · (4<var>d</var>) = 8<var>d</var><sup>2</sup>
+    &nbsp; ⇒ &nbsp;
+    <var>d</var><sub>ff</sub> = <span class="frac"><span>2</span><span>3</span></span> · 4<var>d</var> = <span class="hl-a"><span class="frac"><span>8</span><span>3</span></span> <var>d</var></span> ≈ 2.667 <var>d</var>
+    <span class="eq-note">由于每个权重在前向矩阵乘法（GEMM）中恰好对应 2 次浮点运算（1 乘 + 1 加），参数量对齐也自动等价于矩阵乘 FLOPs 对齐。</span>
+  </div>
+
+  <p>不过，<code>8d / 3</code> 往往不是整洁的 2 的幂。为了契合 GPU Tensor Core 的 Warp Tile 尺寸与显存对齐要求（128 字节或更高带宽效率），LLaMA 官方实现会把 <code>floor(8d / 3)</code> <strong>向上取整到 256 的整数倍</strong>：<code>round₂₅₆(n) = 256 × ⌈n / 256⌉</code>。</p>
+
+  <p><strong>手算例子（LLaMA 6.7B，即通称 7B，<code>d = 4096</code>）：</strong></p>
+  <ul>
+    <li><strong>GPT-2 风格两矩阵 FFN：</strong>中间宽度 <code>4 × 4096 = 16,384</code>；权重参数量 <code>8 × 4096² = 134,217,728</code>（约 134.22M）；单 Token 前向矩阵乘 FLOPs 为 <code>2 × 134.22M = 268.44M</code>。</li>
+    <li><strong>LLaMA SwiGLU FFN：</strong>理论值 <code>8 × 4096 / 3 = 10,922.67</code>，向上对齐到 256 的倍数得到 <strong><code>d<sub>ff</sub> = 11,008</code></strong>（因为 <code>43 × 256 = 11,008</code>）；权重参数量 <code>3 × 4096 × 11,008 = 135,266,304</code>（约 135.27M），仅比 <code>8d²</code> 多出 <strong>0.78%</strong>，前向矩阵乘为 <code>270.53M</code> FLOPs/Token。</li>
+    <li><strong>张量形状追踪：</strong><code>[B, T, 4096]</code> → 分别经 <code>W<sub>gate</sub></code> 与 <code>W<sub>up</sub></code> 得两个 <code>[B, T, 11008]</code> → <code>SiLU</code> 后逐元素相乘得 <code>[B, T, 11008]</code> → 经 <code>W<sub>down</sub></code> 回到 <code>[B, T, 4096]</code>。</li>
+  </ul>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型</th>
+          <th class="num">参数量</th>
+          <th class="num">层数</th>
+          <th class="num">d<sub>model</sub></th>
+          <th class="num">Attention Heads</th>
+          <th class="num">理论 8d/3</th>
+          <th class="num">round₂₅₆ 后的 d<sub>ff</sub></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>LLaMA-7B</td><td class="num">6.7B</td><td class="num">32</td><td class="num">4,096</td><td class="num">32</td><td class="num">10,922.7</td><td class="num">11,008</td></tr>
+        <tr><td>LLaMA-13B</td><td class="num">13.0B</td><td class="num">40</td><td class="num">5,120</td><td class="num">40</td><td class="num">13,653.3</td><td class="num">13,824</td></tr>
+        <tr><td>LLaMA-33B</td><td class="num">32.5B</td><td class="num">60</td><td class="num">6,656</td><td class="num">52</td><td class="num">17,749.3</td><td class="num">17,920</td></tr>
+        <tr><td>LLaMA-65B</td><td class="num">65.2B</td><td class="num">80</td><td class="num">8,192</td><td class="num">64</td><td class="num">21,845.3</td><td class="num">22,016</td></tr>
+        <tr><td>Llama 3-8B*</td><td class="num">8B</td><td class="num">32</td><td class="num">4,096</td><td class="num">32 (8 KV)</td><td class="num">10,922.7</td><td class="num">14,336</td></tr>
+        <tr><td>Llama 3-70B*</td><td class="num">70B</td><td class="num">80</td><td class="num">8,192</td><td class="num">64 (8 KV)</td><td class="num">21,845.3</td><td class="num">28,672</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">*注：Llama 3 在 Attention 中采用了 GQA（仅 8 组 KV Head，详见第 10 章），从 <code>W<sub>K</sub></code>、<code>W<sub>V</sub></code> 省出了大量参数，因此乘上了额外的 <code>ffn_dim_multiplier = 1.3</code>（例如 <code>1.3 × 10,922 ≈ 14,198 → 14,336</code>），把省下的预算补回 FFN 宽度。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PyTorch SwiGLU FFN</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch.nn as nn
+import torch.nn.functional as F
+
+def align_256(n: int) -&gt; int:
+    return 256 * ((n + 255) // 256)
+
+class SwiGLU(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        hidden = align_256(int(2 * (4 * dim) / 3))  # 4096 -&gt; 11008
+        self.w_gate = nn.Linear(dim, hidden, bias=False)
+        self.w_up   = nn.Linear(dim, hidden, bias=False)
+        self.w_down = nn.Linear(hidden, dim, bias=False)
+
+    def forward(self, x):
+        # 工程上常把 w_gate 和 w_up 拼成一个 [d, 2*hidden] 矩阵一次 GEMM 算完再 chunk
+        return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))</pre>
+  </div>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉提醒：Shazeer 的“上帝之手”自嘲与工程代价</div>
+    <p>Shazeer (2020) 在论文结尾坦诚地写过一句名言：<em>“We offer no explanation as to why these architectures seem to work; we attribute their success, as all else, to divine benevolence.”</em> 后续研究普遍认为，SwiGLU 的逐元素乘法引入了类似二阶交互的软路由能力——让 FFN 在不同语境下动态激活不同的“知识键值对”。唯一的小代价是：虽然 <code>W<sub>gate</sub></code> 与 <code>W<sub>up</sub></code> 可融合，但多出一次 <code>SiLU</code> 和乘法，且在 <code>4d → 11008</code> 后反向传播的中间激活缓存略小（<code>11008</code> 小于 <code>16384</code>），但在极小 Batch 的 Decode 阶段，SwiGLU 从 HBM 读取的权重字节数与两矩阵 <code>8d²</code> 几乎一致。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">07.3</span>去掉 Bias 与并行残差分支</h2>
+  <p>打开 LLaMA、Gemma、PaLM 的代码，你会注意到一个一致的习惯：几乎所有 <code>nn.Linear(..., bias=False)</code> 都不带偏置项，RMSNorm 也没有 <var>β</var>。PaLM (2022) 首先在大规模训练中发现，<strong>移除线性层与归一化层的 bias 可以提升训练稳定性</strong>，且对模型质量几乎没有损失。直观原因是，偏置向量是一个与输入无关的常数平移，在几十亿到万亿 Token 训练中容易与 Pre-LN 后的残差流耦合出缓慢漂移的公共方向；去掉它还能减少少量元素级加法访存与优化器状态（尽管偏置参数占比极小，在 <code>d = 4096</code> 时还不到单层总参数的 0.03%）。</p>
+
+  <p>不过，并非所有团队在所有时期都“一刀切”。在第一代 <strong>Qwen (2023)</strong> 中，团队遵循 PaLM 去掉了绝大多数层的 bias，却<strong>特意保留了 Attention 里 QKV 投影层的 bias</strong>，理由是少量实验表明 QKV-bias 有助于提升长度外推能力（也顺带让模型更容易构造类似 Attention Sink 的常数偏置方向）。但到了 <strong>Qwen3 (2025)</strong>，团队明确<strong>移除了 Qwen2 沿用的 QKV-bias，并引入了 QK-Norm</strong>，最终重新回归全无 bias 的简洁设计。</p>
+
+  <p>另一个在 2022 年风靡一时的改动来自 <strong>PaLM</strong> 的<strong>并行残差分支（Parallel Formulation）</strong>：</p>
+
+  <div class="eq eq-left">
+    <strong>串行（GPT-2 / LLaMA / Qwen3）：</strong>&nbsp; <var>h</var> = <var>x</var> + Attn(Norm<sub>1</sub>(<var>x</var>)), &nbsp; <var>y</var> = <var>h</var> + FFN(Norm<sub>2</sub>(<var>h</var>))<br>
+    <strong>并行（PaLM / GPT-J）：</strong>&nbsp; <var>y</var> = <var>x</var> + Attn(Norm(<var>x</var>)) + FFN(Norm(<var>x</var>))
+    <span class="eq-note">并行结构让 Attention 与 FFN 共享同一个 Norm(x) 输入，两者互不等待。</span>
+  </div>
+
+  <p>并行分支的工程动机非常诱人：第一，可以把 <code>W<sub>QKV</sub></code> 和 FFN 的 <code>W<sub>up</sub></code>/<code>W<sub>gate</sub></code> 融合成一块超大矩阵乘法，提升 TPU/GPU 利用率；第二，在 Tensor Parallelism 分布式训练中，串行每层要做 <strong>2 次 All-Reduce</strong> 通信同步，并行只需把两者结果相加后做 <strong>1 次 All-Reduce</strong>——PaLM 报告这在 540B 规模下带来了约 <strong>15% 的训练提速</strong>。</p>
+
+  <p><strong>那为什么后来 LLaMA、Mistral、Qwen、DeepSeek 又几乎全部回到了串行？</strong>原因有三点：一是并行分支砍掉了“FFN 立刻消化同一层 Attention 刚汇总出的上下文”的组合深度，PaLM 自己也承认在 8B 这类中小规模下并行会带来轻微质量退化；二是随着模型加深且转向 MoE，Attention 与 FFN 的计算特性分化加大，强行合并反而不好做稀疏路由与异步流水调度；三是现代分布式系统（如通信计算重叠 Async TP / DualPipe，见第 20 章）已经能把 All-Reduce 延迟藏在矩阵计算背后，没必要为了省一次同步而牺牲模型表达深度。</p>
+
+  <h2 id="s4"><span class="sec-tag">07.4</span>QK-Norm 与 Logit Soft-Capping</h2>
+  <p>即便换上了 RMSNorm、SwiGLU 并去掉了 bias，当模型规模继续攀升到几十 B 甚至几百 B、或者采用更高学习率与多模态混合训练时，一个经典的幽灵仍会反复出现——<strong>Attention Logit 爆炸</strong>。在 Self-Attention 中，我们计算 <var>z<sub>ij</sub></var> = (<var>q<sub>i</sub></var> · <var>k<sub>j</sub></var>) / √<var>d</var><sub>head</sub> 再送进 Softmax。随着训练推进，Pre-LN 结构里的残差流方差逐渐增大，<code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 输出向量的欧氏范数 ‖<var>q</var>‖、‖<var>k</var>‖ 也可能失控飙升。一旦某个 <var>z<sub>ij</sub></var> 冲上几十甚至几百，Softmax 就会塌缩成一个近乎 one-hot 的尖峰分布（Attention 熵坍缩），梯度迅速变得稀疏或剧烈震荡，最终诱发 <strong>Loss Spike</strong> 甚至整轮训练发散。</p>
+
+  <p>2023–2025 年，工业界用过两种主流“灭火器”：<strong>QK-Norm</strong> 与 <strong>Logit Soft-Capping</strong>。</p>
+
+  <p><strong>1. QK-Norm：在点积之前直接掐住范数。</strong>最早由 ViT-22B (Dehghani et al., 2023) 推广到大模型，并在 <strong>Qwen3 (2025)</strong> 与 <strong>Gemma 3 (2025)</strong> 中广泛采用。做法极其克制：在 <code>Q</code> 和 <code>K</code> 投影拆出多头之后、施加 RoPE 与点积<strong>之前</strong>，分别沿着 <code>d<sub>head</sub></code> 维度做一次独立的 RMSNorm（<code>V</code> 不需要归一化）：</p>
+
+  <div class="eq">
+    <var>q̂</var> = RMSNorm<sub><var>q</var></sub>(<var>q</var>), &nbsp;&nbsp;
+    <var>k̂</var> = RMSNorm<sub><var>k</var></sub>(<var>k</var>), &nbsp;&nbsp;
+    Score(<var>i</var>, <var>j</var>) = <span class="frac"><span>RoPE(<var>q̂<sub>i</sub></var>)<sup>⊤</sup> RoPE(<var>k̂<sub>j</sub></var>)</span><span>√<var>d</var><sub>head</sub></span></span>
+    <span class="eq-note">由于归一化后 ‖q̂‖ ≈ √d_head · ‖γ_q‖_rms（且 RoPE 旋转保持范数不变，见第 08 章），点积量级天然被锁死在安全区间内。</span>
+  </div>
+
+  <p>QK-Norm 的参数开销微乎其微：在 Qwen3 与 Gemma 3 中，<code>q_norm</code> 与 <code>k_norm</code> 在各头之间共享缩放向量，每层仅多出 <code>2 × d<sub>head</sub></code> 个参数——当 <code>d<sub>head</sub> = 128</code> 时，每层区区 <strong>256 个参数</strong>（即便每个头单独配一组缩放向量，也不过 <code>2d</code>）。而且它在进入 FlashAttention <strong>之前</strong>完成，完全不干扰内部的融合 Softmax 内核！</p>
+
+  <p><strong>2. Logit Soft-Capping：在 Softmax 之前套上软上限。</strong><strong>Gemma 2 (2024)</strong> 采用了另一条思路——不限制 <code>q</code>、<code>k</code> 本身，而是直接用平滑的 <code>tanh</code> 函数把 Logits 软性地压在 [−<var>c</var>, +<var>c</var>] 区间内：</p>
+
+  <div class="eq">
+    logits ← <var>c</var> · tanh<span style="font-size:1.05em">(</span><span class="frac"><span>logits</span><span><var>c</var></span></span><span style="font-size:1.05em">)</span>
+    <span class="eq-note">Gemma 2 的精确超参：Self-Attention 层取 c = 50.0，最终词表输出层（LM Head）取 c = 30.0。零额外参数。</span>
+  </div>
+
+  <p>当 |logits| ≪ <var>c</var> 时，<code>c · tanh(z/c) ≈ z</code>，几乎等价于恒等映射；当 |logits| 异常增大时（例如 <code>z = 150, c = 50</code>），它会被柔和地压到 <code>49.75</code>，永远不会冲破 <code>±50</code>。那为什么到了 <strong>Gemma 3 (2025)</strong>，Google 自己反而把 Gemma 2 的 Logit Soft-Capping <strong>换成了 QK-Norm</strong>？原因很现实：Soft-Capping 必须插入在 <code>T × T</code> 的 Attention 分数矩阵内部，导致标准 FlashAttention 融合内核无法直接复用（必须改写定制内核或承担额外计算开销，在长上下文 128K 下尤其吃亏）；同时，当某些 Logits 长期顶到 <code>±50</code> 饱和区时，<code>tanh</code> 的导数 <code>sech²(z/c) → 0</code> 会带来梯度消失。相比之下，QK-Norm 既治本（控制向量范数），又对 FlashAttention 完全透明。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 720 220" role="img" aria-label="Gemma 2 Logit Soft-Capping 曲线与串行并行残差对比">
+      <!-- Left: Soft-capping curve -->
+      <rect x="10" y="10" width="350" height="200" rx="10" fill="#faf9f6" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="185" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">Logit Soft-Capping（c = 50）</text>
+      <!-- axes -->
+      <line x1="50" y1="115" x2="330" y2="115" stroke="#c2cac4" stroke-width="1"/>
+      <line x1="190" y1="48" x2="190" y2="182" stroke="#c2cac4" stroke-width="1"/>
+      <!-- asymptotes y = +50 (y=75) and y = -50 (y=155) -->
+      <line x1="50" y1="75" x2="330" y2="75" stroke="#a64624" stroke-width="1" stroke-dasharray="4 3"/>
+      <line x1="50" y1="155" x2="330" y2="155" stroke="#a64624" stroke-width="1" stroke-dasharray="4 3"/>
+      <text x="326" y="70" text-anchor="end" font-size="10" fill="#a64624">+50 上限</text>
+      <text x="326" y="168" text-anchor="end" font-size="10" fill="#a64624">−50 下限</text>
+      <!-- identity y = x (scaled: x in [-150,150] -> [60,320], 1 unit=0.867px; y in [-75,75] -> [175,55], 1 unit=0.8px) -->
+      <line x1="125" y1="175" x2="255" y2="55" stroke="#9aa8a6" stroke-width="1.2" stroke-dasharray="5 4"/>
+      <text x="259" y="61" font-size="9.5" fill="#526365">y = z</text>
+      <!-- curve 50*tanh(x/50): x=-150..150 step 25 -->
+      <path d="M 60 154.8 L 81.7 154.3 L 103.3 153.6 L 125 151.2 L 146.7 145.5 L 168.3 133.5 L 190 115 L 211.7 96.5 L 233.3 84.5 L 255 78.8 L 276.7 76.4 L 298.3 75.7 L 320 75.2" fill="none" stroke="#0f6b61" stroke-width="2.6" stroke-linecap="round"/>
+      <text x="320" y="128" text-anchor="end" font-size="9.5" fill="#526365">原始 z = +150</text>
+      <text x="54" y="128" font-size="9.5" fill="#526365">−150</text>
+      <text x="185" y="198" text-anchor="middle" font-size="10" fill="#0a4f47">零点附近近似 y = z；极端值平滑压入 ±c，但深饱和区梯度趋近 0</text>
+
+      <!-- Right: Serial vs Parallel residual -->
+      <rect x="378" y="10" width="332" height="200" rx="10" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="544" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">串行 vs 并行残差分支</text>
+
+      <!-- Serial (top) -->
+      <text x="394" y="60" font-size="10.5" font-weight="700" fill="#0a4f47">串行（主流）</text>
+      <rect x="394" y="72" width="30" height="24" rx="4" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="409" y="88" text-anchor="middle" font-size="10.5" font-weight="700">x</text>
+      <line x1="424" y1="84" x2="444" y2="84" stroke="#162425" stroke-width="1.2"/>
+      <rect x="444" y="72" width="60" height="24" rx="4" fill="#fff" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="474" y="88" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61">Attn</text>
+      <line x1="504" y1="84" x2="520" y2="84" stroke="#162425" stroke-width="1.2"/>
+      <circle cx="529" cy="84" r="9" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="529" y="88" text-anchor="middle" font-size="12">+</text>
+      <path d="M 434 84 L 434 62 L 529 62 L 529 75" fill="none" stroke="#162425" stroke-width="1.1"/>
+      <line x1="538" y1="84" x2="556" y2="84" stroke="#162425" stroke-width="1.2"/>
+      <rect x="556" y="72" width="58" height="24" rx="4" fill="#fff" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="585" y="88" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61">FFN</text>
+      <line x1="614" y1="84" x2="630" y2="84" stroke="#162425" stroke-width="1.2"/>
+      <circle cx="639" cy="84" r="9" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="639" y="88" text-anchor="middle" font-size="12">+</text>
+      <path d="M 547 84 L 547 62 L 639 62 L 639 75" fill="none" stroke="#162425" stroke-width="1.1"/>
+      <line x1="648" y1="84" x2="664" y2="84" stroke="#162425" stroke-width="1.2"/>
+      <rect x="664" y="72" width="30" height="24" rx="4" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="679" y="88" text-anchor="middle" font-size="10.5" font-weight="700">y</text>
+
+      <!-- Parallel (bottom) -->
+      <text x="394" y="128" font-size="10.5" font-weight="700" fill="#a64624">并行（PaLM）</text>
+      <rect x="394" y="148" width="30" height="24" rx="4" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="409" y="164" text-anchor="middle" font-size="10.5" font-weight="700">x</text>
+      <line x1="424" y1="160" x2="452" y2="160" stroke="#162425" stroke-width="1.2"/>
+      <path d="M 452 160 L 452 138 L 490 138" fill="none" stroke="#a64624" stroke-width="1.2"/>
+      <path d="M 452 160 L 620 160" fill="none" stroke="#162425" stroke-width="1.1" stroke-dasharray="3 2"/>
+      <path d="M 452 160 L 452 182 L 490 182" fill="none" stroke="#a64624" stroke-width="1.2"/>
+      <rect x="490" y="126" width="90" height="24" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+      <text x="535" y="142" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624">Attn(Norm(x))</text>
+      <rect x="490" y="170" width="90" height="24" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+      <text x="535" y="186" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624">FFN(Norm(x))</text>
+      <path d="M 580 138 L 629 138 L 629 151" fill="none" stroke="#a64624" stroke-width="1.2"/>
+      <path d="M 580 182 L 629 182 L 629 169" fill="none" stroke="#a64624" stroke-width="1.2"/>
+      <circle cx="629" cy="160" r="9" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="629" y="164" text-anchor="middle" font-size="12">+</text>
+      <line x1="638" y1="160" x2="664" y2="160" stroke="#162425" stroke-width="1.2"/>
+      <rect x="664" y="148" width="30" height="24" rx="4" fill="#fff" stroke="#162425" stroke-width="1.2"/>
+      <text x="679" y="164" text-anchor="middle" font-size="10.5" font-weight="700">y</text>
+    </svg>
+    <figcaption><strong>图 7.2　Logit Soft-Capping 函数形态（左）与串行/并行残差连接（右）。</strong>Soft-Capping 能把任意大的 Attention Logits 柔和截断到 <code>±50</code>；并行残差将每层 All-Reduce 从 2 次降为 1 次，但牺牲了 FFN 立即处理同层 Attention 输出的深度。</figcaption>
+  </figure>
+
+  <p>把这几年的代表模型放在同一张表里，Decoder Block 的演进路线一目了然：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型（年份）</th>
+          <th>Norm</th>
+          <th>FFN</th>
+          <th>线性层 Bias</th>
+          <th>Logit 稳定机制</th>
+          <th>残差拓扑</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GPT-2 (2019)</td><td>Pre LayerNorm</td><td>GELU (4d)</td><td>全部保留</td><td>无（仅 /√d<sub>head</sub>）</td><td>串行</td></tr>
+        <tr><td>PaLM (2022)</td><td>Pre LayerNorm（无 bias）</td><td>SwiGLU (4d)</td><td>全部移除</td><td>z-loss 辅助项</td><td>并行</td></tr>
+        <tr><td>LLaMA (2023)</td><td>Pre RMSNorm</td><td>SwiGLU (8/3 d 对齐 256)</td><td>全部移除</td><td>无</td><td>串行</td></tr>
+        <tr><td>Qwen (2023)</td><td>Pre RMSNorm</td><td>SwiGLU</td><td>仅保留 QKV-bias</td><td>FP32 RoPE 逆频</td><td>串行</td></tr>
+        <tr><td>Gemma 2 (2024)</td><td>Pre + Post RMSNorm</td><td>GeGLU</td><td>全部移除</td><td>Soft-Cap (50 / 30)</td><td>串行</td></tr>
+        <tr><td>Gemma 3 (2025)</td><td>Pre + Post RMSNorm</td><td>GeGLU</td><td>全部移除</td><td>QK-Norm（替代 Soft-Cap）</td><td>串行</td></tr>
+        <tr><td>Qwen3 (2025)</td><td>Pre RMSNorm</td><td>SwiGLU</td><td>移除 QKV-bias</td><td>QK-Norm</td><td>串行</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Interactive Widget -->
+  <section class="widget" id="c07-demo1">
+    <div class="widget-kicker">交互演示 · 07</div>
+    <h3>GPT-2 vs LLaMA Block 架构对比器</h3>
+    <p class="widget-desc">自由勾选或取消五项现代升级，切换隐藏维度 <code>d<sub>model</sub></code>（按标准 MHA 计算单层参数与前向线性层矩阵乘 FLOPs），实时观察 <code>d<sub>ff</sub></code> 对齐结果、参数差异与高亮代码 Diff。</p>
+
+    <div class="c07-presets">
+      <button type="button" class="btn-w" id="c07-pre-gpt2">GPT-2 默认</button>
+      <button type="button" class="btn-w is-active" id="c07-pre-llama">LLaMA 标准</button>
+      <button type="button" class="btn-w" id="c07-pre-qwen3">Qwen3 / Gemma 3 风格</button>
+      <button type="button" class="btn-w" id="c07-pre-gemma2">Gemma 2 风格</button>
+    </div>
+
+    <div class="c07-checks">
+      <label class="c07-chk" id="c07-lbl-rms"><input type="checkbox" id="c07-rms" checked> RMSNorm</label>
+      <label class="c07-chk" id="c07-lbl-swiglu"><input type="checkbox" id="c07-swiglu" checked> SwiGLU (8/3 d 对齐 256)</label>
+      <label class="c07-chk" id="c07-lbl-nobias"><input type="checkbox" id="c07-nobias" checked> No-Bias</label>
+      <label class="c07-chk" id="c07-lbl-qknorm"><input type="checkbox" id="c07-qknorm"> QK-Norm</label>
+      <label class="c07-chk" id="c07-lbl-cap"><input type="checkbox" id="c07-cap"> Logit Soft-Capping (50.0)</label>
+    </div>
+
+    <div class="widget-controls">
+      <label>
+        隐藏维度 d<sub>model</sub>
+        <select id="c07-dim">
+          <option value="768">768（GPT-2 Small · 12 头 · d_head=64）</option>
+          <option value="2048">2048（16 头 · d_head=128）</option>
+          <option value="4096" selected>4096（LLaMA-7B · 32 头 · d_head=128）</option>
+          <option value="8192">8192（LLaMA-65B · 64 头 · d_head=128）</option>
+        </select>
+      </label>
+      <span id="c07-raw-note" style="font-size:0.8rem;color:var(--muted)"></span>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c07-bar-wrap" id="c07-bars"></div>
+      <div class="c07-diff" id="c07-diff" aria-live="polite"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>单层总参数（对比 GPT-2）</small>
+        <strong id="c07-st-total">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>FFN 中间宽度 d<sub>ff</sub>（对比 4d）</small>
+        <strong id="c07-st-dff">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>FFN 矩阵 FLOPs 比值</small>
+        <strong id="c07-st-flops">—</strong>
+      </div>
+      <div class="stat-card" id="c07-st-extra-card">
+        <small>Norm + Bias + QK-Norm</small>
+        <strong id="c07-st-extra">—</strong>
+      </div>
+    </div>
+    <p class="widget-note" id="c07-note">口径说明：为隔离本节改动，Attention 均按标准 MHA（<code>W<sub>Q,K,V,O</sub></code> 共 <code>4d²</code>）计算，不含 Embedding；QK-Norm 按跨头共享 <code>2 × d<sub>head</sub></code> 计入（与 Qwen3/Gemma 3 一致）；Logit Soft-Capping（<code>c = 50.0</code>）不引入参数，但在长序列 Attention 核内增加逐元素 <code>tanh</code> 计算。</p>
+  </section>
+
+  <div class="callout warn">
+    <div class="callout-title">常见误区：别把“Gemma 2 风格”误当成完整 Gemma 2</div>
+    <p>上方预设里的“Gemma 2 风格”展示的是 RMSNorm + 三矩阵门控 + Soft-Capping 的核心组合。实际 Gemma 2 还额外采用了三项设计：门控激活是 <strong>GeGLU</strong>（而非 SwiGLU）、每层有 <strong>4 个 RMSNorm</strong>（Pre-Norm 与 Post-Norm 并用）、并且最终词表输出层还加了 <code>c = 30.0</code> 的 Soft-Capping。</p>
+  </div>
+
+  <p>到这里，我们已经把 GPT-2 单个 Decoder Block 里的归一化、FFN、偏置与 Logits 稳定零件全部换成了现代版本。但还有一块最核心的“旧零件”没有动——<strong>位置编码</strong>。GPT-2 那张只有 1024 行的绝对位置表，根本扛不住现代大模型动辄几万、几十万 Token 的长上下文。下一章，我们拆开 LLaMA、Gemma 与 Qwen 共同采用的 <strong>RoPE</strong>。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>RMSNorm</strong> 去掉了 LayerNorm 的减均值中心化与偏置 <var>β</var>，只保留均方根缩放（参数减半为 <var>d</var>），减少一次跨线程归约与显存读写，工程上须在 FP32 下计算平方均值。</li>
+      <li><strong>SwiGLU</strong> 用三条矩阵（<code>W<sub>gate</sub></code>、<code>W<sub>up</sub></code>、<code>W<sub>down</sub></code>）实现数据依赖的动态门控；为与两矩阵 <code>4d</code> 的 <code>8d²</code> 参数量及 FLOPs 对齐，中间宽度缩至 <code>8/3 d</code> 并向上对齐到 256 的倍数（如 <code>4096 → 11,008</code>）。</li>
+      <li><strong>去 Bias 与串行残差</strong> 成为现代主流：去掉偏置利于大规模稳定训练（Qwen3 也移除了早期 Qwen 的 QKV-bias）；PaLM 的并行分支虽省去一半 All-Reduce，但多数模型为保留组合深度仍选串行。</li>
+      <li><strong>QK-Norm 与 Logit Soft-Capping</strong> 都用于遏制深层 Attention Logit 爆炸。Gemma 2 使用 <code>50.0 / 30.0</code> 的 <code>tanh</code> 软上限，而 Qwen3 与 Gemma 3 倾向于在点积前对 <code>Q/K</code> 做 RMSNorm——参数极少且对 FlashAttention 完全友好。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 当 d<sub>model</sub> = 2048 时，SwiGLU（8/3 d 向上对齐到 256）的 FFN 参数量与两矩阵 GELU（4d）相比，是完全相等还是略有偏差？</summary>
+      <div class="q-ans">略有偏大。因为 <code>8 × 2048 / 3 = 5461.33</code>，向上对齐到 256 的倍数得到 <code>d<sub>ff</sub> = 5632</code>（<code>22 × 256</code>）。此时 SwiGLU 权重为 <code>3 × 2048 × 5632 = 34,603,008</code>，而 GELU 两矩阵为 <code>8 × 2048² = 33,554,432</code>，比值为 <code>1.03125</code>（多出约 3.13%）。</div>
+    </details>
+    <details>
+      <summary>2. 为什么 QK-Norm 必须放在 Softmax 和点积之前，而且只作用在 Q、K 上而不作用在 V 上？</summary>
+      <div class="q-ans">Attention Logits 爆炸的根源是点积 <code>q · k / √d<sub>head</sub></code> 的幅值过大导致 Softmax 分布塌缩为尖峰。在点积前对 <code>Q</code> 和 <code>K</code> 分别做 RMSNorm 能直接把内积量级锁在受控范围内。<code>V</code> 并不参与 Softmax 权重计算，只是被归一化后的概率加权求和，且输出幅度会被后续的 <code>W<sub>O</sub></code> 和下一层 RMSNorm 调控，保持 <code>V</code> 的自由幅值有助于传递不同 Token 的信息强度。</div>
+    </details>
+    <details>
+      <summary>3. 在 BF16 训练中，如果不把输入转成 FP32 就直接算 RMSNorm，最容易发生什么问题？</summary>
+      <div class="q-ans">BF16 的指数位虽与 FP32 相同（不易直接溢出到 <code>inf</code>），但尾数只有 7 位，在几千维上做平方累加时会出现严重的舍入误差（大数吃小数），导致 <code>RMS(x)</code> 失真与梯度不准；而如果用的是 FP16（最大值仅 65,504），只要单个激活值超过 256，其平方就会直接溢出成 <code>inf</code>。因此生产级实现（包括 LLaMA 和 PyTorch 原生融合核）都会在 FP32 中完成归约与 <code>rsqrt</code>。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Llama/2023-02-27.%20LLaMA/README.md" target="_blank" rel="noopener">LLaMA (2023)</a>
+      <a href="../LLM/Qwen/2023-09-28.%20Qwen/README.md" target="_blank" rel="noopener">Qwen (2023)</a>
+      <a href="../LLM/Gemma/2024-03-13.%20Gemma/README.md" target="_blank" rel="noopener">Gemma (2024)</a>
+      <a href="../LLM/Gemma/2024-07-31.%20Gemma%202/README.md" target="_blank" rel="noopener">Gemma 2 (2024)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Gemma/2025-03-25.%20Gemma%203/README.md" target="_blank" rel="noopener">Gemma 3 (2025)</a>
+      <a href="../LLM/Qwen/2025-05-14.%20Qwen3/README.md" target="_blank" rel="noopener">Qwen3 (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1910.07467" target="_blank" rel="noopener">RMSNorm — Zhang &amp; Sennrich (2019)</a>
+      <a href="https://arxiv.org/abs/2002.05202" target="_blank" rel="noopener">GLU Variants / SwiGLU — Shazeer (2020)</a>
+      <a href="https://arxiv.org/abs/2204.02311" target="_blank" rel="noopener">PaLM — Chowdhery et al. (2022)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const esc = window.BookUI.esc;
+  const elRms = document.getElementById('c07-rms');
+  const elSwi = document.getElementById('c07-swiglu');
+  const elNob = document.getElementById('c07-nobias');
+  const elQk  = document.getElementById('c07-qknorm');
+  const elCap = document.getElementById('c07-cap');
+  const elDim = document.getElementById('c07-dim');
+
+  const lbls = [
+    [elRms, document.getElementById('c07-lbl-rms')],
+    [elSwi, document.getElementById('c07-lbl-swiglu')],
+    [elNob, document.getElementById('c07-lbl-nobias')],
+    [elQk,  document.getElementById('c07-lbl-qknorm')],
+    [elCap, document.getElementById('c07-lbl-cap')],
+  ];
+
+  const presets = {
+    'c07-pre-gpt2':   [false, false, false, false, false],
+    'c07-pre-llama':  [true,  true,  true,  false, false],
+    'c07-pre-qwen3':  [true,  true,  true,  true,  false],
+    'c07-pre-gemma2': [true,  true,  true,  false, true],
+  };
+
+  function fmtNum(n) {
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(n);
+  }
+
+  function round256(d) {
+    const raw = Math.floor((8 * d) / 3);
+    return 256 * Math.ceil(raw / 256);
+  }
+
+  function syncPresetHighlight() {
+    const cur = [elRms.checked, elSwi.checked, elNob.checked, elQk.checked, elCap.checked];
+    Object.entries(presets).forEach(([id, arr]) => {
+      const btn = document.getElementById(id);
+      const match = arr.every((v, idx) => v === cur[idx]);
+      btn.classList.toggle('is-active', match);
+    });
+  }
+
+  function render() {
+    const d = Number(elDim.value);
+    const dHead = d === 768 ? 64 : 128;
+    const useRMS = elRms.checked;
+    const useSwi = elSwi.checked;
+    const noBias = elNob.checked;
+    const useQK  = elQk.checked;
+    const useCap = elCap.checked;
+
+    lbls.forEach(([inp, lbl]) => lbl.classList.toggle('is-on', inp.checked));
+    syncPresetHighlight();
+
+    const dff4 = 4 * d;
+    const dffSwi = round256(d);
+    const dff = useSwi ? dffSwi : dff4;
+    const rawSwi = (8 * d / 3).toFixed(1);
+    document.getElementById('c07-raw-note').innerHTML = useSwi
+      ? `理论 <code>8d/3 = ${rawSwi}</code> → 向上对齐 256 得 <code>${dffSwi.toLocaleString()}</code>（<code>${dffSwi / 256} × 256</code>）`
+      : `标准 <code>4d = ${dff4.toLocaleString()}</code>（两矩阵）`;
+
+    // Current block (MHA)
+    const attnW = 4 * d * d;
+    const attnB = noBias ? 0 : 4 * d;
+    const normP = useRMS ? 2 * d : (noBias ? 2 * d : 4 * d);
+    const qkP   = useQK ? 2 * dHead : 0;
+    const ffnW  = useSwi ? 3 * d * dff : 2 * d * dff;
+    const ffnB  = noBias ? 0 : (useSwi ? 2 * dff + d : dff + d);
+    const extra = attnB + normP + qkP + ffnB;
+    const total = attnW + ffnW + extra;
+
+    // GPT-2 baseline (all unchecked)
+    const baseFfnW = 8 * d * d;
+    const baseExtra = 4 * d + 4 * d + (4 * d + d);
+    const baseTotal = 4 * d * d + baseFfnW + baseExtra;
+
+    const diffTotal = total - baseTotal;
+    const diffPct = (diffTotal / baseTotal) * 100;
+    const ffnFlopsRatio = ffnW / baseFfnW;
+    const diffExtra = extra - baseExtra;
+
+    // Bar rows
+    const maxW = Math.max(attnW, ffnW, baseFfnW);
+    const barHtml = [
+      ['Attention 权重', attnW, `${fmtNum(attnW)} (4d²)`, false],
+      ['当前 FFN 权重', ffnW, `${fmtNum(ffnW)}`, useSwi],
+      ['基线 FFN (4d)', baseFfnW, `${fmtNum(baseFfnW)} (8d²)`, false],
+    ].map(([label, val, txt, isTeal]) => {
+      const pct = (val / maxW * 100).toFixed(1);
+      return `<div class="bar-row"><span>${esc(label)}</span><span class="bar-track"><i class="${isTeal ? '' : 'warm'}" style="width:${pct}%"></i></span><output>${esc(txt)}</output></div>`;
+    }).join('');
+    document.getElementById('c07-bars').innerHTML = barHtml;
+
+    // Code diff
+    const biasArg = noBias ? 'False' : 'True';
+    const lines = [];
+    lines.push(['ctx', `class DecoderBlock(nn.Module):  # d=${d}, d_head=${dHead}, d_ff=${dff}`]);
+    lines.push(['ctx', '    def forward(self, x):']);
+    if (useRMS) {
+      lines.push(['del', '-       h = self.ln1(x)                          # LayerNorm (减均值 + 缩放 + β)']);
+      lines.push(['add', '+       h = self.rms1(x)                         # RMSNorm (仅缩放，无 β)']);
+    } else {
+      lines.push(['ctx', '        h = self.ln1(x)                          # LayerNorm']);
+    }
+    if (noBias) {
+      lines.push(['del', '-       q, k, v = self.qkv(h)                    # bias=True']);
+      lines.push(['add', '+       q, k, v = self.qkv(h)                    # bias=False']);
+    } else {
+      lines.push(['ctx', `        q, k, v = self.qkv(h)                    # bias=${biasArg}`]);
+    }
+    if (useQK) {
+      lines.push(['add', `+       q, k = self.q_norm(q), self.k_norm(k)    # QK-Norm (+${qkP} params)`]);
+    }
+    lines.push(['ctx', '        scores = (rope(q) @ rope(k).T) / sqrt(d_head)']);
+    if (useCap) {
+      lines.push(['add', '+       scores = 50.0 * torch.tanh(scores / 50.0) # Soft-Cap (0 params)']);
+    }
+    lines.push(['ctx', '        x = x + self.wo(softmax(scores) @ v)']);
+    if (useRMS) {
+      lines.push(['add', '+       u = self.rms2(x)']);
+    } else {
+      lines.push(['ctx', '        u = self.ln2(x)']);
+    }
+    if (useSwi) {
+      lines.push(['del', `-       x = x + self.w2(F.gelu(self.w1(u)))      # 2 矩阵, 4d=${dff4}`]);
+      lines.push(['add', `+       x = x + self.w_down(F.silu(self.w_gate(u)) * self.w_up(u))  # d_ff=${dff}`]);
+    } else {
+      lines.push(['ctx', `        x = x + self.w2(F.gelu(self.w1(u)))      # 2 矩阵, 4d=${dff4}`]);
+    }
+    lines.push(['ctx', '        return x']);
+
+    document.getElementById('c07-diff').innerHTML = lines
+      .map(([cls, txt]) => `<span class="dl ${cls}">${esc(txt)}</span>`)
+      .join('');
+
+    // Stats
+    const sign = diffTotal >= 0 ? '+' : '';
+    document.getElementById('c07-st-total').innerHTML =
+      `${fmtNum(total)} <span class="c07-badge ${diffTotal > 0 ? 'warn' : ''}">${sign}${diffPct.toFixed(2)}%</span>`;
+    document.getElementById('c07-st-dff').textContent =
+      `${dff.toLocaleString()} / ${dff4.toLocaleString()}`;
+    document.getElementById('c07-st-flops').innerHTML =
+      `${ffnFlopsRatio.toFixed(4)}× <span class="c07-badge">${fmtNum(2 * ffnW)}/tok</span>`;
+    const exSign = diffExtra >= 0 ? '+' : '';
+    document.getElementById('c07-st-extra').textContent =
+      `${extra.toLocaleString()} (${exSign}${diffExtra.toLocaleString()})`;
+    document.getElementById('c07-st-extra-card').classList.toggle('warn', diffExtra > 0);
+
+    document.getElementById('c07-note').innerHTML =
+      `口径说明：Attention 均按标准 MHA（<code>4d²</code>）计算，不含 Embedding；当前单层 <code>bias=${biasArg}</code>，Norm 占 <code>${normP.toLocaleString()}</code>、Bias 占 <code>${(attnB + ffnB).toLocaleString()}</code>、QK-Norm 占 <code>${qkP.toLocaleString()}</code> 参数。` +
+      (useCap ? '已开启 <strong>Logit Soft-Capping (c=50.0)</strong>：不增加参数，但需在 Attention <code>T×T</code> 分数上执行逐元素 <code>tanh</code>。' : '');
+  }
+
+  [elRms, elSwi, elNob, elQk, elCap, elDim].forEach(el => el.addEventListener('change', render));
+  Object.entries(presets).forEach(([id, arr]) => {
+    document.getElementById(id).addEventListener('click', () => {
+      [elRms.checked, elSwi.checked, elNob.checked, elQk.checked, elCap.checked] = arr;
+      render();
+    });
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

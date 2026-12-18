@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 05 章　训练闭环：反向传播、AdamW 与 Learning Rate 调度 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c05-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem 1.2rem;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 0.55rem;
+    font-size: 0.8rem;
+    color: var(--ink-soft);
+  }
+  .c05-leg-item { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; user-select: none; }
+  .c05-leg-item.is-off { opacity: 0.38; text-decoration: line-through; }
+  .c05-swatch { width: 18px; height: 3.5px; border-radius: 2px; display: inline-block; }
+  .c05-phase-badge {
+    display: inline-block;
+    font: 700 0.74rem/1.4 var(--mono);
+    padding: 0.1rem 0.45rem;
+    border-radius: 4px;
+    background: var(--tint);
+    color: var(--accent-dark);
+    border: 1px solid var(--tint-border);
+  }
+  .c05-phase-badge.is-warm {
+    background: var(--warm-bg);
+    color: var(--warm);
+    border-color: var(--warm-border);
+  }
+  .c05-diff-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    margin: 1rem 0;
+  }
+  .c05-diff-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.86rem;
+  }
+  .c05-diff-card strong { display: block; margin-bottom: 0.28rem; font-size: 0.84rem; }
+  .c05-diff-card pre {
+    margin: 0;
+    font: 0.78rem/1.55 var(--mono);
+    background: var(--surface-soft);
+    padding: 0.45rem 0.6rem;
+    border-radius: 4px;
+    overflow-x: auto;
+    color: var(--ink);
+  }
+  @media (max-width: 680px) {
+    .c05-diff-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="5">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 01 篇 · 第 05 章</div>
+    <h1>训练闭环：反向传播、AdamW 与 Learning Rate 调度</h1>
+    <p class="lead-q"><strong>核心问题：</strong>搭好网络骨架后，怎么让 1.24 亿个随机数字一步步学会说人话、又不在半路炸飞？</p>
+    <p class="ch-intro">刚初始化完的 GPT-2 只是一堆服从 <code>𝒩(0, 0.02²)</code> 的噪声矩阵，无论喂给它什么提示，输出的都是胡言乱语。这一章我们把训练的最后四块拼图连成闭环：算 Cross-Entropy Loss、用 Backpropagation 一次性求出全部梯度、用 AdamW 更新权重并算清显存账，再用 Learning Rate 调度、Gradient Clipping 与验证体检为训练全程护航。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 01、04 章</b></span>
+      <span>代表方法：<b>Backprop · AdamW · Cosine LR</b></span>
+      <span><a href="#c05-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">05.1</span>从有限差分到 Backpropagation：一次反传算出亿级梯度</h2>
+  <p>训练语言模型的目标极其纯粹：调整全网所有参数向量 <var>θ</var>，让 Cross-Entropy Loss <var>ℒ</var>(<var>θ</var>) 尽可能小。为了知道该把第 <var>i</var> 个权重 <var>w</var><sub><var>i</var></sub> 调大还是调小，最朴素的办法是<strong>有限差分（Finite Difference）</strong>——轻轻拨动它一个极小量 <var>h</var>（比如 10<sup>−5</sup>），看 Loss 怎么变：</p>
+  <div class="eq">
+    <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>w</var><sub><var>i</var></sub></span></span>
+    ≈ <span class="frac"><span><var>ℒ</var>(<var>w</var> + <var>h</var>·<var>e</var><sub><var>i</var></sub>) − <var>ℒ</var>(<var>w</var>)</span><span><var>h</var></span></span>
+    <span class="eq-note">直觉完美，但代价灾难：每更新 1 步，需要对 GPT-2 124M 做 124,439,808 次前向传播！</span>
+  </div>
+  <p><strong>Backpropagation（反向传播，即反向模式自动微分）</strong>利用了一个关键的不对称性：模型有上亿个输入参数 <var>w</var><sub><var>i</var></sub>，却只有<strong>1 个标量输出</strong> <var>ℒ</var>。如果沿着计算图从前向后算完并<strong>暂存所有中间激活值（Activations）</strong>，再从标量 <var>ℒ</var> 倒着往回走，就能借助链式法则在<strong>仅仅 1 次反向遍历</strong>中把上亿个偏导数全部同时算出来。</p>
+  <p><strong>手算一张微型计算图：</strong>设输入 <code>x = 2.0</code>，权重 <code>w₁ = 0.5</code>、<code>w₂ = 1.5</code>，目标值 <code>y = 2.0</code>。前向传播依次算出 <code>h = w₁·x = 1.0</code>，<code>ŷ = w₂·h = 1.5</code>，以及平方损失 <code>ℒ = 0.5·(ŷ − y)² = 0.125</code>。反向传播从 <code>∂ℒ/∂ℒ = 1</code> 出发，每退一步只做一次局部乘法：</p>
+  <ul>
+    <li><code>∂ℒ/∂ŷ = ŷ − y = 1.5 − 2.0 = −0.5</code></li>
+    <li><code>∂ℒ/∂w₂ = (∂ℒ/∂ŷ) · h = (−0.5) × 1.0 = −0.5</code>；<code>∂ℒ/∂h = (∂ℒ/∂ŷ) · w₂ = (−0.5) × 1.5 = −0.75</code></li>
+    <li><code>∂ℒ/∂w₁ = (∂ℒ/∂h) · x = (−0.75) × 2.0 = −1.5</code></li>
+  </ul>
+  <p>用有限差分抽检 <code>w₁</code>：把它拨到 <code>0.501</code>，新损失 <code>ℒ′ = 0.5 × (1.5 × 0.501 × 2.0 − 2.0)² = 0.1235045</code>，于是 <code>(ℒ′ − ℒ)/0.001 = −1.4955 ≈ −1.5</code>，完全吻合！同时你也能顺带理解为什么反向传播的计算量大约是前向的 <strong>2 倍</strong>：对每个线性层 <code>Y = XW</code>，反向既要算“对权重的梯度”<code>dW = X⊤ dY</code>（用于更新参数），又要算“对输入的梯度”<code>dX = dY W⊤</code>（继续往更浅层传递）——两次矩阵乘，正好凑出著名的训练算力估算公式 <code>6ND</code>（前向 <code>2ND</code> + 反向 <code>4ND</code>，第 12 章详述）。</p>
+  <p>还要记住这笔“用空间换时间”的隐形成本：因为每层反向都要读取前向留下的激活 <code>X</code>，训练显存不仅包含模型权重和优化器状态，还包含随 Batch Size <code>B</code>、序列长度 <code>T</code> 与层数 <code>L</code> 线性暴涨的激活张量（在超长上下文训练时，我们会借助 Activation Checkpointing 刻意丢掉部分激活，反向时临时重算）。而在实际代码里，哪怕某个中间张量是经过 Cross-Entropy Loss 的 <code>log_softmax</code> 得到的，PyTorch 的 Autograd 引擎也会自动把整条计算图接起来，把精确梯度一步送到 <code>wte.weight</code>。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 198" width="740" height="198" role="img" aria-label="微型计算图的前向与反向传播数值示例">
+      <defs>
+        <marker id="c05-at" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c05-aw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <!-- Top legend -->
+      <line x1="28" y1="18" x2="62" y2="18" stroke="#0f6b61" stroke-width="2.2" marker-end="url(#c05-at)"/>
+      <text x="70" y="22" font-size="11" font-weight="600" fill="#0a4f47" font-family="-apple-system, sans-serif">前向传播（计算并缓存激活）</text>
+      <line x1="255" y1="18" x2="221" y2="18" stroke="#a64624" stroke-width="2.2" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <text x="264" y="22" font-size="11" font-weight="600" fill="#a64624" font-family="-apple-system, sans-serif">反向传播（沿链式法则回传 ∂ℒ/∂·）</text>
+
+      <!-- x -->
+      <rect x="20" y="64" width="76" height="44" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="58" y="83" text-anchor="middle" font-size="12" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">x = 2.0</text>
+      <text x="58" y="99" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">缓存输入</text>
+
+      <!-- mul1 -->
+      <circle cx="174" cy="86" r="19" fill="#ffffff" stroke="#162425" stroke-width="1.6"/>
+      <text x="174" y="91" text-anchor="middle" font-size="16" font-weight="700" fill="#162425">×</text>
+      <!-- w1 -->
+      <rect x="128" y="138" width="92" height="42" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="174" y="156" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">w₁ = 0.5</text>
+      <text x="174" y="172" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="ui-monospace, monospace">∂ℒ/∂w₁ = −1.5</text>
+
+      <!-- h -->
+      <rect x="252" y="64" width="84" height="44" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="294" y="83" text-anchor="middle" font-size="12" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">h = 1.0</text>
+      <text x="294" y="99" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">缓存激活</text>
+
+      <!-- mul2 -->
+      <circle cx="414" cy="86" r="19" fill="#ffffff" stroke="#162425" stroke-width="1.6"/>
+      <text x="414" y="91" text-anchor="middle" font-size="16" font-weight="700" fill="#162425">×</text>
+      <!-- w2 -->
+      <rect x="368" y="138" width="92" height="42" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="414" y="156" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">w₂ = 1.5</text>
+      <text x="414" y="172" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="ui-monospace, monospace">∂ℒ/∂w₂ = −0.5</text>
+
+      <!-- y_hat -->
+      <rect x="492" y="64" width="84" height="44" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="534" y="83" text-anchor="middle" font-size="12" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">ŷ = 1.5</text>
+      <text x="534" y="99" text-anchor="middle" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">y = 2.0</text>
+
+      <!-- Loss -->
+      <rect x="626" y="60" width="94" height="52" rx="6" fill="#162425"/>
+      <text x="673" y="81" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff" font-family="ui-monospace, monospace">ℒ = 0.125</text>
+      <text x="673" y="98" text-anchor="middle" font-size="9.5" fill="#c5dbd1" font-family="ui-monospace, monospace">0.5(ŷ − y)²</text>
+
+      <!-- Forward arrows -->
+      <line x1="96" y1="78" x2="152" y2="78" stroke="#0f6b61" stroke-width="2" marker-end="url(#c05-at)"/>
+      <line x1="168" y1="138" x2="168" y2="108" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c05-at)"/>
+      <line x1="193" y1="78" x2="248" y2="78" stroke="#0f6b61" stroke-width="2" marker-end="url(#c05-at)"/>
+      <line x1="336" y1="78" x2="392" y2="78" stroke="#0f6b61" stroke-width="2" marker-end="url(#c05-at)"/>
+      <line x1="408" y1="138" x2="408" y2="108" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c05-at)"/>
+      <line x1="433" y1="78" x2="488" y2="78" stroke="#0f6b61" stroke-width="2" marker-end="url(#c05-at)"/>
+      <line x1="576" y1="78" x2="622" y2="78" stroke="#0f6b61" stroke-width="2" marker-end="url(#c05-at)"/>
+
+      <!-- Backward arrows -->
+      <line x1="626" y1="95" x2="580" y2="95" stroke="#a64624" stroke-width="2" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <text x="601" y="122" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624" font-family="ui-monospace, monospace">−0.5</text>
+
+      <line x1="492" y1="95" x2="437" y2="95" stroke="#a64624" stroke-width="2" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <line x1="420" y1="106" x2="420" y2="134" stroke="#a64624" stroke-width="1.8" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <text x="456" y="124" font-size="9" fill="#a64624" font-family="ui-monospace, monospace">×h=1.0</text>
+
+      <line x1="395" y1="95" x2="340" y2="95" stroke="#a64624" stroke-width="2" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <text x="366" y="122" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624" font-family="ui-monospace, monospace">−0.75</text>
+
+      <line x1="252" y1="95" x2="197" y2="95" stroke="#a64624" stroke-width="2" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <line x1="180" y1="106" x2="180" y2="134" stroke="#a64624" stroke-width="1.8" stroke-dasharray="4,2" marker-end="url(#c05-aw)"/>
+      <text x="214" y="124" font-size="9" fill="#a64624" font-family="ui-monospace, monospace">×x=2.0</text>
+
+      <text x="534" y="54" text-anchor="middle" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">∂ℒ/∂ŷ = −0.5</text>
+      <text x="294" y="54" text-anchor="middle" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">∂ℒ/∂h = −0.75</text>
+    </svg>
+    <figcaption><strong>图 5-1：前向与反向传播的协同。</strong>计算 <code>∂ℒ/∂w₂</code> 时必须用到前向缓存的 <code>h</code>，计算 <code>∂ℒ/∂w₁</code> 时必须用到 <code>x</code>；在 48 层 Transformer 里，整条链路的所有中间激活都要留在显存里直到反传经过它。</figcaption>
+  </figure>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节 · Gradient Accumulation 与 <code>zero_grad()</code></div>
+    <p>GPT-2 论文使用 <strong>512 条序列 × 1,024 Token = 524,288 Token</strong> 的大 Batch Size。普通单卡根本塞不下这么多激活值，于是 PyTorch 允许你利用 <code>.backward()</code> 默认<strong>累加</strong>梯度到 <code>param.grad</code> 的特性：每次只喂 <code>B = 8</code>，把 <code>loss</code> 除以 <code>64</code> 再 <code>backward()</code>，连续跑 64 个 micro-step 后再执行一次 <code>optimizer.step()</code>，数学上与大 Batch 完全等价！也正因为梯度默认会累加，每次更新完参数后必须调用 <code>optimizer.zero_grad(set_to_none=True)</code>（相比清零，置为 <code>None</code> 还能省掉一次全梯度写零的显存带宽开销），否则上一步的梯度会一直混在下一步里把训练彻底搅乱。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">05.2</span>Adam 与 AdamW：一阶矩、二阶矩与 Decoupled Weight Decay</h2>
+  <p>拿到梯度 <code>g<sub>t</sub> = ∇<sub>θ</sub>ℒ</code> 后，最简单的更新是 <strong>Stochastic Gradient Descent (SGD)</strong>：<code>θ<sub>t</sub> = θ<sub>t−1</sub> − η · g<sub>t</sub></code>。但在 Transformer 里，纯 SGD（哪怕加上经典动量）也极难训动。原因在于语言模型的损失地形极度<strong>病态（Ill-conditioned）</strong>：Embedding 里罕见词的梯度稀疏而微弱，Attention 输出投影与 LayerNorm 的梯度又陡峭剧烈，不同参数方向的曲率相差几个数量级。全局统一的学习率 <var>η</var> 必然顾此失彼——调大了在陡峭方向剧烈震荡发散，调小了在平坦方向慢如蜗牛。</p>
+  <p><strong>Adam（Adaptive Moment Estimation，Kingma &amp; Ba, 2014）</strong>同时给每个参数维护两份指数滑动平均（EMA）历史统计量：<strong>一阶矩 <code>m<sub>t</sub></code>（动量，平滑梯度方向，过滤单批噪声）</strong>和<strong>二阶矩 <code>v<sub>t</sub></code>（梯度平方均值，衡量该方向的波动尺度）</strong>：</p>
+  <div class="eq eq-left">
+    1. <code><var>m</var><sub><var>t</var></sub> = <var>β</var><sub>1</sub> <var>m</var><sub><var>t</var>−1</sub> + (1 − <var>β</var><sub>1</sub>) <var>g</var><sub><var>t</var></sub></code> &nbsp;（一阶矩，常用 <var>β</var><sub>1</sub> = 0.9）<br>
+    2. <code><var>v</var><sub><var>t</var></sub> = <var>β</var><sub>2</sub> <var>v</var><sub><var>t</var>−1</sub> + (1 − <var>β</var><sub>2</sub>) <var>g</var><sub><var>t</var></sub><sup>2</sup></code> &nbsp;（二阶矩，LLM 常用 <var>β</var><sub>2</sub> = 0.95）<br>
+    3. <code><var>m̂</var><sub><var>t</var></sub> = <var>m</var><sub><var>t</var></sub> / (1 − <var>β</var><sub>1</sub><sup><var>t</var></sup>), &nbsp; <var>v̂</var><sub><var>t</var></sub> = <var>v</var><sub><var>t</var></sub> / (1 − <var>β</var><sub>2</sub><sup><var>t</var></sup>)</code> &nbsp;（偏差修正）<br>
+    4. <code><var>θ</var><sub><var>t</var></sub> = <var>θ</var><sub><var>t</var>−1</sub> − <var>η</var> · <span class="frac"><span><var>m̂</var><sub><var>t</var></sub></span><span>√<var>v̂</var><sub><var>t</var></sub> + <var>ε</var></span></span></code> &nbsp;（常用 <var>ε</var> = 10<sup>−8</sup>）
+    <span class="eq-note">偏差修正（第 3 步）必不可少：因为 <code>m₀ = v₀ = 0</code>，若不除以 <code>1 − βᵗ</code>，第 1 步的 <code>m₁</code> 只有真实梯度的 0.1 倍、<code>v₁</code> 只有 0.05 倍。随着 <var>t</var> 增大，<code>βᵗ → 0</code>，修正因子自动消失。</span>
+  </div>
+  <p>留意第 4 步的神奇效果：除以 <code>√v̂<sub>t</sub></code> 后，梯度的绝对量级被约掉了！哪怕把某条轴的梯度整体放大 100 倍，更新步长依然保持在 <code>≈ ±η</code> 附近。这让 Adam 自动“压扁”峡谷陡壁、同时“拉快”平坦谷底（可以把 Adam 看成带有信噪比平滑的“逐元素符号梯度下降”）。顺带一提，PyTorch 默认 <code>β₂ = 0.999</code>（有效记忆窗口约 <code>1/(1 − β₂) = 1,000</code> 步），而 LLM 训练普遍改用 <code>β₂ = 0.95</code>（约 20 步），因为语言模型梯度偶尔出现异常尖峰，较短的记忆窗口能让二阶矩更快适应并从波动中恢复。</p>
+
+  <h3 id="s2-1">为什么 Adam + L2 不对劲？AdamW 只改了一行代码</h3>
+  <p>为了防止权重无限膨胀、提升泛化，我们在 SGD 里习惯给损失加上 L2 正则项 <code>(λ/2)‖θ‖²</code>，等价于把 <code>λθ</code> 加进梯度 <code>g<sub>t</sub></code>。在 SGD 里，这与“每步把权重直接按比例缩小 <code>(1 − ηλ)</code>（Weight Decay）”<strong>完全等价</strong>。</p>
+  <p>但 Loshchilov 与 Hutter（2017）指出：<strong>在 Adam 里，两者根本不等价！</strong>如果你把 <code>λθ</code> 混进梯度 <code>g<sub>t</sub></code>，它随后会被 Adam 的分母 <code>√v̂<sub>t</sub></code> 除掉——结果历史梯度越大的权重，实际受到的正则化反而越弱；历史梯度越小的权重，反而被狠狠压缩。<strong>AdamW（Decoupled Weight Decay）</strong>的解法干脆利落：把 <code>λθ</code> 从梯度里拿出来，直接写在参数更新的末尾，绕开自适应分母！</p>
+
+  <div class="c05-diff-grid">
+    <div class="c05-diff-card" style="border-top:3px solid var(--warm)">
+      <strong style="color:var(--warm)">Adam + L2（耦合，不推荐）</strong>
+<pre>g = grad + wd * theta       # 混入梯度！
+m = b1 * m + (1 - b1) * g
+v = b2 * v + (1 - b2) * g**2
+theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
+    </div>
+    <div class="c05-diff-card" style="border-top:3px solid var(--accent)">
+      <strong style="color:var(--accent-dark)">AdamW（解耦，现代标准）</strong>
+<pre>g = grad                    # 梯度保持纯净
+m = b1 * m + (1 - b1) * g
+v = b2 * v + (1 - b2) * g**2
+theta -= lr * wd * theta    # 直接独立衰减
+theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
+    </div>
+  </div>
+
+  <p><strong>一行数字看穿差距：</strong>取 <code>θ₀ = 2.0, g₁ = 0.5, η = 0.1, λ = 0.2</code>。在 <code>t = 1</code> 时，偏差修正后任何正梯度 <code>u &gt; 0</code> 都满足 <code>m̂₁ / √v̂₁ = u / u = +1.0</code>。于是 <strong>Adam + L2</strong> 先算出 <code>g′ = 0.5 + 0.4 = 0.9</code>，一除分母还是 <code>+1.0</code>，得到 <code>θ₁ = 1.90</code>——L2 惩罚被彻底吞掉了！而 <strong>AdamW</strong> 先做独立衰减 <code>−0.1 × 0.2 × 2.0 = −0.04</code>（变成 <code>1.96</code>），再走 Adam 步长 <code>−0.10</code>，得到 <code>θ₁ = 1.86</code>，衰减真正落到了实处。</p>
+  <p>工程上还有一个雷打不动的约定：<strong>只对 2D 及以上的权重矩阵施加 Weight Decay</strong>（通常是 <code>0.1</code>，包括 Linear 权重和 Embedding），而对 1D 参数（所有 LayerNorm 的 <code>γ / β</code> 以及所有线性层的 <code>bias</code>）设置 <code>weight_decay = 0.0</code>——把 LayerNorm 的缩放因子 <code>γ</code> 往 0 拉会直接扼杀残差支路的输出，而且 1D 参数数量极少，根本不需要靠正则化防过拟合。</p>
+
+  <!-- Widget #c05-demo1: 2D Optimizer Trajectory Simulator -->
+  <section class="widget" id="c05-demo1">
+    <span class="widget-kicker">交互演示 · 05A</span>
+    <h3>2D 狭长峡谷上的优化轨迹：SGD vs Adam+L2 vs AdamW</h3>
+    <p class="widget-desc">损失函数 <code>ℒ(x, y) = 0.5·[0.25(x − 1.8)² + 8.0(y − 0.5)²]</code>（条件数 <code>κ = 32</code>，y 轴曲率是 x 轴的 32 倍），起点固定在 <code>(−2.8, 2.2)</code>，无正则最优点在 <code>★ (1.8, 0.5)</code>，权重衰减原点在 <code>⊕ (0, 0)</code>。以下三条路径均由浏览器按真实更新公式实时迭代算出。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w" data-c05-opt-preset="nowd">无衰减 (wd=0)</button>
+      <button type="button" class="btn-w is-active" data-c05-opt-preset="std">标准对比 (wd=0.5)</button>
+      <button type="button" class="btn-w" data-c05-opt-preset="strong">强衰减 (wd=0.8)</button>
+      <button type="button" class="btn-w" data-c05-opt-preset="osc">高 LR 震荡</button>
+    </div>
+    <div class="widget-controls">
+      <label>学习率 η：<strong id="c05-lr-val" class="mono">0.21</strong>
+        <input type="range" id="c05-lr" min="0.05" max="0.24" step="0.005" value="0.21">
+      </label>
+      <label>Weight Decay / L2 λ：<strong id="c05-wd-val" class="mono">0.50</strong>
+        <input type="range" id="c05-wd" min="0.00" max="0.85" step="0.05" value="0.50">
+      </label>
+      <label>迭代步数 N：<strong id="c05-steps-val" class="mono">45</strong>
+        <input type="range" id="c05-steps" min="10" max="80" step="5" value="45">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c05-legend">
+        <span class="c05-leg-item" data-c05-toggle="sgd"><i class="c05-swatch" style="background:#a64624"></i>SGD + L2（红）</span>
+        <span class="c05-leg-item" data-c05-toggle="adam"><i class="c05-swatch" style="background:#235789"></i>Adam + L2（蓝）</span>
+        <span class="c05-leg-item" data-c05-toggle="adamw"><i class="c05-swatch" style="background:#0f6b61"></i>AdamW（绿）</span>
+        <span style="color:var(--muted);font-size:0.75rem">（点击图例可隐藏/显示单条轨迹）</span>
+      </div>
+      <svg id="c05-opt-svg" viewBox="0 0 700 320" width="700" height="320" role="img" aria-label="2D 损失等高线上的 SGD、Adam+L2 与 AdamW 轨迹对比">
+        <defs>
+          <clipPath id="c05-clip">
+            <rect x="46" y="16" width="632" height="270"/>
+          </clipPath>
+        </defs>
+        <rect x="46" y="16" width="632" height="270" fill="#faf9f6" stroke="#c2cac4"/>
+        <g id="c05-opt-grid" clip-path="url(#c05-clip)"></g>
+        <g id="c05-opt-paths" clip-path="url(#c05-clip)"></g>
+        <g id="c05-opt-marks" clip-path="url(#c05-clip)"></g>
+        <text x="362" y="308" text-anchor="middle" font-size="11" fill="#526365" font-family="ui-monospace, monospace">参数 x（平坦方向，曲率 a = 0.25）</text>
+        <text x="16" y="151" text-anchor="middle" font-size="11" fill="#526365" font-family="ui-monospace, monospace" transform="rotate(-90 16 151)">参数 y（陡峭，b = 8.0）</text>
+      </svg>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card warn" id="c05-st-sgd-card"><small>SGD + L2 终点 / ℒ</small><strong id="c05-st-sgd">—</strong></div>
+      <div class="stat-card"><small>Adam + L2 终点 / ℒ</small><strong id="c05-st-adam">—</strong></div>
+      <div class="stat-card"><small>AdamW 终点 / ℒ</small><strong id="c05-st-adamw">—</strong></div>
+      <div class="stat-card"><small>Adam vs AdamW 间距</small><strong id="c05-st-gap">—</strong></div>
+    </div>
+    <p class="widget-note" id="c05-opt-note">观察要点：把 <code>λ</code> 拖到 0，蓝线与绿线完全重合；调大 <code>λ</code> 后，Adam+L2 的惩罚被 x/y 两个方向差异巨大的 <code>√v̂</code> 扭曲，明显偏离 AdamW；而 SGD 在陡峭的 y 轴上来回折返锯齿震荡。</p>
+  </section>
+
+  <h3 id="s2-2">AdamW 的代价：每参数 16 字节显存账</h3>
+  <p>AdamW 为每个参数额外保存了一份 FP32 动量 <code>m</code> 和一份 FP32 方差 <code>v</code>。在动手训练之前，一定要会闭着眼心算这笔<strong>静态显存账</strong>（不含中间激活值）：</p>
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>显存组成部分</th>
+          <th class="num">纯 FP32 训练</th>
+          <th class="num">BF16 混合精度（标准）</th>
+          <th class="num">GPT-2 124M</th>
+          <th class="num">GPT-2 1.5B</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>模型权重（Weights）</td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">2 B (BF16)</td>
+          <td class="num">0.25 GB</td>
+          <td class="num">3.12 GB</td>
+        </tr>
+        <tr>
+          <td>梯度（Gradients）</td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">2 B (BF16)*</td>
+          <td class="num">0.25 GB</td>
+          <td class="num">3.12 GB</td>
+        </tr>
+        <tr>
+          <td>FP32 主权重副本（Master Weights）</td>
+          <td class="num">0 B</td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">0.50 GB</td>
+          <td class="num">6.23 GB</td>
+        </tr>
+        <tr>
+          <td>Adam 一阶矩 <code>m</code></td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">0.50 GB</td>
+          <td class="num">6.23 GB</td>
+        </tr>
+        <tr>
+          <td>Adam 二阶矩 <code>v</code></td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">4 B (FP32)</td>
+          <td class="num">0.50 GB</td>
+          <td class="num">6.23 GB</td>
+        </tr>
+        <tr style="background:var(--tint);font-weight:700">
+          <td>合计（每参数字节数）</td>
+          <td class="num">16 B / param</td>
+          <td class="num">16 B / param</td>
+          <td class="num">1.99 GB (1.85 GiB)</td>
+          <td class="num">24.92 GB (23.21 GiB)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:0.84rem;color:var(--muted);margin-top:-0.6rem">* 注：上表右侧按 BF16 混合精度（16 B/param）精确换算后保留两位小数。若框架为了高精度梯度累加额外维护 FP32 梯度缓冲区，梯度项由 2 B 增至 4 B，总计 <strong>18 B / param</strong>（GPT-2 124M 为 2.24 GB，1.5B 为 28.04 GB / 26.11 GiB）。</p>
+  <p>看到没？哪怕改用 BF16 混合精度，我们仍必须保留一份 <strong>FP32 Master Weights</strong>（因为当学习率 <code>η = 10<sup>−4</sup></code>、权重 <code>w = 0.5</code> 时，一次微小更新 <code>10<sup>−5</sup></code> 在只有 7 位尾数的 BF16 里会直接被舍入成 0！），再加上 FP32 的 <code>m</code> 和 <code>v</code>，总显存依然高达 <strong>16 字节/参数</strong>——一台 1.5B 的 GPT-2 XL 光是“站着不动”就要吃掉近 25 GB，恰好塞满一张 24 GB 消费级显卡；而 7B 模型静态显存就要 ~112 GB，这正是第 19 章 ZeRO 分布式切分、第 16 章 Muon 等低状态优化器，以及第 21 章 FP8 训练存在的根本原因。</p>
+
+  <h2 id="s3"><span class="sec-tag">05.3</span>Learning Rate Schedule 与 Gradient Clipping</h2>
+  <p>在整个训练过程中，学习率 <var>η</var> 不能一成不变。LLM 预训练最经典的配方是 <strong>Linear Warmup + Cosine Decay（线性预热 + 余弦退火）</strong>：</p>
+  <div class="eq eq-left">
+    • <strong>Warmup 阶段</strong>（<code>0 &lt; <var>t</var> ≤ <var>W</var></code>）：<code><var>η</var><sub><var>t</var></sub> = <var>η</var><sub>max</sub> · <var>t</var> / <var>W</var></code><br>
+    • <strong>Cosine 退火阶段</strong>（<code><var>W</var> &lt; <var>t</var> ≤ <var>T</var></code>）：令 <code><var>r</var> = (<var>t</var> − <var>W</var>) / (<var>T</var> − <var>W</var>)</code>，<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;<code><var>η</var><sub><var>t</var></sub> = <var>η</var><sub>min</sub> + 0.5 · (<var>η</var><sub>max</sub> − <var>η</var><sub>min</sub>) · (1 + cos(<var>πr</var>))</code>
+    <span class="eq-note">通常 Warmup 占总步数的 1%–5%，末尾 <code>η_min</code> 设为 <code>0.1 × η_max</code>（不必降到 0）。若中途想灵活续训而不受预设总步数 <var>T</var> 束缚，第 14 章会介绍更现代的 WSD 调度。</span>
+  </div>
+  <p>为什么要先 <strong>Warmup</strong>？因为训练刚开始的几百步里，权重完全随机，Adam 的 <code>v<sub>t</sub></code> 只见过屈指可数的几个噪声 Batch，统计方差极不准确。如果一开始就猛踩 <code>η<sub>max</sub></code> 的油门，模型很容易一头撞进病态区域，引发剧烈的 <strong>Loss Spike</strong> 甚至 NaN。先线性热身，等梯度方向与二阶矩平稳后再开到最高速，中后期再借余弦曲线平滑减速，让参数稳稳落进损失谷底的更平坦极小值。</p>
+
+  <!-- Widget #c05-demo2: LR Schedule Explorer -->
+  <section class="widget" id="c05-demo2">
+    <span class="widget-kicker">交互演示 · 05B</span>
+    <h3>Learning Rate 调度曲线器（Warmup + Cosine / Constant）</h3>
+    <p class="widget-desc">调整总步数、Warmup 步数、峰值学习率与尾部衰减比例，切换 <code>Cosine</code> 与 <code>Constant</code>，并拖动“观测步 <code>t</code>”查看精确学习率与所处阶段。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" data-c05-sched="cosine">Cosine Decay</button>
+      <button type="button" class="btn-w" data-c05-sched="constant">Constant Plateau</button>
+      <span class="c05-phase-badge" id="c05-phase">Cosine Decay</span>
+    </div>
+    <div class="widget-controls">
+      <label>total_steps：<strong id="c05-tot-val" class="mono">20,000</strong>
+        <input type="range" id="c05-tot" min="2000" max="100000" step="2000" value="20000">
+      </label>
+      <label>warmup_steps：<strong id="c05-wu-val" class="mono">1,000</strong>
+        <input type="range" id="c05-wu" min="0" max="10000" step="200" value="1000">
+      </label>
+      <label>max_lr：<strong id="c05-mlr-val" class="mono">6.0e-4</strong>
+        <input type="range" id="c05-mlr" min="1" max="20" step="0.5" value="6">
+      </label>
+      <label>min_lr_ratio：<strong id="c05-minr-val" class="mono">0.10</strong>
+        <input type="range" id="c05-minr" min="0" max="0.6" step="0.05" value="0.10">
+      </label>
+      <label>观测步 t：<strong id="c05-cur-val" class="mono">6,000</strong>
+        <input type="range" id="c05-cur" min="0" max="20000" step="100" value="6000">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <svg id="c05-lr-svg" viewBox="0 0 700 245" width="700" height="245" role="img" aria-label="Learning Rate 调度曲线"></svg>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前步 LR η(t)</small><strong id="c05-st-lr">—</strong></div>
+      <div class="stat-card"><small>当前阶段</small><strong id="c05-st-phase">—</strong></div>
+      <div class="stat-card"><small>Warmup 占比</small><strong id="c05-st-wupct">—</strong></div>
+      <div class="stat-card"><small>末尾 LR η_min</small><strong id="c05-st-end">—</strong></div>
+    </div>
+  </section>
+
+  <h3 id="s3-1">Gradient Clipping：防爆安全阀</h3>
+  <p>哪怕做好了 Warmup，网页语料里仍难免混进一批极端脏数据（比如连续 1,024 个重复乱码符号），在某一步突然产生比平时大几十倍的梯度。如果不拦一下，这一步就把过去几千步辛苦学到的权重全冲垮了。<strong>Global Norm Gradient Clipping</strong> 的做法是先算出<strong>全网所有参数拼成一根大向量后的总 L2 范数</strong>：</p>
+  <div class="eq">
+    <var>g</var><sub>norm</sub> = √( ∑<sub><var>p</var>∈<var>θ</var></sub> ‖∇<sub><var>p</var></sub><var>ℒ</var>‖<sub>2</sub><sup>2</sup> ), &nbsp;&nbsp;
+    若 <var>g</var><sub>norm</sub> &gt; <var>c</var>，则 ∇<sub><var>p</var></sub><var>ℒ</var> ← ∇<sub><var>p</var></sub><var>ℒ</var> · <span class="frac"><span><var>c</var></span><span><var>g</var><sub>norm</sub></span></span>
+    <span class="eq-note">LLM 预训练几乎统一取阈值 <code>c = 1.0</code>（即 <code>torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)</code>）。</span>
+  </div>
+  <p>举个最简例子：若某步两层参数的梯度范数分别是 <code>3.0</code> 和 <code>4.0</code>，总范数 <code>g<sub>norm</sub> = √(3² + 4²) = 5.0 &gt; 1.0</code>，于是把所有梯度同乘 <code>1.0 / 5.0 = 0.2</code>，变成 <code>0.6</code> 和 <code>0.8</code>——新总范数恰好为 <code>1.0</code>，且比例 <code>0.6 : 0.8 = 3 : 4</code> 丝毫未变。这正是它与“逐元素截断（<code>clip_grad_value_</code>）”的本质区别：逐元素截断会硬掰歪梯度方向，而 Global Norm 截断<strong>完全保留更新方向，只缩短步长</strong>。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉 · 盯紧训练日志里的 <code>grad_norm</code> 曲线</div>
+    <p>把 <code>clip_grad_norm_</code> 返回的<strong>裁剪前</strong>总范数画成曲线，是诊断大模型训练健康度最灵敏的“心电图”。一次健康的 GPT-2 训练在开局前几步范数会很高（比如 <code>3–8</code>），随后迅速落入 <code>0.2–1.0</code> 的平稳带并缓慢收敛；如果某天你发现 <code>grad_norm</code> 突然连续飙升到 <code>5–20</code>，或者长期贴着 <code>1.0</code> 以上被频繁触发裁剪，往往说明学习率偏大或出现了脏数据，很快就会酿成肉眼可见的 Loss Spike（第 15 章将系统讲排查与抢救策略）。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">05.4</span>训练、验证、Overfitting 与完整训练循环</h2>
+  <p>千万不要写完代码就直接开跑几十小时。老练的 LLM 工程师在正式烧卡前，一定会先过三道<strong>低成本体检关</strong>：</p>
+  <ol>
+    <li><strong>核对第 0 步初始 Loss：</strong>在参数随机初始化时，模型对词表 <code>V = 50,257</code> 个词的预测应近似均匀分布，因此初始 Cross-Entropy Loss 必须紧贴 <code>−ln(1 / 50,257) = ln(50,257) ≈ 10.825</code>（对应的 Perplexity 约等于词表大小 <code>50,257</code>）。如果一上来就是 16（说明 Logits 方差太大）或 4（说明 Loss 掩码写错或标签泄漏），立刻停下来排查。</li>
+    <li><strong>故意在单个 Batch 上过拟合（Overfit One Batch）：</strong>关掉 Dropout，拿<strong>同一个</strong> mini-batch 连续迭代 50–100 步。哪怕你的模型只有 4 层，Training Loss 也必须在几十秒内干脆地砸向 <code>0.0</code>。只要它砸不下去，99% 是反向传播链路断了、标签错位或 <code>zero_grad()</code> 漏写。</li>
+    <li><strong>看独立 Validation Loss 与存 Checkpoint：</strong>留出一段模型从未见过的验证集（GPT-2 论文使用 5% 的留出 WebText 来手动挑选最佳学习率），评测时务必切到 <code>model.eval()</code> 并包在 <code>torch.no_grad()</code> 里（关闭 Dropout 且不建计算图，既快又省显存），且最好固定抽取几十个验证 Batch 取平均，避免单个 Batch 噪声误判。如果 Training Loss 还在掉而 Validation Loss 开始掉头往上，说明模型正在死记硬背（Overfitting）；顺便一提，GPT-2 论文发现即便是 1.5B 模型，在 40 GB 的 WebText 上训练到最后依然处于<strong>欠拟合（Underfitting）</strong>状态。每隔固定步数保存 Checkpoint 时，务必<strong>同时存下 <code>model</code>、<code>optimizer</code>、<code>step</code> 和随机数状态</strong>——只存权重不存 AdamW 的 <code>m / v</code>，断点续训时会因为二阶矩归零而瞬间砸出一个难看的 Loss Spike。</li>
+  </ol>
+
+  <div class="callout warn">
+    <div class="callout-title">易错点 · Weight Tying 与 AdamW 参数分组</div>
+    <p>分组设置 <code>weight_decay</code> 时，如果遍历 <code>model.named_parameters()</code>（PyTorch 会自动去重共享张量），<code>wte.weight</code> 与 <code>lm_head.weight</code> 只会出现一次；但如果你手写递归去翻每个子模块的 <code>._parameters</code>，就会把同一块张量塞进优化器两次，导致 PyTorch 直接报错或双倍衰减。另外，在 <code>evaluate()</code> 返回后别忘了切回 <code>model.train()</code>，否则 Dropout 会在后续训练里被悄悄关闭。</p>
+  </div>
+
+  <p>下面是一份精简但具备生产级习惯的 PyTorch 训练循环（启用 BF16 混合精度、Gradient Accumulation、AdamW 参数分组、Cosine LR 与 Global Norm 裁剪）：</p>
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH TRAINING LOOP</span><button type="button" class="code-copy">复制</button></div>
+<pre>import math, torch
+import torch.nn.functional as F
+
+# 1. AdamW 参数分组：仅对 2D+ 矩阵权重施加 weight_decay
+decay_params   = [p for _, p in model.named_parameters() if p.requires_grad and p.dim() &gt;= 2]
+nodecay_params = [p for _, p in model.named_parameters() if p.requires_grad and p.dim() &lt; 2]
+optimizer = torch.optim.AdamW(
+    [{"params": decay_params, "weight_decay": 0.1},
+     {"params": nodecay_params, "weight_decay": 0.0}],
+    lr=6e-4, betas=(0.9, 0.95), eps=1e-8,
+)
+
+def get_lr(step, warmup=1000, total=20000, max_lr=6e-4, min_lr=6e-5):
+    if step &lt; warmup:
+        return max_lr * (step + 1) / warmup
+    if step &gt;= total:
+        return min_lr
+    ratio = (step - warmup) / (total - warmup)
+    return min_lr + 0.5 * (max_lr - min_lr) * (1.0 + math.cos(math.pi * ratio))
+
+grad_accum = 8
+for step in range(total_steps):
+    optimizer.zero_grad(set_to_none=True)
+    loss_accum = 0.0
+    for _ in range(grad_accum):
+        x, y = next_train_batch()                  # x, y: [B, T]，y 是 x 右移 1 位
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            logits = model(x)                      # [B, T, V]
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), y.view(-1))
+        (loss / grad_accum).backward()             # 除以累计步数后再反传累加
+        loss_accum += loss.detach() / grad_accum
+
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    lr = get_lr(step)
+    for pg in optimizer.param_groups:
+        pg["lr"] = lr
+    optimizer.step()
+
+    if step % 500 == 0:
+        model.eval()
+        with torch.no_grad():
+            val_loss = evaluate(model, val_loader)
+        model.train()
+        print(f"step {step:5d} | train {loss_accum:.4f} | val {val_loss:.4f} | lr {lr:.2e} | norm {norm:.2f}")
+        torch.save({"model": model.state_dict(), "opt": optimizer.state_dict(), "step": step}, "ckpt.pt")</pre>
+  </div>
+  <p>跑完这条循环后，<code>ckpt.pt</code> 里就装满了一台真正会写英语的 GPT-2。最后一关（第 06 章）：训练时我们能把整句话一次性喂进去并行算 Loss，推理时却不知道后面的词——如何让它一个 Token 一个 Token 地流畅续写，还不用每步把前文全重算一遍？</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Backpropagation 一次反传求全部梯度：</strong>以“暂存前向激活”为代价，用约 2× 前向算力同时算出亿级参数的偏导数，告别 <code>O(P)</code> 次有限差分。</li>
+      <li><strong>AdamW = 自适应步长 + 解耦衰减：</strong>一阶矩 <code>m</code> 平滑动量、二阶矩 <code>v</code> 归一各方向曲率；把 <code>λθ</code> 从梯度移到更新末尾（Decoupled Weight Decay），避免衰减被 <code>√v̂</code> 扭曲，且只作用于 2D+ 矩阵权重。</li>
+      <li><strong>16 字节/参数的静态显存账：</strong>无论纯 FP32 还是 BF16 混合精度（需 FP32 Master Weights + FP32 <code>m / v</code>），AdamW 静态显存均高达 16 B/param（若存 FP32 梯度则 18 B/param）。</li>
+      <li><strong>Linear Warmup + Cosine Decay + Global Norm Clipping：</strong>前期预热等 <code>v<sub>t</sub></code> 稳定，后期余弦平滑收敛，裁剪总范数至 <code>1.0</code> 保留方向、拦截脏 Batch 引发的 Loss Spike。</li>
+      <li><strong>三道体检关：</strong>初始 Loss ≈ <code>ln(V)</code>、单 Batch 极速过拟合到 0、监控独立 Validation Loss 并在 Checkpoint 中连同优化器状态一并保存。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 Gradient Accumulation 循环里，如果不小心忘了写 <code>loss / grad_accum</code>，只把 8 个 micro-batch 的梯度直接 <code>backward()</code> 累加，AdamW 会受影响吗？</summary>
+      <div class="q-ans">梯度的放大倍数本身（8×）在没有裁剪时会被 Adam 的 <code>m̂ / √v̂</code> 近似抵消，但 <strong>Gradient Clipping 会立刻被错误触发</strong>！因为总梯度范数 <code>g_norm</code> 凭空变成了 8 倍，绝大多数本该正常更新的步都会被 <code>clip_grad_norm_(1.0)</code> 硬压回 1.0，而且打印出的 <code>grad_norm</code> 监控指标也会失真（如果用 SGD 或 FP16 GradScaler 更是直接相当于学习率乘 8）。因此务必先除以 <code>grad_accum</code> 再反传。</div>
+    </details>
+    <details>
+      <summary>2. 为什么 BF16 混合精度训练已经把权重存成 2 字节了，总静态显存还是 16 B/param，没有降到 8 B/param？</summary>
+      <div class="q-ans">因为 BF16 只有 1 位符号 + 8 位指数 + 7 位尾数（约 2–3 位有效十进制数字）。在训练后期学习率很小时，<code>Δθ = η · m̂/√v̂</code> 往往比 <code>θ</code> 本身小 3–4 个数量级，直接加回 BF16 权重会被完全吞掉（精度下溢），导致 Loss 卡死。所以优化器必须维护 FP32 的 Master Weights（4 B），并且 <code>m</code> 与 <code>v</code> 也保持 FP32（4 B + 4 B），加上 BF16 权重与梯度（2 B + 2 B），合计仍是 16 B/param。BF16 真正省下的是<strong>前反向计算时间（Tensor Core 翻倍吞吐）与中间激活显存</strong>。</div>
+    </details>
+    <details>
+      <summary>3. 断点续训时，如果只加载了 <code>model.state_dict()</code> 而忘了加载 <code>optimizer.state_dict()</code>，通常会看到什么现象？</summary>
+      <div class="q-ans">续训后的前几十到几百步往往会出现明显的 <strong>Loss Spike</strong>，随后才缓慢爬回原轨迹。因为 <code>m</code> 和 <code>v</code> 被重新清零后，模型在已经处于高学习率 <code>η</code> 的状态下失去了各参数的历史方差信息，第 1 步所有参数无论梯度大小都被猛推一整步 <code>±η</code>，破坏了原本已经收敛良好的局部几何结构。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">Radford et al. — Language Models are Unsupervised Multitask Learners (GPT-2, 2019)</a>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/README.md" target="_blank" rel="noopener">本地说明 README</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1412.6980" target="_blank" rel="noopener">Adam: A Method for Stochastic Optimization (Kingma &amp; Ba, 2014)</a>
+      <a href="https://arxiv.org/abs/1711.05101" target="_blank" rel="noopener">Decoupled Weight Decay Regularization — AdamW (Loshchilov &amp; Hutter, 2017)</a>
+      <a href="https://arxiv.org/abs/1608.03983" target="_blank" rel="noopener">SGDR: Cosine Annealing Learning Rate (Loshchilov &amp; Hutter, 2016)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { clamp } = window.BookUI;
+
+  /* ---------------- Widget 05A: 2D Optimizer Trajectory ---------------- */
+  const A = 0.25, B = 8.0, CX = 1.8, CY = 0.5, X0 = -2.8, Y0 = 2.2;
+  const XMIN = -3.4, XMAX = 2.9, YMIN = -2.2, YMAX = 2.8;
+  const PX0 = 46, PW = 632, PY0 = 16, PH = 270;
+  const mx = x => PX0 + ((x - XMIN) / (XMAX - XMIN)) * PW;
+  const my = y => PY0 + PH - ((y - YMIN) / (YMAX - YMIN)) * PH;
+  const lossFn = (x, y) => 0.5 * (A * (x - CX) ** 2 + B * (y - CY) ** 2);
+
+  const optState = { lr: 0.21, wd: 0.50, steps: 45, show: { sgd: true, adam: true, adamw: true } };
+  const elLr = document.getElementById('c05-lr');
+  const elWd = document.getElementById('c05-wd');
+  const elSteps = document.getElementById('c05-steps');
+  const optPresets = [...document.querySelectorAll('[data-c05-opt-preset]')];
+  const legItems = [...document.querySelectorAll('[data-c05-toggle]')];
+
+  function buildOptGrid() {
+    const g = document.getElementById('c05-opt-grid');
+    let html = '';
+    html += `<line x1="${PX0}" y1="${my(0).toFixed(1)}" x2="${PX0 + PW}" y2="${my(0).toFixed(1)}" stroke="#d0d6d2" stroke-width="1"/>`;
+    html += `<line x1="${mx(0).toFixed(1)}" y1="${PY0}" x2="${mx(0).toFixed(1)}" y2="${PY0 + PH}" stroke="#d0d6d2" stroke-width="1"/>`;
+    const levels = [0.18, 0.7, 1.8, 4.0, 8.0, 14.0, 22.0];
+    const sx = PW / (XMAX - XMIN);
+    const sy = PH / (YMAX - YMIN);
+    for (const c of levels) {
+      const rx = Math.sqrt((2 * c) / A) * sx;
+      const ry = Math.sqrt((2 * c) / B) * sy;
+      html += `<ellipse cx="${mx(CX).toFixed(1)}" cy="${my(CY).toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" fill="none" stroke="#c5dbd1" stroke-width="1" stroke-dasharray="${c > 8 ? '3,3' : 'none'}"/>`;
+    }
+    html += `<circle cx="${mx(0).toFixed(1)}" cy="${my(0).toFixed(1)}" r="4.5" fill="none" stroke="#526365" stroke-width="1.3"/>`;
+    html += `<text x="${(mx(0) + 7).toFixed(1)}" y="${(my(0) + 12).toFixed(1)}" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">⊕(0,0) 衰减原点</text>`;
+    html += `<circle cx="${mx(CX).toFixed(1)}" cy="${my(CY).toFixed(1)}" r="5" fill="#162425"/>`;
+    html += `<text x="${(mx(CX) + 8).toFixed(1)}" y="${(my(CY) - 7).toFixed(1)}" font-size="10" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">★ 最优点 (1.8,0.5)</text>`;
+    html += `<circle cx="${mx(X0).toFixed(1)}" cy="${my(Y0).toFixed(1)}" r="4.5" fill="#ffffff" stroke="#162425" stroke-width="2"/>`;
+    html += `<text x="${(mx(X0) + 7).toFixed(1)}" y="${(my(Y0) - 6).toFixed(1)}" font-size="9.5" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">起点</text>`;
+    g.innerHTML = html;
+  }
+
+  function simulate(mode, lr, wd, steps) {
+    let x = X0, y = Y0, m_x = 0, m_y = 0, v_x = 0, v_y = 0;
+    const b1 = 0.85, b2 = 0.95, eps = 1e-8;
+    const pts = [[x, y]];
+    let diverged = false;
+    for (let t = 1; t <= steps; t++) {
+      const gx = A * (x - CX), gy = B * (y - CY);
+      if (mode === 'sgd') {
+        x -= lr * (gx + wd * x);
+        y -= lr * (gy + wd * y);
+      } else if (mode === 'adam') {
+        const g1 = gx + wd * x, g2 = gy + wd * y;
+        m_x = b1 * m_x + (1 - b1) * g1;
+        m_y = b1 * m_y + (1 - b1) * g2;
+        v_x = b2 * v_x + (1 - b2) * g1 * g1;
+        v_y = b2 * v_y + (1 - b2) * g2 * g2;
+        x -= lr * (m_x / (1 - b1 ** t)) / (Math.sqrt(v_x / (1 - b2 ** t)) + eps);
+        y -= lr * (m_y / (1 - b1 ** t)) / (Math.sqrt(v_y / (1 - b2 ** t)) + eps);
+      } else {
+        m_x = b1 * m_x + (1 - b1) * gx;
+        m_y = b1 * m_y + (1 - b1) * gy;
+        v_x = b2 * v_x + (1 - b2) * gx * gx;
+        v_y = b2 * v_y + (1 - b2) * gy * gy;
+        x = x * (1 - lr * wd) - lr * (m_x / (1 - b1 ** t)) / (Math.sqrt(v_x / (1 - b2 ** t)) + eps);
+        y = y * (1 - lr * wd) - lr * (m_y / (1 - b1 ** t)) / (Math.sqrt(v_y / (1 - b2 ** t)) + eps);
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(y) > 15 || Math.abs(x) > 15) {
+        diverged = true;
+        pts.push([clamp(x, -15, 15), clamp(y, -15, 15)]);
+        break;
+      }
+      pts.push([x, y]);
+    }
+    return { pts, diverged };
+  }
+
+  function renderOpt() {
+    const { lr, wd, steps, show } = optState;
+    elLr.value = String(lr);
+    elWd.value = String(wd);
+    elSteps.value = String(steps);
+    document.getElementById('c05-lr-val').textContent = lr.toFixed(3).replace(/0$/, '');
+    document.getElementById('c05-wd-val').textContent = wd.toFixed(2);
+    document.getElementById('c05-steps-val').textContent = String(steps);
+
+    const rSgd = simulate('sgd', lr, wd, steps);
+    const rAdam = simulate('adam', lr, wd, steps);
+    const rAdamW = simulate('adamw', lr, wd, steps);
+
+    const drawPath = (res, color, dashed) => {
+      const d = res.pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${mx(p[0]).toFixed(1)},${my(p[1]).toFixed(1)}`).join(' ');
+      let dots = '';
+      for (let i = 1; i < res.pts.length; i += Math.max(1, Math.floor(steps / 14))) {
+        dots += `<circle cx="${mx(res.pts[i][0]).toFixed(1)}" cy="${my(res.pts[i][1]).toFixed(1)}" r="2.1" fill="${color}" fill-opacity="0.75"/>`;
+      }
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" ${dashed ? 'stroke-dasharray="5,3"' : ''}/>${dots}`;
+    };
+    const drawEnd = (res, color, label) => {
+      const [ex, ey] = res.pts[res.pts.length - 1];
+      const cx = mx(ex).toFixed(1), cy = my(ey).toFixed(1);
+      return `<circle cx="${cx}" cy="${cy}" r="4.8" fill="${color}" stroke="#ffffff" stroke-width="1.6"/>` +
+             `<text x="${(Number(cx) + 6).toFixed(1)}" y="${(Number(cy) + (label === 'Adam+L2' ? 14 : -7)).toFixed(1)}" font-size="9.5" font-weight="700" fill="${color}" font-family="ui-monospace, monospace">${label}</text>`;
+    };
+
+    let pHtml = '', mHtml = '';
+    if (show.sgd) { pHtml += drawPath(rSgd, '#a64624', false); mHtml += drawEnd(rSgd, '#a64624', 'SGD'); }
+    if (show.adam) { pHtml += drawPath(rAdam, '#235789', wd === 0); mHtml += drawEnd(rAdam, '#235789', 'Adam+L2'); }
+    if (show.adamw) { pHtml += drawPath(rAdamW, '#0f6b61', false); mHtml += drawEnd(rAdamW, '#0f6b61', 'AdamW'); }
+    document.getElementById('c05-opt-paths').innerHTML = pHtml;
+    document.getElementById('c05-opt-marks').innerHTML = mHtml;
+
+    const fmtEnd = r => {
+      if (r.diverged) return '震荡发散！';
+      const [x, y] = r.pts[r.pts.length - 1];
+      return `(${x.toFixed(2)}, ${y.toFixed(2)}) · ${lossFn(x, y).toFixed(3)}`;
+    };
+    document.getElementById('c05-st-sgd').textContent = fmtEnd(rSgd);
+    document.getElementById('c05-st-adam').textContent = fmtEnd(rAdam);
+    document.getElementById('c05-st-adamw').textContent = fmtEnd(rAdamW);
+    document.getElementById('c05-st-sgd-card').classList.toggle('warn', rSgd.diverged || lr * (B + wd) > 1.75);
+
+    const ea = rAdam.pts[rAdam.pts.length - 1], ew = rAdamW.pts[rAdamW.pts.length - 1];
+    const gap = Math.hypot(ea[0] - ew[0], ea[1] - ew[1]);
+    document.getElementById('c05-st-gap').textContent = gap < 1e-4 ? '0.000（完全重合）' : gap.toFixed(3);
+
+    const note = document.getElementById('c05-opt-note');
+    if (rSgd.diverged || lr * (B + wd) >= 2.0) {
+      note.textContent = `触发稳定极限！因为 η·(b + λ) = ${(lr * (B + wd)).toFixed(2)} ≥ 2.0，SGD 在陡峭 y 轴上发散；而 Adam 与 AdamW 凭借二阶矩归一化依旧稳健。`;
+    } else if (wd === 0) {
+      note.textContent = '当 λ = 0 时，Adam+L2 与 AdamW 在数学上完全等价，蓝虚线与绿实线严丝合缝地重合在一起。';
+    } else {
+      note.textContent = `当前 λ = ${wd.toFixed(2)}：Adam+L2 的正则项被分母 √v̂ 扭曲，在平坦 x 轴上被过度拖向原点；AdamW 用独立衰减 (1 − ηλ) 直接等比例收缩，两条轨迹明显分叉。`;
+    }
+  }
+
+  optPresets.forEach(btn => btn.addEventListener('click', () => {
+    optPresets.forEach(b => b.classList.toggle('is-active', b === btn));
+    const k = btn.dataset.c05OptPreset;
+    if (k === 'nowd') { optState.lr = 0.21; optState.wd = 0.0; optState.steps = 45; }
+    if (k === 'std') { optState.lr = 0.21; optState.wd = 0.5; optState.steps = 45; }
+    if (k === 'strong') { optState.lr = 0.20; optState.wd = 0.8; optState.steps = 55; }
+    if (k === 'osc') { optState.lr = 0.235; optState.wd = 0.4; optState.steps = 40; }
+    renderOpt();
+  }));
+  elLr.addEventListener('input', () => { optState.lr = Number(elLr.value); renderOpt(); });
+  elWd.addEventListener('input', () => { optState.wd = Number(elWd.value); renderOpt(); });
+  elSteps.addEventListener('input', () => { optState.steps = Number(elSteps.value); renderOpt(); });
+  legItems.forEach(el => el.addEventListener('click', () => {
+    const k = el.dataset.c05Toggle;
+    optState.show[k] = !optState.show[k];
+    el.classList.toggle('is-off', !optState.show[k]);
+    renderOpt();
+  }));
+  buildOptGrid();
+  renderOpt();
+
+  /* ---------------- Widget 05B: LR Schedule Explorer ---------------- */
+  const lrState = { total: 20000, warmup: 1000, maxLr: 6e-4, minRatio: 0.10, cur: 6000, sched: 'cosine' };
+  const elTot = document.getElementById('c05-tot');
+  const elWu = document.getElementById('c05-wu');
+  const elMlr = document.getElementById('c05-mlr');
+  const elMinr = document.getElementById('c05-minr');
+  const elCur = document.getElementById('c05-cur');
+  const schedBtns = [...document.querySelectorAll('[data-c05-sched]')];
+
+  function evalLr(t, s) {
+    const minLr = s.maxLr * s.minRatio;
+    if (s.warmup > 0 && t <= s.warmup) return s.maxLr * (t / s.warmup);
+    if (s.sched === 'constant') return s.maxLr;
+    if (t >= s.total) return minLr;
+    const span = Math.max(1, s.total - s.warmup);
+    const r = (t - s.warmup) / span;
+    return minLr + 0.5 * (s.maxLr - minLr) * (1 + Math.cos(Math.PI * r));
+  }
+
+  function renderLr() {
+    lrState.warmup = Math.min(lrState.warmup, Math.floor(lrState.total * 0.5));
+    elWu.max = String(Math.floor(lrState.total * 0.5));
+    elWu.value = String(lrState.warmup);
+    lrState.cur = clamp(lrState.cur, 0, lrState.total);
+    elCur.max = String(lrState.total);
+    elCur.value = String(lrState.cur);
+    elMinr.disabled = lrState.sched === 'constant';
+
+    document.getElementById('c05-tot-val').textContent = lrState.total.toLocaleString('en-US');
+    document.getElementById('c05-wu-val').textContent = lrState.warmup.toLocaleString('en-US');
+    document.getElementById('c05-mlr-val').textContent = lrState.maxLr.toExponential(1);
+    document.getElementById('c05-minr-val').textContent = lrState.sched === 'constant' ? 'N/A' : lrState.minRatio.toFixed(2);
+    document.getElementById('c05-cur-val').textContent = lrState.cur.toLocaleString('en-US');
+
+    schedBtns.forEach(b => b.classList.toggle('is-active', b.dataset.c05Sched === lrState.sched));
+
+    const x0 = 60, y0 = 20, w = 610, h = 180;
+    const yMax = lrState.maxLr * 1.15;
+    const sx = t => x0 + (t / lrState.total) * w;
+    const sy = v => y0 + h - (v / yMax) * h;
+    const wuX = sx(lrState.warmup);
+    const curLr = evalLr(lrState.cur, lrState);
+    const minLr = lrState.sched === 'constant' ? lrState.maxLr : lrState.maxLr * lrState.minRatio;
+    const showMinLine = lrState.sched === 'cosine' && lrState.minRatio > 0;
+
+    const samples = 140;
+    let pts = '';
+    for (let i = 0; i <= samples; i++) {
+      const t = (i / samples) * lrState.total;
+      pts += `${sx(t).toFixed(1)},${sy(evalLr(t, lrState)).toFixed(1)} `;
+    }
+    const areaD = `M${x0},${y0 + h} L${pts.trim().split(' ').join(' L')} L${x0 + w},${y0 + h} Z`;
+
+    const isWarmup = lrState.warmup > 0 && lrState.cur <= lrState.warmup;
+    const phaseText = isWarmup ? 'Linear Warmup' : (lrState.sched === 'cosine' ? 'Cosine Decay' : 'Constant Plateau');
+    const badge = document.getElementById('c05-phase');
+    badge.textContent = phaseText;
+    badge.classList.toggle('is-warm', isWarmup);
+
+    const svg = document.getElementById('c05-lr-svg');
+    svg.innerHTML = `
+      <rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#faf9f6" stroke="#c2cac4"/>
+      ${lrState.warmup > 0 ? `<rect x="${x0}" y="${y0}" width="${(wuX - x0).toFixed(1)}" height="${h}" fill="#f8ede6" fill-opacity="0.75"/>` : ''}
+      ${lrState.warmup > 0 ? `<line x1="${wuX.toFixed(1)}" y1="${y0}" x2="${wuX.toFixed(1)}" y2="${y0 + h}" stroke="#a64624" stroke-dasharray="4,3" stroke-width="1.2"/>` : ''}
+      <line x1="${x0}" y1="${sy(lrState.maxLr).toFixed(1)}" x2="${x0 + w}" y2="${sy(lrState.maxLr).toFixed(1)}" stroke="#dde1dc" stroke-dasharray="3,3"/>
+      ${showMinLine ? `<line x1="${x0}" y1="${sy(minLr).toFixed(1)}" x2="${x0 + w}" y2="${sy(minLr).toFixed(1)}" stroke="#dde1dc" stroke-dasharray="3,3"/>` : ''}
+      <path d="${areaD}" fill="#0f6b61" fill-opacity="0.11"/>
+      <polyline points="${pts}" fill="none" stroke="#0f6b61" stroke-width="2.6"/>
+      <line x1="${sx(lrState.cur).toFixed(1)}" y1="${y0}" x2="${sx(lrState.cur).toFixed(1)}" y2="${y0 + h}" stroke="#a64624" stroke-width="1.6"/>
+      <circle cx="${sx(lrState.cur).toFixed(1)}" cy="${sy(curLr).toFixed(1)}" r="5.2" fill="#a64624" stroke="#ffffff" stroke-width="1.8"/>
+      <text x="${x0 - 8}" y="${(sy(lrState.maxLr) + 4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">${lrState.maxLr.toExponential(1)}</text>
+      ${showMinLine ? `<text x="${x0 - 8}" y="${(sy(minLr) + 4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">${minLr.toExponential(1)}</text>` : ''}
+      <text x="${x0 - 8}" y="${y0 + h + 4}" text-anchor="end" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="${x0}" y="${y0 + h + 18}" text-anchor="middle" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="${x0 + w / 2}" y="${y0 + h + 18}" text-anchor="middle" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">${(lrState.total / 2).toLocaleString('en-US')}</text>
+      <text x="${x0 + w}" y="${y0 + h + 18}" text-anchor="middle" font-size="9.5" fill="#526365" font-family="ui-monospace, monospace">${lrState.total.toLocaleString('en-US')}</text>
+      <text x="${x0 + w / 2}" y="${y0 + h + 36}" text-anchor="middle" font-size="10.5" fill="#526365" font-family="-apple-system, sans-serif">训练步数 step（暖色阴影区为 Linear Warmup）</text>
+    `;
+
+    document.getElementById('c05-st-lr').textContent = curLr.toExponential(2);
+    document.getElementById('c05-st-phase').textContent = phaseText;
+    document.getElementById('c05-st-wupct').textContent = ((lrState.warmup / lrState.total) * 100).toFixed(1) + '%';
+    document.getElementById('c05-st-end').textContent = minLr.toExponential(2);
+  }
+
+  schedBtns.forEach(b => b.addEventListener('click', () => { lrState.sched = b.dataset.c05Sched; renderLr(); }));
+  elTot.addEventListener('input', () => { lrState.total = Number(elTot.value); renderLr(); });
+  elWu.addEventListener('input', () => { lrState.warmup = Number(elWu.value); renderLr(); });
+  elMlr.addEventListener('input', () => { lrState.maxLr = Number(elMlr.value) * 1e-4; renderLr(); });
+  elMinr.addEventListener('input', () => { lrState.minRatio = Number(elMinr.value); renderLr(); });
+  elCur.addEventListener('input', () => { lrState.cur = Number(elCur.value); renderLr(); });
+  renderLr();
+})();
+</script>
+</body>
+</html>

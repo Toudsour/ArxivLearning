@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 02 章　Tokenizer 与 Embedding：把文字变成数字向量 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 02 scoped styles */
+  .c02-input-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 0.65rem;
+  }
+  .c02-input-row input[type="text"] {
+    flex: 1 1 260px;
+    background: var(--surface);
+    border: 1.5px solid var(--line-strong);
+    border-radius: 6px;
+    padding: 0.38rem 0.65rem;
+    font: 0.92rem/1.4 var(--mono);
+    color: var(--ink);
+  }
+  .c02-input-row input[type="text"]:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .c02-tokens {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.32rem;
+    padding: 0.55rem;
+    min-height: 3.4rem;
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    align-content: flex-start;
+  }
+  .c02-chip {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.1rem;
+    padding: 0.22rem 0.38rem;
+    border-radius: 5px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font: 600 0.8rem/1.2 var(--mono);
+    color: var(--ink);
+    transition: background 0.15s, border-color 0.15s, transform 0.12s;
+  }
+  .c02-chip small {
+    font: 500 0.63rem/1.15 var(--mono);
+    color: var(--muted);
+    margin-top: 0.1rem;
+  }
+  .c02-chip.is-frag {
+    border-style: dashed;
+    background: #f4f5f2;
+    color: var(--muted);
+  }
+  .c02-chip.is-merged {
+    background: var(--tint);
+    border-color: var(--tint-border);
+    color: var(--accent-dark);
+  }
+  .c02-chip.is-new {
+    background: var(--accent);
+    border-color: var(--accent-dark);
+    color: #fff;
+    transform: scale(1.04);
+  }
+  .c02-chip.is-new small { color: #d6efe9; }
+  .c02-chip.is-pair-l {
+    background: var(--warm-bg);
+    border: 2px solid var(--warm);
+    border-right-style: dashed;
+    border-top-right-radius: 2px;
+    border-bottom-right-radius: 2px;
+    color: var(--warm);
+  }
+  .c02-chip.is-pair-r {
+    background: var(--warm-bg);
+    border: 2px solid var(--warm);
+    border-left-style: dashed;
+    border-top-left-radius: 2px;
+    border-bottom-left-radius: 2px;
+    color: var(--warm);
+    margin-left: -0.22rem;
+  }
+  .c02-chip.is-pair-l small, .c02-chip.is-pair-r small { color: var(--warm); }
+  .c02-subgrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 0.85rem;
+    margin-top: 0.75rem;
+  }
+  .c02-panel {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.55rem 0.72rem;
+    background: var(--surface);
+  }
+  .c02-panel-title {
+    font: 700 0.76rem/1.3 var(--sans);
+    color: var(--accent-dark);
+    letter-spacing: 0.03em;
+    margin-bottom: 0.4rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.4rem;
+  }
+  .c02-pair-list { display: grid; gap: 0.28rem; font: 600 0.78rem/1.4 var(--mono); }
+  .c02-pair-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.18rem 0.42rem;
+    border-radius: 4px;
+    background: var(--surface-soft);
+    color: var(--ink-soft);
+  }
+  .c02-pair-item.is-top {
+    background: var(--warm-bg);
+    border: 1px solid var(--warm-border);
+    color: var(--warm);
+  }
+  .c02-log {
+    margin-top: 0.5rem;
+    font: 500 0.74rem/1.55 var(--mono);
+    color: var(--muted);
+    max-height: 4.9rem;
+    overflow-y: auto;
+    border-top: 1px dashed var(--line);
+    padding-top: 0.35rem;
+  }
+  .c02-cmp .bar-row { grid-template-columns: 8.6rem minmax(0, 1fr) 4.4rem; font-size: 0.76rem; }
+  .c02-bar-muted { background: #6b7d7f !important; }
+  .c02-status-line {
+    font-size: 0.8rem;
+    color: var(--muted);
+    margin: 0.45rem 0 0;
+  }
+  .c02-status-line strong { color: var(--warm); }
+  @media (max-width: 720px) {
+    .c02-subgrid { grid-template-columns: 1fr; }
+    .c02-cmp .bar-row { grid-template-columns: 7rem minmax(0, 1fr) 3.8rem; }
+  }
+</style>
+</head>
+<body data-chapter="2">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 01 篇 · 第 02 章</div>
+    <h1>Tokenizer 与 Embedding：把文字变成数字向量</h1>
+    <p class="lead-q"><strong>核心问题：</strong>神经网络只认识数字，中英文、空格、Emoji 和代码是怎么被切开并编码的？</p>
+    <p class="ch-intro">上一章我们暂时把文本直接当成了“小猫”“天气”这样的抽象 Token。到了真实世界，模型必须同时吞下英文缩写、中文生僻字、缩进空格、多位数和 Emoji。这一章看 GPT-2 如何用 Byte-level Byte-Pair Encoding (BPE) 彻底消灭未知词，再通过 Embedding 查表和位置编码，把离散编号变成可微的连续向量。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 01 章</b></span>
+      <span>代表模型：<b>GPT-2 (2019)</b></span>
+      <span><a href="#c02-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>神经网络的内部世界里没有汉字，也没有字母，只有浮点数矩阵乘法。要把一句 <code>Hello 世界! 🚀</code> 送进 Transformer，必须经过两道“安检门”：第一道是 <strong>Tokenizer</strong>，负责把字符串切分成整数编号序列（例如 <code>[15496, 220, ...]</code>）；第二道是 <strong>Embedding</strong>，负责把每个整数编号翻译成一维稠密向量，并贴上“它排在第几位”的位置标签。</p>
+
+  <h2 id="s1"><span class="sec-tag">02.1</span>Byte-level BPE 的合并过程</h2>
+
+  <p><strong>Byte-Pair Encoding (BPE)</strong> 最初是 1994 年的数据压缩算法，2015 年被 Sennrich 等人引入神经机器翻译。它的核心思想非常朴素：<strong>不断找出文本里出现次数最多的相邻符号对，把它们打包成一个新符号。</strong></p>
+
+  <p>但 GPT-2 论文第 2.2 节指出了一个尴尬的事实：早期 BPE 虽然名字里带着 Byte，实际代码却直接跑在 Unicode 码点上。如果想让模型对互联网上的任意字符串（多国语言、数学符号、古文字、Emoji）都不吐出 <code>&lt;UNK&gt;</code>，光基础词表就必须塞进超过 <strong>130,000</strong> 个 Unicode 字符——还没开始做任何合并，就把 32K～64K 的词表预算撑爆了。</p>
+
+  <p>GPT-2 的破局极其干净：<strong>把 BPE 真正降到 UTF-8 字节层（Byte-level BPE）。</strong>在 UTF-8 编码下，地球上任何合法文本最终都只是 <code>0</code> 到 <code>255</code> 的字节流：</p>
+  <ul>
+    <li>1 个常见 ASCII 字符占 <strong>1 字节</strong>：<code>A</code> → <code>0x41</code></li>
+    <li>1 个常用汉字占 <strong>3 字节</strong>：<code>猫</code> → <code>0xE7 0x8C 0xAB</code></li>
+    <li>1 个 Emoji 占 <strong>4 字节</strong>：<code>🚀</code> → <code>0xF0 0x9F 0x9A 0x80</code></li>
+  </ul>
+
+  <p>因此，基础词表只需要 <strong>256</strong> 个原始字节（ID <code>0–255</code>）。无论遇到多冷门的甲骨文还是明年新发布的 Emoji，最坏情况也只是退化成几个原始字节——<strong><code>&lt;UNK&gt;</code> 从此彻底消失！</strong>从 256 个字节起步，GPT-2 在 40 GB 的 WebText 语料上循环执行以下 4 步：</p>
+  <ol>
+    <li>统计当前语料中所有相邻 Token 对 <code>(a, b)</code> 的出现频次（不跨越词块边界）。</li>
+    <li>选出频次最高的相邻对 <code>(a*, b*)</code>，赋予一个新 ID（从 <code>256</code> 开始递增）。</li>
+    <li>把合并规则 <code>(a*, b*) → new_id</code> 追加进有序规则表 <code>merges</code>。</li>
+    <li>将语料中所有相邻的 <code>(a*, b*)</code> 替换为 <code>new_id</code>，重复直到达到目标轮数。</li>
+  </ol>
+
+  <p>GPT-2 一共跑了恰好 <strong>50,000</strong> 轮合并，最后再添 1 个特殊文档分隔符 <code>&lt;|endoftext|&gt;</code>（ID <code>50256</code>），于是得到了那个全行业倒背如流的数字：<strong><code>256 + 50,000 + 1 = 50,257</code></strong>。</p>
+
+  <h3>手算例子：把 “banana bandana” 合并 3 轮</h3>
+  <p>为了看清高频对如何逐轮生长，我们用 14 个 ASCII 字节的 <code>"banana bandana"</code>（用 <code>␠</code> 表示空格，ID <code>32</code>）手算 3 轮：</p>
+  <ul>
+    <li><strong>初始（14 Tokens）：</strong><code>b a n a n a ␠ b a n d a n a</code>（ID 为各自 ASCII 字节码）。统计相邻对：<code>(a,n)</code> 出现 4 次，<code>(n,a)</code> 3 次，<code>(b,a)</code> 2 次，其余各 1 次。</li>
+    <li><strong>第 1 轮（10 Tokens）：</strong>合并 <code>(a, n) → 256 [an]</code>（频次 4），得到 <code>b [an] [an] a ␠ b [an] d [an] a</code>。</li>
+    <li><strong>第 2 轮（8 Tokens）：</strong>此时 <code>(b, an)</code> 与 <code>(an, a)</code> 并列出现 2 次，按首次出现合并 <code>(b, an) → 257 [ban]</code>，得到 <code>[ban] [an] a ␠ [ban] d [an] a</code>。</li>
+    <li><strong>第 3 轮（6 Tokens）：</strong>合并 <code>(an, a) → 258 [ana]</code>（频次 2），得到 <code>[ban] [ana] ␠ [ban] d [ana]</code>。</li>
+  </ul>
+  <p>短短 3 轮，序列长度从 14 压到 6（压缩比 2.33×），而且新生成的 Token 还能继续参与下一轮合并（递归长出更长的常见词根）。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：编码 (Encode) 看“合并优先级”，不看新句子频次！</div>
+    <p>初学者最常踩的一个坑，是以为拿训练好的 Tokenizer 去切新句子时，也是“在新句子里找最高频对合并”。<strong>错！</strong>训练结束后，<code>merges</code> 是一张按诞生顺序排好的规则表（<code>rank = 0</code> 到 <code>49,999</code>）。编码新文本时，算法反复查找当前序列里<strong>在 <code>merges</code> 表中 rank 最小（最早学会）</strong>的相邻对来合并，直到没有任何相邻对出现在表里为止。另外，GPT-2 源码用 <code>bytes_to_unicode()</code> 把空格（<code>0x20</code>）、换行（<code>0x0A</code>）和控制字节一一映射成可打印的 Unicode 字符（空格变成 <code>Ġ</code>，换行变成 <code>Ċ</code>），这就是为什么翻看 GPT-2 词表会满眼都是 <code>Ġthe</code> 和 <code>Ġdog</code>。</p>
+  </div>
+
+  <!-- Interactive Widget 1 -->
+  <section class="widget" id="c02-demo1">
+    <span class="widget-kicker">交互演示 01 · Byte-level BPE 合并动画</span>
+    <h3>把任意文本拆成 UTF-8 字节，单步观察 BPE 如何“捏”出 Token</h3>
+    <p class="widget-desc">本演示运行的是<strong>单句迷你 BPE 训练</strong>：先通过浏览器原生 <code>TextEncoder</code> 将文本转为真实 UTF-8 字节，再按最高频相邻对逐轮合并（赤陶色虚线框标出下一轮即将合并的对；虚线灰框表示尚未拼成完整汉字/Emoji 的原始字节碎片）。</p>
+    <div class="c02-input-row">
+      <input type="text" id="c02-input" maxlength="100" value="Hello 世界! 世界 2026 🚀" aria-label="输入要进行 BPE 合并演示的文本">
+      <button type="button" class="btn-w is-active" id="c02-step">单步合并</button>
+      <button type="button" class="btn-w" id="c02-run">运行全部</button>
+      <button type="button" class="btn-w" id="c02-reset">重置</button>
+    </div>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c02-pre-0">中英 + Emoji</button>
+      <button type="button" class="btn-w" id="c02-pre-1">banana bandana</button>
+      <button type="button" class="btn-w" id="c02-pre-2">中文重复</button>
+      <button type="button" class="btn-w" id="c02-pre-3">Python 代码</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c02-tokens" id="c02-tokens"></div>
+      <p class="c02-status-line" id="c02-status"></p>
+      <div class="c02-subgrid">
+        <div class="c02-panel">
+          <div class="c02-panel-title"><span>高频相邻对（Top 5）</span><span id="c02-pair-hint">频次</span></div>
+          <div class="c02-pair-list" id="c02-pairs"></div>
+          <div class="c02-log" id="c02-log"></div>
+        </div>
+        <div class="c02-panel c02-cmp">
+          <div class="c02-panel-title"><span>不同词表风格 Token 数对比</span><span>教学估算</span></div>
+          <div id="c02-cmp-bars"></div>
+          <p class="widget-note" style="margin-top:0.5rem">说明：原始字节数为精确值；“50K 英文为主”与“150K 多语言”基于当前文本的英文词/汉字/数字/Emoji 构成做启发式估算，用于直观对比中文在早期小词表下的长度膨胀。</p>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>Unicode 码点数</small>
+        <strong id="c02-st-chars">0</strong>
+      </div>
+      <div class="stat-card">
+        <small>UTF-8 原始字节</small>
+        <strong id="c02-st-bytes">0</strong>
+      </div>
+      <div class="stat-card">
+        <small>当前 Token 数</small>
+        <strong id="c02-st-toks">0</strong>
+      </div>
+      <div class="stat-card">
+        <small>已合并轮数 / 压缩比</small>
+        <strong id="c02-st-ratio">0 / 1.00×</strong>
+      </div>
+    </div>
+  </section>
+
+  <h2 id="s2"><span class="sec-tag">02.2</span>Pre-tokenization 与特殊 Token</h2>
+
+  <p>如果把整段 UTF-8 字节流直接喂给 BPE，OpenAI 团队在 GPT-2 论文中很快发现了一个恼人的现象：因为 <code>dog</code> 经常挨着标点出现，贪心算法会把 <code>dog.</code>、<code>dog!</code>、<code>dog?</code> 合并成三个彼此独立的 Token！这不仅浪费了宝贵的词表槽位，还强迫模型分别学习三个本来共享“狗”语义的向量。</p>
+
+  <p>解决办法叫做 <strong>Pre-tokenization（预切分）</strong>：在跑 BPE 之前，先用一条正则表达式把文本切成互不跨越的小块（chunk），只允许在每个 chunk 内部做合并。GPT-2 的正则核心规则可以简化为几条分支：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>REGEX · GPT-2 PRE-TOKENIZATION</span><button type="button" class="code-copy">复制</button></div>
+<pre>'s|'t|'re|'ve|'m|'ll|'d   # 单独切出常见英文缩写后缀
+| ?\p{L}+                 # 可选 1 个前导空格 + 连续字母（允许把空格粘在词头）
+| ?\p{N}+                 # 可选 1 个前导空格 + 连续数字
+| ?[^\s\p{L}\p{N}]+       # 可选 1 个前导空格 + 标点或符号
+| \s+(?!\S)|\s+           # 保留其余连续空白字符（如换行与多空格缩进）</pre>
+  </div>
+
+  <p>注意 GPT-2 论文里特意提到的“<strong>空格例外</strong>”：禁止跨字符类别合并，但允许把<strong>单个前导空格</strong>粘到词头（所以 <code>" the"</code> 是一个整 Token <code>Ġthe</code>，而不是 <code>" "</code> + <code>"the"</code>）。这大幅提高了压缩率，却也埋下了三个经典的工程怪癖：</p>
+  <ul>
+    <li><strong>末尾空格陷阱：</strong><code>"apple"</code> 和 <code>" apple"</code> 是两个完全不同的 Token ID。如果在 Prompt 末尾顺手多打了一个空格，模型被迫从“一个没有前导空格的词”开始续写，输出分布可能莫名变差。</li>
+    <li><strong>多位数算术为何容易翻车：</strong>因为 <code>?\p{N}+</code> 允许任意长度的数字粘在一起，GPT-2 会按语料频次把 <code>123456</code> 切成 <code>123 | 456</code>，却把 <code>123457</code> 切成 <code>12 | 345 | 7</code>。当个位、十位、百位不再对齐，模型连两数相加都要苦苦猜位数。因此后续新一代 Tokenizer 都会专门限制数字合并——要么限制最多 3 位（如 GPT-4 / Llama 3 风格），要么干脆把每个数字拆成单数字 Token（如 DeepSeek / Qwen 风格）。</li>
+    <li><strong>中文与代码缩进的 Token 税：</strong>GPT-2 主要训在英文 WebText 上，很多汉字甚至没凑齐完整 3 字节合并，1 个汉字常要消耗 2～3 个 Token；同时 4 个连续缩进空格会被切成 4 个独立空格 Token。为此现代模型普遍大幅扩充多语言词表并合并常见缩进——例如 <strong>Llama 3</strong> 将词表扩至 <strong>128K</strong>（英文压缩率从 3.17 提升到 3.94 字符/Token），<strong>Qwen2.5</strong> 则使用 <strong>151,643</strong> 个常规 Token 加 <strong>22</strong> 个控制 Token，让中文压缩率大幅改善。</li>
+  </ul>
+
+  <h3>特殊 Token 与 SentencePiece / Unigram</h3>
+  <p>除了常规文本，模型还需要<strong>特殊 Token (Special Tokens)</strong> 来标记结构边界。它们绕过 BPE 合并，拥有专属的保留 ID。GPT-2 只有 1 个 <code>&lt;|endoftext|&gt;</code>，用来隔开预训练时拼接在同一个 1,024 长度窗口里的两篇无关文章；到了现代对话模型，还会加入 <code>&lt;|im_start|&gt;</code>、<code>&lt;|im_end|&gt;</code> 以及工具调用标记。</p>
+
+  <p>除了 BPE，工业界还常见另外两种子词方案，很多人容易把 <strong>SentencePiece</strong> 当成一种独立算法——其实它是一个由 Google (2018) 开发的<strong>无语言依赖切词框架</strong>，直接把空格替换成下划线符号 <code>▁</code> (U+2581) 保证严格无损可逆，内部同时支持 BPE 和 Unigram 两种算法：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>算法</th>
+          <th>构建方向</th>
+          <th>打分 / 筛选依据</th>
+          <th>代表模型</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>BPE</strong> (Byte-level)</td>
+          <td>自底向上（合并）</td>
+          <td>相邻对出现<strong>频次最高</strong></td>
+          <td>GPT-2 / GPT-4 / Llama 3 / Qwen / DeepSeek</td>
+        </tr>
+        <tr>
+          <td><strong>WordPiece</strong></td>
+          <td>自底向上（合并）</td>
+          <td>似然增益（近似 <code>freq(ab) / (freq(a)·freq(b))</code>）</td>
+          <td>BERT / DistilBERT</td>
+        </tr>
+        <tr>
+          <td><strong>Unigram LM</strong></td>
+          <td>自顶向下（裁剪）</td>
+          <td>先建超大候选词表，用 EM 算法迭代删去对语料总似然影响最小的 Token</td>
+          <td>T5 / XLNet / 早期 LLaMA (SentencePiece)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">02.3</span>Token Embedding 查表</h2>
+
+  <p>Tokenizer 交出了一串整数 ID，例如 <code>[15496, 995]</code>。为什么不能直接把整数塞进神经网络？因为整数自带<strong>虚假的序关系和距离</strong>——ID <code>15496</code> 既不是 ID <code>7748</code> 的“两倍”，ID <code>10</code> 和 ID <code>11</code> 在语义上也毫无亲缘关系。</p>
+
+  <p>正确的做法是先在概念上把 ID <var>i</var> 表示成一个长度为 <var>V</var> 的 <strong>One-Hot 向量</strong> <var>e</var><sub><var>i</var></sub>（只有第 <var>i</var> 个位置是 <code>1</code>，其余 <code>V − 1</code> 个位置全是 <code>0</code>），让所有词彼此正交、一视同仁；再把它乘上一张可学习的权重矩阵 <strong><var>W</var><sub>E</sub> ∈ ℝ<sup><var>V</var> × <var>d</var><sub>model</sub></sup></strong>：</p>
+
+  <div class="eq">
+    <var>x</var><sub>emb</sub> = <var>e</var><sub><var>i</var></sub> · <var>W</var><sub>E</sub> = <span class="hl-a"><var>W</var><sub>E</sub>[<var>i</var>, :]</span> ∈ ℝ<sup><var>d</var><sub>model</sub></sup>
+    <span class="eq-note">One-Hot 向量与矩阵相乘，在数学上严格等价于直接“按行号 <var>i</var> 查表取出第 <var>i</var> 行”。</span>
+  </div>
+
+  <p>在工程上，PyTorch 的 <code>nn.Embedding(V, d_model)</code> 当然不会傻傻去分配一个 99.998% 全是零的 50,257 维 One-Hot 向量再做乘法——它直接做一次内存索引 <code>W_E[idx]</code>，复杂度瞬间从 <var>O</var>(<var>V</var> · <var>d</var><sub>model</sub>) 降到 <var>O</var>(<var>d</var><sub>model</sub>)；反向传播时，也只把梯度累加回当前 batch 实际出现过的那些行。随着训练推进，语义相近的词（如“猫”和“狗”）的行向量会自动在 ℝ<sup><var>d</var><sub>model</sub></sup> 空间里越靠越近。</p>
+
+  <h3>算一笔参数账：GPT-2 Small 的 Embedding 有多大？</h3>
+  <p>以 GPT-2 Small（12 层，<code>d_model = 768</code>，<code>vocab_size = 50,257</code>，<code>n_ctx = 1,024</code>）为例：</p>
+  <ul>
+    <li><strong>Token Embedding (<var>W</var><sub>E</sub>)：</strong><code>50,257 × 768 = 38,597,376</code> ≈ <strong><code>38.60M</code></strong> 参数。</li>
+    <li><strong>Positional Embedding (<var>W</var><sub>P</sub>)：</strong><code>1,024 × 768 = 786,432</code> ≈ <strong><code>0.79M</code></strong> 参数。</li>
+    <li><strong>占比惊人：</strong>GPT-2 Small 的总参数量（论文表 2 记作 117M，按 50,257 词表与 <strong>Weight Tying</strong> 精确计算）为 <strong><code>124.44M</code></strong>。这意味着<strong>单单 <var>W</var><sub>E</sub> 一张查表，就吃掉了整个模型 <code>31.0%</code> 的参数！</strong></li>
+  </ul>
+  <p>顺便解释了前面一个现象：为什么 GPT-2 当年不敢把词表扩到 150K？如果在 <code>d_model = 768</code> 的小模型上塞一张 150K 词表，光 Embedding 就要吃掉 115M 参数，比 12 层 Transformer 主体还大！只有在几十 B 甚至几百 B 参数的现代大模型里，150K 词表的占比才降到 2% 左右，变得无比划算。此外，GPT-2 用了 <strong>Weight Tying（权重绑定）</strong>，让输出端把隐藏状态映回 50,257 维 Logits 的线性层直接复用 <var>W</var><sub>E</sub><sup>⊤</sup>，省下了整整另一份 38.60M 参数。</p>
+
+  <h2 id="s4"><span class="sec-tag">02.4</span>Learned Positional Embedding</h2>
+
+  <p>拿到 Token Embedding 后，我们把句子变成了形状 <code>[B, T, 768]</code> 的张量。现在先停下来想一个问题：<strong>把“狗 咬 人”和“人 咬 狗”喂进下一章要学的 Self-Attention，如果不告诉它谁在前、谁在后，会发生什么？</strong></p>
+
+  <p>与按时间一步步滚动的 RNN 不同，Transformer 的 Self-Attention 把所有 Token 打包成“一整袋向量”同时做两两比较（数学上具有<strong>置换等变性</strong>，Permutation Equivariance）。如果不加位置信息（也没有 Causal Mask），“狗 咬 人”和“人 咬 狗”里三个词算出来的相似度完全一样，输出只是换了位置——模型彻底分不清谁咬了谁！</p>
+
+  <p>GPT-2 采用了最直白的解决方案：再建一张<strong>可学习的绝对位置表 (Learned Positional Embedding)</strong> <var>W</var><sub>P</sub> ∈ ℝ<sup><var>n</var><sub>ctx</sub> × <var>d</var><sub>model</sub></sup>（<code>n_ctx = 1024</code>），第 <var>t</var> 个位置直接查出 <var>W</var><sub>P</sub>[<var>t</var>, :]，然后与 Token Embedding <strong>逐元素相加</strong>：</p>
+
+  <div class="eq">
+    <var>H</var><sub>0</sub>[<var>b</var>, <var>t</var>, :] = <var>W</var><sub>E</sub>[<var>X</var>[<var>b</var>, <var>t</var>], :] <span class="hl-w">+</span> <var>W</var><sub>P</sub>[<var>t</var>, :],
+    &nbsp;&nbsp;&nbsp;&nbsp; <var>t</var> ∈ {0, 1, …, <var>T</var> − 1}
+  </div>
+
+  <p>你可能会好奇：<strong>为什么是“相加”，而不是把两个向量“拼接 (Concat)”起来？</strong>因为拼接会让通道数直接翻倍（768 → 1,536），后续每一层矩阵乘法参数暴涨 4 倍；而从线性代数角度看，拼接其实等价于把词向量和位置向量各自在另一半补零后再相加。在 768 维这样的高维空间里，模型完全可以自己学会把“词义信息”和“位置信息”放进彼此近乎正交的子空间里，用简单的加法就能无损叠加，且一分额外算力都不用花。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 292" role="img" aria-label="One-Hot 矩阵乘法等价于 Embedding 查表并与位置向量相加的示意图">
+      <defs>
+        <marker id="c02-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c02-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Top branch: Token Embedding -->
+      <text x="20" y="24" font-size="11.5" font-weight="700" fill="#0a4f47">① Token Embedding：One-Hot × W_E ≡ 直接按行查表</text>
+
+      <!-- One-Hot vector -->
+      <rect x="20" y="42" width="118" height="28" rx="4" fill="#ffffff" stroke="#c2cac4"/>
+      <text x="35" y="60" text-anchor="middle" font-size="11" fill="#526365">0</text>
+      <text x="58" y="60" text-anchor="middle" font-size="11" fill="#526365">…</text>
+      <rect x="70" y="45" width="20" height="22" rx="3" fill="#0f6b61"/>
+      <text x="80" y="60" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1</text>
+      <text x="103" y="60" text-anchor="middle" font-size="11" fill="#526365">…</text>
+      <text x="125" y="60" text-anchor="middle" font-size="11" fill="#526365">0</text>
+      <text x="79" y="86" text-anchor="middle" font-size="10.5" fill="#526365">One-Hot eᵢ [1 × V]</text>
+      <text x="79" y="101" text-anchor="middle" font-size="10" fill="#0f6b61">仅第 i = 42 位为 1</text>
+
+      <text x="154" y="61" text-anchor="middle" font-size="16" font-weight="700" fill="#162425">×</text>
+
+      <!-- W_E matrix -->
+      <rect x="172" y="34" width="166" height="122" rx="6" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="255" y="51" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">W_E  [50,257 × 768]</text>
+      <line x1="172" y1="58" x2="338" y2="58" stroke="#dde1dc"/>
+      <text x="255" y="75" text-anchor="middle" font-size="10" fill="#526365">行 0 : [ 0.02, −0.11, … ]</text>
+      <text x="255" y="90" text-anchor="middle" font-size="10" fill="#526365">⋮</text>
+      <rect x="178" y="97" width="154" height="22" rx="3" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="255" y="112" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47">行 42: [ 0.41, 0.18, … ]</text>
+      <text x="255" y="135" text-anchor="middle" font-size="10" fill="#526365">⋮</text>
+      <text x="255" y="149" text-anchor="middle" font-size="10" fill="#526365">行 50256: [ −0.07, 0.25, … ]</text>
+
+      <!-- Arrow to token vec -->
+      <line x1="342" y1="108" x2="394" y2="108" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c02-arr)"/>
+      <text x="368" y="100" text-anchor="middle" font-size="9.5" fill="#0a4f47">wte[42]</text>
+
+      <!-- Token vec -->
+      <rect x="400" y="90" width="146" height="36" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="473" y="107" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47">Token 向量</text>
+      <text x="473" y="121" text-anchor="middle" font-size="10" fill="#526365">[0.41, 0.18, …] (768)</text>
+
+      <!-- Bottom branch: Positional Embedding -->
+      <text x="20" y="188" font-size="11.5" font-weight="700" fill="#a64624">② Positional Embedding：按位置下标 t 查表</text>
+
+      <rect x="42" y="206" width="84" height="38" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="84" y="224" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624">位置 t = 3</text>
+      <text x="84" y="238" text-anchor="middle" font-size="9.5" fill="#526365">0 ≤ t &lt; 1024</text>
+
+      <line x1="130" y1="225" x2="168" y2="225" stroke="#a64624" stroke-width="1.8" marker-end="url(#c02-arr-w)"/>
+
+      <rect x="172" y="198" width="166" height="72" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.4"/>
+      <text x="255" y="215" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">W_P  [1,024 × 768]</text>
+      <line x1="172" y1="222" x2="338" y2="222" stroke="#dde1dc"/>
+      <rect x="178" y="229" width="154" height="22" rx="3" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="255" y="244" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">行 3 : [−0.12, 0.33, … ]</text>
+      <text x="255" y="264" text-anchor="middle" font-size="9.5" fill="#526365">共 786,432 个可学习参数</text>
+
+      <line x1="342" y1="240" x2="394" y2="240" stroke="#a64624" stroke-width="1.8" marker-end="url(#c02-arr-w)"/>
+      <text x="368" y="232" text-anchor="middle" font-size="9.5" fill="#a64624">wpe[3]</text>
+
+      <!-- Pos vec -->
+      <rect x="400" y="222" width="146" height="36" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+      <text x="473" y="239" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624">位置向量</text>
+      <text x="473" y="253" text-anchor="middle" font-size="10" fill="#526365">[−0.12, 0.33, …] (768)</text>
+
+      <!-- Plus circle -->
+      <path d="M 548 108 L 586 108 L 586 154" fill="none" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c02-arr)"/>
+      <path d="M 548 240 L 586 240 L 586 196" fill="none" stroke="#a64624" stroke-width="1.8" marker-end="url(#c02-arr-w)"/>
+      <circle cx="586" cy="175" r="16" fill="#162425"/>
+      <text x="586" y="181" text-anchor="middle" font-size="19" font-weight="700" fill="#ffffff">+</text>
+      <text x="586" y="210" text-anchor="middle" font-size="9.5" fill="#526365">逐元素相加</text>
+
+      <!-- Output H0 -->
+      <line x1="604" y1="175" x2="626" y2="175" stroke="#162425" stroke-width="1.8" marker-end="url(#c02-arr)"/>
+      <rect x="630" y="138" width="112" height="74" rx="7" fill="#162425"/>
+      <text x="686" y="162" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">输入表示 H₀</text>
+      <text x="686" y="181" text-anchor="middle" font-size="10.5" fill="#9fd8ce">[B, T, 768]</text>
+      <text x="686" y="199" text-anchor="middle" font-size="9.5" fill="#dde1dc">送入第 1 层 Block</text>
+    </svg>
+    <figcaption><strong>图 2.1　GPT-2 的输入表示层。</strong>上支路通过 <code>wte</code> 把 Token ID 映射为词向量（数学上等价于 One-Hot 乘法，工程上直接按行索引）；下支路通过 <code>wpe</code> 把绝对位置下标 <code>t</code> 映射为位置向量；两者逐元素相加后得到形状 <code>[B, T, 768]</code> 的初始隐藏状态 <code>H₀</code>（注：实际 GPT-2 还会在这之后接一层 Dropout）。</figcaption>
+  </figure>
+
+  <p>对应到 PyTorch 代码，整个 GPT-2 的 Embedding 层干净得只有十来行（注意位置向量 <code>pos_emb</code> 形状是 <code>[T, d_model]</code>，通过广播机制自动加到整个 batch <code>[B, T, d_model]</code> 上）：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+<pre>import torch
+import torch.nn as nn
+
+class GPT2Embedding(nn.Module):
+    def __init__(self, vocab_size=50257, n_ctx=1024, d_model=768, dropout=0.1):
+        super().__init__()
+        self.n_ctx = n_ctx
+        self.wte = nn.Embedding(vocab_size, d_model)   # [50257, 768] ≈ 38.60M
+        self.wpe = nn.Embedding(n_ctx, d_model)        # [1024, 768]  ≈  0.79M
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, idx: torch.Tensor) -&gt; torch.Tensor:
+        B, T = idx.shape
+        assert T &lt;= self.n_ctx, f"序列长度 {T} 超出最大上下文 {self.n_ctx}"
+        pos = torch.arange(0, T, dtype=torch.long, device=idx.device)  # [T]
+        tok_emb = self.wte(idx)    # [B, T, 768]
+        pos_emb = self.wpe(pos)    # [T, 768] -&gt; 广播到 [B, T, 768]
+        return self.drop(tok_emb + pos_emb)</pre>
+  </div>
+
+  <p>不过，GPT-2 的绝对位置表虽然简单，却有两大硬伤：</p>
+  <ol>
+    <li><strong>长度硬上限（零外推能力）：</strong><code>wpe</code> 只有 1,024 行，只要推理时输入第 1,025 个 Token（<code>t = 1024</code>），表里根本没有这一行，上面的 <code>assert</code> 会直接拦下报错；哪怕强行初始化新行，从未训练过的位置也会让输出彻底崩溃。</li>
+    <li><strong>缺乏显式相对距离不变性：</strong>“小猫”在位置 5、“它”在位置 8，与“小猫”在位置 505、“它”在位置 508，明明都是“相距 3 个词”，但在 <code>wpe</code> 里它们是两对毫无关联的独立行向量，模型必须靠海量语料在每个绝对位置重复学习相似的语法关系。</li>
+  </ol>
+  <p>这正是现代 LLM（如 Llama、Qwen、DeepSeek）纷纷抛弃 <code>wpe</code>、改用 <strong>Rotary Position Embedding (RoPE)</strong> 的原因——我们会在第 08 章专门拆解它。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">硬件冷知识：为什么工程里常把 50,257 补齐到 50,304？</div>
+    <p><code>50,257</code> 是个不能被 2、8 或 64 整除的“丑数字”。现代 GPU 的 Tensor Core 在做矩阵乘法（特别是输出层 <code>[B·T, 768] × [768, V]</code>）时，最喜欢维度是 64 或 128 的倍数；维度不对齐会导致最后一个计算分块 (tile) 严重浪费。因此在 nanoGPT 等实战代码里，工程师常在初始化时把 <code>vocab_size</code> 向上 pad 到 <strong><code>50,304</code></strong>（<code>= 786 × 64</code>）。多出来的 47 个 ID 永远不会在训练数据里出现（它们的概率会自然被压成 0），参数只多了不到 0.03%，却能白捡一笔可观的矩阵乘吞吐加速。</p>
+  </div>
+
+  <p>现在，任何一段中英文和 Emoji 都被我们精准地变成了一块形状 <code>[B, T, 768]</code> 的连续张量，每个位置既带着词义，又带着坐标。但此时它们仍然是一群<strong>互不说话的孤岛</strong>——无论上文是“吃苹果”还是“买苹果手机”，<code>苹果</code> 的向量一模一样。下一章，我们迎来整个 Transformer 的心脏：<strong>Self-Attention</strong>，看它如何让每个 Token 主动“回头看”，把上下文的线索编织进来。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Byte-level BPE：</strong>从 256 个 UTF-8 基础字节起步，反复合并最高频相邻对，彻底消灭 <code>&lt;UNK&gt;</code>；GPT-2 的词表大小是 <code>256 + 50,000 + 1 = 50,257</code>。编码新文本时必须按 <code>merges</code> 表的诞生优先级（rank）合并，而非按新句子频次。</li>
+      <li><strong>Pre-tokenization 与数字/多语言坑：</strong>正则预切分防止 <code>dog.</code>、<code>dog!</code> 浪费词表，但允许前导空格粘连会带来末尾空格敏感；不限制数字长度会破坏多位数位对齐；现代多语言模型通过扩大词表（如 128K～150K+）来降低中文 Token 税。</li>
+      <li><strong>Token Embedding：</strong>One-Hot 乘法在数学上等价于按行索引 <code>W_E[idx]</code>。在 GPT-2 Small（124.4M）中，<code>W_E</code>（38.60M）独占约 31.0% 的参数，并通过 Weight Tying 与输出层共享。</li>
+      <li><strong>Learned Positional Embedding：</strong>Self-Attention 本身对位置不敏感，GPT-2 通过把 <code>W_P [1024, 768]</code> 与词向量逐元素相加注入顺序信息，但它存在 1,024 长度硬上限且缺乏相对位置平移不变性。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 一个汉字在 UTF-8 里占 3 字节。如果 GPT-2 的 Tokenizer 里恰好没把某个生僻字的 3 个字节合并成一个完整 Token，只把前 2 字节合并成了 Token A、第 3 字节保留为原始字节 Token B，模型还能正确生成这个字吗？</summary>
+      <div class="q-ans"><strong>可以！</strong>只要模型在连续两步里先输出 Token A、紧接着输出 Token B，解码器把它们对应的原始字节拼接起来，就能还原出完整的 3 字节 UTF-8 序列并正常显示该汉字。反过来，如果采样时只吐出了 Token A 而下一步吐了一个不合法的字节，UTF-8 解码器就会在那里显示一个替换符 <code>&#xFFFD;</code>（U+FFFD）——早期英文小模型说中文时偶尔冒出乱码，根源就在这里。</div>
+    </details>
+    <details>
+      <summary>2. 假设你的 GPU 显存允许你训练一个 <code>d_model = 1024</code> 的模型，如果把词表从 GPT-2 的 50,257 扩到 150,000（启用 Weight Tying），Embedding 层会额外增加多少参数？</summary>
+      <div class="q-ans">额外增加的参数量为 <code>(150,000 − 50,257) × 1,024 = 99,743 × 1,024 = 102,136,832</code>，约 <strong>1.02 亿（102.1M）</strong>参数。对于一个 350M 的小模型，这是巨大的额外开销（而且输出层 <code>Softmax</code> 计算量也会暴涨近 3 倍）；但对于 70B 级模型，这不到 0.15%，却能显著减少多语言与代码的序列长度，反而节省了整体算力。</div>
+    </details>
+    <details>
+      <summary>3. 在训练 GPT-2 时，如果我们故意把 <code>wpe</code>（Positional Embedding）删掉，只保留 <code>wte</code>，并且<strong>仍然保留</strong> Causal Mask，模型是否还能“完全分不清顺序”？</summary>
+      <div class="q-ans">这是一个很微妙的进阶结论（NoPE，No Positional Embedding）：<strong>其实依然能部分感知顺序！</strong>因为 Causal Mask 打破了完全对称性——位置 0 只能看 1 个词（方差大），位置 100 可以看 101 个词（加权平均后方差更小），网络能从隐藏状态的统计特征里隐式推断出绝对位置。但这种隐式位置信号既弱又难泛化到长距离，所以实际工程仍需要显式位置编码（如 <code>wpe</code> 或 RoPE）。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">Radford et al. — Language Models are Unsupervised Multitask Learners (GPT-2, 2019) PDF</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf" target="_blank" rel="noopener">GPT-2 官方论文在线版 (2019)</a>
+      <a href="https://arxiv.org/abs/1508.07909" target="_blank" rel="noopener">Sennrich et al. — Neural Machine Translation of Rare Words with Subword Units (BPE, 2015)</a>
+      <a href="https://arxiv.org/abs/1808.06226" target="_blank" rel="noopener">Kudo &amp; Richardson — SentencePiece (2018)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { esc } = window.BookUI;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+
+  const PRESETS = [
+    'Hello 世界! 世界 2026 🚀',
+    'banana bandana',
+    '猫猫爱吃鱼，猫猫爱睡觉 🐱',
+    'def add(x, y): return x + y',
+  ];
+
+  const elInput = document.getElementById('c02-input');
+  const elTokens = document.getElementById('c02-tokens');
+  const elStatus = document.getElementById('c02-status');
+  const elPairs = document.getElementById('c02-pairs');
+  const elLog = document.getElementById('c02-log');
+  const elCmpBars = document.getElementById('c02-cmp-bars');
+  const elPairHint = document.getElementById('c02-pair-hint');
+  const btnStep = document.getElementById('c02-step');
+  const btnRun = document.getElementById('c02-run');
+  const btnReset = document.getElementById('c02-reset');
+  const preBtns = [0, 1, 2, 3].map(i => document.getElementById('c02-pre-' + i));
+
+  const elStChars = document.getElementById('c02-st-chars');
+  const elStBytes = document.getElementById('c02-st-bytes');
+  const elStToks = document.getElementById('c02-st-toks');
+  const elStRatio = document.getElementById('c02-st-ratio');
+
+  let tokens = [];
+  let origBytesLen = 0;
+  let origCharsLen = 0;
+  let nextId = 256;
+  let mergeLog = [];
+  let runTimer = null;
+
+  function toHex(bytes) {
+    return Array.from(bytes, b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+  }
+
+  function formatTok(bytes) {
+    try {
+      const s = decoder.decode(bytes);
+      let out = '';
+      for (const ch of s) {
+        const cp = ch.codePointAt(0);
+        if (cp === 0x20) out += '␠';
+        else if (cp === 0x0A) out += '↵';
+        else if (cp === 0x09) out += '⇥';
+        else if (cp < 0x20 || cp === 0x7F) return { text: '0x' + toHex(bytes), frag: true };
+        else out += ch;
+      }
+      return { text: out, frag: false };
+    } catch {
+      return { text: '0x' + toHex(bytes), frag: true };
+    }
+  }
+
+  function concatBytes(a, b) {
+    const res = new Uint8Array(a.length + b.length);
+    res.set(a, 0);
+    res.set(b, a.length);
+    return res;
+  }
+
+  // Non-overlapping greedy frequency count per adjacent pair
+  function getPairStats(arr) {
+    const stats = new Map();
+    const seenKeys = [];
+    for (let i = 0; i < arr.length - 1; i++) {
+      const key = arr[i].id + ',' + arr[i + 1].id;
+      if (!stats.has(key)) {
+        stats.set(key, {
+          key,
+          a: arr[i].id,
+          b: arr[i + 1].id,
+          aBytes: arr[i].bytes,
+          bBytes: arr[i + 1].bytes,
+          positions: [],
+          lastEnd: -1,
+        });
+        seenKeys.push(key);
+      }
+      const entry = stats.get(key);
+      if (i > entry.lastEnd) {
+        entry.positions.push(i);
+        entry.lastEnd = i + 1;
+      }
+    }
+    const list = seenKeys.map((k, order) => {
+      const e = stats.get(k);
+      return {
+        key: e.key,
+        a: e.a,
+        b: e.b,
+        aBytes: e.aBytes,
+        bBytes: e.bBytes,
+        count: e.positions.length,
+        positions: e.positions,
+        order,
+      };
+    });
+    list.sort((x, y) => (y.count !== x.count ? y.count - x.count : x.order - y.order));
+    return list;
+  }
+
+  // Illustrative heuristic estimator for comparing vocab styles
+  function estimateVocabs(text, byteLen) {
+    if (!text) return { bytes: 0, en50k: 0, ml150k: 0 };
+    const codePoints = Array.from(text);
+    let enWords = 0, cjk = 0, emoji = 0, digits = 0, punct = 0, spaces = 0;
+    let inWord = false, inDigit = false;
+    for (const ch of codePoints) {
+      const cp = ch.codePointAt(0);
+      const isAsciiAlpha = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 95;
+      const isDigit = cp >= 48 && cp <= 57;
+      const isCjk = (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF);
+      const isEmoji = cp >= 0x1F300;
+      if (isAsciiAlpha) {
+        if (!inWord) { enWords++; inWord = true; }
+        inDigit = false;
+      } else if (isDigit) {
+        digits++;
+        inWord = false;
+        inDigit = true;
+      } else {
+        inWord = false;
+        inDigit = false;
+        if (ch === ' ' || ch === '\t' || ch === '\n') spaces++;
+        else if (isCjk) cjk++;
+        else if (isEmoji) emoji++;
+        else punct++;
+      }
+    }
+    const extraSpaces = Math.max(0, spaces - enWords);
+    const digitToks = digits > 0 ? Math.max(1, Math.ceil(digits / 2.2)) : 0;
+    const en50k = Math.max(1, Math.round(enWords * 1.15 + cjk * 2.2 + emoji * 3.0 + digitToks + punct + extraSpaces * 0.6));
+    const ml150k = Math.max(1, Math.round(enWords * 1.0 + cjk * 0.68 + emoji * 1.4 + digits + punct * 0.9 + extraSpaces * 0.25));
+    return {
+      bytes: byteLen,
+      en50k: Math.min(byteLen, en50k),
+      ml150k: Math.min(byteLen, ml150k),
+    };
+  }
+
+  function stopRun() {
+    if (runTimer) {
+      clearInterval(runTimer);
+      runTimer = null;
+      btnRun.textContent = '运行全部';
+      btnRun.classList.remove('is-warm');
+    }
+  }
+
+  function initText(text) {
+    stopRun();
+    const bytes = encoder.encode(text);
+    origBytesLen = bytes.length;
+    origCharsLen = Array.from(text).length;
+    tokens = Array.from(bytes, b => ({ id: b, bytes: new Uint8Array([b]), isNew: false }));
+    nextId = 256;
+    mergeLog = [];
+    render();
+  }
+
+  function stepMerge() {
+    const list = getPairStats(tokens);
+    if (!list.length || list[0].count < 2) {
+      stopRun();
+      return false;
+    }
+    const best = list[0];
+    const newBytes = concatBytes(best.aBytes, best.bBytes);
+    const newId = nextId++;
+    const nextTokens = [];
+    let i = 0;
+    let mergedCount = 0;
+    while (i < tokens.length) {
+      if (i < tokens.length - 1 && tokens[i].id === best.a && tokens[i + 1].id === best.b) {
+        nextTokens.push({ id: newId, bytes: newBytes, isNew: true });
+        i += 2;
+        mergedCount++;
+      } else {
+        nextTokens.push({ id: tokens[i].id, bytes: tokens[i].bytes, isNew: false });
+        i += 1;
+      }
+    }
+    const fa = formatTok(best.aBytes).text;
+    const fb = formatTok(best.bBytes).text;
+    const fn = formatTok(newBytes).text;
+    mergeLog.unshift('#' + mergeLog.length + ' (' + fa + ' + ' + fb + ') → [' + fn + '] id=' + newId + ' ×' + mergedCount);
+    tokens = nextTokens;
+    render();
+    return true;
+  }
+
+  function render() {
+    const list = getPairStats(tokens);
+    const best = list.length && list[0].count >= 2 ? list[0] : null;
+    const leftSet = new Set();
+    const rightSet = new Set();
+    if (best) {
+      best.positions.forEach(p => { leftSet.add(p); rightSet.add(p + 1); });
+    }
+
+    if (!tokens.length) {
+      elTokens.innerHTML = '<span style="color:var(--muted);font-size:0.84rem">请输入任意短句开始演示…</span>';
+    } else {
+      let html = '';
+      for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        const info = formatTok(t.bytes);
+        let cls = 'c02-chip';
+        if (info.frag) cls += ' is-frag';
+        else if (t.id >= 256) cls += ' is-merged';
+        if (t.isNew) cls += ' is-new';
+        if (leftSet.has(i)) cls += ' is-pair-l';
+        if (rightSet.has(i)) cls += ' is-pair-r';
+        const title = 'ID=' + t.id + ' | UTF-8: ' + toHex(t.bytes);
+        html += '<span class="' + cls + '" title="' + esc(title) + '">' +
+                esc(info.text) + '<small>' + t.id + '</small></span>';
+      }
+      elTokens.innerHTML = html;
+    }
+
+    if (best) {
+      const fa = formatTok(best.aBytes).text;
+      const fb = formatTok(best.bBytes).text;
+      const fn = formatTok(concatBytes(best.aBytes, best.bBytes)).text;
+      elStatus.innerHTML = '下一步最高频相邻对：<strong>' + esc(fa) + ' + ' + esc(fb) +
+        '</strong>（出现 ' + best.count + ' 次），将合并为 <code>' + esc(fn) + '</code>（新 ID = ' + nextId + '）。';
+      btnStep.disabled = false;
+      btnRun.disabled = false;
+    } else {
+      elStatus.innerHTML = tokens.length
+        ? '已停止：当前没有任何相邻对出现 ≥ 2 次（真实 BPE 语料有数十亿字节，GPT-2 共合并了 50,000 轮）。'
+        : '等待输入文本。';
+      btnStep.disabled = true;
+      btnRun.disabled = true;
+      stopRun();
+    }
+
+    // Top 5 pairs
+    const top5 = list.filter(x => x.count >= 2).slice(0, 5);
+    elPairHint.textContent = top5.length ? '频次 (≥2)' : '无可合并对';
+    if (!top5.length) {
+      elPairs.innerHTML = '<div class="c02-pair-item"><span>所有相邻对均只出现 1 次</span><span>—</span></div>';
+    } else {
+      elPairs.innerHTML = top5.map((p, idx) => {
+        const fa = formatTok(p.aBytes).text;
+        const fb = formatTok(p.bBytes).text;
+        const cls = idx === 0 ? 'c02-pair-item is-top' : 'c02-pair-item';
+        return '<div class="' + cls + '"><span>' + esc(fa) + ' + ' + esc(fb) + '</span><span>×' + p.count + '</span></div>';
+      }).join('');
+    }
+
+    elLog.innerHTML = mergeLog.length
+      ? mergeLog.map(line => '<div>' + esc(line) + '</div>').join('')
+      : '<div>合并日志：点击“单步合并”开始记录</div>';
+
+    // Comparison bars
+    const est = estimateVocabs(elInput.value, origBytesLen);
+    const maxV = Math.max(1, est.bytes);
+    const rows = [
+      ['原始 UTF-8 (256)', est.bytes, 'c02-bar-muted'],
+      ['英文为主 (~50K)', est.en50k, 'warm'],
+      ['多语言 (~150K)', est.ml150k, ''],
+    ];
+    elCmpBars.innerHTML = rows.map(([label, val, barCls]) => {
+      const pct = (val / maxV * 100).toFixed(1);
+      const clsAttr = barCls ? ' class="' + barCls + '"' : '';
+      return '<div class="bar-row"><span>' + label + '</span>' +
+             '<span class="bar-track"><i' + clsAttr + ' style="width:' + pct + '%"></i></span>' +
+             '<output>' + val + ' tok</output></div>';
+    }).join('');
+
+    // Stats
+    const ratio = tokens.length > 0 ? (origBytesLen / tokens.length).toFixed(2) : '1.00';
+    elStChars.textContent = String(origCharsLen);
+    elStBytes.textContent = String(origBytesLen);
+    elStToks.textContent = String(tokens.length);
+    elStRatio.textContent = mergeLog.length + ' / ' + ratio + '×';
+  }
+
+  btnStep.addEventListener('click', () => { stopRun(); stepMerge(); });
+  btnReset.addEventListener('click', () => initText(elInput.value));
+  btnRun.addEventListener('click', () => {
+    if (runTimer) { stopRun(); return; }
+    btnRun.textContent = '⏸ 暂停';
+    btnRun.classList.add('is-warm');
+    runTimer = setInterval(() => {
+      if (!stepMerge()) stopRun();
+    }, 320);
+  });
+  elInput.addEventListener('input', () => {
+    preBtns.forEach((b, i) => b.classList.toggle('is-active', elInput.value === PRESETS[i]));
+    initText(elInput.value);
+  });
+  preBtns.forEach((btn, i) => {
+    btn.addEventListener('click', () => {
+      elInput.value = PRESETS[i];
+      preBtns.forEach(b => b.classList.toggle('is-active', b === btn));
+      initText(PRESETS[i]);
+    });
+  });
+
+  initText(elInput.value);
+})();
+</script>
+</body>
+</html>

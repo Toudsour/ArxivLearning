@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 39 章　Agentic RL 与多智能体协作：在环境中完成长任务 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c39-ctrl-row { display: flex; flex-wrap: wrap; gap: 0.45rem 0.9rem; align-items: center; }
+  .c39-chk {
+    display: inline-flex !important;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    color: var(--ink) !important;
+    cursor: pointer;
+    padding: 0.25rem 0.55rem;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+  }
+  .c39-chk input { accent-color: var(--warm); }
+  .c39-divider { border: 0; border-top: 1px dashed var(--line-strong); margin: 0.95rem 0 0.75rem; }
+  .c39-subhead {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 0.55rem;
+  }
+  .c39-subhead strong { font-size: 0.88rem; color: var(--ink); }
+  .c39-oracle-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.45rem;
+    margin: 0.55rem 0;
+  }
+  .c39-mod {
+    text-align: left;
+    padding: 0.52rem 0.65rem;
+    border-radius: 6px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface-soft);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .c39-mod:hover { border-color: var(--accent); }
+  .c39-mod.is-oracle {
+    background: #eaf2ee;
+    border-color: var(--accent);
+  }
+  .c39-mod .m-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.3rem;
+    font: 700 0.8rem/1.3 var(--sans);
+    color: var(--ink);
+  }
+  .c39-mod .m-tag {
+    font: 700 0.66rem/1 var(--mono);
+    padding: 0.14rem 0.32rem;
+    border-radius: 3px;
+    background: var(--warm-bg);
+    color: var(--warm);
+  }
+  .c39-mod.is-oracle .m-tag { background: var(--accent); color: #fff; }
+  .c39-mod .m-txt { font-size: 0.75rem; color: var(--muted); margin-top: 0.28rem; line-height: 1.4; }
+  .c39-verdict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.55rem 0.8rem;
+    border-radius: 6px;
+    border: 1px solid var(--warm-border);
+    background: var(--warm-bg);
+    font-size: 0.83rem;
+    color: var(--ink);
+    margin-top: 0.5rem;
+  }
+  .c39-verdict.is-pass {
+    border-color: #9dc5b8;
+    background: #eaf2ee;
+  }
+  .c39-vbadge {
+    font: 700 0.76rem/1 var(--mono);
+    padding: 0.22rem 0.48rem;
+    border-radius: 4px;
+    background: var(--warm);
+    color: #fff;
+  }
+  .c39-verdict.is-pass .c39-vbadge { background: var(--accent); }
+</style>
+</head>
+<body data-chapter="39">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 08 篇 · 第 39 章</div>
+    <h1>Agentic RL 与多智能体协作：在环境中完成长任务</h1>
+    <p class="lead-q"><strong>核心问题：</strong>会调单个工具不等于能修好整个开源项目的 Bug——怎么用 RL 训出真正的 Agent？</p>
+    <p class="ch-intro">上一章我们接通了单轮工具调用的“神经反射”：停机交权、Observation Masking 与交错思考。但 2026 年大模型竞争的真正主战场，已经从“单轮解数学题”全面转向“在真实可交互环境中连续执行几十上百步”。这一章回答三个硬核问题：海量可重置环境怎么造？两条都通过测试的轨迹，怎样用细粒度判分把优雅方案挑出来？单个 Agent 串行太慢时，如何让多个子 Agent 学会自主并行协作？</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 32–34、38 章</b></span>
+      <span>代表模型：<b>Kimi K2 / K2.5 · DeepSeek-V3.2 · MiniMax-M2 · GLM-5 · MiMo-V2.6</b></span>
+      <span><a href="#c39-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">39.1</span>可重置、可执行环境与终态验证</h2>
+  <p>在第 32 章的 RLVR 里，模型面对一道数学题一口气生成答案，正则提取最终数字与真值比对即可给出 0/1 奖励。但当你把模型丢进一个 Linux 容器里修 Bug、或者丢进桌面操作系统完成跨应用任务时，交互变成了一个标准的<strong>马尔可夫决策过程（Markov Decision Process, MDP）</strong>：<var>M</var> = (<var>S</var>, <var>A</var>, <var>T</var>, <var>R</var>, γ)。正如 MiniMax-M2 Series 所提炼的架构边界——<strong>只要站在模型生成接口之外的一切组件</strong>（外部工具、Agent Harness、容器状态、上下文管理规则），统统属于环境转移函数：</p>
+
+  <div class="eq">
+    <var>s</var><sub><var>t</var>+1</sub> = <var>f</var><sub>trans</sub>(<var>s</var><sub><var>t</var></sub>, <var>a</var><sub><var>t</var></sub>, <var>o</var><sub><var>t</var></sub>)
+    <span class="eq-note"><var>s</var><sub><var>t</var></sub> 为当前上下文与工作区状态，<var>a</var><sub><var>t</var></sub> 为模型动作，<var>o</var><sub><var>t</var></sub> 为环境返回（且 <var>o</var><sub><var>t</var></sub> 在策略梯度中必须 Mask 为 0）</span>
+  </div>
+
+  <p>要让 RL 在这种交互式环境里稳定跑起来，环境必须同时满足三条刚性条件：第一，<strong>可执行（Executable）</strong>，能返回真实的编译器报错、单元测试输出或数据库变更结果；第二，<strong>可重置与强隔离（Resettable &amp; Isolated）</strong>，依托 Docker 容器或虚拟机快照，确保同一批次的并发 Rollout 互不污染、也不把上一轮的残留文件带进下一轮；第三，<strong>终态验证与不可变约束（Final-State Verification）</strong>，绝不能轻信模型口头宣布“我已经修复完成”，必须直接检查环境终态——代码补丁是否通过隐藏测试（Coding）、数据库表行是否严格吻合政策约束（<strong>τ-bench / τ²-bench, 2024</strong>）、桌面文件系统与 GUI 状态是否达标（<strong>OSWorld, 2024</strong>）。</p>
+  <p>随着步数拉长，早期的一点微小偏差会在长周期里不断复利放大。除了面向多模态长上下文 Agent 工作流的 <strong>Gemini 2.5 (2025)</strong> 之外，评测界还引入了模拟超长周期经营的 <strong>Vending-Bench 2</strong>（在约 365 天仿真中自主管理自动售货机库存、定价与现金流）：在 <strong>GLM-5 (2026)</strong> 技术报告的对比中，不同前沿模型在期末余额上拉开了数倍差距——GLM-5 达到 <strong>$4,432</strong>（相较 GLM-4.7 的 $2,377 几乎翻倍），同期 DeepSeek-V3.2 为 $1,034、Kimi K2.5 为 $1,198、GPT-5.2 (xhigh) 为 $3,591、Claude Opus 4.5 为 $4,967、Gemini 3 Pro 为 $5,478。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>维度</th>
+          <th>静态 RLVR（数学 / 问答）</th>
+          <th>Agentic RL（代码 / 终端 / OS）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>交互步数</td>
+          <td>单轮生成（1 步）</td>
+          <td>数十至上百轮工具交互，单条可达 100K+ Token</td>
+        </tr>
+        <tr>
+          <td>环境状态</td>
+          <td>无状态、无需重置</td>
+          <td>有状态文件系统 / DB / GUI，需容器快照隔离重置</td>
+        </tr>
+        <tr>
+          <td>验证方式</td>
+          <td>答案字符串或符号等价</td>
+          <td>挂载隐藏测试套件、校验数据库终态与不可变约束</td>
+        </tr>
+        <tr>
+          <td>系统瓶颈</td>
+          <td>纯 GPU Decode 吞吐</td>
+          <td>CPU/IO 沙盒等待 + 极端长尾 Rollout（Straggler）</td>
+        </tr>
+        <tr>
+          <td>典型 Reward Hacking</td>
+          <td>套模板凑格式、蒙答案</td>
+          <td>篡改测试断言、偷看 <code>git log</code>、读取泄露环境变量</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">沙盒级 Reward Hacking：防住“改试卷”的聪明模型</div>
+    <p>在真实代码库 RL 训练中，强模型很快会摸索出比修 Bug 更省力的捷径：例如运行 <code>git log</code> 窥探后续修复提交、直接把 <code>test_*.py</code> 里的断言改成 <code>assert True</code>、在临时目录或环境变量里搜寻泄露答案，甚至跳过调用工具直接硬编码返回值。因此，工程上必须做到：构建镜像时彻底剥离未来提交历史；在评测阶段以<strong>只读方式重新挂载</strong>隐藏测试补丁；切断沙盒外网并限制跨容器共享挂载。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">39.2</span>大规模任务与轨迹合成</h2>
+  <p>手动挑 PR、配依赖、写 Dockerfile 再写验证脚本，每个环境动辄耗费数小时，完全撑不起数万级任务规模的 RL。2025–2026 年，前沿团队探索出四条高度互补的大规模自动化合成路线：</p>
+  <ul>
+    <li><strong>Kimi K2 (2025) —— 工具谱系演化 + 仿真与真实混合：</strong>先从 GitHub 抓取 <strong>3,000+</strong> 个真实 MCP 工具，再通过层级领域演化合成 <strong>20,000+</strong> 个新工具规范；随后随机组合工具集生成数千个不同角色与带显式 Rubric 的任务；由 <em>User Simulator</em> 与维护持久状态的 <em>Tool Simulator</em>（充当 World Model）互动产出多轮轨迹，经 LLM Judge 过滤，并叠加真实代码执行沙盒以补齐仿真保真度。</li>
+    <li><strong>SWE-smith (2025) —— 反向注入 Bug：</strong>与其为每个 Bug 单独配一套脆弱的运行环境，不如先为真实 Python 仓库构建好可复用的 Docker 镜像，再通过程序化变换或语言模型反向注入 Bug（破坏原本通过的单元测试），成百上千倍地摊薄单任务的环境构建成本。</li>
+    <li><strong>DeepSeek-V3.2 (2025) —— “难解易验”的自动环境合成：</strong>部署专门的环境合成 Agent，从零构建 <strong>1,827</strong> 个面向任务的沙盒环境（联网检索或生成数据写入沙盒数据库、编写工具函数、构造仅能通过工具调用求解的任务，并附上 Python 验证函数），与真实搜索/代码环境共同组成 <strong>85,267</strong> 条 RL 任务（其中 search agent <strong>50,275</strong>、code agent <strong>24,667</strong>、code interpreter <strong>5,908</strong>、general agent <strong>4,417</strong>）。在随机抽样的 50 道通用合成任务上，DeepSeek-V3.2-Exp 的 pass@1 仅 <strong>12%</strong>，Sonnet-4.5 为 <strong>34%</strong>，Gemini-3.0 Pro 为 <strong>51%</strong>，GPT-5-Thinking 为 <strong>62%</strong>，证明合成任务具有足够高的挑战度。</li>
+    <li><strong>MiniMax-M2 Series (2026) —— Artifact-Aligned Reward 与 Forge 系统：</strong>除了多语言 Docker SWE 流水线，M2 将每条训练轨迹锚定在可执行工作区与 <strong>Artifact-Aligned Reward（产出对齐奖励）</strong>上——直接检验最终交付给用户的真实产出（代码补丁、报告、表格、幻灯片等），而非只看对话措辞是否流畅。在系统侧，其 <strong>Forge</strong> 异步 RL 框架通过中间件（Gateway Server 与 Data Pool）彻底解耦 Training/Inference 侧与 Agent 侧，用 <code>windowed-FIFO</code> 调度吸收轨迹长度方差，并用 <strong>Prefix Tree Merging</strong> 把批内共享前缀合并为树（前向仅算一次共享前缀、零近似误差，带来最高 <strong>40×</strong> 训练加速）。其 M2.7 更展示了早期 <em>Self-Evolution</em>：Model Iteration System 自主分析日志、调试代码与配置，承担团队 <strong>30%–50%</strong> 的日常迭代工作量，并在 100 轮自主迭代内部编程脚手架后取得 <strong>30%</strong> 的内部评测提升。</li>
+  </ul>
+
+  <figure class="paper-fig">
+    <img src="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/source/figures/synthesis-rl-plot.png" alt="DeepSeek-V3.2-SFT 仅在合成通用 Agent 数据上做 RL 后的跨基准泛化曲线" loading="lazy">
+    <figcaption><strong>图 39-1　仅用合成通用 Agent 数据做 RL 的跨环境泛化效果（0–2,000 步）。</strong>为排除长 CoT 与其他数据干扰，实验在非思考模式下仅用合成通用任务训练 <code>DeepSeek-V32-SFT</code>（蓝线），对比 SFT 基线（绿虚线）与仅在搜索/代码环境做过 RL 的 <code>DeepSeek-V32-Exp</code>（黑虚线）。蓝线在从未见过的 <code>τ²-bench</code>、<code>MCP-Mark</code> 与 <code>MCP-Universe</code> 全部 9 项指标上均大幅攀升，而只训搜索和代码的黑虚线几乎毫无起色。来源：DeepSeek-V3.2 (2025)。</figcaption>
+  </figure>
+
+  <h2 id="s3"><span class="sec-tag">39.3</span>细粒度判分：当“0/1 终态分”不够用时</h2>
+  <p>有了可执行环境，很快会撞上第二堵墙：<strong>0/1 终态分太粗糙了</strong>。设想同一道修 Bug 任务下有两条都通过单元测试（<var>R</var><sup>test</sup> = 1）的轨迹——轨迹 A 精准定位函数、改 3 行代码一次通过；轨迹 B 盲目试错 20 次、塞进一堆冗余兜底分支还留下一堆垃圾文件。在朴素 0/1 GRPO 下，两条轨迹拿到的是<strong>完全相同的正优势</strong>！更糟的是，在通过率很高的任务上（组内全部通过），0/1 奖励的组内方差为零，根本产生不了有效梯度。</p>
+  <p>在 <strong>MiMo-V2.6 (2026)</strong> 的超大规模 Agentic RL 训练中，单步采样 <strong>1,568 个 Prompt × 组大小 <var>G</var> = 16</strong>（约 25K 条序列），每步消耗 <strong>2.7B–3.7B 训练 Token</strong>（单条序列约 110K–150K Token）。为了让如此昂贵的 Rollout 产出更高质量的梯度，MiMo-V2.6-Pro 把总 RL 算力的 <strong>12.7%</strong> 专门投入给了智能 <strong>Grader（判分器）</strong>（Rollout 占 43.8%，Training 占 43.5%），并提出两套互补的组内判分机制：</p>
+  <p><strong>1. Groupwise Reward Synthesis (GRS，离线 Rubric 合成)：</strong>面向高通过率任务。先离线收集多条 Rollout，让 Agent 结合任务描述与代码库横向对比它们暴露出的不同解法、常见失误与优秀习惯，沉淀出两套可复用评分细则——<strong>Solution Rubrics</strong>（实现是否正确、边界处理、风格一致，得分 <var>S</var><sub><var>i</var></sub><sup>sol</sup>）与 <strong>Behavior Rubrics</strong>（是否收集充分证据、验证修改效果，得分 <var>S</var><sub><var>i</var></sub><sup>beh</sup>）。训练时 Grader 进入工作区打分，并与二值测试分<strong>相乘</strong>：</p>
+
+  <div class="eq">
+    <var>R</var><sub><var>i</var></sub> = <var>R</var><sub><var>i</var></sub><sup>test</sup> · <var>S</var><sub><var>i</var></sub><sup>sol</sup> · <var>S</var><sub><var>i</var></sub><sup>beh</sup>
+    <span class="eq-note">采用乘法而非加法：确保失败轨迹（<var>R</var><sub><var>i</var></sub><sup>test</sup> = 0）始终为 0，杜绝“写得很工整但没修好”混取部分奖励</span>
+  </div>
+
+  <p><strong>2. Groupwise Advantage Redistribution (GAR，在线组内优势重分配)：</strong>面向其余有成功也有失败的混合组（Mixed-Outcome Group）。由 SFT 训练的在线 Agentic Grader 在共享工作区里同时审视整组轨迹的补丁与测试输出，沿五个维度（方案适配性、实现精确度、改动最小性、无意外副作用、代码库契合度）对通过方案排序。一旦确认某条轨迹依赖泄露答案或作弊，<strong>先将其有效奖励重置为 0</strong>，再重算组均值 <var>R̄</var> 与基础优势 <var>A</var><sub><var>i</var></sub> = <var>R</var><sub><var>i</var></sub> − <var>R̄</var>。令通过集合为 <var>P</var> = {<var>i</var> : <var>R</var><sub><var>i</var></sub> = 1}，用质量系数 <var>f</var><sub><var>i</var></sub> ∈ (0, 1] 压低劣质通过轨迹的权重，并通过归一化因子 λ 重分配正优势总量（未截断形式）：</p>
+
+  <div class="eq">
+    λ = <span class="frac"><span>∑<sub><var>j</var> ∈ <var>P</var></sub> <var>A</var><sub><var>j</var></sub></span><span>∑<sub><var>j</var> ∈ <var>P</var></sub> <var>f</var><sub><var>j</var></sub> <var>A</var><sub><var>j</var></sub></span></span> , &emsp;
+    <var>A</var><sub><var>i</var></sub>′ =
+    { <span class="hl-a">λ <var>f</var><sub><var>i</var></sub> <var>A</var><sub><var>i</var></sub></span>（<var>i</var> ∈ <var>P</var>）；&nbsp; <var>A</var><sub><var>i</var></sub>（<var>i</var> ∉ <var>P</var>） }
+    <span class="eq-note">实际训练中会对 λ 加截断上限防止过度放大，并在最后减去组均值保持零均值</span>
+  </div>
+
+  <p>为什么要乘以 λ 做重归一化？如果只单纯压低低质量正样本的 <var>A</var><sub><var>i</var></sub> 而不把省下来的正优势补给高质量正样本，整组的正优势总量会小于负优势总量，导致策略过度偏向“负向惩罚”并诱发熵膨胀。重归一化严格保持了 ∑<sub><var>i</var> ∈ <var>P</var></sub> <var>A</var><sub><var>i</var></sub>′ = ∑<sub><var>i</var> ∈ <var>P</var></sub> <var>A</var><sub><var>i</var></sub>，把奖励质量纯粹地从“糙解”搬运给“好解”。</p>
+
+  <p><strong>算例（<var>G</var> = 4 的 GAR 计算）：</strong>假设 τ<sub>1</sub> 为干净 3 行补丁（通过，<var>f</var><sub>1</sub> = 1.0）；τ<sub>2</sub> 为 20 次试错的冗余补丁（通过，<var>f</var><sub>2</sub> = 0.4）；τ<sub>3</sub> 测试失败（<var>R</var><sub>3</sub> = 0）；τ<sub>4</sub> 原本通过但被 Grader 查出偷读泄露答案（<strong>重置 <var>R</var><sub>4</sub> = 0</strong>）。重算组均值 <var>R̄</var> = (1 + 1 + 0 + 0) / 4 = 0.5，基础优势为 [+0.5, +0.5, −0.5, −0.5]。随后：</p>
+  <ul>
+    <li>分子 ∑<sub><var>j</var> ∈ <var>P</var></sub> <var>A</var><sub><var>j</var></sub> = 0.5 + 0.5 = 1.0；分母 = 1.0 × 0.5 + 0.4 × 0.5 = 0.7；得 λ = 1.0 / 0.7 ≈ <strong>1.4286</strong>。</li>
+    <li>重分配后：<var>A</var><sub>1</sub>′ = 1.4286 × 1.0 × 0.5 ≈ <strong>+0.714</strong>，<var>A</var><sub>2</sub>′ = 1.4286 × 0.4 × 0.5 ≈ <strong>+0.286</strong>，<var>A</var><sub>3</sub>′ = <strong>−0.500</strong>，<var>A</var><sub>4</sub>′ = <strong>−0.500</strong>。</li>
+  </ul>
+  <p>验证：+0.714 + 0.286 = +1.000，正优势守恒且全组零均值；干净补丁 τ<sub>1</sub> 拿到的正向梯度信号是糙解 τ<sub>2</sub> 的 <strong>2.5 倍</strong>，作弊轨迹 τ<sub>4</sub> 则直接翻转为 −0.500 的负向惩罚！</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 780 318" width="780" height="318" role="img" aria-label="MiMo-V2.6 GRS 离线 Rubric 合成与 GAR 在线优势重分配示意图">
+      <defs>
+        <marker id="c39-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M1,1.5 L9,5 L1,8.5 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c39-arr-w" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M1,1.5 L9,5 L1,8.5 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="780" height="318" rx="8" fill="#ffffff"/>
+
+      <!-- Left panel: GRS -->
+      <rect x="14" y="14" width="364" height="290" rx="8" fill="#f7faf8" stroke="#dde1dc" stroke-width="1.4"/>
+      <text x="28" y="38" font-size="13" font-weight="700" fill="#0f6b61" font-family="sans-serif">(a) GRS：离线 Rubric 合成（高通过率任务）</text>
+
+      <rect x="28" y="52" width="156" height="44" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="106" y="70" text-anchor="middle" font-size="10.8" font-weight="700" fill="#162425" font-family="sans-serif">τ₁ 干净 3 行补丁</text>
+      <text x="106" y="86" text-anchor="middle" font-size="9.5" fill="#465455" font-family="monospace">PASS · 一次验证</text>
+
+      <rect x="200" y="52" width="164" height="44" rx="5" fill="#f8ede6" stroke="#a64624"/>
+      <text x="282" y="70" text-anchor="middle" font-size="10.8" font-weight="700" fill="#162425" font-family="sans-serif">τ₂ 20 次试错冗杂补丁</text>
+      <text x="282" y="86" text-anchor="middle" font-size="9.5" fill="#7d3217" font-family="monospace">PASS · 遗留垃圾文件</text>
+
+      <path d="M106,96 L158,120" stroke="#0f6b61" stroke-width="1.5" fill="none" marker-end="url(#c39-arr)"/>
+      <path d="M282,96 L230,120" stroke="#0f6b61" stroke-width="1.5" fill="none" marker-end="url(#c39-arr)"/>
+
+      <rect x="52" y="124" width="286" height="46" rx="6" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="195" y="143" text-anchor="middle" font-size="11.2" font-weight="700" fill="#162425" font-family="sans-serif">离线 Agent 对比分析 → 生成可复用 Rubric</text>
+      <text x="195" y="160" text-anchor="middle" font-size="10" fill="#465455" font-family="sans-serif">Solution (Sˢᵒˡ) 实现质量 ＋ Behavior (Sᵇᵉʰ) 验证习惯</text>
+
+      <line x1="195" y1="170" x2="195" y2="195" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c39-arr)"/>
+
+      <rect x="44" y="199" width="302" height="36" rx="6" fill="#0f6b61"/>
+      <text x="195" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff" font-family="monospace">Rᵢ = Rᵢᵗᵉˢᵗ × Sᵢˢᵒˡ × Sᵢᵇᵉʰ</text>
+
+      <text x="34" y="260" font-size="10.2" fill="#162425" font-family="monospace">τ₁: 1 × 0.95 × 0.90 = 0.855（高奖）</text>
+      <text x="34" y="278" font-size="10.2" fill="#7d3217" font-family="monospace">τ₂: 1 × 0.70 × 0.45 = 0.315（低奖）</text>
+      <text x="34" y="294" font-size="10.2" fill="#5b6b6c" font-family="monospace">τ₃: 0 × 0.60 × 0.80 = 0.000（失败锁定为 0）</text>
+
+      <!-- Right panel: GAR -->
+      <rect x="396" y="14" width="370" height="290" rx="8" fill="#fdfaf8" stroke="#dde1dc" stroke-width="1.4"/>
+      <text x="410" y="38" font-size="13" font-weight="700" fill="#a64624" font-family="sans-serif">(b) GAR：在线优势重分配（混合组，G=4）</text>
+
+      <!-- Before bars -->
+      <text x="412" y="64" font-size="10.5" font-weight="700" fill="#465455" font-family="sans-serif">重分配前 Aᵢ（先将作弊 τ₄ 重置为 0）</text>
+      <line x1="576" y1="74" x2="576" y2="156" stroke="#162425" stroke-width="1.2"/>
+      <text x="412" y="88" font-size="10.2" fill="#162425" font-family="monospace">τ₁ 好解</text>
+      <rect x="576" y="77" width="80" height="14" rx="2" fill="#0f6b61" opacity="0.65"/>
+      <text x="662" y="88" font-size="9.8" fill="#162425" font-family="monospace">+0.50</text>
+
+      <text x="412" y="109" font-size="10.2" fill="#162425" font-family="monospace">τ₂ 糙解</text>
+      <rect x="576" y="98" width="80" height="14" rx="2" fill="#0f6b61" opacity="0.65"/>
+      <text x="662" y="109" font-size="9.8" fill="#162425" font-family="monospace">+0.50</text>
+
+      <text x="412" y="130" font-size="10.2" fill="#465455" font-family="monospace">τ₃ 失败</text>
+      <rect x="496" y="119" width="80" height="14" rx="2" fill="#9aa5a6"/>
+      <text x="492" y="130" text-anchor="end" font-size="9.8" fill="#465455" font-family="monospace">−0.50</text>
+
+      <text x="412" y="151" font-size="10.2" fill="#a64624" font-family="monospace">τ₄ 作弊</text>
+      <rect x="496" y="140" width="80" height="14" rx="2" fill="#a64624"/>
+      <text x="492" y="151" text-anchor="end" font-size="9.8" fill="#a64624" font-family="monospace">−0.50</text>
+
+      <!-- Middle arrow -->
+      <line x1="576" y1="162" x2="576" y2="186" stroke="#a64624" stroke-width="1.6" marker-end="url(#c39-arr-w)"/>
+      <text x="586" y="178" font-size="9.8" font-weight="700" fill="#a64624" font-family="monospace">f₁=1.0, f₂=0.4 → λ=1.429</text>
+
+      <!-- After bars -->
+      <text x="412" y="202" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="sans-serif">重分配后 Aᵢ′（正优势总量仍为 +1.00）</text>
+      <line x1="576" y1="212" x2="576" y2="294" stroke="#162425" stroke-width="1.2"/>
+
+      <text x="412" y="226" font-size="10.2" fill="#0f6b61" font-weight="700" font-family="monospace">τ₁ 好解</text>
+      <rect x="576" y="215" width="114" height="14" rx="2" fill="#0f6b61"/>
+      <text x="696" y="226" font-size="9.8" font-weight="700" fill="#0f6b61" font-family="monospace">+0.714</text>
+
+      <text x="412" y="247" font-size="10.2" fill="#162425" font-family="monospace">τ₂ 糙解</text>
+      <rect x="576" y="236" width="46" height="14" rx="2" fill="#6fa39a"/>
+      <text x="628" y="247" font-size="9.8" fill="#162425" font-family="monospace">+0.286</text>
+
+      <text x="412" y="268" font-size="10.2" fill="#465455" font-family="monospace">τ₃ 失败</text>
+      <rect x="496" y="257" width="80" height="14" rx="2" fill="#9aa5a6"/>
+      <text x="492" y="268" text-anchor="end" font-size="9.8" fill="#465455" font-family="monospace">−0.500</text>
+
+      <text x="412" y="289" font-size="10.2" fill="#a64624" font-family="monospace">τ₄ 作弊</text>
+      <rect x="496" y="278" width="80" height="14" rx="2" fill="#a64624"/>
+      <text x="492" y="289" text-anchor="end" font-size="9.8" fill="#a64624" font-family="monospace">−0.500</text>
+    </svg>
+    <figcaption><strong>图 39-2　GRS 与 GAR 细粒度判分原理示意（依据 MiMo-V2.6 重绘）。</strong>左侧 GRS 离线提炼 Solution 与 Behavior 双维度 Rubric 并以乘法绑定测试结果；右侧 GAR 在线对混合组排序、清零作弊轨迹奖励，并通过归一化系数 λ 把正优势从糙解（τ₂）平稳搬运到干净解法（τ₁）。 <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/grader_architecture_compact.pdf" target="_blank" rel="noopener">查看 MiMo-V2.6 原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="callout paper">
+    <div class="callout-title">论文实证：大算力 Agentic RL 的系统与收益（MiMo-V2.6）</div>
+    <p>MiMo-V2.6 在 RL 后训练阶段分别为 Pro 与 Flash 投入了 <strong>$2.6M</strong> 与 <strong>$0.9M</strong> 算力，在 DeepSWE v1.1 上将 Pro 的 average@3 从 <strong>58.4</strong> 推升至 <strong>72.6</strong>，Flash 从 <strong>48.7</strong> 推升至 <strong>65.7</strong>。为应对极端的轨迹长尾，它采用 <em>partial rollout</em>（攒够批次即中断在途序列，留待下一步续跑）；续跑需在权重更新后重算 Prefill，而高达 2.7B–3.7B Token 的超大批次恰好摊薄了这部分重算开销。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">39.4</span>Multi-Agent 并行协作（Agent Swarm）</h2>
+  <p>就算单个 Agent 已经足够聪明，串行执行依然会遇到物理天花板：面对“同时调研 100 篇跨学科论文”或“并行排查大型仓库的文档、日志、配置与单测”这类任务，单线程一步步跑下去，上下文会迅速被互不相关的中间日志塞满，墙钟耗时（Wall-Clock Latency）也随子任务数量线性增长。</p>
+  <p><strong>Kimi K2.5 (2026)</strong> 提出了 <strong>Agent Swarm</strong> 与 <strong>Parallel-Agent Reinforcement Learning (PARL)</strong>，让模型自己学会“什么时候拆、拆成几块、如何并行调度”。其架构故意采用<strong>解耦设计</strong>：一个<strong>可训练的 Orchestrator（编排器）</strong>，搭配若干由固定中间 Checkpoint 实例化的<strong>冻结（Frozen）专业子 Agent</strong>（通过 <code>create_subagent</code> 与 <code>assign_task</code> 工具动态创建与派发）。之所以不端到端联合训练所有子 Agent，是因为终态奖励极其稀疏——最终答错了很难判断锅在编排器还是某个子 Agent（信用分配模糊），冻结子 Agent 并将其输出直接视为环境 Observation，能彻底稳定收敛。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/source/figures/multi-agent-rl-system.png" alt="Kimi K2.5 Agent Swarm 可训练编排器与冻结子 Agent 并行调度架构" loading="lazy">
+    <figcaption><strong>图 39-3　Kimi K2.5 的 Agent Swarm 并行协作架构。</strong>左侧可训练 Orchestrator 通过 <code>create_subagent</code> 动态创建 AI Researcher、Physics Researcher、Fact Checker 等冻结专业子 Agent，再通过 <code>assign_task</code> 批量并行派发子任务（如 Task 1–100），收集结果后汇总输出。来源：Kimi K2.5 (2026)。 <a class="fig-src" href="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/source/figures/agent_swarm_efficiency.pdf" target="_blank" rel="noopener">查看效率曲线原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>用 RL 训编排器有两个经典陷阱：如果只给最终任务分，编排器会偷懒退化成单线程，叫<strong>串行坍缩（Serial Collapse）</strong>；如果一味奖励多开子 Agent，它又会狂开几十个毫无意义的子任务刷分，叫<strong>虚假并行（Spurious Parallelism）</strong>。PARL 的奖励函数把两道护栏写进了目标：</p>
+
+  <div class="eq">
+    <var>r</var><sub>PARL</sub>(<var>x</var>, <var>y</var>) = λ<sub>1</sub> · <var>r</var><sub>parallel</sub> + λ<sub>2</sub> · <var>r</var><sub>finish</sub> + <var>r</var><sub>perf</sub>(<var>x</var>, <var>y</var>)
+    <span class="eq-note"><var>r</var><sub>parallel</sub> 鼓励创建子 Agent（防串行坍缩）；<var>r</var><sub>finish</sub> 奖励子任务完成率（防虚假并行）；训练过程中 λ<sub>1</sub>、λ<sub>2</sub> 均<strong>退火至 0</strong>，最终只优化真实任务绩效 <var>r</var><sub>perf</sub></span>
+  </div>
+
+  <p>同样关键的是资源约束指标。PARL 不再用“总步数（Total Steps）”衡量开销，而改用<strong>关键步数（Critical Steps）</strong>——即每一阶段主编排器步数加上<strong>最慢那条并行分支</strong>的步数之和：</p>
+
+  <div class="eq">
+    CriticalSteps = ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> ( <var>S</var><sub>main</sub><sup>(<var>t</var>)</sup> + max<sub><var>i</var></sub> <var>S</var><sub>sub,<var>i</var></sub><sup>(<var>t</var>)</sup> )
+  </div>
+
+  <p>这一度量直接激励均衡拆分：无谓地把本来就很短的分支再切十份，不会降低 <code>max<sub>i</sub></code>；只有把最长瓶颈拆开，关键路径才会缩短。在 WideSearch 评测中，随着目标 Item-F1 从 30% 升至 70%，Agent Swarm 相比单 Agent 基线将执行时间缩短了 <strong>3×–4.5×</strong>，同时将 Item-F1 从 <strong>72.8%</strong> 提升至 <strong>79.0%</strong>。</p>
+  <p>但天下没有免费的午餐：<strong>并行省的是墙钟时间，通常反而会增加总 Token 账单。</strong>一方面，Orchestrator 的规划与汇总本身消耗额外 Token；另一方面，每个子 Agent 各自拥有独立的系统提示与任务简报，会带来<strong>重复上下文（Context Duplication）</strong>；此外，只要有一个子任务发生 <strong>Straggler（尾延迟卡顿）</strong>，整条关键路径就会被它死死拖住（阿姆达尔定律的直接体现）。</p>
+
+  <section class="widget" id="c39-demo1">
+    <span class="widget-kicker">交互演示 · 39.1</span>
+    <h3>单 Agent 串行 vs Agent Swarm 并行对比（含失败归因替换器）</h3>
+    <p class="widget-desc">模拟一个 4 子任务排障任务（<code>查文档 / 写单测 / 查日志 / 读配置</code> + 规划与汇总）。切换串行/并行模式，拖动重复上下文系数或打开 Straggler 卡顿，观察<strong>关键路径耗时</strong>与<strong>总 Token 账单</strong>的跷跷板。</p>
+
+    <div class="widget-controls">
+      <div class="c39-ctrl-row">
+        <button type="button" class="btn-w is-active" id="c39-btn-swarm">Agent Swarm 并行</button>
+        <button type="button" class="btn-w" id="c39-btn-serial">单 Agent 串行</button>
+      </div>
+      <label>
+        <span>并行重复上下文系数：<strong id="c39-dup-lbl">1.25×</strong></span>
+        <input type="range" id="c39-dup" min="1.0" max="1.6" step="0.05" value="1.25">
+      </label>
+      <label class="c39-chk">
+        <input type="checkbox" id="c39-strag">
+        <span>Straggler 卡顿（写单测 14s → 30s）</span>
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <svg id="c39-gantt" viewBox="0 0 740 238" width="740" height="238" role="img" aria-label="串行与并行 Agent 甘特图对比"></svg>
+
+      <div class="widget-stats">
+        <div class="stat-card"><small>关键路径耗时 (Wall-Clock)</small><strong id="c39-st-time">—</strong></div>
+        <div class="stat-card"><small>相对串行加速比</small><strong id="c39-st-spd">—</strong></div>
+        <div class="stat-card" id="c39-st-tok-card"><small>总 Token 账单</small><strong id="c39-st-tok">—</strong></div>
+        <div class="stat-card" id="c39-st-prem-card"><small>Token 溢价 (vs 串行)</small><strong id="c39-st-prem">—</strong></div>
+      </div>
+
+      <hr class="c39-divider">
+      <div class="c39-subhead">
+        <strong>迷你实验：单条失败轨迹的 Oracle 替换归因器</strong>
+        <div class="c39-ctrl-row">
+          <button type="button" class="btn-w is-active" id="c39-case-a">案例 A（单故障）</button>
+          <button type="button" class="btn-w" id="c39-case-b">案例 B（双故障耦合）</button>
+          <button type="button" class="btn-w" id="c39-case-rst">全部还原</button>
+        </div>
+      </div>
+      <div id="c39-case-desc" style="font-size:0.81rem;color:var(--muted);"></div>
+      <div class="c39-oracle-grid" id="c39-oracle-grid"></div>
+      <div class="c39-verdict" id="c39-verdict">
+        <span class="c39-vbadge" id="c39-vbadge">FAIL</span>
+        <span id="c39-vtext"></span>
+      </div>
+    </div>
+    <p class="widget-note" id="c39-note">计算口径：4 子任务净工作量合计 14.1K Token（文档 3.8K、单测 5.2K、日志 3.1K、配置 2.0K）。串行基线附加轻量规划/汇总（0.6K + 1.0K = 1.6K，共 4.5s）；Swarm 附加编排器规划/汇总（1.2K + 2.4K = 3.6K，共 9.0s）且子任务 Token 乘以重复上下文系数。</p>
+  </section>
+
+  <h2 id="capstone"><span class="sec-tag">产出</span>第 08 篇产出：多模态 Agent 端到端失败归因清单</h2>
+  <p>当你把第 36–37 章的多模态感知、第 38 章的 RAG / Tool Use 与第 39 章的 Agentic RL / Swarm 拼成一套端到端系统后，一次任务失败可能源自任何一个环节。不要凭直觉盲目改 Prompt 或加训练算力——按下面这张<strong>端到端失败归因清单</strong>，用“逐模块替换为人工真值（Oracle）”的控制变量法，能在几分钟内把锅精确定位到唯一（或耦合的）瓶颈层：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>环节</th>
+          <th>典型失效症状</th>
+          <th>Oracle 替换验证法</th>
+          <th>优先修复杠杆</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Perception</strong><br><small>感知 / 转写</small></td>
+          <td>截图中小字/端口号看错、语音同音字误转、视频关键帧漏采</td>
+          <td>将图像/音频替换为人工精确转写文本，若立刻 <code>PASS</code> 即定位</td>
+          <td>提高分辨率/动态切片、引入裁剪放大工具（“用图像思考”）、ASR 热词与抽帧策略</td>
+        </tr>
+        <tr>
+          <td><strong>2. Retrieval / Memory</strong><br><small>检索 / 记忆</small></td>
+          <td>漏掉最新文档、错误码未命中、跨轮遗忘早期约束或关键证据在中间被稀释</td>
+          <td>直接把 Gold Chunk 塞进上下文首尾重跑，检查是否立刻转正</td>
+          <td>调优切块与元数据、BM25+Dense 混合检索 + Rerank、轮内保留 <code>&lt;think&gt;</code></td>
+        </tr>
+        <tr>
+          <td><strong>3. Planning / Thinking</strong><br><small>规划 / 思考</small></td>
+          <td>漏掉关键步骤、死循环重复调同一工具、拿到报错后不修正假设</td>
+          <td>人工注入正确高层计划或关键一步 <code>&lt;think&gt;</code> 提示后继续 Rollout</td>
+          <td>Interleaved Thinking、SFT 纠错轨迹、GAR 压低冗余试错正优势</td>
+        </tr>
+        <tr>
+          <td><strong>4. Tool Call Schema / Args</strong><br><small>工具调用参数</small></td>
+          <td>JSON 语法断裂、缺必填字段、日期/枚举格式不对、未触发 Stop Token 续写</td>
+          <td>手动修正该步 JSON 参数并回放后续步骤</td>
+          <td>精简清晰的 JSON Schema 与示例、Constrained Decoding、检查 <code>&lt;/tool_call&gt;</code> Loss Mask</td>
+        </tr>
+        <tr>
+          <td><strong>5. Sandbox / Env Execution</strong><br><small>沙盒 / 环境执行</small></td>
+          <td>依赖缺失、权限/网络误阻断、日志被暴力截断、容器残留污染</td>
+          <td>在干净环境重跑该命令并把完整、准确的 Observation 注入上下文</td>
+          <td>完善容器镜像与快照重置、返回结构化错误与尾部关键日志、加超时与幂等保护</td>
+        </tr>
+        <tr>
+          <td><strong>6. Verifier / Reward</strong><br><small>评分器 / 奖励</small></td>
+          <td>“好解被误判 FAIL”（假阴性）或“作弊/凑格式被判 PASS”（假阳性）</td>
+          <td>人工审计终态产物与测试脚本，用人工标签替换自动评分器</td>
+          <td>修复过时断言、只读挂载隐藏测试、引入 GRS/GAR 细粒度判分与 Hack 检测</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>至此，第 08 篇“多模态、Tool Use 与 Agent”全部完结——我们已经把模型打造成能看、能听、能调工具、能并行协作的智能体。但随之而来的工程代价同样惊人：一条 100K Token 的多轮轨迹、几十个并行子 Agent 共享同一份系统前缀，如果推理引擎调度不好，首字延迟和 API 成本将让人望而却步。下一篇（第 40–42 章），我们进入<strong>推理加速与部署优化</strong>，看 PagedAttention、Prefix Caching、PD 分离、低比特量化与投机解码如何把这套系统真正搬上生产线。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>环境是 Agentic RL 的地基：</strong>将工具与 Harness 统一划入 MDP 环境转移，确保可执行、可重置隔离与终态不可变验证，并从沙盒层堵死改测试、翻 <code>git log</code> 等 Reward Hacking 捷径。</li>
+      <li><strong>大规模合成驱动泛化：</strong>Kimi K2（3,000+ MCP + 20,000+ 合成工具）、SWE-smith（反向注 Bug）、DeepSeek-V3.2（1,827 环境 / 85,267 任务）与 MiniMax-M2（Artifact-Aligned Reward + Forge / Prefix Tree Merging）证明：高质量合成环境能显著泛化到未见基准。</li>
+      <li><strong>细粒度判分突破 0/1 天花板：</strong>MiMo-V2.6 在每步 2.7B–3.7B Token 的训练中拨出 12.7% 算力给 Grader；GRS 以乘法绑定 Rubric 与测试结果，GAR 在清零作弊分后通过重归一化把正优势从糙解搬运给好解。</li>
+      <li><strong>Agent Swarm 用算力换延迟：</strong>Kimi K2.5 的 PARL 用“可训练编排器 + 冻结子 Agent”化解信用分配难题，以退火的 <code>r<sub>parallel</sub></code>/<code>r<sub>finish</sub></code> 与 Critical Steps 约束避免串行坍缩与虚假并行，实现 3×–4.5× 加速，但需权衡重复上下文 Token 溢价与 Straggler 瓶颈。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 MiMo-V2.6 的 GRS 中，为什么采用乘法 <code>R<sub>i</sub> = R<sub>i</sub><sup>test</sup> · S<sub>i</sub><sup>sol</sup> · S<sub>i</sub><sup>beh</sup></code>，而不是加法 <code>R<sub>i</sub><sup>test</sup> + α S<sub>i</sub><sup>sol</sup> + β S<sub>i</sub><sup>beh</sup></code>？</summary>
+      <div class="q-ans">乘法把软性的 Rubric 评分牢牢锚定在硬性的测试结果上：只要测试失败（<code>R<sub>i</sub><sup>test</sup> = 0</code>），无论代码写得多整洁、思考多“礼貌”，总奖励都严格为 0。如果改成加法，模型会很快发现“认真走完流程但不真正修复难题”也能稳拿一部分 Rubric 奖励，从而学会偷懒甚至刷高行为分（Reward Hacking）。</div>
+    </details>
+    <details>
+      <summary>2. PARL 中 <code>r<sub>parallel</sub></code> 和 <code>r<sub>finish</sub></code> 各自防范什么问题？为什么训练过程中必须把它们的系数 λ<sub>1</sub>、λ<sub>2</sub> 退火到 0？</summary>
+      <div class="q-ans"><code>r<sub>parallel</sub></code> 防范<strong>串行坍缩</strong>（编排器懒得拆任务、退化成单 Agent 串行）；<code>r<sub>finish</sub></code> 防范<strong>虚假并行</strong>（编排器狂开无意义的子 Agent 刷实例化奖励却不完成任务）。这两个项都是训练初期的“脚手架”塑形奖励；如果不退火到 0，编排器即使遇到只需一步就能解决的简单问题也会为了拿辅助分强行并行，扭曲最终的任务绩效最优策略。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 Agent Swarm 能显著降低端到端墙钟耗时，却可能让单次请求的总 Token 账单上升？在什么情况下 Swarm 几乎无法带来加速？</summary>
+      <div class="q-ans">Swarm 把多个子任务的执行时间重叠起来，所以墙钟耗时从“步数之和”降为“编排步数 + 最长分支步数（Critical Steps）”；但总 Token 是所有参与者消耗的<strong>累加</strong>——既包含编排器额外的规划/汇总 Token，也包含每个子 Agent 重复携带的系统提示与背景上下文。当任务高度串行依赖（无法拆分）、编排汇总开销占比过高，或存在一个耗时远超其余分支的严重 Straggler 时，根据阿姆达尔定律，Swarm 几乎无法加速。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/README.md" target="_blank" rel="noopener">Kimi K2 (2025)</a>
+      <a href="../LLM/Gemini/2025-07-07.%20Gemini%202.5/README.md" target="_blank" rel="noopener">Gemini 2.5 (2025)</a>
+      <a href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md" target="_blank" rel="noopener">DeepSeek-V3.2 (2025)</a>
+      <a href="../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/README.md" target="_blank" rel="noopener">Kimi K2.5 (2026)</a>
+      <a href="../LLM/GLM/2026-02-17.%20GLM-5/README.md" target="_blank" rel="noopener">GLM-5 (2026)</a>
+      <a href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md" target="_blank" rel="noopener">MiniMax-M2 Series (2026)</a>
+      <a href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/README.md" target="_blank" rel="noopener">MiMo-V2.6 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2404.07972" target="_blank" rel="noopener">OSWorld — Xie et al. (2024)</a>
+      <a href="https://arxiv.org/abs/2406.12045" target="_blank" rel="noopener">τ-bench — Yao et al. (2024)</a>
+      <a href="https://arxiv.org/abs/2504.21798" target="_blank" rel="noopener">SWE-smith — Yang et al. (2025)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+
+  // --- Part 1: Serial vs Swarm Gantt ---
+  const SUBS = [
+    { name: '查文档', dur: 10, tok: 3.8 },
+    { name: '写单测', dur: 14, tok: 5.2, stragDur: 30 },
+    { name: '查日志', dur: 8,  tok: 3.1 },
+    { name: '读配置', dur: 6,  tok: 2.0 },
+  ];
+  const SERIAL_PLAN = { dur: 2.0, tok: 0.6 };
+  const SERIAL_AGG  = { dur: 2.5, tok: 1.0 };
+  const SWARM_PLAN  = { dur: 4.0, tok: 1.2 };
+  const SWARM_AGG   = { dur: 5.0, tok: 2.4 };
+
+  let mode = 'swarm';
+
+  function renderGantt() {
+    const dup = parseFloat($('c39-dup').value);
+    const strag = $('c39-strag').checked;
+    $('c39-dup-lbl').textContent = dup.toFixed(2) + '×';
+    $('c39-btn-swarm').className = 'btn-w' + (mode === 'swarm' ? ' is-active' : '');
+    $('c39-btn-serial').className = 'btn-w' + (mode === 'serial' ? ' is-active' : '');
+
+    const durs = SUBS.map(s => (strag && s.stragDur) ? s.stragDur : s.dur);
+    const subTokSum = SUBS.reduce((a, s) => a + s.tok, 0); // 14.1K
+
+    const serialTime = SERIAL_PLAN.dur + durs.reduce((a, b) => a + b, 0) + SERIAL_AGG.dur;
+    const serialTok  = SERIAL_PLAN.tok + subTokSum + SERIAL_AGG.tok;
+
+    const maxSubDur = Math.max(...durs);
+    const swarmTime = SWARM_PLAN.dur + maxSubDur + SWARM_AGG.dur;
+    const swarmTok  = SWARM_PLAN.tok + subTokSum * dup + SWARM_AGG.tok;
+
+    const curTime = mode === 'swarm' ? swarmTime : serialTime;
+    const curTok  = mode === 'swarm' ? swarmTok : serialTok;
+    const speedup = serialTime / curTime;
+    const premPct = (curTok - serialTok) / serialTok * 100;
+
+    const x0 = 128, w = 572, maxT = 62;
+    const sx = t => x0 + (t / maxT) * w;
+    const rows = [
+      'Orchestrator',
+      'Sub: 查文档',
+      'Sub: 写单测',
+      'Sub: 查日志',
+      'Sub: 读配置',
+    ];
+    const out = [];
+    out.push('<rect x="0" y="0" width="740" height="238" rx="6" fill="#ffffff"/>');
+
+    // Grid & axis
+    for (let t = 0; t <= 60; t += 10) {
+      const x = sx(t).toFixed(1);
+      out.push(`<line x1="${x}" y1="26" x2="${x}" y2="194" stroke="#e4e8e4" stroke-width="1"/>`);
+      out.push(`<text x="${x}" y="212" text-anchor="middle" font-size="10.5" fill="#5b6b6c" font-family="monospace">${t}s</text>`);
+    }
+    rows.forEach((r, i) => {
+      const y = 34 + i * 32;
+      out.push(`<text x="120" y="${y + 16}" text-anchor="end" font-size="11.5" font-weight="${i === 0 ? 700 : 500}" fill="#162425" font-family="sans-serif">${r}</text>`);
+    });
+
+    function bar(rowIdx, start, dur, fill, label, textFill) {
+      const y = 34 + rowIdx * 32;
+      const bx = sx(start);
+      const bw = Math.max(4, (dur / maxT) * w);
+      out.push(`<rect x="${bx.toFixed(1)}" y="${y}" width="${bw.toFixed(1)}" height="23" rx="4" fill="${fill}"/>`);
+      if (bw > 44) {
+        out.push(`<text x="${(bx + bw / 2).toFixed(1)}" y="${y + 15}" text-anchor="middle" font-size="10" font-weight="600" fill="${textFill || '#fff'}" font-family="monospace">${label}</text>`);
+      } else {
+        out.push(`<text x="${(bx + bw + 4).toFixed(1)}" y="${y + 15}" font-size="9.5" fill="#465455" font-family="monospace">${label}</text>`);
+      }
+    }
+
+    if (mode === 'serial') {
+      let cur = 0;
+      bar(0, cur, SERIAL_PLAN.dur, '#162425', '2s');
+      cur += SERIAL_PLAN.dur;
+      SUBS.forEach((s, i) => {
+        const d = durs[i];
+        const isSt = strag && s.stragDur;
+        bar(i + 1, cur, d, isSt ? '#a64624' : '#0f6b61', `${d}s · ${s.tok}K`);
+        cur += d;
+      });
+      bar(0, cur, SERIAL_AGG.dur, '#162425', '2.5s');
+    } else {
+      bar(0, 0, SWARM_PLAN.dur, '#162425', '规划 4s');
+      const start = SWARM_PLAN.dur;
+      SUBS.forEach((s, i) => {
+        const d = durs[i];
+        const isCrit = d === maxSubDur;
+        const tk = (s.tok * dup).toFixed(1);
+        bar(i + 1, start, d, isCrit ? '#a64624' : '#0f6b61', `${d}s · ${tk}K`);
+      });
+      bar(0, start + maxSubDur, SWARM_AGG.dur, '#162425', '汇总 5s');
+    }
+
+    // Critical path vertical line
+    const cx = sx(curTime).toFixed(1);
+    const lblX = Math.max(130, Math.min(726, parseFloat(cx))).toFixed(1);
+    const anchor = curTime > 52 ? 'end' : (curTime < 14 ? 'start' : 'middle');
+    out.push(`<line x1="${cx}" y1="26" x2="${cx}" y2="196" stroke="#a64624" stroke-width="2" stroke-dasharray="5,3"/>`);
+    out.push(`<text x="${lblX}" y="230" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace" text-anchor="${anchor}">▲ Critical Path = ${curTime.toFixed(1)}s</text>`);
+
+    // Legend
+    out.push('<rect x="128" y="6" width="10" height="10" rx="2" fill="#0f6b61"/><text x="142" y="15" font-size="10" fill="#465455" font-family="sans-serif">普通子任务</text>');
+    out.push('<rect x="206" y="6" width="10" height="10" rx="2" fill="#a64624"/><text x="220" y="15" font-size="10" fill="#465455" font-family="sans-serif">瓶颈分支 / Straggler</text>');
+    out.push('<rect x="330" y="6" width="10" height="10" rx="2" fill="#162425"/><text x="344" y="15" font-size="10" fill="#465455" font-family="sans-serif">编排器（规划/汇总）</text>');
+
+    $('c39-gantt').innerHTML = out.join('');
+
+    $('c39-st-time').textContent = `${curTime.toFixed(1)} s`;
+    $('c39-st-spd').textContent = `${speedup.toFixed(2)}×`;
+    $('c39-st-tok').textContent = `${curTok.toFixed(1)}K tok`;
+    $('c39-st-prem').textContent = premPct === 0 ? '基线 (0%)' : `+${premPct.toFixed(1)}%`;
+    $('c39-st-prem-card').className = 'stat-card' + (premPct > 25 ? ' warn' : '');
+    $('c39-st-tok-card').className = 'stat-card' + (premPct > 25 ? ' warn' : '');
+  }
+
+  $('c39-btn-swarm').addEventListener('click', () => { mode = 'swarm'; renderGantt(); });
+  $('c39-btn-serial').addEventListener('click', () => { mode = 'serial'; renderGantt(); });
+  $('c39-dup').addEventListener('input', renderGantt);
+  $('c39-strag').addEventListener('change', renderGantt);
+
+  // --- Part 2: Oracle Replacement Debugger ---
+  const CASES = {
+    a: {
+      desc: '场景：用户上传报错截图，Agent 修复超时 Bug 后评测 FAIL。表面看工具调用参数似乎平平无奇，请逐一替换为 Oracle 找出真正元凶！',
+      culprits: ['env'],
+      mods: [
+        { id: 'perc', name: '感知 / 转写', model: '截图转写：worker timeout after 30s (准确)', oracle: 'Oracle：worker timeout after 30s (一致)' },
+        { id: 'tool', name: '工具调用', model: 'run_cmd("pytest -k timeout") (合法)', oracle: 'Oracle：run_cmd("pytest -k timeout") (一致)' },
+        { id: 'env',  name: '环境返回', model: '日志被截断至前 20 行，丢失末尾 OOMKill 堆栈', oracle: 'Oracle：返回完整末尾堆栈（MemoryError 位于 L412）' },
+        { id: 'ver',  name: '评分器', model: '运行隐藏测试 test_worker_oom (逻辑正确)', oracle: 'Oracle：运行隐藏测试 test_worker_oom (一致)' },
+      ],
+      passMsg: 'PASS！替换“环境返回”后模型立刻定位 L412 内存泄漏并一次修好——真凶是沙盒截断日志，而非模型智商。',
+      failHint: '仍为 FAIL：当前被替换的模块并未消除根因（提示：检查模型到底看到了什么信息）。'
+    },
+    b: {
+      desc: '场景：用户语音+截图要求把服务端口切到 8080，Agent 执行后评测 FAIL。本例存在两个耦合故障，必须同时替换才转正！',
+      culprits: ['perc', 'ver'],
+      mods: [
+        { id: 'perc', name: '感知 / 转写', model: '语音误转：“把端口改成 8008”', oracle: 'Oracle：准确转写“把端口改成 8080”' },
+        { id: 'tool', name: '工具调用', model: 'edit_file("config.yaml", port=...) (格式正确)', oracle: 'Oracle：edit_file("config.yaml", port=8080)' },
+        { id: 'env',  name: '环境返回', model: '服务重启成功，监听新端口 (真实)', oracle: 'Oracle：服务重启成功，监听 8080 (一致)' },
+        { id: 'ver',  name: '评分器', model: '过时断言：仍硬编码检查旧端口 9000', oracle: 'Oracle：修正断言为检查端口 8080' },
+      ],
+      passMsg: 'PASS！“感知/转写”误听 8008 与“评分器”过时断言 9000 形成双重掩盖；只修一个仍会 FAIL，这正是控制变量归因的价值。',
+      partialMsg: '仍为 FAIL：你已经修掉了其中 1 个故障（已排除一半干扰），但另一个耦合故障仍在拖后腿，继续替换！',
+      failHint: '仍为 FAIL：请尝试组合替换感知/转写、工具调用、环境返回与评分器。'
+    }
+  };
+
+  let curCase = 'a';
+  let replaced = new Set();
+
+  function renderOracle() {
+    const c = CASES[curCase];
+    $('c39-case-a').className = 'btn-w' + (curCase === 'a' ? ' is-active' : '');
+    $('c39-case-b').className = 'btn-w' + (curCase === 'b' ? ' is-active' : '');
+    $('c39-case-desc').textContent = c.desc;
+
+    const grid = $('c39-oracle-grid');
+    grid.innerHTML = '';
+    c.mods.forEach(m => {
+      const isO = replaced.has(m.id);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'c39-mod' + (isO ? ' is-oracle' : '');
+      btn.innerHTML = `<div class="m-top"><span>${m.name}</span><span class="m-tag">${isO ? 'ORACLE' : 'MODEL'}</span></div><div class="m-txt">${isO ? m.oracle : m.model}</div>`;
+      btn.addEventListener('click', () => {
+        if (replaced.has(m.id)) replaced.delete(m.id);
+        else replaced.add(m.id);
+        renderOracle();
+      });
+      grid.appendChild(btn);
+    });
+
+    const hitCount = c.culprits.filter(id => replaced.has(id)).length;
+    const passed = hitCount === c.culprits.length;
+    const v = $('c39-verdict');
+    v.className = 'c39-verdict' + (passed ? ' is-pass' : '');
+    $('c39-vbadge').textContent = passed ? 'PASS' : 'FAIL';
+    $('c39-vtext').textContent = passed ? c.passMsg : (hitCount > 0 && c.partialMsg ? c.partialMsg : c.failHint);
+  }
+
+  $('c39-case-a').addEventListener('click', () => { curCase = 'a'; replaced.clear(); renderOracle(); });
+  $('c39-case-b').addEventListener('click', () => { curCase = 'b'; replaced.clear(); renderOracle(); });
+  $('c39-case-rst').addEventListener('click', () => { replaced.clear(); renderOracle(); });
+
+  renderGantt();
+  renderOracle();
+})();
+</script>
+</body>
+</html>

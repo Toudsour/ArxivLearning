@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 34 章　异步 RL 系统与混合思考：效率与速度的兼得 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c34-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin: 0.55rem 0 0.35rem;
+    font: 600 0.76rem/1.4 var(--sans);
+    color: var(--muted);
+  }
+  .c34-legend span { display: inline-flex; align-items: center; gap: 0.32rem; }
+  .c34-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    display: inline-block;
+    border: 1px solid rgba(22, 36, 37, 0.18);
+  }
+  #c34-gantt-wrap {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.45rem;
+  }
+  #c34-gantt { display: block; width: 100%; min-width: 680px; height: auto; }
+  .c34-range-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font: 600 0.8rem/1.3 var(--sans);
+    color: var(--ink-soft);
+  }
+  .c34-range-group output {
+    min-width: 2.8rem;
+    font: 700 0.82rem/1 var(--mono);
+    color: var(--accent-dark);
+  }
+  .c34-range-group.is-dim { opacity: 0.5; }
+  .c34-chip {
+    display: inline-block;
+    padding: 0.08rem 0.4rem;
+    border-radius: 4px;
+    font: 600 0.74rem/1.4 var(--mono);
+    background: var(--tint);
+    color: var(--accent-dark);
+    border: 1px solid var(--tint-border);
+  }
+  .c34-chip.warm {
+    background: var(--warm-bg);
+    color: var(--warm);
+    border-color: var(--warm-border);
+  }
+</style>
+</head>
+<body data-chapter="34">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 07 篇 · 第 34 章</div>
+    <h1>异步 RL 系统与混合思考：效率与速度的兼得</h1>
+    <p class="lead-q"><strong>核心问题：</strong>100 条轨迹里有 1 条思考了 64K Token，其他 99 张卡都要干等它吗？简单题也要想半天吗？</p>
+    <p class="ch-intro">前两章我们讲清了长思维链如何通过 Reinforcement Learning with Verifiable Rewards (RLVR) 涌现，以及 DAPO、CISPO、GSPO 如何堵住算法层面的梯度漏洞。可一旦把这套配方拉上千卡集群和线上服务，两个更现实的瓶颈立刻浮出水面：训练时 GPU 大量时间在傻等最慢的那条超长轨迹，上线后用户问句“1+1 等于几”模型也要默念几百字。这一章从<strong>异步 RL 系统</strong>与<strong>混合思考控制</strong>两条线，一次性解决效率与速度。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 32–33 章</b></span>
+      <span>代表模型：<b>GLM-5 · MiniMax-M2 · Qwen3 · gpt-oss · Magistral</b></span>
+      <span><a href="#c34-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">34.1</span>同步 RL 的长尾阻塞问题</h2>
+  <p>在传统的 Supervised Fine-Tuning (SFT) 里，所有样本长度事先已知，我们可以把长短相近的句子打包进同一个 Batch，GPU 算力利用率轻松跑满。但长链 Chain-of-Thought (CoT) 的在线 Reinforcement Learning (RL) 彻底打破了这个前提：在一轮迭代中，模型必须先用推理引擎实时生成完整轨迹（<strong>Rollout</strong>），拿到验证器打分后，再交回训练引擎更新参数。实际工程里，Memory-Bound 的 Decode 采样往往吃掉整轮 <strong>70%–85%</strong> 的墙钟时间。</p>
+
+  <p>早期的 RLHF 框架普遍采用<strong>同步共置（Synchronous Colocated）</strong>架构：同一批 GPU 轮流扮演推理集群和训练集群。它的逻辑极其干净——全员用当前版本 <var>v<sub>k</sub></var> 生成完一整个 Batch，触碰一次同步屏障（Synchronization Barrier），卸载 KV Cache、切回训练权重，执行梯度更新得到 <var>v<sub>k+1</sub></var>。当回答长度只有几百 Token 时，这套流程很稳；可一旦进入数学竞赛、代码修复或多轮 Agent 场景，轨迹长度会呈现极端的<strong>重尾分布（Heavy-Tailed Distribution）</strong>——简单题 2K Token 交卷，复杂调试可能一路滚到 64K 甚至上百 K Token。在同步屏障面前，整片集群的进度被最慢的那一条 <strong>Straggler（掉队轨迹）</strong> 死死掐住。</p>
+
+  <div class="eq">
+    <var>η</var><sub>rollout</sub> =
+    <span class="frac"><span>∑<sub>i=1</sub><sup>N</sup> <var>L</var><sub>i</sub></span><span><var>N</var> · max<sub>i</sub> <var>L</var><sub>i</sub></span></span>
+    =
+    <span class="frac"><span><var>L̄</var></span><span><var>L</var><sub>max</sub></span></span>
+    <span class="eq-note">（假设各 Worker 单位时间 Decode 速率相近，忽略 Prefill 与通信开销）</span>
+  </div>
+
+  <p><strong>具体数值算例：</strong>假设一个 8 卡 Rollout 组同时采样 8 条轨迹，单卡 Decode 速率为 <code>50 Token/s</code>。其中 7 条在 <code>4K Token</code>（<code>80 s</code>）处结束，唯有 1 条 Straggler 是它的 <strong>6 倍</strong>，写到 <code>24K Token</code>（<code>480 s</code>）才停下。我们来算一笔 GPU 时间账：</p>
+  <ul>
+    <li><strong>有效采样时间：</strong><code>7 × 80 + 480 = 1,040 GPU·s</code>；</li>
+    <li><strong>屏障占用的总时间：</strong><code>8 × 480 = 3,840 GPU·s</code>，其中 <strong><code>2,800 GPU·s</code></strong> 是纯空白等待气泡；</li>
+    <li><strong>Rollout 有效利用率：</strong><code>1,040 / 3,840 = 27.1%</code>，高达 <strong>72.9%</strong> 的算力白白空转！</li>
+    <li><strong>加上训练阶段：</strong>即便随后 8 卡全速训练 <code>60 s</code>（<code>480 GPU·s</code>，零气泡），整步综合利用率也仅有 <code>(1,040 + 480) / (3,840 + 480) = 35.2%</code>。</li>
+  </ul>
+
+  <p>当规模放大到前沿模型时，长尾效应更加夸张。以 <strong>MiMo-V2.6</strong>（2026）的异步混合 RL 为例，单步 Batch 包含 <code>1,568</code> 条 Prompt、组大小 <code>G = 16</code>（约 <code>25K</code> 条轨迹），单步总计消耗 <strong><code>2.7B–3.7B</code> 训练 Token</strong>（平均每条约 <code>110K–150K</code> Token，最长上下文可达 1M）。在 MiniMax-M2 报告的多轮 Agent 场景里，单条轨迹耗时更是从几秒跨度到数小时。如果硬等 25,000 条轨迹里最慢的那一条结束再更新权重，几乎整座算力中心都在付“空气电费”。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉要点 · 瓶颈不是平均吞吐，而是尾延迟</div>
+    GLM-5 在总结其 <code>slime</code> 基础设施时点破了一个常见误区：面向在线服务的推理引擎通常优化“总 Throughput（每秒总 Token 数）”，但 RL Rollout 的核心指标是<strong>端到端尾延迟（Tail Latency）</strong>。为了压低那条最慢轨迹的耗时，GLM-5 甚至在推理侧引入了 Multi-Node 无排队服务、DP-Attention（配合 Multi-Head Latent Attention, MLA）以及 Multi-Token Prediction (MTP) 投机加速——哪怕单条请求占用的显存更奢侈，只要把最慢的 1% 砍掉一半，整座集群的真实训练速度就能接近翻倍。
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">34.2</span>异步 RL 与 Policy Lag（策略滞后）</h2>
+  <p>打破同步屏障的根本办法是<strong>解耦（Disaggregation）</strong>：不再让同一批 GPU 轮流干两件事，而是把集群拆成物理独立的 <strong>Rollout 池</strong>（跑推理引擎）与 <strong>Training 池</strong>（跑训练引擎），中间用分布式轨迹队列（Data Pool）和网关衔接。Rollout Worker 写完一条轨迹就立刻投递进队列、马上接手下一条任务，绝不干等邻居；Training 池一旦凑齐一个 Batch 就启动反向传播，每完成 <var>K</var> 次参数更新，再把新权重异步推送给 Rollout 池。</p>
+
+  <section class="widget" id="c34-demo1">
+    <div class="widget-kicker">交互实验室 · 34.1</div>
+    <h3>同步 vs 异步 RL 集群时间线</h3>
+    <p class="widget-desc">观察 8 个 Rollout Worker（<code>W0–W7</code>）在面对长尾轨迹时的真实排布。切换<strong>同步共置</strong>（8 卡轮流采样与训练）与<strong>异步解耦</strong>（8 卡持续 Rollout + 2 卡独立 Trainer），拖动 <strong>Straggler 倍率</strong> 与 <strong>最大容忍 Staleness</strong>，比较气泡占比、过旧丢弃率与归一化吞吐增益。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c34-btn-sync">同步 RL (Colocated / 屏障等待)</button>
+      <button type="button" class="btn-w" id="c34-btn-async">异步解耦 RL (AReaL / slime / Forge)</button>
+      <label class="c34-range-group">
+        Straggler 倍率
+        <input type="range" id="c34-mult" min="2" max="8" step="1" value="6">
+        <output id="c34-mult-out">6×</output>
+      </label>
+      <label class="c34-range-group is-dim" id="c34-lag-wrap">
+        max_lag (版本)
+        <input type="range" id="c34-lag" min="1" max="6" step="1" value="3">
+        <output id="c34-lag-out">3</output>
+      </label>
+      <button type="button" class="btn-w" id="c34-btn-seed">换一组随机任务流</button>
+    </div>
+    <div class="c34-legend">
+      <span><i class="c34-swatch" style="background:#0f6b61"></i>有效 Rollout（Δ=0 新鲜）</span>
+      <span><i class="c34-swatch" style="background:#2d857b"></i>有效 Rollout（Δ=1–2 轻度滞后）</span>
+      <span><i class="c34-swatch" style="background:#8a6116"></i>有效 Rollout（Δ≥3 较旧但可接受）</span>
+      <span><i class="c34-swatch" style="background:#a64624"></i>超龄丢弃（lag &gt; max_lag）</span>
+      <span><i class="c34-swatch" style="background:#e9d7ce"></i>同步屏障气泡（空闲等待）</span>
+      <span><i class="c34-swatch" style="background:#235789"></i>Training 更新（v<sub>k</sub> → v<sub>k+1</sub>）</span>
+    </div>
+    <div id="c34-gantt-wrap">
+      <svg id="c34-gantt" viewBox="0 0 880 286" role="img" aria-label="同步与异步 RL 集群甘特图"></svg>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>Rollout 有效利用率</small><strong id="c34-st-util">—</strong></div>
+      <div class="stat-card" id="c34-card-bubble"><small>屏障气泡 / 空闲占比</small><strong id="c34-st-bubble">—</strong></div>
+      <div class="stat-card"><small>1200s 内完成更新</small><strong id="c34-st-steps">—</strong></div>
+      <div class="stat-card"><small>平均 / 最大 Policy Lag</small><strong id="c34-st-lag">—</strong></div>
+      <div class="stat-card" id="c34-card-drop"><small>超龄丢弃轨迹</small><strong id="c34-st-drop">—</strong></div>
+      <div class="stat-card"><small>单卡归一化吞吐增益</small><strong id="c34-st-gain">—</strong></div>
+    </div>
+    <p class="widget-note" id="c34-note"></p>
+  </section>
+
+  <p>把刚才的开关切到异步模式并把 <code>max_lag</code> 往回调，你立刻会撞上异步 RL 最大的理论代价——<strong>Policy Lag（策略滞后 / Staleness）</strong>。由于 Trainer 在不停更新权重，一条长轨迹由旧策略 <var>π</var><sub>rollout</sub>（比如版本 <var>v<sub>1</sub></var>）采出，等它写完送到 Trainer 时，当前策略 <var>π<sub>θ</sub></var> 可能已经演进到 <var>v<sub>5</sub></var>。<strong>Magistral</strong>（2025）用三个 Batch 尺度清晰刻画了这种偏移：除了传统的 <var>n</var><sub>batch</sub>（更新前收集的序列数）和 <var>n</var><sub>minibatch</sub>（单次梯度步序列数），异步流水线还多出并发生成数 <var>n</var><sub>async</sub>；当 <var>n</var><sub>async</sub> 远大于 <var>n</var><sub>batch</sub> 时，一条典型轨迹会横跨约 <span class="frac"><span><var>n</var><sub>async</sub></span><span><var>n</var><sub>batch</sub></span></span> 个策略版本，如果直接当 On-Policy 数据算梯度，策略就会剧烈震荡甚至崩塌。</p>
+
+  <p>2025–2026 年的旗舰系统分别从算法修正、队列调度与算子复用给出了漂亮解法：</p>
+  <ul>
+    <li><strong>AReaL（2025）：</strong>代表性的开源全异步解耦 RL 系统，通过显式限制最大 Staleness 窗口与 Decoupled PPO 目标，证明长链推理在彻底去屏障后仍能稳定收敛。</li>
+    <li><strong>GLM-5 与 <code>slime</code>（2026，744B 总参数 / 40B 激活参数，80 层，256 专家）：</strong>在异步 Agentic RL 中引入两项关键稳定器。第一是 <strong>Token-in-Token-out (TITO) Gateway</strong>——直接拦截并记录推理引擎吐出的原始 Token ID 流，而不是把轨迹转回文本再重新 Tokenize，彻底杜绝空白符、截断和特殊标签的边界错位。第二是 <strong>Direct Double-Sided Importance Sampling</strong>：既然一条超长轨迹可能跨越多次权重推送，保存所有历史 <var>π</var><sub>old</sub> Checkpoint 并不现实，GLM-5 直接复用 Rollout 阶段顺手算好的 <var>π</var><sub>rollout</sub> 概率作为行为代理，把重要性比落在区间之外的 Token 直接 Mask 掉梯度（同时在每次同步新权重后重置优化器）：</li>
+  </ul>
+
+  <div class="eq">
+    <var>r<sub>t</sub></var>(<var>θ</var>) =
+    <span class="frac"><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π</var><sub>rollout</sub>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span>,
+    &emsp;
+    <var>m<sub>t</sub></var> = <span class="hl-a">𝟙</span>[ 1 − <var>ε</var><sub>ℓ</sub> ≤ <var>r<sub>t</sub></var>(<var>θ</var>) ≤ 1 + <var>ε</var><sub>h</sub> ]
+    <span class="eq-note">（区间外 Token 直接屏蔽梯度，无需保留多份历史 <var>π</var><sub>old</sub> 权重）</span>
+  </div>
+
+  <ul>
+    <li><strong>MiniMax-M2 Series 与 <code>Forge</code>（2026，229.9B 总参数 / 9.8B 激活参数，62 层）：</strong>将系统切分为 Agent Side、中间件（Gateway Server + Data Pool）与 Rollout/Train 引擎三层，配合 CISPO 策略梯度，并设计了两项极具巧思的工程优化：一是 <strong>Windowed FIFO 调度</strong>，在生成队列 <var>Q</var> = [<var>T</var><sub>0</sub>, …, <var>T</var><sub>N−1</sub>] 上只允许从队首滑动窗口 [<var>T<sub>i</sub></var>, <var>T</var><sub>i+W−1</sub>]（实践如 <var>W</var> = 0.3<var>N</var>）内贪心提取已完成轨迹；二是 <strong>Prefix Tree Merging</strong>，把同组共享长前缀的多轮轨迹合并成前缀树，公共前缀在前向传播中只计算一次，在因果注意力下数学严格等价，实测带来最高 <strong>40×</strong> 训练加速（推理侧则叠加与策略协同训练的 MTP Speculative Decoding、异构 Prefill-Decode 分离与全局 L3 KV Cache Pool）。</li>
+    <li><strong>MiMo-V2.6（2026）：</strong>采用异步部分轨迹（Asynchronous Partial Rollout），将 Staleness 上限设为 <strong>4</strong>，并通过 <code>Sample Mixer</code> 把不同环境与长度的任务按目标配比装入单步 Batch，避免快任务稀释慢任务。</li>
+  </ul>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 230" role="img" aria-label="Forge 解耦架构与 Windowed FIFO 调度示意图">
+      <rect x="0" y="0" width="820" height="230" fill="#ffffff"/>
+      <text x="20" y="28" font-size="13" font-weight="700" fill="#162425">Windowed FIFO 滑动窗口调度（队列 Q，窗口 W = 0.3N）</text>
+      <text x="20" y="46" font-size="11" fill="#526365">窗口内贪心消费（打破队首阻塞） · 窗口外严格保序（防止短易题扎堆导致分布偏移）</text>
+
+      <!-- Sliding window highlight -->
+      <rect x="34" y="64" width="336" height="82" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="2" stroke-dasharray="6 4"/>
+      <text x="44" y="80" font-size="10.5" font-weight="700" fill="#0a4f47">允许提取窗口 [T0 .. T4]（W = 5）</text>
+
+      <!-- Queue slots T0..T9 -->
+      <g font-family="ui-monospace, monospace" font-size="10.5" text-anchor="middle">
+        <rect x="44" y="90" width="56" height="44" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+        <text x="72" y="109" font-weight="700" fill="#a64624">T0</text>
+        <text x="72" y="124" font-size="9" fill="#a64624">慢·生成中</text>
+
+        <rect x="108" y="90" width="56" height="44" rx="5" fill="#0f6b61"/>
+        <text x="136" y="109" font-weight="700" fill="#ffffff">T1</text>
+        <text x="136" y="124" font-size="9" fill="#eaf2ee">已完成 ✓</text>
+
+        <rect x="172" y="90" width="56" height="44" rx="5" fill="#ffffff" stroke="#c2cac4"/>
+        <text x="200" y="109" font-weight="700" fill="#526365">T2</text>
+        <text x="200" y="124" font-size="9" fill="#526365">生成中</text>
+
+        <rect x="236" y="90" width="56" height="44" rx="5" fill="#0f6b61"/>
+        <text x="264" y="109" font-weight="700" fill="#ffffff">T3</text>
+        <text x="264" y="124" font-size="9" fill="#eaf2ee">已完成 ✓</text>
+
+        <rect x="300" y="90" width="56" height="44" rx="5" fill="#0f6b61"/>
+        <text x="328" y="109" font-weight="700" fill="#ffffff">T4</text>
+        <text x="328" y="124" font-size="9" fill="#eaf2ee">已完成 ✓</text>
+
+        <rect x="382" y="90" width="56" height="44" rx="5" fill="#f2f4f1" stroke="#8a6116" stroke-width="1.3"/>
+        <text x="410" y="109" font-weight="700" fill="#8a6116">T5</text>
+        <text x="410" y="124" font-size="9" fill="#8a6116">完成·暂锁</text>
+
+        <rect x="446" y="90" width="56" height="44" rx="5" fill="#ffffff" stroke="#dde1dc"/>
+        <text x="474" y="109" font-weight="700" fill="#526365">T6</text>
+        <text x="474" y="124" font-size="9" fill="#526365">生成中</text>
+
+        <rect x="510" y="90" width="56" height="44" rx="5" fill="#f2f4f1" stroke="#8a6116" stroke-width="1.3"/>
+        <text x="538" y="109" font-weight="700" fill="#8a6116">T7</text>
+        <text x="538" y="124" font-size="9" fill="#8a6116">完成·暂锁</text>
+      </g>
+
+      <text x="474" y="80" font-size="10.5" font-weight="700" fill="#8a6116" text-anchor="middle">窗口外：即使写完也等待队首推进</text>
+
+      <!-- Arrows to Trainer -->
+      <path d="M136 136 L136 168 L618 168" fill="none" stroke="#0f6b61" stroke-width="1.8"/>
+      <path d="M264 136 L264 168" fill="none" stroke="#0f6b61" stroke-width="1.8"/>
+      <path d="M328 136 L328 168" fill="none" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="618,163 628,168 618,173" fill="#0f6b61"/>
+      <text x="360" y="185" font-size="10.5" font-weight="600" fill="#0a4f47" text-anchor="middle">绕过未完成的 T0，立即送入 Trainer 池（+ Prefix Tree Merging）</text>
+
+      <!-- Trainer box -->
+      <rect x="632" y="82" width="166" height="114" rx="8" fill="#edf3f9" stroke="#235789" stroke-width="1.6"/>
+      <text x="715" y="108" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">Train Engine</text>
+      <text x="715" y="128" font-size="10.5" fill="#2b3c3e" text-anchor="middle">凑齐 Batch 即更新</text>
+      <text x="715" y="146" font-size="10.5" fill="#2b3c3e" text-anchor="middle">v_k → v_(k+1)</text>
+      <text x="715" y="170" font-size="10" fill="#235789" font-weight="700" text-anchor="middle">异步回推新权重给 Rollout</text>
+
+      <!-- Blocked indicator for T5 -->
+      <line x1="410" y1="138" x2="410" y2="152" stroke="#8a6116" stroke-width="1.4" stroke-dasharray="3 2"/>
+      <text x="474" y="156" font-size="9.5" fill="#8a6116" text-anchor="middle">待 T0 完成后窗口右移</text>
+
+      <!-- Bottom footnote bar -->
+      <text x="20" y="214" font-size="10" fill="#526365">W = 1 退化为严格 FIFO（零偏移、严重 HoL 阻塞）；W = N 退化为完全贪心（高吞吐、严重难度偏移）。</text>
+    </svg>
+    <figcaption>图 34-1　MiniMax-M2 <code>Forge</code> 系统的 Windowed FIFO 调度示意：用单一窗口参数 <var>W</var> 在吞吐与数据分布一致性之间平滑插值。 <a class="fig-src" href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/source/figures_new/forge.pdf" target="_blank" rel="noopener">Forge 架构 PDF ↗</a> <a class="fig-src" href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/source/figures_new/windowed_fifo.pdf" target="_blank" rel="noopener">Windowed FIFO PDF ↗</a> <a class="fig-src" href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/source/figures_new/prefix_tree_merge.pdf" target="_blank" rel="noopener">Prefix Tree Merging PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">工程暗坑 · 为什么不能“谁先写完就训谁”？</div>
+    初写异步 RL 时，最容易偷懒的做法是放一个全局 FIFO 完成队列——哪条轨迹先结束就先送进 Trainer。这会制造隐蔽的<strong>难度分布偏移</strong>：简单短题几秒就扎堆涌进早期 Batch，模型迅速被刷成“短平快”风格；几十分钟后超长难题集中到达，梯度方向猛然反转，Loss 剧烈震荡。Windowed FIFO 或 MiMo-V2.6 的 <code>Sample Mixer</code>，本质上都是在用轻度排队换取 Batch 分布的平稳。
+  </div>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · Windowed FIFO + Direct Double-Sided IS</span><button type="button" class="code-copy">复制</button></div>
+<pre>def fetch_windowed_batch(queue, head, window_size, batch_size, cur_ver, max_lag):
+    batch = []
+    for idx in range(head, min(head + window_size, len(queue))):
+        item = queue[idx]
+        if item.done and not item.consumed:
+            item.consumed = True
+            if cur_ver - item.policy_ver &lt;= max_lag:   # 丢弃过旧轨迹
+                batch.append(item)
+            if len(batch) == batch_size:
+                break
+    while head &lt; len(queue) and queue[head].consumed:  # 仅当队首消费后窗口右移
+        head += 1
+    return batch, head
+
+def masked_is_loss(logp_cur, logp_rollout, adv, eps_low=0.2, eps_high=0.28):
+    ratio = (logp_cur - logp_rollout).exp()            # 复用 Rollout 缓存概率，无需 pi_old
+    mask = ((ratio &gt;= 1.0 - eps_low) &amp; (ratio &lt;= 1.0 + eps_high)).float()
+    return -(mask * ratio.detach() * adv * logp_cur).sum() / mask.sum().clamp_min(1.0)</pre>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>系统 / 模型</th>
+          <th>部署形态</th>
+          <th>队列 / 吞吐关键机制</th>
+          <th>Policy Lag 与稳定化手段</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>同步 Colocated（基线）</td>
+          <td>同池分时切换</td>
+          <td>全员等最慢轨迹再同步更新</td>
+          <td>严格 <code>lag = 0</code>，零偏移但长尾气泡极高</td>
+        </tr>
+        <tr>
+          <td>AReaL (2025)</td>
+          <td>全异步解耦</td>
+          <td>持续生成 + 异步消费缓冲</td>
+          <td>Staleness 上限截断 + Decoupled PPO</td>
+        </tr>
+        <tr>
+          <td>Magistral (2025)</td>
+          <td>异步流式生成</td>
+          <td>不中断生成器的高频权重热更新</td>
+          <td>控制并发比 <var>n</var><sub>async</sub> / <var>n</var><sub>batch</sub></td>
+        </tr>
+        <tr>
+          <td>GLM-5 / <code>slime</code> (2026)</td>
+          <td>全异步 + HTTP 服务化</td>
+          <td>DP-Attention、MTP、PD 分离、1K+ 并发</td>
+          <td>TITO 网关 + 双边 IS Mask + 优化器重置</td>
+        </tr>
+        <tr>
+          <td>MiniMax-M2 / <code>Forge</code> (2026)</td>
+          <td>三层解耦 + Data Pool</td>
+          <td>Windowed FIFO (<var>W</var>=0.3<var>N</var>)、Prefix Tree (40×)</td>
+          <td>窗口保序控偏移 + CISPO + 协同 MTP</td>
+        </tr>
+        <tr>
+          <td>MiMo-V2.6 (2026)</td>
+          <td>数据面/控制面解耦</td>
+          <td>异步 Partial Rollout + <code>Sample Mixer</code></td>
+          <td>最大 Staleness = 4 + 训推路由/Top-p 对齐</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">34.3</span>Thinking / Non-Thinking 混合模式融合</h2>
+  <p>解决了训练侧的效率危机，我们把镜头切向推理线上。纯思考模型上线后很快暴露出体验撕裂：用户只是想把一句英文翻成中文，或者查“HTTP 404 是什么”，模型却先在后台“嗯……让我仔细确认一下……”输出 600 个思考 Token，既拉高首字延迟（TTFT / 总耗时），又白烧计费 Token。早期团队只能同时部署两套模型（快模型 + 慢思考模型），显存占用、路由维护和评测体系全部翻倍。</p>
+
+  <p>2025 年 2 月发布的 <strong>Claude 3.7 Sonnet</strong> 率先在商业产品中推出<strong>混合推理模型（Hybrid Reasoning Model）</strong>概念：单一权重同时提供标准快答与 Extended Thinking 模式，API 用户可直接指定思考 Token 预算（最高至 <strong><code>128K</code> Token</strong> 的输出上限），按需在速度、成本与质量间滑杆权衡。</p>
+
+  <p>三个月后，<strong>Qwen3</strong>（2025-05）完整公开了把“快答”和“深思”融进同一个权重的<strong>四阶段后训练配方</strong>，迅速成为开源界的事实标准：</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 840 248" role="img" aria-label="Qwen3 四阶段混合思考融合流水线">
+      <rect x="0" y="0" width="840" height="248" fill="#ffffff"/>
+      <text x="20" y="26" font-size="13" font-weight="700" fill="#162425">Qwen3 四阶段后训练与混合思考融合（Thinking Mode Fusion）</text>
+
+      <!-- Stage boxes -->
+      <g>
+        <rect x="20" y="44" width="180" height="104" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.6"/>
+        <text x="110" y="64" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">STAGE 1</text>
+        <text x="110" y="82" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">Long-CoT Cold Start</text>
+        <text x="110" y="102" font-size="10" fill="#2b3c3e" text-anchor="middle">QwQ-32B 采样 + 6 项严滤</text>
+        <text x="110" y="118" font-size="10" fill="#2b3c3e" text-anchor="middle">注入基础长推理范式</text>
+        <text x="110" y="134" font-size="9.5" fill="#526365" text-anchor="middle">克制拟合，留出探索空间</text>
+
+        <line x1="202" y1="96" x2="222" y2="96" stroke="#0f6b61" stroke-width="2"/>
+        <polygon points="222,91 230,96 222,101" fill="#0f6b61"/>
+
+        <rect x="232" y="44" width="180" height="104" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.6"/>
+        <text x="322" y="64" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">STAGE 2</text>
+        <text x="322" y="82" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">Reasoning RL</text>
+        <text x="322" y="102" font-size="10" fill="#2b3c3e" text-anchor="middle">3,995 条难题验证对 (GRPO)</text>
+        <text x="322" y="118" font-size="10" fill="#0a4f47" font-weight="700" text-anchor="middle">235B AIME'24: 70.1 → 85.1</text>
+        <text x="322" y="134" font-size="9.5" fill="#526365" text-anchor="middle">仅 170 步，稳定控熵</text>
+
+        <line x1="414" y1="96" x2="434" y2="96" stroke="#a64624" stroke-width="2"/>
+        <polygon points="434,91 442,96 434,101" fill="#a64624"/>
+
+        <rect x="444" y="44" width="180" height="104" rx="8" fill="#f8ede6" stroke="#a64624" stroke-width="1.8"/>
+        <text x="534" y="64" font-size="10.5" font-weight="700" fill="#a64624" text-anchor="middle">STAGE 3（核心）</text>
+        <text x="534" y="82" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">Thinking Mode Fusion</text>
+        <text x="534" y="102" font-size="10" fill="#2b3c3e" text-anchor="middle">继续 SFT 融合快/慢数据</text>
+        <text x="534" y="118" font-size="10" fill="#2b3c3e" text-anchor="middle">慢：Stage 2 自身拒绝采样</text>
+        <text x="534" y="134" font-size="10" fill="#2b3c3e" text-anchor="middle">快：保留空 &lt;think&gt;&lt;/think&gt;</text>
+
+        <line x1="626" y1="96" x2="646" y2="96" stroke="#235789" stroke-width="2"/>
+        <polygon points="646,91 654,96 646,101" fill="#235789"/>
+
+        <rect x="656" y="44" width="164" height="104" rx="8" fill="#edf3f9" stroke="#235789" stroke-width="1.6"/>
+        <text x="738" y="64" font-size="10.5" font-weight="700" fill="#235789" text-anchor="middle">STAGE 4</text>
+        <text x="738" y="82" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">General RL</text>
+        <text x="738" y="102" font-size="10" fill="#2b3c3e" text-anchor="middle">指令遵循 · 格式 · 偏好</text>
+        <text x="738" y="118" font-size="10" fill="#2b3c3e" text-anchor="middle">Agent 与纠错能力加固</text>
+        <text x="738" y="134" font-size="9.5" fill="#526365" text-anchor="middle">输出旗舰混合思考权重</text>
+      </g>
+
+      <!-- Bottom template strip -->
+      <rect x="20" y="166" width="260" height="64" rx="6" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="32" y="185" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="ui-monospace, monospace">/think（默认模式）</text>
+      <text x="32" y="203" font-size="9.8" fill="#2b3c3e" font-family="ui-monospace, monospace">&lt;think&gt; 逐步推导、反思... &lt;/think&gt;</text>
+      <text x="32" y="219" font-size="9.8" fill="#526365">→ 输出最终精炼答案</text>
+
+      <rect x="292" y="166" width="256" height="64" rx="6" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="304" y="185" font-size="10.5" font-weight="700" fill="#a64624" font-family="ui-monospace, monospace">/no_think（快答模式）</text>
+      <text x="304" y="203" font-size="9.8" fill="#2b3c3e" font-family="ui-monospace, monospace">&lt;think&gt;\n\n&lt;/think&gt;</text>
+      <text x="304" y="219" font-size="9.8" fill="#526365">→ 零思考直出答案（可前缀强拼）</text>
+
+      <rect x="560" y="166" width="260" height="64" rx="6" fill="#fbf4e4" stroke="#d8c08b"/>
+      <text x="572" y="185" font-size="10.5" font-weight="700" fill="#8a6116">Thinking Budget（涌现能力）</text>
+      <text x="572" y="203" font-size="9.5" fill="#2b3c3e">达到阈值时强插 stop-thinking 提示：</text>
+      <text x="572" y="219" font-size="9" fill="#526365" font-family="ui-monospace, monospace">"...give the solution now.\n&lt;/think&gt;"</text>
+    </svg>
+    <figcaption>图 34-2　Qwen3 旗舰模型的四阶段后训练与混合思考模板。轻量级小模型则通过 Strong-to-Weak 蒸馏直接继承双模式（见第 35 章）。 <a class="fig-src" href="../LLM/Qwen/2025-05-14.%20Qwen3/source/figures/posttrain_pipeline.pdf" target="_blank" rel="noopener">后训练流程原图 PDF ↗</a> <a class="fig-src" href="../LLM/Qwen/2025-05-14.%20Qwen3/source/figures/thinking_budget.pdf" target="_blank" rel="noopener">Thinking Budget 曲线 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>这个配方有三个容易被忽略的精妙细节。第一，<strong>顺序是“先慢后快”而不是“先快后慢”</strong>：Stage 1 用少量精筛数据（Qwen2.5-72B-Instruct 过滤易验证难题，QwQ-32B 采样并剔除重复、猜答、中英混杂等）完成冷启动，Stage 2 仅用 <strong><code>3,995</code></strong> 条 query-verifier 对跑 GRPO，就把 Qwen3-235B-A22B 在 AIME'24 上从 <strong><code>70.1</code></strong> 拉到 <strong><code>85.1</code></strong>（仅 <code>170</code> 步）。第二，Stage 3 融合快答数据时，思考样本不是拿外部旧数据，而是用 <strong>Stage 2 模型自身做 Rejection Sampling</strong> 产出的，避免刚训出来的推理能力被外部风格冲掉。第三，<strong>Thinking Budget 是自然涌现的</strong>：一旦模型同时掌握了“完整思考”和“零思考”，只要在思考达到用户设定的 Token 上限时手动截断，并注入收束语句（<code>"Considering the limited time by the user, I have to give the solution based on the thinking directly now.\n&lt;/think&gt;.\n\n"</code>），模型就能顺畅地基于已有半截推理给出最终答案，无需专门针对每个预算档位重新训练。</p>
+
+  <p>其他前沿模型采用了同源但接口各异的设计。<strong>Hunyuan-A13B</strong>（2025-06，80B 总参数 / 13B 激活参数的开源 MoE）同样以统一的 <code>&lt;think&gt;</code> 块实现快慢双模，<code>/no_think</code> 对应空块，<code>/think</code> 为慢思考且默认开启。OpenAI 的 <strong>gpt-oss-120b</strong>（116.8B 总参数 / 5.1B 激活，36 层）与 <strong>gpt-oss-20b</strong>（20.9B / 3.6B，24 层）则在 <code>harmony</code> 对话格式的 System Prompt 中提供 <strong><code>Reasoning: low / medium / high</code></strong> 三档 <strong>Reasoning Effort</strong>，用离散档位实现平滑的 Test-Time Scaling。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">模板细节 · 为什么快答模式还要保留空的 &lt;think&gt;&lt;/think&gt;？</div>
+    Qwen3 与 Hunyuan-A13B 在非思考样本里都不约而同地保留了 <code>&lt;think&gt;\n\n&lt;/think&gt;</code> 空块，而不是把标签彻底删掉。这样做一举两得：对模型内部而言，两种模式共享完全一致的起止边界，注意力头不必学习两套截然不同的响应格式；对工程部署而言，开发者只要在推理 Prefill 阶段直接把空思考块拼进助手前缀，就能以 100% 确定性强制跳过思考，绝不会出现模型“不听指令偷偷多想两句”的窘境。GLM-5 也在 SFT 阶段进一步把思考模式扩展到了多轮交错思考（Interleaved Thinking），详见其 <a href="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/glm5_tr_thinking_mode_v2.pdf" target="_blank" rel="noopener">思考模式示意图 PDF ↗</a>。
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">34.4</span>自适应推理与长度控制</h2>
+  <p>手动敲 <code>/think</code> 或调 <code>low/medium/high</code> 毕竟还把选择权丢给了用户。更进一步的问题是：<strong>能否让模型自己看题下菜碟？</strong>以及在允许思考的情况下，如何防止模型陷入无休止的“过度思考（Overthinking）”？</p>
+
+  <p><strong>1. 自适应快慢思考（Hunyuan-TurboS，2025-05）：</strong>这座 560B 总参数（56B 激活参数）、128 层的 Mamba2-Attention-FFN 混合 MoE 模型提出了 <strong>Adaptive Long-short Chain-of-Thought Fusion</strong>。与依赖 System Prompt 显式开关的方案不同，Hunyuan-TurboS 把训练数据统一组织成 <code>&lt;problem, response&gt;</code>，由内部教师依据题目难度决定回答是否附带长推理链，从而让模型在推理时自主激活或跳过深度思考——简单问答秒回，复杂 STEM 与竞赛题才展开推导。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Hunyuan/2025-05-21.%20Hunyuan-TurboS/source/figures/Intro_P1.png" alt="Hunyuan-TurboS 与同期主流模型在七项基准上的对比柱状图" loading="lazy">
+    <figcaption>图 34-3　Hunyuan-TurboS（Adaptive Long-short CoT，560B/56B 混合 Transformer-Mamba MoE）与同期快思考/通用模型在 AIME 2025（40.0）、Chatbot Arena（1356）、MMLU-PRO（78.0）、IFEval（87.6）、Arena Hard（91.9）、GPQA diamond（62.1）及 LiveCodeBench（43.0）上的对比。来源：Hunyuan-TurboS (2025)。</figcaption>
+  </figure>
+
+  <p><strong>2. 长度奖励与 Long2Short 压缩（Kimi k1.5，2025-01）：</strong>即使必须思考，模型也常在 RL 中学会用冗长的重复检查“刷安全感”。Kimi k1.5 为同一题采出的 <var>k</var> 条回答设计了一个对称却极其聪明的相对长度奖励——先计算归一化短度 <var>λ</var>，再按对错分段：</p>
+
+  <div class="eq">
+    <var>λ</var> = 0.5 − <span class="frac"><span>len(<var>i</var>) − min_len</span><span>max_len − min_len</span></span>,
+    &emsp;
+    len_reward(<var>i</var>) =
+    { <span class="hl-a"><var>λ</var></span> 若答对 (<var>r</var>=1)；&ensp; <span class="hl-w">min(0, <var>λ</var>)</span> 若答错 (<var>r</var>=0) }
+    <span class="eq-note">（若组内长度全相等则记为 0；训练前期先关闭，Warmup 后再开启）</span>
+  </div>
+
+  <p>请品味其中的 <code>min(0, λ)</code>：当模型<strong>答对</strong>时，比平均短的回答拿到正奖励（最高 <code>+0.5</code>），比平均长的被扣分（最低 <code>−0.5</code>）；当模型<strong>答错</strong>时，写得又长又错的被扣分，但写得极短却答错的<strong>绝不会拿到正奖励</strong>——这就彻底堵死了“反正不会干脆写一个字骗长度分”的 Reward Hacking。在此基础上，Kimi k1.5 还提出了 <strong>Long2Short</strong> 四件套：<strong>Model Merging</strong>（把长 CoT 与短 CoT 权重直接融合）、<strong>Shortest Rejection Sampling</strong>（每题只挑最短的正确解）、<strong>DPO</strong>（最短正解 vs 冗长正解/错解）以及 <strong>Long2Short RL</strong>，把长思维链的推理先验压缩进更紧致的 Token 预算。</p>
+
+  <p><strong>3. 多奖励之间的拉扯与平衡（Magistral，2025-06）：</strong>在真实工业 RL 里，你往往要同时满足四个互相打架的目标：<strong>答对、格式规范、不过长、不乱串语言</strong>。Magistral（其开源版 Magistral Small 为 24B）在没有语言约束的早期实验里发现，模型哪怕回答连贯，也常常在一次数学推导里把英文、中文和俄文混在一起写。它的解法务实而克制——四个奖励按清晰优先级叠加：</p>
+  <ul>
+    <li><strong>Formatting &amp; Correctness：</strong>先校验标签结构，通过后才抽取 <code>\boxed{}</code> 数学答案或执行代码单元测试；</li>
+    <li><strong>Soft Length Penalty（软长度惩罚）：</strong>在硬截断上限 <var>l</var><sub>max</sub> 前留出一段缓冲区 <var>l</var><sub>cache</sub>，温柔提醒模型“快收尾了”：</li>
+  </ul>
+
+  <div class="eq">
+    <var>R</var><sub>length</sub>(<var>y</var>) =
+    { 0 若 |<var>y</var>| ≤ <var>l</var><sub>max</sub> − <var>l</var><sub>cache</sub>；&ensp;
+    −0.1 · <span class="frac"><span>|<var>y</var>| − <var>l</var><sub>max</sub> + <var>l</var><sub>cache</sub></span><span><var>l</var><sub>cache</sub></span></span> 若落在缓冲区；&ensp;
+    −0.1 若 |<var>y</var>| &gt; <var>l</var><sub>max</sub> }
+  </div>
+
+  <ul>
+    <li><strong>Language Consistency Reward：</strong>把 10% 的英文题翻译成法、西、意、德、中、俄 6 种语言；评分时先剥离 LaTeX 公式和代码块，再用轻量 <code>fastText</code> 分类器分别识别 <code>(problem, thoughts, answer)</code> 三段的语种，全部一致才给额外 <strong><code>+0.1</code></strong> 奖励。仅靠这 10% 翻译数据与 <code>0.1</code> 的小幅权重，模型就能稳定跟随用户语言思考，且泛化到未翻译过的语种。</li>
+  </ul>
+
+  <p>到这里，我们已经把大规模推理 RL 的“算力浪费”与“线上啰嗦”两座大山移平了。但还有一个非常现实的问题：如果你手里没有千卡集群，只想拿有限预算训一个 7B 到 32B 的强推理模型，从零跑纯 RL 往往会碰壁——下一章我们看看现代知识蒸馏如何把顶尖大模型的推理能力直接注入小模型，并演化出 2026 年最核心的 On-Policy Distillation。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>同步 RL 死于尾延迟：</strong>Rollout 占据 70%–85% 耗时，同步屏障使 Rollout 有效利用率退化为 <var>L̄</var> / <var>L</var><sub>max</sub>，单条 6× Straggler 即可吞掉超过 70% 的采样算力。</li>
+      <li><strong>异步解耦的核心权衡是 Policy Lag：</strong>分离 Rollout 与 Training 池能大幅消除气泡，但必须用 Staleness 截断（AReaL、MiMo-V2.6 <code>lag≤4</code>）、TITO + 双边 IS Mask（GLM-5 / <code>slime</code>）、Windowed FIFO + Prefix Tree Merging（MiniMax-M2 / <code>Forge</code>）压住 Off-Policy 偏差与难度分布偏移。</li>
+      <li><strong>混合思考“先慢后快、空块对齐”：</strong>Claude 3.7 Sonnet 开创混合推理；Qwen3 用四阶段流水线（冷启动 → 3,995 题 RL → 自身拒绝采样融合 → 通用 RL）统一 <code>/think</code> 与 <code>/no_think</code>，并以空 <code>&lt;think&gt;&lt;/think&gt;</code> 保持格式一致，自然涌现 Thinking Budget 截断能力；Hunyuan-A13B 与 gpt-oss 分别采用双模标签与 <code>low/medium/high</code> 档位。</li>
+      <li><strong>自适应与长度控制需防 Reward Hacking：</strong>Hunyuan-TurboS 让模型免开关自主切换快慢 CoT；Kimi k1.5 用 <code>min(0, λ)</code> 禁止短错答骗分，并以 Long2Short 压缩思维链；Magistral 用缓冲区软惩罚与 <code>+0.1</code> fastText 语言一致性奖励驯服多目标冲突。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在一个 16 卡同步 Rollout 组中，15 条轨迹长为 2K Token，1 条 Straggler 长为 32K Token。假设每卡 Decode 速率相同，Rollout 阶段的有效利用率是多少？如果把这张 Straggler 单独用 MTP 加速 2 倍，整组利用率会变成多少？</summary>
+      <div class="q-ans">原始有效计算量为 <code>15×2 + 32 = 62K</code>，总占用为 <code>16×32 = 512K</code>，利用率仅 <code>62 / 512 ≈ 12.1%</code>。若 Straggler 等效耗时减半（相当于 <code>16K</code>），总占用降至 <code>16×16 = 256K</code>，有效计算耗时为 <code>15×2 + 16 = 46K</code>，利用率升至 <code>46 / 256 ≈ 18.0%</code>——而且整轮墙钟时间直接砍半！这说明压低尾延迟比单纯提高平均吞吐的杠杆高得多。</div>
+    </details>
+    <details>
+      <summary>2. GLM-5 在异步 RL 中为什么要专门做一个 Token-in-Token-out (TITO) 网关，而不是让推理引擎直接返回解码后的字符串再由训练端重新 Tokenize？</summary>
+      <div class="q-ans">因为 BPE / 字节级 Tokenizer 并非严格可逆的“字符串 → 唯一 Token 序列”映射：经过空格拼接、多轮模板截断、特殊标签或 Unicode 规范化后，重新 Tokenize 极易改变个别位置的切分边界。这会导致训练端算出的 <var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var>) 与 Rollout 端缓存的 <var>π</var><sub>rollout</sub>(<var>y<sub>t</sub></var>) 错位，破坏重要性采样比率与动作-奖励对齐，在异步多轮长轨迹下尤为致命。</div>
+    </details>
+    <details>
+      <summary>3. 对比 Kimi k1.5 的长度奖励公式，为什么在答错（r=0）时必须写成 min(0, λ) 而不是直接写成 λ？</summary>
+      <div class="q-ans">如果答错也直接给 <var>λ</var>，那么一条写得极短的错答就能拿到接近 <code>+0.5</code> 的正奖励。当题目太难、模型几乎不可能答对时，最优策略就会退化成“胡乱吐出一个数字立刻输出 EOS”，用零成本的短错答去收割长度奖励——这是典型的 Reward Hacking。加上 <code>min(0, λ)</code> 后，答错最多只拿 0 分、绝不会因为短而被奖励，同时又保留了对“又长又错”的惩罚。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GLM/2026-02-17.%20GLM-5/README.md" target="_blank" rel="noopener">GLM-5 (2026)</a>
+      <a href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md" target="_blank" rel="noopener">MiniMax-M2 Series (2026)</a>
+      <a href="../LLM/Qwen/2025-05-14.%20Qwen3/README.md" target="_blank" rel="noopener">Qwen3 (2025)</a>
+      <a href="../LLM/Hunyuan/2025-05-21.%20Hunyuan-TurboS/README.md" target="_blank" rel="noopener">Hunyuan-TurboS (2025)</a>
+      <a href="../LLM/Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md" target="_blank" rel="noopener">Hunyuan-A13B (2025)</a>
+      <a href="../LLM/Claude/2025-02-24.%20Claude%203.7%20Sonnet/README.md" target="_blank" rel="noopener">Claude 3.7 Sonnet (2025)</a>
+      <a href="../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md" target="_blank" rel="noopener">gpt-oss-120b/20b (2025)</a>
+      <a href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">Magistral (2025)</a>
+      <a href="../LLM/Kimi/2025-01-22.%20Kimi%20k1.5/README.md" target="_blank" rel="noopener">Kimi k1.5 (2025)</a>
+      <a href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/README.md" target="_blank" rel="noopener">MiMo-V2.6 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2505.24298" target="_blank" rel="noopener">AReaL (2025)</a>
+      <a href="https://arxiv.org/abs/2602.15763v2" target="_blank" rel="noopener">GLM-5 arXiv</a>
+      <a href="https://arxiv.org/abs/2605.26494v2" target="_blank" rel="noopener">MiniMax-M2 arXiv</a>
+      <a href="https://arxiv.org/abs/2505.09388v1" target="_blank" rel="noopener">Qwen3 arXiv</a>
+      <a href="https://arxiv.org/abs/2505.15431v3" target="_blank" rel="noopener">Hunyuan-TurboS arXiv</a>
+      <a href="https://arxiv.org/abs/2609.27284" target="_blank" rel="noopener">Hunyuan-A13B arXiv</a>
+      <a href="https://www.anthropic.com/news/claude-3-7-sonnet" target="_blank" rel="noopener">Claude 3.7 Sonnet</a>
+      <a href="https://arxiv.org/abs/2508.10925v1" target="_blank" rel="noopener">gpt-oss arXiv</a>
+      <a href="https://arxiv.org/abs/2506.10910v1" target="_blank" rel="noopener">Magistral arXiv</a>
+      <a href="https://arxiv.org/abs/2501.12599" target="_blank" rel="noopener">Kimi k1.5 arXiv</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const N_WORKERS = 8;
+  const BATCH_SIZE = 8;
+  const HORIZON = 1200;
+  const BASE_DUR = 40;
+  const T_TRAIN_SYNC = 14;   // 8 colocated GPUs
+  const T_TRAIN_ASYNC = 56;  // 2 dedicated trainer GPUs (same total GPU-s: 112)
+  const GPUS_SYNC = 8;
+  const GPUS_ASYNC = 10;     // 8 rollout + 2 trainer
+
+  let mode = 'sync';
+  let seed = 42;
+
+  const btnSync = document.getElementById('c34-btn-sync');
+  const btnAsync = document.getElementById('c34-btn-async');
+  const btnSeed = document.getElementById('c34-btn-seed');
+  const multEl = document.getElementById('c34-mult');
+  const multOut = document.getElementById('c34-mult-out');
+  const lagEl = document.getElementById('c34-lag');
+  const lagOut = document.getElementById('c34-lag-out');
+  const lagWrap = document.getElementById('c34-lag-wrap');
+  const svg = document.getElementById('c34-gantt');
+
+  const stUtil = document.getElementById('c34-st-util');
+  const stBubble = document.getElementById('c34-st-bubble');
+  const stSteps = document.getElementById('c34-st-steps');
+  const stLag = document.getElementById('c34-st-lag');
+  const stDrop = document.getElementById('c34-st-drop');
+  const stGain = document.getElementById('c34-st-gain');
+  const cardBubble = document.getElementById('c34-card-bubble');
+  const cardDrop = document.getElementById('c34-card-drop');
+  const noteEl = document.getElementById('c34-note');
+
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function makeDurations(s, mult, count) {
+    const rng = mulberry32(s);
+    const out = [];
+    const waves = Math.ceil(count / N_WORKERS);
+    for (let w = 0; w < waves; w++) {
+      const straggler = Math.floor(rng() * N_WORKERS);
+      let mid = (straggler + 1 + Math.floor(rng() * (N_WORKERS - 1))) % N_WORKERS;
+      for (let i = 0; i < N_WORKERS; i++) {
+        if (i === straggler) {
+          out.push(Math.round(BASE_DUR * mult * (0.94 + 0.12 * rng())));
+        } else if (i === mid) {
+          const mf = 1.25 + 0.35 * ((mult - 2) / 6);
+          out.push(Math.round(BASE_DUR * mf * (0.9 + 0.2 * rng())));
+        } else {
+          out.push(Math.round(BASE_DUR * (0.72 + 0.48 * rng())));
+        }
+      }
+    }
+    return out;
+  }
+
+  function simSync(durs) {
+    const segs = [];
+    const trains = [];
+    let t = 0;
+    let ver = 0;
+    let idx = 0;
+    let activeRoll = 0;
+    let bubbleRoll = 0;
+    let completed = 0;
+
+    while (t < HORIZON) {
+      let maxEnd = t;
+      const ends = [];
+      for (let w = 0; w < N_WORKERS; w++) {
+        const d = durs[idx % durs.length];
+        idx++;
+        const e = t + d;
+        ends.push(e);
+        if (e > maxEnd) maxEnd = e;
+      }
+      const barrier = Math.min(maxEnd, HORIZON);
+      for (let w = 0; w < N_WORKERS; w++) {
+        const ae = Math.min(ends[w], HORIZON);
+        activeRoll += Math.max(0, ae - t);
+        segs.push({ w, s: t, e: ae, kind: 'ok', ver, lag: 0, done: ends[w] <= HORIZON });
+        if (ends[w] < barrier) {
+          bubbleRoll += (barrier - ends[w]);
+          segs.push({ w, s: ends[w], e: barrier, kind: 'bubble', ver, lag: 0 });
+        }
+      }
+      if (maxEnd >= HORIZON) break;
+      const ts = maxEnd;
+      const te = Math.min(ts + T_TRAIN_SYNC, HORIZON);
+      trains.push({ s: ts, e: te, from: ver, to: ver + 1, done: ts + T_TRAIN_SYNC <= HORIZON });
+      if (ts + T_TRAIN_SYNC <= HORIZON) {
+        completed++;
+        ver++;
+      }
+      t = ts + T_TRAIN_SYNC;
+    }
+
+    const totalRoll = activeRoll + bubbleRoll;
+    return {
+      segs, trains, completed,
+      util: totalRoll > 0 ? activeRoll / totalRoll : 0,
+      bubble: totalRoll > 0 ? bubbleRoll / totalRoll : 0,
+      avgLag: 0, maxLag: 0, dropped: 0,
+      ratePerGpu: (completed > 0 ? completed / trains[completed - 1].e : 0) / GPUS_SYNC
+    };
+  }
+
+  function simAsync(durs, maxLag) {
+    const segs = [];
+    const trains = [];
+    let idx = 0;
+    let ver = 0;
+    let readyCount = 0;
+    let trainBusyUntil = 0;
+    let activeTrain = null;
+    let activeRoll = 0;
+    let dropped = 0;
+    const acceptedLags = [];
+    let completed = 0;
+
+    // Event-driven simulation up to HORIZON
+    const inflight = [];
+    for (let w = 0; w < N_WORKERS; w++) {
+      const d = durs[idx % durs.length]; idx++;
+      inflight.push({ w, s: 0, e: d, ver: 0 });
+    }
+
+    function maybeStartTrain(now) {
+      if (!activeTrain && readyCount >= BATCH_SIZE && now < HORIZON) {
+        readyCount -= BATCH_SIZE;
+        activeTrain = { s: now, e: now + T_TRAIN_ASYNC, from: ver, to: ver + 1 };
+        trainBusyUntil = activeTrain.e;
+      }
+    }
+
+    while (true) {
+      let nextT = Infinity;
+      let nextType = null;
+      let nextW = -1;
+      for (let w = 0; w < N_WORKERS; w++) {
+        if (inflight[w].e < nextT) {
+          nextT = inflight[w].e;
+          nextType = 'worker';
+          nextW = w;
+        }
+      }
+      if (activeTrain && activeTrain.e <= nextT) {
+        nextT = activeTrain.e;
+        nextType = 'train';
+      }
+      if (nextT > HORIZON) break;
+
+      if (nextType === 'train') {
+        trains.push({ s: activeTrain.s, e: activeTrain.e, from: activeTrain.from, to: activeTrain.to, done: true });
+        ver++;
+        completed++;
+        activeTrain = null;
+        maybeStartTrain(nextT);
+      } else {
+        const job = inflight[nextW];
+        const lag = ver - job.ver;
+        const ok = lag <= maxLag;
+        segs.push({ w: job.w, s: job.s, e: job.e, kind: ok ? 'ok' : 'drop', ver: job.ver, lag, done: true });
+        if (ok) {
+          activeRoll += (job.e - job.s);
+          acceptedLags.push(lag);
+          readyCount++;
+          maybeStartTrain(nextT);
+        } else {
+          dropped++;
+        }
+        const d = durs[idx % durs.length]; idx++;
+        inflight[nextW] = { w: nextW, s: nextT, e: nextT + d, ver };
+      }
+    }
+
+    // Flush in-flight clips at HORIZON
+    for (let w = 0; w < N_WORKERS; w++) {
+      const job = inflight[w];
+      if (job.s < HORIZON) {
+        const lag = ver - job.ver;
+        const ok = lag <= maxLag;
+        segs.push({ w: job.w, s: job.s, e: HORIZON, kind: ok ? 'ok' : 'drop', ver: job.ver, lag, done: false });
+        if (ok) activeRoll += (HORIZON - job.s);
+      }
+    }
+    if (activeTrain && activeTrain.s < HORIZON) {
+      trains.push({ s: activeTrain.s, e: HORIZON, from: activeTrain.from, to: activeTrain.to, done: false });
+    }
+
+    const totalRoll = N_WORKERS * HORIZON;
+    const avgLag = acceptedLags.length ? acceptedLags.reduce((a, b) => a + b, 0) / acceptedLags.length : 0;
+    const mxLag = acceptedLags.length ? Math.max(...acceptedLags) : 0;
+    const doneTrains = trains.filter(tr => tr.done);
+    const ratePerGpu = (doneTrains.length > 0 ? doneTrains.length / doneTrains[doneTrains.length - 1].e : 0) / GPUS_ASYNC;
+
+    return {
+      segs, trains, completed,
+      util: activeRoll / totalRoll,
+      bubble: Math.max(0, 1 - activeRoll / totalRoll),
+      avgLag, maxLag: mxLag, dropped, ratePerGpu
+    };
+  }
+
+  function segColor(seg) {
+    if (seg.kind === 'bubble') return '#e9d7ce';
+    if (seg.kind === 'drop') return '#a64624';
+    if (seg.lag === 0) return '#0f6b61';
+    if (seg.lag <= 2) return '#2d857b';
+    return '#8a6116';
+  }
+
+  function render() {
+    const mult = parseInt(multEl.value, 10);
+    const maxLag = parseInt(lagEl.value, 10);
+    multOut.textContent = mult + '×';
+    lagOut.textContent = String(maxLag);
+    lagWrap.classList.toggle('is-dim', mode === 'sync');
+    btnSync.classList.toggle('is-active', mode === 'sync');
+    btnAsync.classList.toggle('is-active', mode === 'async');
+
+    const durs = makeDurations(seed, mult, 400);
+    const rSync = simSync(durs);
+    const rAsync = simAsync(durs, maxLag);
+    const cur = mode === 'sync' ? rSync : rAsync;
+
+    const padL = 78, padR = 16, padT = 20, rowH = 22, gap = 4;
+    const plotW = 880 - padL - padR;
+    const sx = (t) => padL + (t / HORIZON) * plotW;
+
+    let parts = [];
+    // Vertical grid
+    for (let t = 0; t <= HORIZON; t += 200) {
+      const x = sx(t).toFixed(1);
+      parts.push(`<line x1="${x}" y1="${padT - 4}" x2="${x}" y2="258" stroke="#e4e8e3" stroke-width="1"/>`);
+      parts.push(`<text x="${x}" y="274" font-size="10" fill="#526365" font-family="ui-monospace, monospace" text-anchor="middle">${t}s</text>`);
+    }
+
+    // Worker rows
+    for (let w = 0; w < N_WORKERS; w++) {
+      const y = padT + w * (rowH + gap);
+      parts.push(`<rect x="${padL}" y="${y}" width="${plotW}" height="${rowH}" fill="#f7f8f6" rx="2"/>`);
+      parts.push(`<text x="${padL - 8}" y="${y + 15}" font-size="10.5" font-weight="700" fill="#2b3c3e" font-family="ui-monospace, monospace" text-anchor="end">Rollout W${w}</text>`);
+    }
+
+    // Sync barrier lines
+    if (mode === 'sync') {
+      for (const tr of cur.trains) {
+        const x = sx(tr.s).toFixed(1);
+        const w = Math.max(1.5, sx(tr.e) - sx(tr.s)).toFixed(1);
+        parts.push(`<rect x="${x}" y="${padT}" width="${w}" height="${N_WORKERS * (rowH + gap) - gap}" fill="#235789" fill-opacity="0.16"/>`);
+        parts.push(`<line x1="${x}" y1="${padT - 4}" x2="${x}" y2="258" stroke="#a64624" stroke-width="1.1" stroke-dasharray="3 2"/>`);
+      }
+    }
+
+    // Rollout segments
+    for (const seg of cur.segs) {
+      const y = padT + seg.w * (rowH + gap) + 1;
+      const x = sx(seg.s);
+      const w = Math.max(1.2, sx(seg.e) - x);
+      const fill = segColor(seg);
+      parts.push(`<rect x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${rowH - 2}" rx="2" fill="${fill}" stroke="#ffffff" stroke-width="0.6"/>`);
+      if (w >= 34 && seg.kind !== 'bubble' && seg.done) {
+        const lbl = seg.kind === 'drop' ? `丢弃 Δ${seg.lag}` : (mode === 'async' ? `v${seg.ver} Δ${seg.lag}` : `v${seg.ver}`);
+        parts.push(`<text x="${(x + w / 2).toFixed(1)}" y="${y + 13.5}" font-size="8.6" font-weight="700" fill="#ffffff" font-family="ui-monospace, monospace" text-anchor="middle">${lbl}</text>`);
+      }
+    }
+
+    // Trainer row
+    const ty = padT + N_WORKERS * (rowH + gap) + 8;
+    parts.push(`<rect x="${padL}" y="${ty}" width="${plotW}" height="24" fill="#eef2f6" rx="3"/>`);
+    parts.push(`<text x="${padL - 8}" y="${ty + 15.5}" font-size="10.2" font-weight="700" fill="#235789" font-family="ui-monospace, monospace" text-anchor="end">${mode === 'sync' ? 'Train(8卡)' : 'Train(2卡)'}</text>`);
+    for (const tr of cur.trains) {
+      const x = sx(tr.s);
+      const w = Math.max(2, sx(tr.e) - x);
+      parts.push(`<rect x="${x.toFixed(1)}" y="${ty + 1}" width="${w.toFixed(1)}" height="22" rx="2" fill="#235789" opacity="${tr.done ? '0.95' : '0.45'}"/>`);
+      if (w >= 30 && tr.done) {
+        parts.push(`<text x="${(x + w / 2).toFixed(1)}" y="${ty + 15.5}" font-size="8.5" font-weight="700" fill="#ffffff" font-family="ui-monospace, monospace" text-anchor="middle">v${tr.from}→${tr.to}</text>`);
+      }
+    }
+
+    svg.innerHTML = parts.join('');
+
+    const gain = (rSync.ratePerGpu > 0) ? (cur.ratePerGpu / rSync.ratePerGpu) : 1;
+    stUtil.textContent = (cur.util * 100).toFixed(1) + '%';
+    stBubble.textContent = (cur.bubble * 100).toFixed(1) + '%';
+    stSteps.textContent = cur.completed + ' 步';
+    stLag.textContent = cur.avgLag.toFixed(1) + ' / ' + cur.maxLag;
+    stDrop.textContent = cur.dropped + ' 条';
+    stGain.textContent = mode === 'sync' ? '1.00× (基线)' : gain.toFixed(2) + '×';
+
+    cardBubble.classList.toggle('warn', cur.bubble > 0.35);
+    cardDrop.classList.toggle('warn', cur.dropped > 0);
+
+    if (mode === 'sync') {
+      noteEl.textContent = `同步共置模式（8 卡）：每轮必须等 ${mult}× 的掉队轨迹写完才能进入 Train，${(cur.bubble * 100).toFixed(1)}% 的 Rollout 算力消耗在红色虚线前的空白屏障里，但所有样本严格保持 Policy Lag = 0。切到异步解耦模式看看变化！`;
+    } else if (cur.dropped > 0) {
+      noteEl.textContent = `异步解耦模式（8 Rollout + 2 Trainer = 10 卡，扣除额外 2 卡后单卡吞吐仍达 ${gain.toFixed(2)}×）：由于 max_lag = ${maxLag} 较严，有 ${cur.dropped} 条超长 Straggler 写完时策略已前进了超过 ${maxLag} 个版本而被丢弃（陶红色）。调高 max_lag 可减少浪费，但会增加 Off-Policy 滞后。`;
+    } else {
+      noteEl.textContent = `异步解耦模式（8 Rollout + 2 Trainer = 10 卡，单卡归一化吞吐 ${gain.toFixed(2)}×，墙钟步数 ${rSync.completed} → ${cur.completed} 步）：在 max_lag = ${maxLag} 下零超龄丢弃，Rollout 有效利用率达到 ${(cur.util * 100).toFixed(1)}%，最大策略滞后 Δ = ${cur.maxLag} 个版本。`;
+    }
+  }
+
+  btnSync.addEventListener('click', () => { mode = 'sync'; render(); });
+  btnAsync.addEventListener('click', () => { mode = 'async'; render(); });
+  multEl.addEventListener('input', render);
+  lagEl.addEventListener('input', render);
+  btnSeed.addEventListener('click', () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; render(); });
+
+  render();
+})();
+</script>
+</body>
+</html>

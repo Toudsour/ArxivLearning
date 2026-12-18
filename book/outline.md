@@ -2,7 +2,7 @@
 
 > 一本面向工程师与学习者的 HTML 动态教程 · **10 篇 46 章** · 覆盖 2019–2026 主流技术脉络
 > 
-> **阅读交互版大纲**：[outline.html](outline.html) · **完整 BibTeX 题录**：[references.bib](references.bib) · **本地论文库**：[LLM/README.md](../LLM/README.md)
+> **书籍首页（46 章正文）**：[index.html](index.html) · **交互版大纲**：[outline.html](outline.html) · **完整 BibTeX 题录**：[references.bib](references.bib) · **本地论文库**：[LLM/README.md](../LLM/README.md)
 
 ## 编写理念与阅读说明
 
@@ -37,6 +37,8 @@
 <a id="ch-01"></a>
 #### 01　自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss
 
+**[阅读第 01 章正文 →](chapter-01.html)**
+
 **核心问题**：模型怎么把“写文章”变成一道可以精确打分的数学题？
 
 **章节导读**：不管是翻译、写代码还是聊天，LLM (Large Language Model) 最底层的动作其实只有一个：根据前面已经出现的内容，预测下一个最可能出现的词。这一章我们不碰神经网络，先用最简单的概率直觉推导出 Cross-Entropy Loss，搞清楚模型到底在优化什么。
@@ -51,6 +53,8 @@
 
 <a id="ch-02"></a>
 #### 02　Tokenizer 与 Embedding：把文字变成数字向量
+
+**[阅读第 02 章正文 →](chapter-02.html)**
 
 **核心问题**：神经网络只认识数字，中英文、空格、Emoji 和代码是怎么被切开并编码的？
 
@@ -67,6 +71,8 @@
 <a id="ch-03"></a>
 #### 03　Self-Attention 与 Multi-Head：让每个 Token 学会“回头看”
 
+**[阅读第 03 章正文 →](chapter-03.html)**
+
 **核心问题**：每个位置有了向量之后，模型怎么知道“它”指代前文的哪个词？
 
 **章节导读**：Embedding 阶段，每个 Token 还是孤立的，不知道周围发生了什么。Self-Attention 是整个 Transformer 的心脏：它让每个 Token 拿着自己的“问题”去和前面的 Token 匹配，按权重把有用的信息汇总回来。只要看懂这一章的矩阵形状，后面所有 Attention 变体都只是换皮。
@@ -81,6 +87,8 @@
 
 <a id="ch-04"></a>
 #### 04　组装 Transformer Block：Residual、LayerNorm 与 FFN
+
+**[阅读第 04 章正文 →](chapter-04.html)**
 
 **核心问题**：单靠 Attention 够吗？把几十层叠在一起时，为什么不会把信号越传越乱？
 
@@ -97,6 +105,8 @@
 <a id="ch-05"></a>
 #### 05　训练闭环：反向传播、AdamW 与 Learning Rate 调度
 
+**[阅读第 05 章正文 →](chapter-05.html)**
+
 **核心问题**：搭好网络后，怎么让几亿个随机数字一点点学会说人话？
 
 **章节导读**：随机初始化的 GPT-2 输出全是乱码。这一章跑通完整的训练循环：算 Loss、反向传播求梯度、用优化器更新权重。我们会把工程里最常碰到的几个“玄学”讲透——为什么用 AdamW 而不是 SGD，为什么要 Warmup，为什么还要给梯度裁剪。
@@ -111,6 +121,8 @@
 
 <a id="ch-06"></a>
 #### 06　文本生成入门：Sampling 策略与 KV Cache
+
+**[阅读第 06 章正文 →](chapter-06.html)**
 
 **核心问题**：模型训练好了，怎么让它一个词一个词地吐出流畅文本，还不用每步都重算一遍？
 
@@ -134,6 +146,8 @@
 <a id="ch-07"></a>
 #### 07　升级 Decoder Block：RMSNorm、SwiGLU 与 QK-Norm
 
+**[阅读第 07 章正文 →](chapter-07.html)**
+
 **核心问题**：为什么 LLaMA 之后，几乎所有开源大模型都放弃了 LayerNorm 和 GELU？
 
 **章节导读**：如果你把 GPT-2 和 LLaMA 的源码并排打开，会发现整体骨架几乎没变，但归一化层和 FFN 全换了。这一章拆解 LLaMA 确立的现代 Decoder Block 配方——每个改动都很小，拼在一起却让效果、速度和稳定性全面提升。
@@ -144,10 +158,12 @@
 - **07.4　QK-Norm 与 Logit Soft-Capping**：在 Q 和 K 做点积前各自加一层 RMSNorm（Qwen3、Gemma 等广泛采用），为什么能提前掐灭深层 Attention Logit 爆炸。
 
 - **动态交互设计**：【GPT-2 vs LLaMA Block 对比开关】勾选/取消 RMSNorm、SwiGLU、No-Bias、QK-Norm，实时高亮代码差异与参数量变化，并验证 4d 与 8/3 d 三矩阵的 FLOPs 对齐。
-- **核心参考**：[RMSNorm (2019)](https://arxiv.org/abs/1910.07467) · [GLU Variants / SwiGLU (2020)](https://arxiv.org/abs/2002.05202) · [LLaMA (2023)](https://arxiv.org/abs/2302.13971v1)（[本地](../LLM/Llama/2023-02-27.%20LLaMA/README.md)） · [PaLM (2022)](https://arxiv.org/abs/2204.02311) · [Gemma 2 (2024)](https://arxiv.org/abs/2408.00118v3)（[本地](../LLM/Gemma/2024-07-31.%20Gemma%202/README.md)）
+- **核心参考**：[RMSNorm (2019)](https://arxiv.org/abs/1910.07467) · [GLU Variants / SwiGLU (2020)](https://arxiv.org/abs/2002.05202) · [LLaMA (2023)](https://arxiv.org/abs/2302.13971v1)（[本地](../LLM/Llama/2023-02-27.%20LLaMA/README.md)） · [PaLM (2022)](https://arxiv.org/abs/2204.02311) · [Gemma (2024)](https://arxiv.org/abs/2403.08295)（[本地](../LLM/Gemma/2024-03-13.%20Gemma/README.md)） · [Gemma 2 (2024)](https://arxiv.org/abs/2408.00118v3)（[本地](../LLM/Gemma/2024-07-31.%20Gemma%202/README.md)）
 
 <a id="ch-08"></a>
 #### 08　旋转位置编码 RoPE：用二维旋转表达相对距离
+
+**[阅读第 08 章正文 →](chapter-08.html)**
 
 **核心问题**：如何不用固定长度的位置表，还能让 Attention 只关心两个词“隔了多远”？
 
@@ -164,6 +180,8 @@
 <a id="ch-09"></a>
 #### 09　拉长 Context Window：如何让模型读懂超长文档？
 
+**[阅读第 09 章正文 →](chapter-09.html)**
+
 **核心问题**：明明训练时只看过 4K 长度，为什么用很少的算力就能扩到 128K 甚至 1M？
 
 **章节导读**：直接用 128K 从头预训练太烧钱了。工业界的做法是先在短上下文训出强模型，再通过修改 RoPE 频率 + 少量长文继续训练来“扩窗”。但能把 10 万字塞进去，不代表模型真的用得上中间那句话。
@@ -174,25 +192,29 @@
 - **09.4　名义长度 vs 有效长度**：Lost in the Middle（U 型准确率曲线）；为什么“大海捞针 (NIAH)”太简单，需要 RULER 的多针聚合、变量追踪来测真实有效长度。
 
 - **动态交互设计**：【RoPE 频谱缩放滑块】切换目标扩展倍数（1× → 32×），对比原生外推、PI、NTK 与 YaRN 在不同维度频率上的波长变化，直观看到“高频保留、低频拉伸”。
-- **核心参考**：[Position Interpolation (2023)](https://arxiv.org/abs/2306.15595) · [YaRN (2023)](https://arxiv.org/abs/2309.00071) · [Lost in the Middle (2023)](https://arxiv.org/abs/2307.03172) · [RULER (2024)](https://arxiv.org/abs/2404.06654) · [Qwen2.5-1M (2025)](https://arxiv.org/abs/2501.15383v1)（[本地](../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md)）
+- **核心参考**：[Position Interpolation (2023)](https://arxiv.org/abs/2306.15595) · [YaRN (2023)](https://arxiv.org/abs/2309.00071) · [Lost in the Middle (2023)](https://arxiv.org/abs/2307.03172) · [RULER (2024)](https://arxiv.org/abs/2404.06654) · [Qwen2.5-1M (2025)](https://arxiv.org/abs/2501.15383v1)（[本地](../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md)） · [Qwen Technical Report (2023)](https://arxiv.org/abs/2309.16609)（[本地](../LLM/Qwen/2023-09-28.%20Qwen/README.md)） · [Claude 3 Model Card (2024)](https://www.anthropic.com/news/claude-3-family)（[本地](../LLM/Claude/2024-03-04.%20Claude%203/README.md)）
 
 <a id="ch-10"></a>
 #### 10　给 KV Cache 瘦身：MQA、GQA 与 MLA
 
+**[阅读第 10 章正文 →](chapter-10.html)** · [KV Cache 计算器](chapter-10.html#calculator) · [矩阵吸收单步推演](chapter-10.html#steps)
+
 **核心问题**：为什么上下文一长、并发一高，GPU 算力明明很闲，生成速度却卡得要命？
 
-**章节导读**：回到第 6 章的 KV Cache：每生成一个新 Token，GPU 都得把前面几万个 Token 的 K 和 V 从显存里搬出来读一遍。算力绰绰有余，显存带宽却堵死了。这一章沿着 MHA → MQA → GQA → MLA 的脉络，看 KV Cache 如何被一步步压掉 90% 以上。
+**章节导读**：模型读完一份 32K Token 的合同，刚回答了一个“会”。为了接着写出依据，它还要把合同再读一遍吗？从第 6 章的 KV Cache 出发，算清一次 Decode 要搬多少数据，再比较 MHA、MQA、GQA 和 MLA 各自在缓存里留下了什么。
 
-- **10.1　Memory-Bound：Decode 阶段的 Roofline 直觉**：亲手算一遍 Arithmetic Intensity（每搬运 1 字节显存做几次乘加）；为什么 Prefill 受限于算力（Compute-Bound），Decode 受限于显存带宽（Memory-Bound）。
-- **10.2　MQA 与 GQA：少存几组 K、V**：MQA (Multi-Query Attention) 让所有 Q 头共用 1 组 KV，省内存但略掉点；GQA (Grouped-Query Attention) 分组折中，成为 Llama 2/3、Qwen2/3 标配；以及从 MHA 权重通过 Mean Pooling 转换的 Uptraining 技巧。
-- **10.3　MLA (Multi-Head Latent Attention) 的核心思想**：DeepSeek-V2 换了个思路：与其少存几个头，不如把 K 和 V 联合压缩成一个低秩潜向量 c_KV 存进 Cache，用的时候再升维还原。
-- **10.4　Matrix Absorption 与 Decoupled RoPE**：精妙的数学细节：推理时如何利用矩阵结合律把升维矩阵 W_UK 吸收到 Q 侧、W_UV 吸收到输出侧，避免真的展开巨大矩阵？RoPE 旋转矩阵夹在中间破坏了结合律，怎么拆出独立的 64 维位置通道解决？
+- **10.1　Memory-Bound：Decode 阶段的 Roofline 直觉**：亲手算一遍 Arithmetic Intensity（每搬运 1 字节做几次浮点运算）；为什么长 Prompt 的 Prefill 更容易受限于算力，而逐 Token 的 Decode 常受限于显存带宽。
+- **10.2　MQA 与 GQA：少存几组 K、V**：MQA (Multi-Query Attention) 让所有 Q 头共用 1 组 KV，GQA (Grouped-Query Attention) 只在组内共享。看 Llama 3 的 32 个 Q 头怎样分成 8 组，以及如何用 Mean Pooling 和 Uptraining 转换 MHA 权重。
+- **10.3　MLA (Multi-Head Latent Attention) 的核心思想**：DeepSeek-V2 不直接共享 K 和 V，而是共享一份低维表示。为什么 512 维的内容加上 64 维的位置分支，就能供 128 个头使用？
+- **10.4　Matrix Absorption 与 Decoupled RoPE**：如何利用结合律把 W_UK 吸收到 Q 侧、W_UV 吸收到输出侧？为什么随位置变化的 RoPE 旋转让固定权重无法直接合并，单独的 64 维分支又如何解决这个问题？
 
 - **动态交互设计**：【KV Cache 实时对比计算器】调节序列长度、Batch Size 与 GQA 组数，实时对比 MHA / GQA / MQA / MLA 的显存占用，并单步动画展示 MLA 矩阵吸收如何改写乘法括号。
 - **核心参考**：[MQA (Shazeer, 2019)](https://arxiv.org/abs/1911.02150) · [GQA (2023)](https://arxiv.org/abs/2305.13245) · [DeepSeek-V2 (2024)](https://arxiv.org/abs/2405.04434v5)（[本地](../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md)）
 
 <a id="ch-11"></a>
 #### 11　FlashAttention：数学完全等价，为什么能快好几倍？
+
+**[阅读第 11 章正文 →](chapter-11.html)**
 
 **核心问题**：一行公式都没近似，怎么就能把显存从 O(N²) 降到 O(N) 还跑得更快？
 
@@ -216,6 +238,8 @@
 <a id="ch-12"></a>
 #### 12　Scaling Laws：算力、参数与数据怎么分配最划算？
 
+**[阅读第 12 章正文 →](chapter-12.html)**
+
 **核心问题**：为什么 GPT-3 是 175B 训 300B Token，而现在的 8B 模型却要训 15T 以上？
 
 **章节导读**：大模型能吸引全球投入千亿美元，很大程度上因为它的效果出奇地可预测：在双对数坐标下，Loss 随着参数量、数据量和算力呈平滑的幂律下降。这一章厘清 Scaling Laws 的演进，以及为什么业界后来主动“违背”了 Chinchilla 比例。
@@ -226,10 +250,12 @@
 - **12.4　规模带来的涌现：ICL 与 Induction Heads**：GPT-3 展示的 In-Context Learning (ICL)：不改权重，只靠 Few-shot 示例就能做新任务；机制可解释性发现的 Induction Heads（两层注意力头配合实现复制）提供了直观窗口。
 
 - **动态交互设计**：【6ND 与 Tokens/Param 试算器】切换 GPT-3 八组经典尺寸，或自由拖动参数量 N 和数据量 D，即时对比 Chinchilla 20:1 基准线与总训练 FLOPs。
-- **核心参考**：[Scaling Laws (Kaplan et al., 2020)](https://arxiv.org/abs/2001.08361) · [GPT-3 (2020)](https://arxiv.org/abs/2005.14165v4)（[本地](../LLM/GPT/2020-05-28.%20GPT-3/README.md)） · [Chinchilla (2022)](https://arxiv.org/abs/2203.15556) · [DeepSeek LLM (2024)](https://arxiv.org/abs/2401.02954v1)（[本地](../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/README.md)） · [Induction Heads (Olsson et al., 2022)](https://arxiv.org/abs/2209.11895)
+- **核心参考**：[Scaling Laws (Kaplan et al., 2020)](https://arxiv.org/abs/2001.08361) · [GPT-3 (2020)](https://arxiv.org/abs/2005.14165v4)（[本地](../LLM/GPT/2020-05-28.%20GPT-3/README.md)） · [Chinchilla (2022)](https://arxiv.org/abs/2203.15556) · [DeepSeek LLM (2024)](https://arxiv.org/abs/2401.02954v1)（[本地](../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/README.md)） · [Induction Heads (Olsson et al., 2022)](https://arxiv.org/abs/2209.11895) · [GPT-4 Technical Report (2023)](https://arxiv.org/abs/2303.08774)（[本地](../LLM/GPT/2023-03-15.%20GPT-4/README.md)）
 
 <a id="ch-13"></a>
 #### 13　预训练数据工程：高质量语料是怎么炼成的？
+
+**[阅读第 13 章正文 →](chapter-13.html)**
 
 **核心问题**：同样训 10 万亿 Token，为什么有的模型聪明得多？
 
@@ -241,10 +267,12 @@
 - **13.4　Tokenizer 压缩率与多语公平性**：同一段中文在不同词表下占多少 Token；为什么直接比较两个不同词表模型的 Perplexity 不公平，需要折算成 Bits-Per-Byte (BPB)。
 
 - **动态交互设计**：【语料漏斗与 BPB 换算器】可视化展示从 100% 原始网页经规则过滤、去重、质量打分后仅剩 ~10% 的漏斗图；输入同一段话在两个词表下的 Token 数与 Loss，自动换算公平的 BPB。
-- **核心参考**：[FineWeb (2024)](https://arxiv.org/abs/2406.17557) · [DataComp-LM / DCLM (2024)](https://arxiv.org/abs/2406.11794) · [DoReMi (2023)](https://arxiv.org/abs/2305.10429) · [Qwen2 (2024)](https://arxiv.org/abs/2407.10671v4)（[本地](../LLM/Qwen/2024-07-15.%20Qwen2/README.md)） · [Llama 3 / 3.1 (2024)](https://arxiv.org/abs/2407.21783v3)（[本地](../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md)）
+- **核心参考**：[FineWeb (2024)](https://arxiv.org/abs/2406.17557) · [DataComp-LM / DCLM (2024)](https://arxiv.org/abs/2406.11794) · [DoReMi (2023)](https://arxiv.org/abs/2305.10429) · [Qwen2 (2024)](https://arxiv.org/abs/2407.10671v4)（[本地](../LLM/Qwen/2024-07-15.%20Qwen2/README.md)） · [Llama 3 / 3.1 (2024)](https://arxiv.org/abs/2407.21783v3)（[本地](../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md)） · [Qwen Technical Report (2023)](https://arxiv.org/abs/2309.16609)（[本地](../LLM/Qwen/2023-09-28.%20Qwen/README.md)） · [Mistral NeMo (2024)](https://mistral.ai/news/mistral-nemo/)（[本地](../LLM/Mistral/2024-07-18.%20Mistral%20NeMo/README.md)）
 
 <a id="ch-14"></a>
 #### 14　预训练配方演进：从 Next-Token Prediction 到 Mid-training
+
+**[阅读第 14 章正文 →](chapter-14.html)**
 
 **核心问题**：为什么现代大模型不再一成不变地训到底，而是分成 Pre-training、Annealing 和 Mid-training？
 
@@ -261,6 +289,8 @@
 <a id="ch-15"></a>
 #### 15　训练稳定性实战：驯服 Loss Spike 与超参数迁移
 
+**[阅读第 15 章正文 →](chapter-15.html)**
+
 **核心问题**：为什么小模型怎么训都稳，一放大到千亿参数就动不动 Loss 飙升、梯度变 NaN？
 
 **章节导读**：在千卡集群上跑三个月，最噩梦的事莫过于第 60 天 Loss 突然竖起一根大尖刺（Loss Spike），然后整炉模型废掉。这一章总结 OPT、GLM-130B 到现代前沿模型踩过的血泪坑，以及如何用 μP 在小模型上调好超参、直接搬到大模型。
@@ -275,6 +305,8 @@
 
 <a id="ch-16"></a>
 #### 16　超越 AdamW：矩阵级优化器 Muon 与 MuonClip
+
+**[阅读第 16 章正文 →](chapter-16.html)**
 
 **核心问题**：统治深度学习十年的 AdamW，为什么在 2025–2026 开始被 Muon 挑战？
 
@@ -298,6 +330,8 @@
 <a id="ch-17"></a>
 #### 17　MoE 架构演进：让模型学会“术业有专攻”
 
+**[阅读第 17 章正文 →](chapter-17.html)**
+
 **核心问题**：为什么现在的旗舰模型动辄总参数上万亿，每个 Token 实际只算几十 B？
 
 **章节导读**：如果把 FFN 比作一家公司的全科员工，Dense 模型是每次来一个问题，全公司 1000 人一起开会；MoE 则是前台加一个 Router（路由器），根据问题特点只叫 2–8 个最对口的专家进会议室。模型脑容量暴增，单次计算成本却几乎不变。
@@ -308,10 +342,12 @@
 - **17.4　LatentMoE：把专家搬进更窄的潜空间**：2026 前沿演进：专家越切越细（如 Kimi K3 的 896 选 16），跨卡通信和显存读写就越重。Stable LatentMoE 先把 Token 降维到潜空间再路由进专家、算完再升维，同时配合归一化与 SiTU-GLU 稳住极端稀疏下的激活。
 
 - **动态交互设计**：【MoE 路由模拟器】把 8 个不同词性的 Token 送入 Router，切换 Mixtral (8 选 2)、DeepSeekMoE (细粒度 + 共享专家) 与 LatentMoE，动态统计总参数、激活参数与每个专家收到的 Token 数。
-- **核心参考**：[Switch Transformer (2021)](https://arxiv.org/abs/2101.03961) · [Mixtral 8x7B (2024)](https://arxiv.org/abs/2401.04088v1)（[本地](../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/README.md)） · [DeepSeekMoE (2024)](https://arxiv.org/abs/2401.06066v1)（[本地](../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/README.md)） · [DeepSeek-V2 (2024)](https://arxiv.org/abs/2405.04434v5)（[本地](../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md)） · [LatentMoE (2026)](https://arxiv.org/abs/2601.18089) · [Kimi K3 (2026)](https://arxiv.org/abs/2607.24653v2)（[本地](../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md)）
+- **核心参考**：[Switch Transformer (2021)](https://arxiv.org/abs/2101.03961) · [Mixtral 8x7B (2024)](https://arxiv.org/abs/2401.04088v1)（[本地](../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/README.md)） · [DeepSeekMoE (2024)](https://arxiv.org/abs/2401.06066v1)（[本地](../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/README.md)） · [DeepSeek-V2 (2024)](https://arxiv.org/abs/2405.04434v5)（[本地](../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md)） · [LatentMoE (2026)](https://arxiv.org/abs/2601.18089) · [Kimi K3 (2026)](https://arxiv.org/abs/2607.24653v2)（[本地](../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md)） · [Qwen1.5-MoE (2024)](https://qwenlm.github.io/blog/qwen-moe/)（[本地](../LLM/Qwen/2024-03-28.%20Qwen1.5-MoE/README.md)） · [Hunyuan-A13B (2025)](https://arxiv.org/abs/2609.27284)（[本地](../LLM/Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md)）
 
 <a id="ch-18"></a>
 #### 18　MoE 负载均衡：解决专家“冷热不均”与路由塌缩
+
+**[阅读第 18 章正文 →](chapter-18.html)**
 
 **核心问题**：如果所有 Token 都挤去找同一个“卷王专家”，其他专家在旁边摸鱼怎么办？
 
@@ -323,10 +359,12 @@
 - **18.4　Kimi K3 的 Quantile Balancing 与专家学习率**：当专家数飙到 896 个时，固定步长偏置容易震荡；Kimi K3 如何用分位数估计精确校准热/冷专家；顺带看 Hunyuan-Large 为不同访问频率的专家分配专属学习率的思路。
 
 - **动态交互设计**：【热点制造机】拖动“流量偏斜度”滑块制造 1 个热门专家和 3 个冷门专家，观察 Capacity Factor 溢出比例，并单步运行 V3 动态偏置更新看负载如何自动拉平。
-- **核心参考**：[ST-MoE (2022)](https://arxiv.org/abs/2202.08906) · [Auxiliary-Loss-Free Balancing (2024)](https://arxiv.org/abs/2408.15664) · [DeepSeek-V3 (2024)](https://arxiv.org/abs/2412.19437v2)（[本地](../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md)） · [Hunyuan-Large (2024)](https://arxiv.org/abs/2411.02265v3)（[本地](../LLM/Hunyuan/2024-11-04.%20Hunyuan-Large/README.md)） · [Kimi K3 (2026)](https://arxiv.org/abs/2607.24653v2)（[本地](../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md)）
+- **核心参考**：[ST-MoE (2022)](https://arxiv.org/abs/2202.08906) · [Auxiliary-Loss-Free Balancing (2024)](https://arxiv.org/abs/2408.15664) · [MegaBlocks (2022)](https://arxiv.org/abs/2211.15841) · [DeepSeek-V3 (2024)](https://arxiv.org/abs/2412.19437v2)（[本地](../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md)） · [Hunyuan-Large (2024)](https://arxiv.org/abs/2411.02265v3)（[本地](../LLM/Hunyuan/2024-11-04.%20Hunyuan-Large/README.md)） · [Kimi K3 (2026)](https://arxiv.org/abs/2607.24653v2)（[本地](../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md)）
 
 <a id="ch-19"></a>
 #### 19　分布式并行训练：把一个大模型拆到千张 GPU 上
+
+**[阅读第 19 章正文 →](chapter-19.html)**
 
 **核心问题**：一个 70B 模型光 FP32 权重 + 梯度 + AdamW 状态就要 1TB 以上，单卡 80GB 怎么装？
 
@@ -343,6 +381,8 @@
 <a id="ch-20"></a>
 #### 20　计算与通信重叠：DualPipe 与大规模流水线调度
 
+**[阅读第 20 章正文 →](chapter-20.html)**
+
 **核心问题**：为什么 MoE 跨节点跑 EP 时，GPU 经常一半时间都在发呆等网卡？
 
 **章节导读**：卡越堆越多，真正决定训练速度的往往不再是算力，而是通信。谁能把“网卡传数据”的时间严丝合缝地藏进“GPU 做矩阵乘法”的缝隙里，谁就能把集群利用率翻倍。这一章拆解 DeepSeek-V3 令人拍案叫绝的 DualPipe 与 Zero-Bubble 调度。
@@ -353,10 +393,12 @@
 - **20.4　系统与算子协同的细节**：为什么 DualPipe 需要留一部分 SM（流多处理器）专门当“通信搬运工”；以及 2026 年动态负载均衡（如 UltraEP）如何进一步消除最慢卡（Straggler）拖后腿。
 
 - **动态交互设计**：【流水线甘特图对比】对比传统 GPipe、1F1B、Zero-Bubble 与 DualPipe 在 4 台设备上的时间线动画，高亮气泡占比与通信被计算覆盖的区间。
-- **核心参考**：[Zero Bubble Pipeline Parallelism (2024)](https://arxiv.org/abs/2401.10241) · [DeepSeek-V3 (2024)](https://arxiv.org/abs/2412.19437v2)（[本地](../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md)） · [DeepSeek-V4 (2026)](https://arxiv.org/abs/2606.19348v1)（[本地](../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md)） · [UltraEP (2026)](https://arxiv.org/abs/2606.04101)
+- **核心参考**：[GPipe (2018)](https://arxiv.org/abs/1811.06965) · [Zero Bubble Pipeline Parallelism (2024)](https://arxiv.org/abs/2401.10241) · [DeepSeek-V3 (2024)](https://arxiv.org/abs/2412.19437v2)（[本地](../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md)） · [DeepSeek-V4 (2026)](https://arxiv.org/abs/2606.19348v1)（[本地](../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md)） · [UltraEP (2026)](https://arxiv.org/abs/2606.04101)
 
 <a id="ch-21"></a>
 #### 21　FP8 混合精度训练：如何省下一半算力却不掉点？
+
+**[阅读第 21 章正文 →](chapter-21.html)**
 
 **核心问题**：8 个比特只能表示 256 个不同的数，怎么可能用来训练 671B 的大模型？
 
@@ -380,6 +422,8 @@
 <a id="ch-22"></a>
 #### 22　Sliding Window 与 Attention Sink：只看最近的局部窗口够吗？
 
+**[阅读第 22 章正文 →](chapter-22.html)**
+
 **核心问题**：如果每个词只看前面最近的 4096 个词，远处的信息会彻底丢失吗？
 
 **章节导读**：打破 O(N²) 最朴素的想法就是“少看点”：既然语言具有很强的局部性，那就只留一个固定宽度的滑动窗口（Sliding Window Attention, SWA）。但工程上直接丢掉窗口外最早的 Token，模型竟然会瞬间崩掉——原因非常反直觉。
@@ -393,6 +437,8 @@
 
 <a id="ch-23"></a>
 #### 23　SSM 与 Linear Attention：把历史压进固定大小的状态
+
+**[阅读第 23 章正文 →](chapter-23.html)**
 
 **核心问题**：能不能像 RNN 一样，不管前面读了 100 万字，脑子里永远只存一个固定大小的矩阵？
 
@@ -409,6 +455,8 @@
 <a id="ch-24"></a>
 #### 24　会“改写”的记忆：Gated DeltaNet 与 KDA
 
+**[阅读第 24 章正文 →](chapter-24.html)**
+
 **核心问题**：如果旧消息说“教室在 201”，新消息说“改到 302”，线性注意力为什么会把两个混成一团？
 
 **章节导读**：上一章的 Linear Attention 只会做加法：S_new = S_old + k·v^T。当你给同一个键连续写入两个值，旧值根本擦不掉，取出来的是 201 和 302 的糊状叠加。Gated DeltaNet 和 Kimi Delta Attention (KDA) 引入了经典的 Delta Rule：写入前先读出旧值，只把差值写回去。
@@ -424,6 +472,8 @@
 <a id="ch-25"></a>
 #### 25　Sparse Attention：给长上下文装上“搜索引擎”
 
+**[阅读第 25 章正文 →](chapter-25.html)**
+
 **核心问题**：不想把历史压成固定状态丢失细节，能不能保留原文，只在需要时挑出最相关的 5% 来细读？
 
 **章节导读**：线性注意力赌的是“压缩”，稀疏注意力赌的是“检索”。2025–2026 年，DeepSeek、MiniMax、Qwen 等不约而同收敛到同一个两阶段范式：先用一个极轻量的 Indexer（索引器）粗略扫一遍历史，选出 Top-k 最相关的块或位置，再让主 Attention 只对这少数候选做精确计算。
@@ -434,10 +484,12 @@
 - **25.4　MiniMax-M3 的 MSA 与 Qwen3.8 的 QSA**：MSA 按 GQA 分组独立做块级稀疏，特别研究“KL 梯度只传给索引分支、不污染主干”与可学习 Attention Sink；QSA 在继续预训练阶段把 1/4 的全注意力层直接平滑替换成压缩索引微块稀疏。
 
 - **动态交互设计**：【两阶段检索演示】在 64 个历史 Token 块中（藏着 2 块关键证据），拖动 Indexer 预算 Top-k，实时观察“粗筛热力图 → 选中块加载 → 精确 Attention 输出”，统计召回率与实际节省的计算量。
-- **核心参考**：[Native Sparse Attention (2025)](https://arxiv.org/abs/2502.11089) · [MoBA (2025)](https://arxiv.org/abs/2502.13189) · [DeepSeek-V3.2 / DSA (2025)](https://arxiv.org/abs/2512.02556v1)（[本地](../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md)） · [MiniMax-M3 MSA (2026)](https://arxiv.org/abs/2606.13392v2)（[本地](../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/README.md)） · [Qwen3.8-Flash-Next (2026)](https://arxiv.org/abs/2608.30320v1)（[本地](../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md)）
+- **核心参考**：[Native Sparse Attention (2025)](https://arxiv.org/abs/2502.11089) · [MoBA (2025)](https://arxiv.org/abs/2502.13189) · [DeepSeek-V3.2-Exp (2025)](https://raw.githubusercontent.com/deepseek-ai/DeepSeek-V3.2-Exp/main/DeepSeek_V3_2.pdf)（[本地](../LLM/DeepSeek/2025-09-29.%20DeepSeek-V3.2-Exp/README.md)） · [DeepSeek-V3.2 / DSA (2025)](https://arxiv.org/abs/2512.02556v1)（[本地](../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md)） · [MiniMax-M3 MSA (2026)](https://arxiv.org/abs/2606.13392v2)（[本地](../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/README.md)） · [Qwen3.8-Flash-Next (2026)](https://arxiv.org/abs/2608.30320v1)（[本地](../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md)）
 
 <a id="ch-26"></a>
 #### 26　极致 KV Cache 压缩：CSA、HCA 与跨层复用
+
+**[阅读第 26 章正文 →](chapter-26.html)**
 
 **核心问题**：哪怕只算 Top-k，100 万 Token 的 KV Cache 依然得存着占满显存——还能怎么压？
 
@@ -461,6 +513,8 @@
 <a id="ch-27"></a>
 #### 27　指令微调 SFT：教模型学会对话与遵循指令
 
+**[阅读第 27 章正文 →](chapter-27.html)**
+
 **核心问题**：只是给几万条高质量问答，模型怎么突然就会聊天了？
 
 **章节导读**：SFT (Supervised Fine-Tuning) 并没有改损失函数——依然是 Cross-Entropy Loss——它只是把训练数据换成了“用户提问 + 理想回答”的格式。真正关键的细节藏在 Loss Mask 和数据质量里。
@@ -475,6 +529,8 @@
 
 <a id="ch-28"></a>
 #### 28　参数高效微调：LoRA 与 QLoRA 的原理与取舍
+
+**[阅读第 28 章正文 →](chapter-28.html)**
 
 **核心问题**：全量微调一个 70B 模型要几百 GB 显存，普通显卡能不能只改 1% 的参数？
 
@@ -491,6 +547,8 @@
 <a id="ch-29"></a>
 #### 29　人类偏好对齐：RLHF、Reward Model 与 PPO
 
+**[阅读第 29 章正文 →](chapter-29.html)**
+
 **核心问题**：两份回答在语法上都对，怎么教模型分清“哪一份更靠谱、更让人满意”？
 
 **章节导读**：SFT 只能说“照我这样写”，却很难说清“这份回答比那份好在哪”。当 InstructGPT / ChatGPT 引入 RLHF (Reinforcement Learning from Human Feedback) 后，大模型开始从“模仿标准答案”转向“追求更高的人类偏好分数”。
@@ -505,6 +563,8 @@
 
 <a id="ch-30"></a>
 #### 30　离线与在线偏好优化：DPO 及其分布偏移陷阱
+
+**[阅读第 30 章正文 →](chapter-30.html)**
 
 **核心问题**：PPO 要塞 4 个模型进显存太折腾了，能不能直接把偏好对变成一个简单 Loss？
 
@@ -528,6 +588,8 @@
 <a id="ch-31"></a>
 #### 31　CoT 与 Test-Time Compute：用推理时间换准确率
 
+**[阅读第 31 章正文 →](chapter-31.html)**
+
 **核心问题**：为什么把同一道数学题让模型“多写几步草稿”，哪怕不改权重准确率也会暴涨？
 
 **章节导读**：Transformer 每生成一个 Token 只能做固定深度的计算，相当于“不许打草稿心算三位数乘法”。CoT (Chain-of-Thought) 把生成的中间文本当成了模型的外部草稿纸。这一章在不更新参数的前提下，先建立“用推理时算力换智力”的基线。
@@ -538,10 +600,12 @@
 - **31.4　Test-Time Scaling Laws**：固定推理预算时，什么情况下该选“小模型多试几次 / 多想久一点”，什么情况下该直接换大模型？（简单题 vs 难题的不同最优策略。）
 
 - **动态交互设计**：【推理预算分配器】固定总 Token 预算（例如 8,192），切换“1 次长推理 / 4 次中等采样投票 / 8 次短采样 + Verifier”，对比 pass@1、pass@k 覆盖率与最终准确率。
-- **核心参考**：[Chain-of-Thought (2022)](https://arxiv.org/abs/2201.11903) · [Self-Consistency (2022)](https://arxiv.org/abs/2203.11171) · [Let's Verify Step by Step (2023)](https://arxiv.org/abs/2305.20050) · [Scaling Test-Time Compute (Snell et al., 2024)](https://arxiv.org/abs/2408.03314) · [OpenAI o1 (2024)](https://arxiv.org/abs/2412.16720v2)（[本地](../LLM/GPT/2024-12-21.%20OpenAI%20o1/README.md)）
+- **核心参考**：[Chain-of-Thought (2022)](https://arxiv.org/abs/2201.11903) · [Self-Consistency (2022)](https://arxiv.org/abs/2203.11171) · [Let's Verify Step by Step (2023)](https://arxiv.org/abs/2305.20050) · [Scaling Test-Time Compute (Snell et al., 2024)](https://arxiv.org/abs/2408.03314) · [OpenAI o1 (2024)](https://arxiv.org/abs/2412.16720v2)（[本地](../LLM/GPT/2024-12-21.%20OpenAI%20o1/README.md)） · [Gemini 2.5 Deep Think (2025)](https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-2-5-Deep-Think-Model-Card.pdf)（[本地](../LLM/Gemini/2025-08-01.%20Gemini%202.5%20Deep%20Think/README.md)）
 
 <a id="ch-32"></a>
 #### 32　RLVR 与 GRPO：DeepSeek-R1 是如何学会深度思考的？
+
+**[阅读第 32 章正文 →](chapter-32.html)**
 
 **核心问题**：没有人工写好的思考过程，模型是怎么自己学会“等等，我再检查一下”的？
 
@@ -553,10 +617,12 @@
 - **32.4　RLVR 的能力边界争议**：RLVR 到底是教会了 Base Model 全新的推理知识，还是只是把原本隐藏在高 k 采样（pass@100）里的好路径搬到了第一名（pass@1）？
 
 - **动态交互设计**：【GRPO 组内 Advantage 实时试算】点击 6 条采样回答的 ✅/❌ 状态，实时计算 μ、σ 与每条的 Advantage A_i；亲手点出“全对”或“全错”触发 σ=0 梯度消失警告！
-- **核心参考**：[DeepSeekMath / GRPO (2024)](https://arxiv.org/abs/2402.03300) · [DeepSeek-R1 (2025)](https://arxiv.org/abs/2501.12948v2)（[本地](../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/README.md)） · [Kimi k1.5 (2025)](https://arxiv.org/abs/2501.12599v4)（[本地](../LLM/Kimi/2025-01-22.%20Kimi%20k1.5/README.md)） · [Does RLVR Truly Incentivize Reasoning? (2025)](https://arxiv.org/abs/2504.13837)
+- **核心参考**：[DeepSeekMath / GRPO (2024)](https://arxiv.org/abs/2402.03300) · [DeepSeek-R1 (2025)](https://arxiv.org/abs/2501.12948v2)（[本地](../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/README.md)） · [Kimi k1.5 (2025)](https://arxiv.org/abs/2501.12599v4)（[本地](../LLM/Kimi/2025-01-22.%20Kimi%20k1.5/README.md)） · [QwQ-32B (2025)](https://qwenlm.github.io/blog/qwq-32b/)（[本地](../LLM/Qwen/2025-03-06.%20QwQ-32B/README.md)） · [Does RLVR Truly Incentivize Reasoning? (2025)](https://arxiv.org/abs/2504.13837)
 
 <a id="ch-33"></a>
 #### 33　长链 RL 演进：DAPO、CISPO、GSPO 与训练稳定性
+
+**[阅读第 33 章正文 →](chapter-33.html)**
 
 **核心问题**：直接拿原版 GRPO 训 32K 长思维链，为什么模型会越写越啰嗦、或者中途塌缩？
 
@@ -573,6 +639,8 @@
 <a id="ch-34"></a>
 #### 34　异步 RL 系统与混合思考：效率与速度的兼得
 
+**[阅读第 34 章正文 →](chapter-34.html)**
+
 **核心问题**：100 条轨迹里有 1 条思考了 64K Token，其他 99 张卡都要干等它吗？简单题也要想半天吗？
 
 **章节导读**：长思维链 RL 把两个现实痛点推到了台前：训练时，因为生成长度极度长尾，同步 RL 的 GPU 大多时间都在傻等最慢的那一条；上线后，用户问个“1+1 等于几”模型也要默念 500 字，体验极差。这一章同时解决这两件事。
@@ -583,10 +651,12 @@
 - **34.4　自适应推理与长度控制**：Kimi k1.5 的 Long2Short 压缩、Hunyuan-TurboS 的自适应快慢思考，以及 Magistral 等如何在“答对、简短、不混用语言”三个互相打架的奖励之间找平衡。
 
 - **动态交互设计**：【同步 vs 异步 RL 集群时间线】在 8 个 Rollout Worker 上生成长短不一的轨迹，直观动画对比同步模式下的大片空白等待区与异步解耦后的高吞吐流水线，同时监控样本的 Policy Version 延迟。
-- **核心参考**：[AReaL (2025)](https://arxiv.org/abs/2505.24298) · [GLM-5 (2026)](https://arxiv.org/abs/2602.15763v2)（[本地](../LLM/GLM/2026-02-17.%20GLM-5/README.md)） · [MiniMax-M2 Series (2026)](https://arxiv.org/abs/2605.26494v2)（[本地](../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md)） · [Qwen3 (2025)](https://arxiv.org/abs/2505.09388v1)（[本地](../LLM/Qwen/2025-05-14.%20Qwen3/README.md)） · [Hunyuan-TurboS (2025)](https://arxiv.org/abs/2505.15431v3)（[本地](../LLM/Hunyuan/2025-05-21.%20Hunyuan-TurboS/README.md)） · [gpt-oss-120b/20b (2025)](https://arxiv.org/abs/2508.10925v1)（[本地](../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md)） · [Magistral (2025)](https://arxiv.org/abs/2506.10910v1)（[本地](../LLM/Magistral/2025-06-12.%20Magistral/README.md)）
+- **核心参考**：[AReaL (2025)](https://arxiv.org/abs/2505.24298) · [GLM-5 (2026)](https://arxiv.org/abs/2602.15763v2)（[本地](../LLM/GLM/2026-02-17.%20GLM-5/README.md)） · [MiniMax-M2 Series (2026)](https://arxiv.org/abs/2605.26494v2)（[本地](../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md)） · [Qwen3 (2025)](https://arxiv.org/abs/2505.09388v1)（[本地](../LLM/Qwen/2025-05-14.%20Qwen3/README.md)） · [Hunyuan-TurboS (2025)](https://arxiv.org/abs/2505.15431v3)（[本地](../LLM/Hunyuan/2025-05-21.%20Hunyuan-TurboS/README.md)） · [gpt-oss-120b/20b (2025)](https://arxiv.org/abs/2508.10925v1)（[本地](../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md)） · [Magistral (2025)](https://arxiv.org/abs/2506.10910v1)（[本地](../LLM/Magistral/2025-06-12.%20Magistral/README.md)） · [Claude 3.7 Sonnet (2025)](https://www-cdn.anthropic.com/9ff93dfa8f445c932415d335c88852ef47f1201e.pdf)（[本地](../LLM/Claude/2025-02-24.%20Claude%203.7%20Sonnet/README.md)） · [Hunyuan-A13B (2025)](https://arxiv.org/abs/2609.27284)（[本地](../LLM/Hunyuan/2025-06-26.%20Hunyuan-A13B/README.md)）
 
 <a id="ch-35"></a>
 #### 35　现代知识蒸馏：从 R1 蒸馏到 On-Policy Distillation
+
+**[阅读第 35 章正文 →](chapter-35.html)**
 
 **核心问题**：为什么用 R1 蒸馏出来的 32B 模型，比拿 32B 直接做纯 RL 强出 25 分？还有比这更好的方法吗？
 
@@ -610,6 +680,8 @@
 <a id="ch-36"></a>
 #### 36　视觉与多模态融合：从外挂投影到 Native Multimodal
 
+**[阅读第 36 章正文 →](chapter-36.html)**
+
 **核心问题**：一张 1080p 的图片，是怎么和文字一起塞进同一个 Transformer 里计算的？
 
 **章节导读**：核心思想其实极其统一：既然 Transformer 只吃一排向量（Token Sequence），那就把图像切成小块（Patch）变成一排“视觉 Token”，和文字 Token 拼在一起送进去！真正拉开差距的，是“怎么切”和“什么时候融合”。
@@ -620,10 +692,12 @@
 - **36.4　Encoder-Free 探索**：能不能连独立的 ViT 都省掉？Gemma 4 12B 等模型直接把原始图像 Patch 和音频帧线性投影后喂进统一主干的思路与取舍。
 
 - **动态交互设计**：【图像 Patch 切分器】切换图片分辨率（448 / 1024 / 1920）与 Patch 大小（14 / 28）及合并倍数（2×2 pooling），实时算出视觉 Token 数量占 8K/128K 上下文的比例。
-- **核心参考**：[ViT (2020)](https://arxiv.org/abs/2010.11929) · [LLaVA (2023)](https://arxiv.org/abs/2304.08485) · [Gemini 1.0 (2023)](https://arxiv.org/abs/2312.11805v5)（[本地](../LLM/Gemini/2023-12-19.%20Gemini%201.0/README.md)） · [Llama 4 Model Card (2025)](https://github.com/meta-llama/llama-models/blob/main/models/llama4/MODEL_CARD.md)（[本地](../LLM/Llama/2025-04-05.%20Llama%204/page.html)） · [Kimi K2.5 (2026)](https://arxiv.org/abs/2602.02276v2)（[本地](../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/README.md)） · [Gemma 4 (2026)](https://arxiv.org/abs/2607.02770v2)（[本地](../LLM/Gemma/2026-07-02.%20Gemma%204/README.md)）
+- **核心参考**：[ViT (2020)](https://arxiv.org/abs/2010.11929) · [LLaVA (2023)](https://arxiv.org/abs/2304.08485) · [Gemini 1.0 (2023)](https://arxiv.org/abs/2312.11805v5)（[本地](../LLM/Gemini/2023-12-19.%20Gemini%201.0/README.md)） · [GPT-4 Technical Report (2023)](https://arxiv.org/abs/2303.08774)（[本地](../LLM/GPT/2023-03-15.%20GPT-4/README.md)） · [Claude 3 Model Card (2024)](https://www.anthropic.com/news/claude-3-family)（[本地](../LLM/Claude/2024-03-04.%20Claude%203/README.md)） · [Llama 4 Model Card (2025)](https://github.com/meta-llama/llama-models/blob/main/models/llama4/MODEL_CARD.md)（[本地](../LLM/Llama/2025-04-05.%20Llama%204/page.html)） · [Kimi K2.5 (2026)](https://arxiv.org/abs/2602.02276v2)（[本地](../LLM/Kimi/2026-02-02.%20Kimi%20K2.5/README.md)） · [Gemma 4 (2026)](https://arxiv.org/abs/2607.02770v2)（[本地](../LLM/Gemma/2026-07-02.%20Gemma%204/README.md)）
 
 <a id="ch-37"></a>
 #### 37　全模态 Omni 与端侧模型：实时音视频与轻量部署
+
+**[阅读第 37 章正文 →](chapter-37.html)**
 
 **核心问题**：如何让模型一边看着实时摄像头、听着你说话、还能随时被打断并秒回语音？
 
@@ -635,10 +709,12 @@
 - **37.4　端侧轻量多模态设计（Gemma 4）**：在手机/端侧极度受限的内存与算力下，如何平衡视觉/音频编码开销、Dense vs 小 MoE 选择、量化与自带轻量草稿解码器。
 
 - **动态交互设计**：【音视频时间轴对齐与延迟拆解】模拟一条 10 秒的视频+语音输入流，拖动帧率与 Thinker/Talker 缓冲块大小，直观观察首包响应延迟与 Token 消耗的权衡。
-- **核心参考**：[GPT-4o System Card (2024)](https://arxiv.org/abs/2410.21276v1)（[本地](../LLM/GPT/2024-10-25.%20GPT-4o/README.md)） · [Qwen3.8-Omni (2026)](https://arxiv.org/abs/2609.25611v1)（[本地](../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/README.md)） · [Gemma 4 (2026)](https://arxiv.org/abs/2607.02770v2)（[本地](../LLM/Gemma/2026-07-02.%20Gemma%204/README.md)） · [Gemini 1.5 (2024)](https://arxiv.org/abs/2403.05530v5)（[本地](../LLM/Gemini/2024-03-08.%20Gemini%201.5/README.md)）
+- **核心参考**：[GPT-4o System Card (2024)](https://arxiv.org/abs/2410.21276v1)（[本地](../LLM/GPT/2024-10-25.%20GPT-4o/README.md)） · [Qwen3.8-Omni (2026)](https://arxiv.org/abs/2609.25611v1)（[本地](../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/README.md)） · [Gemma 4 (2026)](https://arxiv.org/abs/2607.02770v2)（[本地](../LLM/Gemma/2026-07-02.%20Gemma%204/README.md)） · [Gemini 1.5 (2024)](https://arxiv.org/abs/2403.05530v5)（[本地](../LLM/Gemini/2024-03-08.%20Gemini%201.5/README.md)） · [Llama 3.2 (2024)](https://github.com/meta-llama/llama-models/blob/main/models/llama3_2/MODEL_CARD.md)（[本地](../LLM/Llama/2024-09-25.%20Llama%203.2/README.md)） · [Gemma 3n (2025)](https://ai.google.dev/gemma/docs/gemma-3n/model_card)（[本地](../LLM/Gemma/2025-06-26.%20Gemma%203n/README.md)）
 
 <a id="ch-38"></a>
 #### 38　RAG 与 Tool Use：给模型接上外部知识与工具
+
+**[阅读第 38 章正文 →](chapter-38.html)**
 
 **核心问题**：模型记不住昨天的新闻、算不对复杂方程、改不了你的数据库——怎么给它接外设？
 
@@ -650,10 +726,12 @@
 - **38.4　Interleaved Thinking（交错思考）**：2025–2026 的关键升级（DeepSeek-V3.2、MiniMax-M2 等）：不再只在开头想一次，而是在每一次工具返回后都插入一段新的 Thinking，根据实时结果动态修正计划——以及跨轮如何保留或清理历史推理态。
 
 - **动态交互设计**：【单轮工具调用生命周期图】逐步点击播放：用户提问 → 模型 Think → 输出 JSON → 暂停生成 → 外部执行 → 注入 Observation (Loss Mask=0) → 模型继续 Think → 给出最终回答。
-- **核心参考**：[RAG (2020)](https://arxiv.org/abs/2005.11401) · [ReAct (2022)](https://arxiv.org/abs/2210.03629) · [ChatGLM & GLM-4 (2024)](https://arxiv.org/abs/2406.12793v2)（[本地](../LLM/GLM/2024-06-18.%20ChatGLM%20and%20GLM-4/README.md)） · [DeepSeek-V3.2 / DSA (2025)](https://arxiv.org/abs/2512.02556v1)（[本地](../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md)） · [MiniMax-M2 Series (2026)](https://arxiv.org/abs/2605.26494v2)（[本地](../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md)）
+- **核心参考**：[RAG (2020)](https://arxiv.org/abs/2005.11401) · [ReAct (2022)](https://arxiv.org/abs/2210.03629) · [ChatGLM & GLM-4 (2024)](https://arxiv.org/abs/2406.12793v2)（[本地](../LLM/GLM/2024-06-18.%20ChatGLM%20and%20GLM-4/README.md)） · [OpenAI o3 & o4-mini (2025)](https://cdn.openai.com/pdf/2221c875-02dc-4789-800b-e7758f3722c1/o3-and-o4-mini-system-card.pdf)（[本地](../LLM/GPT/2025-04-16.%20OpenAI%20o3%20and%20o4-mini/README.md)） · [DeepSeek-V3.2 / DSA (2025)](https://arxiv.org/abs/2512.02556v1)（[本地](../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md)） · [MiniMax-M2 Series (2026)](https://arxiv.org/abs/2605.26494v2)（[本地](../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md)）
 
 <a id="ch-39"></a>
 #### 39　Agentic RL 与多智能体协作：在环境中完成长任务
+
+**[阅读第 39 章正文 →](chapter-39.html)**
 
 **核心问题**：会调单个工具不等于能修好整个开源项目的 Bug——怎么用 RL 训出真正的 Agent？
 
@@ -677,6 +755,8 @@
 <a id="ch-40"></a>
 #### 40　推理引擎与缓存调度：PagedAttention、Prefix Caching 与 PD 分离
 
+**[阅读第 40 章正文 →](chapter-40.html)**
+
 **核心问题**：为什么用 vLLM / SGLang 跑同一个模型，吞吐量能比原生 HuggingFace 快十几倍？
 
 **章节导读**：原生推理代码就像给每个客人按“最大饭量”提前包下一整张大圆桌，哪怕客人只喝一杯水，别人也坐不了。现代推理引擎借鉴了操作系统的虚拟内存与调度哲学，把 GPU 的每一 MB 显存和每一次矩阵乘都榨干。
@@ -692,6 +772,8 @@
 <a id="ch-41"></a>
 #### 41　推理量化实战：INT8、INT4、FP4 与 QAT
 
+**[阅读第 41 章正文 →](chapter-41.html)**
+
 **核心问题**：把每个权重从 16 比特压到 4 比特，显存瞬间缩小 4 倍，为什么模型没有变傻？
 
 **章节导读**：Decode 阶段最大的瓶颈是“搬运权重和 KV Cache”。如果你把每个参数从 2 字节（BF16）压成 0.5 字节（INT4 / FP4），不仅需要的 GPU 数量砍掉 3/4，单人生成速度也能直接快上几倍。关键在于：如何保住那 1% 最致命的离群通道。
@@ -706,6 +788,8 @@
 
 <a id="ch-42"></a>
 #### 42　打破逐词串行：Speculative Decoding 与 MTP
+
+**[阅读第 42 章正文 →](chapter-42.html)**
 
 **核心问题**：有没有办法让大模型一次吐出 3–5 个 Token，而且数学上保证输出和原来一模一样？
 
@@ -729,6 +813,8 @@
 <a id="ch-43"></a>
 #### 43　重塑深度通路：mHC、AttnRes 与 Gated Residual
 
+**[阅读第 43 章正文 →](chapter-43.html)**
+
 **核心问题**：过去八年大家都在卷“序列方向”的 Attention，为什么 2026 年突然开始改最基础的 x + f(x)？
 
 **章节导读**：从第 4 章起，我们把残差连接 x_{l+1} = x_l + f(x_l) 当成了天经地义的公理。但当网络叠到上百层时，所有早期层的输出被粗暴地等权加在一起，浅层细粒度特征早就被淹没了；而如果直接把残差改成任意可学习多路混合（Hyper-Connections），梯度又会像脱缰野马一样爆炸。2026 年给出了三条优雅的解法。
@@ -743,6 +829,8 @@
 
 <a id="ch-44"></a>
 #### 44　把“死记硬背”搬出计算层：Engram 与 Conditional Memory
+
+**[阅读第 44 章正文 →](chapter-44.html)**
 
 **核心问题**：记住“亚历山大大帝”或固定成语，真的需要消耗珍贵的 GPU 算力去跑几百个专家矩阵乘吗？
 
@@ -759,6 +847,8 @@
 <a id="ch-45"></a>
 #### 45　2026 前沿架构全景拆解：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1
 
+**[阅读第 45 章正文 →](chapter-45.html)**
+
 **核心问题**：把全书所有积木拼在一起，2026 年最顶尖的三家开源架构分别长什么样？
 
 **章节导读**：读到这里，你已经不再是一个只看参数大小的门外汉了。这一章我们把 2026 年下半年的三份里程碑级开源技术报告并排摊开，用同一把四维尺子（Token Mixing / Depth Residual / Channel & Capacity / Prefill-Decode）做一次彻底的解剖。
@@ -774,6 +864,8 @@
 <a id="ch-46"></a>
 #### 46　科学评测与技术报告拆读：如何看穿跑分、辨别真创新？
 
+**[阅读第 46 章正文 →](chapter-46.html)**
+
 **核心问题**：每家发布新模型都说自己“SOTA”，怎么在一堆花哨柱状图里看出真实水平？
 
 **章节导读**：全书的最后一章，教你一项能受用终身的能力：批判性地读论文和模型发布页。学会看懂 Benchmark 的统计陷阱、分清“模型真强”和“多给 10 倍推理预算”，以及在面对闭源系统卡时，知道哪些能信、哪些没披露、哪些可以自己复算。
@@ -784,7 +876,7 @@
 - **46.4　面向未来的阅读框架**：当 2027 年的新模型发布时，套用五问法快速入库：① 它要解决的旧瓶颈是什么？② 具体改了哪一层/哪一行 Loss？③ 关键消融证据够不够？④ 付出的隐藏代价（显存/带宽/复杂度）是什么？⑤ 哪些细节没公开？
 
 - **动态交互设计**：【跑分排雷清单】给出一份模拟的“新模型 SOTA 对比表”，勾选隐藏的测试条件差异（思考预算 64K vs 4K、开 Python 工具 vs 裸考、pass@8 vs pass@1），观察看似领先 15 分的榜单如何反转。
-- **核心参考**：[HumanEval / pass@k (2021)](https://arxiv.org/abs/2107.03374) · [MT-Bench & Chatbot Arena (2023)](https://arxiv.org/abs/2306.05685) · [LiveCodeBench (2024)](https://arxiv.org/abs/2403.07974) · [Muse Spark Open (2026)](https://research.meta.ai/static/muse-spark-open-evaluation-methodology)（[本地](../LLM/Muse/2026-10-15.%20Muse%20Spark%20Open/paper.pdf)） · [Claude Opus 5.5 System Card (2026)](https://www.anthropic.com/claude-opus-5-5-system-card)（[本地](../LLM/Claude/2026-09-22.%20Claude%20Opus%205.5/paper.pdf)） · [GPT-6.2 System Card (2026)](https://deploymentsafety.openai.com/gpt-6-2-astra-sol/gpt-6-2-astra-sol.pdf)（[本地](../LLM/GPT/2026-11-17.%20GPT-6.2/paper.pdf)） · [Gemini 4 Neon Model Card (2026)](https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf)（[本地](../LLM/Gemini/2026-11-18.%20Gemini%204%20Neon/paper.pdf)） · [Qwen4-Max (2026)](https://qwen.ai/blog?id=qwen4-max)（[本地](../LLM/Qwen/2026-11-16.%20Qwen4-Max/README.md)） · [GLM-5.4 (2026)](https://docs.z.ai/guides/llm/glm-5.4)（[本地](../LLM/GLM/2026-11-23.%20GLM-5.4/README.md)） · [Mistral Large 4 (2026)](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/resolve/main/assets/technical_report.pdf)（[本地](../LLM/Mistral/2026-10-06.%20Mistral%20Large%204/paper.pdf)）
+- **核心参考**：[HumanEval / pass@k (2021)](https://arxiv.org/abs/2107.03374) · [MT-Bench & Chatbot Arena (2023)](https://arxiv.org/abs/2306.05685) · [LiveCodeBench (2024)](https://arxiv.org/abs/2403.07974) · [Muse Spark Open (2026)](https://research.meta.ai/static/muse-spark-open-evaluation-methodology)（[本地](../LLM/Muse/2026-10-15.%20Muse%20Spark%20Open/paper.pdf)） · [Claude Opus 5.5 System Card (2026)](https://www.anthropic.com/claude-opus-5-5-system-card)（[本地](../LLM/Claude/2026-09-22.%20Claude%20Opus%205.5/paper.pdf)） · [GPT-6.2 System Card (2026)](https://deploymentsafety.openai.com/gpt-6-2-astra-sol/gpt-6-2-astra-sol.pdf)（[本地](../LLM/GPT/2026-11-17.%20GPT-6.2/paper.pdf)） · [Gemini 4 Neon Model Card (2026)](https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf)（[本地](../LLM/Gemini/2026-11-18.%20Gemini%204%20Neon/paper.pdf)） · [Qwen4-Max (2026)](https://qwen.ai/blog?id=qwen4-max)（[本地](../LLM/Qwen/2026-11-16.%20Qwen4-Max/README.md)） · [GLM-5.4 (2026)](https://docs.z.ai/guides/llm/glm-5.4)（[本地](../LLM/GLM/2026-11-23.%20GLM-5.4/README.md)） · [Mistral Large 4 (2026)](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/resolve/main/assets/technical_report.pdf)（[本地](../LLM/Mistral/2026-10-06.%20Mistral%20Large%204/paper.pdf)） · [GPT-5 System Card (2025)](https://arxiv.org/abs/2601.03267)（[本地](../LLM/GPT/2025-08-07.%20GPT-5/README.md)） · [Muse Ember (2026)](https://research.meta.ai/static/muse-ember-evaluation-report)（[本地](../LLM/Muse/2026-11-09.%20Muse%20Ember/README.md)）
 
 **本篇产出**：一份自主完成的“前沿架构评审卡”：任选两款新模型，独立画出前向计算图、核算资源开销，并设计一项只改一个模块的严谨消融实验。
 
@@ -836,24 +928,24 @@
 
 | 系列 | 涉及的核心看点 | 对应章节 |
 | --- | --- | --- |
-| **GPT** | GPT-2 从零实现、GPT-3 Scaling、InstructGPT、GPT-4o、o1、GPT-6.2 系统卡 | [01](#ch-01) · [02](#ch-02) · [03](#ch-03) · [04](#ch-04) · [05](#ch-05) · [06](#ch-06) · [12](#ch-12) · [27](#ch-27) · [29](#ch-29) · [31](#ch-31) · [37](#ch-37) · [46](#ch-46) |
-| **DeepSeek** | MLA、DeepSeekMoE、V3 (FP8/DualPipe/MTP)、R1 (GRPO)、V3.2 (DSA)、V4/V4.1 (CSA2/CED/mHC) | [10](#ch-10) · [12](#ch-12) · [14](#ch-14) · [16](#ch-16) · [17](#ch-17) · [18](#ch-18) · [20](#ch-20) · [21](#ch-21) · [25](#ch-25) · [26](#ch-26) · [32](#ch-32) · [35](#ch-35) · [38](#ch-38) · [40](#ch-40) · [42](#ch-42) · [43](#ch-43) · [44](#ch-44) · [45](#ch-45) |
-| **Qwen** | 数据与扩窗 (Qwen2/2.5-1M)、Hybrid Thinking (Qwen3)、GDN (Qwen3-Next)、Qwen3.8-Flash-Next/Omni、Qwen4-Max | [09](#ch-09) · [13](#ch-13) · [24](#ch-24) · [25](#ch-25) · [30](#ch-30) · [34](#ch-34) · [37](#ch-37) · [43](#ch-43) · [44](#ch-44) · [45](#ch-45) · [46](#ch-46) |
+| **GPT** | GPT-2 从零实现、GPT-3/4 Scaling、InstructGPT、GPT-4o、o1、o3/o4-mini、GPT-5/6.2 系统卡 | [01](#ch-01) · [02](#ch-02) · [03](#ch-03) · [04](#ch-04) · [05](#ch-05) · [06](#ch-06) · [12](#ch-12) · [27](#ch-27) · [29](#ch-29) · [31](#ch-31) · [36](#ch-36) · [37](#ch-37) · [38](#ch-38) · [46](#ch-46) |
+| **DeepSeek** | MLA、DeepSeekMoE、V3 (FP8/DualPipe/MTP)、R1 (GRPO)、V3.2-Exp/V3.2 (DSA)、V4/V4.1 (CSA2/CED/mHC) | [10](#ch-10) · [12](#ch-12) · [14](#ch-14) · [16](#ch-16) · [17](#ch-17) · [18](#ch-18) · [20](#ch-20) · [21](#ch-21) · [25](#ch-25) · [26](#ch-26) · [32](#ch-32) · [35](#ch-35) · [38](#ch-38) · [40](#ch-40) · [42](#ch-42) · [43](#ch-43) · [44](#ch-44) · [45](#ch-45) |
+| **Qwen** | Qwen/Qwen1.5-MoE、Qwen2/2.5-1M、QwQ-32B、Qwen3 混合思考、Qwen3-Next、Qwen3.8-Flash-Next/Omni、Qwen4-Max | [09](#ch-09) · [13](#ch-13) · [17](#ch-17) · [24](#ch-24) · [25](#ch-25) · [30](#ch-30) · [32](#ch-32) · [34](#ch-34) · [37](#ch-37) · [43](#ch-43) · [44](#ch-44) · [45](#ch-45) · [46](#ch-46) |
 | **Kimi** | k1.5、K2 (MuonClip/Agent)、Kimi Linear (KDA)、K2.5 (Agent Swarm)、K3 (LatentMoE/AttnRes) | [16](#ch-16) · [17](#ch-17) · [18](#ch-18) · [24](#ch-24) · [32](#ch-32) · [34](#ch-34) · [36](#ch-36) · [39](#ch-39) · [41](#ch-41) · [43](#ch-43) · [45](#ch-45) |
-| **Llama** | LLaMA 现代 Block、Llama 2 (GQA/RLHF)、Llama 3 (数据/扩窗/对齐)、Llama 4 (早期融合) | [07](#ch-07) · [13](#ch-13) · [27](#ch-27) · [30](#ch-30) · [36](#ch-36) |
-| **Gemma** | Gemma 2 (预训练蒸馏)、Gemma 3 (5:1 SWA)、Gemma 4 (Encoder-free/QAT/MTP) | [07](#ch-07) · [14](#ch-14) · [22](#ch-22) · [36](#ch-36) · [37](#ch-37) · [41](#ch-41) · [42](#ch-42) |
+| **Llama** | LLaMA 现代 Block、Llama 2 (GQA/RLHF)、Llama 3 (数据/扩窗/对齐)、Llama 3.2 (端侧)、Llama 4 (早期融合) | [07](#ch-07) · [13](#ch-13) · [27](#ch-27) · [30](#ch-30) · [36](#ch-36) · [37](#ch-37) |
+| **Gemma** | Gemma (GeGLU)、Gemma 2 (预训练蒸馏)、Gemma 3/3n (5:1 SWA/端侧)、Gemma 4 (Encoder-free/QAT/MTP) | [07](#ch-07) · [14](#ch-14) · [22](#ch-22) · [36](#ch-36) · [37](#ch-37) · [41](#ch-41) · [42](#ch-42) |
 | **GLM** | GLM 空白填充、GLM-130B 稳定性、GLM-4 工具调用、GLM-4.5、GLM-5 (异步 RL slime)、GLM-5.4 | [14](#ch-14) · [15](#ch-15) · [34](#ch-34) · [35](#ch-35) · [38](#ch-38) · [46](#ch-46) |
 | **MiniMax** | MiniMax-01 (Lightning Attention)、M1 (CISPO)、M2 (Forge/交错思考)、M3 (MSA) | [23](#ch-23) · [25](#ch-25) · [33](#ch-33) · [34](#ch-34) · [38](#ch-38) · [39](#ch-39) |
 | **MiMo** | MiMo-7B (Mid-training)、MiMo-V2-Flash (5:1 SWA/MOPD)、MiMo-V2.6 (GRS/GAR/MOPD2) | [14](#ch-14) · [22](#ch-22) · [35](#ch-35) · [39](#ch-39) · [45](#ch-45) |
-| **Mistral** | Mistral 7B (SWA)、Mixtral 8×7B (MoE)、Mistral Large 4 | [17](#ch-17) · [22](#ch-22) · [46](#ch-46) |
-| **Hunyuan** | Hunyuan-Large (专家 LR)、TurboS (自适应推理)、Hy4 | [18](#ch-18) · [34](#ch-34) · [45](#ch-45) |
-| **Gemini** | Gemini 1.0/1.5 (原生多模态/长文)、Gemini 2.5、Gemini 4 Neon | [36](#ch-36) · [37](#ch-37) · [39](#ch-39) · [46](#ch-46) |
-| **Claude** | Constitutional AI、Claude Opus 5.5 系统卡 | [29](#ch-29) · [46](#ch-46) |
+| **Mistral** | Mistral 7B (SWA)、Mistral NeMo (Tekken)、Mixtral 8×7B (MoE)、Mistral Large 4 | [13](#ch-13) · [17](#ch-17) · [22](#ch-22) · [46](#ch-46) |
+| **Hunyuan** | Hunyuan-Large (专家 LR)、Hunyuan-A13B (MoE/双模)、TurboS (自适应推理)、Hy4 | [17](#ch-17) · [18](#ch-18) · [34](#ch-34) · [45](#ch-45) |
+| **Gemini** | Gemini 1.0/1.5 (原生多模态/长文)、Gemini 2.5 / Deep Think、Gemini 4 Neon | [31](#ch-31) · [36](#ch-36) · [37](#ch-37) · [39](#ch-39) · [46](#ch-46) |
+| **Claude** | Constitutional AI、Claude 3、Claude 3.7 Sonnet (混合思考)、Claude Opus 5.5 系统卡 | [09](#ch-09) · [29](#ch-29) · [34](#ch-34) · [36](#ch-36) · [46](#ch-46) |
 | **gpt-oss** | Harmony 格式、Reasoning Effort、SWA 与原生 MXFP4 量化 | [34](#ch-34) · [41](#ch-41) |
-| **Magistral** | 纯 RL 推理训练起点、长度与语言一致性奖励 | [34](#ch-34) |
-| **Muse** | Muse Spark Open 统一评测方法与跨模型可比性 | [46](#ch-46) |
+| **Magistral** | 纯 RL 推理训练起点、长度与语言一致性奖励 | [33](#ch-33) · [34](#ch-34) |
+| **Muse** | Muse Spark Open 与 Muse Ember 统一评测方法与跨模型可比性 | [46](#ch-46) |
 
 ## 附录 C：资料库范围与 HTML 交互规范
 
-- **本地底本**：基于本仓库 [LLM/README.md](../LLM/README.md)（截至 2026-11-29，共 16 个系列、214 条主流模型资料，含 55 份 LaTeX 源码、70 份 PDF、89 份官方 HTML 快照），搭配关键基础 arXiv 论文。另保留 [references.bib](references.bib) 中原有的 254 条完整 BibTeX 题录（注：原 `.bib` 条目内的旧 `Chapter XX` 关键词尚未重映射，可按需后续批量同步）。
-- **动态书制作建议**：每章正文控制在 15–25 分钟阅读量，配 1–2 个原生 HTML/CSS/SVG/JS 交互组件，零外部 CDN 依赖以确保离线打开；公式优先配直觉解释与小矩阵手算例；同时兼顾桌面端、移动端与打印导出。
+- **本地底本**：基于本仓库 [LLM/README.md](../LLM/README.md)（截至 2026-11-29，共 16 个系列、214 条主流模型资料，含 55 份 LaTeX 源码、70 份 PDF、89 份官方 HTML 快照）。本大纲已直接引用 **78 条本地条目**（覆盖全部 **55 / 55 份 LaTeX 源码**与 23 份关键 PDF / HTML 里程碑），搭配关键基础 arXiv 论文；另附两份中文译本 PDF（[deepseek-v2-zh.pdf](../output/pdf/deepseek-v2-zh.pdf)、[gpt-oss-120b-20b-model-card-zh.pdf](../output/pdf/gpt-oss-120b-20b-model-card-zh.pdf)）。[references.bib](references.bib) 中原有的 254 条完整 BibTeX 题录保持原样未改动。
+- **正文已全部完成**：全书 **46 / 46 章**（`chapter-01.html`–`chapter-46.html`）已编写完毕，配原生 HTML/CSS/SVG/JS 交互组件与真实论文图表，零外部 CDN 依赖、100% 离线可用，可从 [index.html](index.html) 或各章标题下方链接直接打开阅读。

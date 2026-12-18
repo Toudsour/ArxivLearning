@@ -1,0 +1,956 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 15 章　训练稳定性实战：驯服 Loss Spike 与超参数迁移 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c15-presets { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.75rem; }
+  .c15-presets .btn-w { font: 600 0.76rem/1.3 var(--mono); padding: 0.22rem 0.5rem; }
+  .c15-legend { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.76rem; color: var(--muted); margin-bottom: 0.65rem; align-items: center; }
+  .c15-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 0.3rem; vertical-align: -1px; }
+  .c15-fp-list { display: grid; gap: 0.7rem; }
+  .c15-fp-row {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 0.6rem 0.75rem;
+    background: var(--bg);
+  }
+  .c15-fp-row.is-err { background: var(--warm-bg); border-color: var(--warm-border); }
+  .c15-fp-row.is-sub { background: var(--gold-bg); border-color: #e9d7b0; }
+  .c15-fp-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.35rem 0.9rem;
+    margin-bottom: 0.4rem;
+    font-size: 0.8rem;
+  }
+  .c15-fp-name { font: 700 0.84rem/1.3 var(--mono); color: var(--ink); }
+  .c15-fp-val { font: 600 0.8rem/1.3 var(--mono); color: var(--ink-soft); }
+  .c15-badge {
+    display: inline-block;
+    font: 700 0.7rem/1.4 var(--mono);
+    padding: 0.06rem 0.42rem;
+    border-radius: 4px;
+    background: var(--tint);
+    color: var(--accent-dark);
+    border: 1px solid var(--tint-border);
+  }
+  .c15-badge.warn { background: #fff; color: var(--warm); border-color: var(--warm-border); }
+  .c15-badge.sub { background: #fff; color: var(--gold); border-color: #e9d7b0; }
+  .c15-fp-sub { font: 0.74rem/1.45 var(--mono); color: var(--muted); margin-top: 0.32rem; word-break: break-all; }
+  .c15-bits-wrap { overflow-x: auto; padding: 0.1rem 0; }
+  .c15-mup-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 0.9rem; align-items: start; }
+  .c15-mup-tbl { width: 100%; border-collapse: collapse; font-size: 0.78rem; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .c15-mup-tbl th, .c15-mup-tbl td { padding: 0.38rem 0.5rem; border-bottom: 1px solid var(--line); text-align: left; }
+  .c15-mup-tbl th { background: var(--surface-soft); font-size: 0.73rem; color: var(--ink); }
+  .c15-mup-tbl td.num { text-align: right; font-family: var(--mono); }
+  .c15-mup-tbl tr:last-child td { border-bottom: none; }
+  .c15-fig-pair { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 0.85rem; align-items: center; }
+  @media (max-width: 720px) {
+    .c15-mup-grid, .c15-fig-pair { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="15">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 03 篇 · 第 15 章</div>
+    <h1>训练稳定性实战：驯服 Loss Spike 与超参数迁移</h1>
+    <p class="lead-q"><strong>核心问题：</strong>为什么小模型怎么训都稳，一放大到千亿参数就动不动 Loss 飙升、梯度变 NaN？</p>
+    <p class="ch-intro">前面三章我们已经算清了算力配比、洗好了万亿语料，也搭好了多阶段预训练配方。可真正把任务提交到千卡集群、准备连跑两三个月时，最让人夜不能寐的并不是“模型不够聪明”，而是第 60 天凌晨 Loss 曲线突然竖起一根大尖刺（Loss Spike），紧接着整个梯度变成 <code>NaN</code>。这一章我们拆解 OPT-175B、GLM-130B 到前沿万亿模型踩过的稳定性暗礁，最后看看 Maximal Update Parametrization (μP) 如何让我们在小模型上试好学习率，直接“零样本”搬到大模型。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 04–05 章、第 07 章、第 14 章</b></span>
+      <span>代表模型：<b>OPT-175B、GLM-130B、ST-MoE、DeepSeek-V4</b></span>
+      <span><a href="#c15-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <!-- 15.1 -->
+  <h2 id="s1"><span class="sec-tag">15.1</span>FP16 vs BF16：数值精度里的暗礁</h2>
+
+  <p>在 1 亿参数的小模型上，你甚至可以用 FP32（32-bit Floating Point）从头训到尾，几乎感觉不到数值边界的存在。但放大到百亿、千亿参数后，显存带宽和算力迫使我们全面采用半精度甚至 8-bit 浮点。一旦位宽减半，一个在纸面上完全等价的公式，在 GPU 里就可能瞬间撞上<strong>上溢（Overflow）</strong>、<strong>下溢（Underflow）</strong>或<strong>舍入消失（Swamping）</strong>三块暗礁。</p>
+
+  <p>所有现代 IEEE-754 风格浮点数都由三段比特拼接而成：<strong>1 位符号位（Sign, <var>s</var>）</strong>决定正负，<strong><var>E</var> 位指数位（Exponent, <var>e</var>）</strong>决定数值能跨越多大数量级（动态范围），<strong><var>M</var> 位尾数位（Mantissa, <var>m</var>）</strong>决定相邻两个数之间能切多细（相对精度）。记偏置为 <var>bias</var> = 2<sup><var>E</var>−1</sup> − 1，在最常见的规格化数（Normal，即 0 &lt; <var>e</var> &lt; 2<sup><var>E</var></sup>−1）与极小的次规格化数（Subnormal，即 <var>e</var> = 0）下，其精确数值为：</p>
+
+  <div class="eq">
+    <var>x</var><sub>normal</sub> = (−1)<sup><var>s</var></sup> × 2<sup><var>e</var> − <var>bias</var></sup> × <span class="hl-a">(</span>1 + <span class="frac"><span><var>m</var></span><span>2<sup><var>M</var></sup></span></span><span class="hl-a">)</span>
+    &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
+    <var>x</var><sub>sub</sub> = (−1)<sup><var>s</var></sup> × 2<sup>1 − <var>bias</var></sup> × <span class="frac"><span><var>m</var></span><span>2<sup><var>M</var></sup></span></span>
+    <span class="eq-note">指数位多 1 位，可表示的最大数值大约平方一次；尾数位多 1 位，相邻刻度步长缩小一半。</span>
+  </div>
+
+  <p>同样只有 16 位，FP16（1/5/10）与 Brain Floating Point (BF16, 1/8/7) 做出了截然相反的押注。FP16 把 10 位留给尾数，只给了 5 位指数，结果最大有限值只有区区 <strong>65,504</strong>；而 BF16 干脆保留 FP32 完整的 8 位指数，把尾数砍到 7 位——精度粗糙了 8 倍，动态范围却与 FP32 几乎一致（约 3.39 × 10<sup>38</sup>）。实践证明，<strong>深度学习对动态范围极其敏感，对低位尾数噪声反而相当宽容</strong>：丢掉几个小数点后一位只相当于加了微小噪声，可只要有一个激活或梯度超过 65,504，整张张量就会立刻传染成 <code>Inf</code> / <code>NaN</code>。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>格式</th>
+          <th>位宽 (S/E/M)</th>
+          <th class="num">Bias</th>
+          <th class="num">最大有限值</th>
+          <th class="num">最小规格化正数</th>
+          <th class="num">最小次规格化正数</th>
+          <th>上溢行为 / 典型用途</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>FP32</strong></td>
+          <td class="mono">1 / 8 / 23</td>
+          <td class="num">127</td>
+          <td class="num">3.40 × 10<sup>38</sup></td>
+          <td class="num">1.18 × 10<sup>−38</sup></td>
+          <td class="num">1.40 × 10<sup>−45</sup></td>
+          <td>±Inf；Master Weights、优化器状态、Softmax</td>
+        </tr>
+        <tr>
+          <td><strong>BF16</strong></td>
+          <td class="mono">1 / 8 / 7</td>
+          <td class="num">127</td>
+          <td class="num">3.39 × 10<sup>38</sup></td>
+          <td class="num">1.18 × 10<sup>−38</sup></td>
+          <td class="num">9.18 × 10<sup>−41</sup></td>
+          <td>±Inf；现代 LLM 前反向计算默认格式</td>
+        </tr>
+        <tr>
+          <td><strong>FP16</strong></td>
+          <td class="mono">1 / 5 / 10</td>
+          <td class="num">15</td>
+          <td class="num">65,504</td>
+          <td class="num">6.10 × 10<sup>−5</sup></td>
+          <td class="num">5.96 × 10<sup>−8</sup></td>
+          <td>±Inf；早期训练（需 Loss Scaling）、推理</td>
+        </tr>
+        <tr>
+          <td><strong>FP8 E4M3</strong></td>
+          <td class="mono">1 / 4 / 3</td>
+          <td class="num">7</td>
+          <td class="num">448</td>
+          <td class="num">1.56 × 10<sup>−2</sup></td>
+          <td class="num">1.95 × 10<sup>−3</sup></td>
+          <td>NaN（OCP 无 Inf）；前向激活与权重</td>
+        </tr>
+        <tr>
+          <td><strong>FP8 E5M2</strong></td>
+          <td class="mono">1 / 5 / 2</td>
+          <td class="num">15</td>
+          <td class="num">57,344</td>
+          <td class="num">6.10 × 10<sup>−5</sup></td>
+          <td class="num">1.53 × 10<sup>−5</sup></td>
+          <td>±Inf；反向梯度（范围与 FP16 相当）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>表里有一个经常考倒工程师的细节：按照 Open Compute Project (OCP) 的 FP8 E4M3FN 规范，8 位实在太紧俏，于是它<strong>放弃了 <code>Inf</code> 编码</strong>，只把全 1（指数 <code>1111</code> 且尾数 <code>111</code>，即 <code>0x7F</code>/<code>0xFF</code>）留作 <code>NaN</code>，从而把最大有限值从 240 硬生生拔高到了 <strong>448</strong>（2<sup>8</sup> × (1 + 6/8) = 256 × 1.75）。关于如何配合块级缩放把 FP8 用进大规模训练，我们会在第 21 章深入展开。</p>
+
+  <section class="widget" id="c15-demo1">
+    <div class="widget-kicker">交互演示 · 15.1</div>
+    <h3>浮点精度位宽透视图（FP32 / BF16 / FP16 / FP8）</h3>
+    <p class="widget-desc">输入任意十进制浮点数（支持科学计数法，如 <code>1e-6</code> 或 <code>-3.14159</code>），或点击下方典型边界值，观察 5 种格式按 IEEE-754 最近偶数舍入（RNE）与 OCP FP8 规范编码后的精确比特布局、量化结果与相对误差。</p>
+    <div class="widget-controls">
+      <label>
+        <span>输入数值（十进制 / 科学计数法）</span>
+        <input type="text" id="c15-fp-input" value="3.14159" aria-label="输入浮点数值" style="width:180px;font-family:var(--mono);">
+      </label>
+      <button type="button" class="btn-w" id="c15-fp-neg">取反 (±)</button>
+      <button type="button" class="btn-w" id="c15-fp-mul2">× 2</button>
+      <button type="button" class="btn-w" id="c15-fp-div2">÷ 2</button>
+    </div>
+    <div class="c15-presets" id="c15-fp-presets">
+      <button type="button" class="btn-w" data-val="1.0">1.0</button>
+      <button type="button" class="btn-w is-active" data-val="3.14159">3.14159</button>
+      <button type="button" class="btn-w" data-val="448">448</button>
+      <button type="button" class="btn-w" data-val="500">500</button>
+      <button type="button" class="btn-w" data-val="57344">57344</button>
+      <button type="button" class="btn-w" data-val="65504">65504</button>
+      <button type="button" class="btn-w" data-val="70000">70000</button>
+      <button type="button" class="btn-w" data-val="0.0001">0.0001</button>
+      <button type="button" class="btn-w" data-val="1e-6">1e-6</button>
+      <button type="button" class="btn-w" data-val="1e8">1e8</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c15-legend">
+        <span><i class="c15-swatch" style="background:#a64624;"></i>符号位 Sign (S)</span>
+        <span><i class="c15-swatch" style="background:#0f6b61;"></i>指数位 Exponent (E)</span>
+        <span><i class="c15-swatch" style="background:#235789;"></i>尾数位 Mantissa (M)</span>
+      </div>
+      <div class="c15-fp-list" id="c15-fp-list"></div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>Normal 正常表示</small><strong id="c15-st-norm">5 / 5</strong></div>
+      <div class="stat-card" id="c15-card-ovf"><small>上溢 (Inf / NaN)</small><strong id="c15-st-ovf">0</strong></div>
+      <div class="stat-card"><small>次规格化 / 下溢归零</small><strong id="c15-st-sub">0 / 0</strong></div>
+      <div class="stat-card"><small>BF16 vs FP16 相对误差</small><strong id="c15-st-cmp">—</strong></div>
+    </div>
+    <p class="widget-note" id="c15-fp-note">试试点击 <code>65504</code> 与 <code>70000</code>：FP16 在 65504 还能精准保存，到了 70000 直接上溢成 Inf；而 BF16 在 65504 反而舍入成了 65536（步长 256），却能轻松扛住 1e8 甚至 1e38。</p>
+  </section>
+
+  <h3>手算两个最经典的数值陷阱</h3>
+  <p>光看表格容易觉得“65,504 挺大的呀”，不妨直接代入训练中的两个真实瞬间：</p>
+  <ul>
+    <li><strong>陷阱一：FP16 下的 Softmax 爆炸。</strong>因为 ln(65,504) ≈ 11.09，只要某个 Attention Logit 达到 <code>12.0</code>（在百亿模型里非常常见），直接算 exp(12) ≈ 162,755 就会立刻上溢！即使先减去行最大值，Softmax 的求和归一化与反向传播仍极易丢精度；同时另一头，FP16 最小规格化数是 6.10 × 10<sup>−5</sup>，反向梯度大量落在 10<sup>−6</sup>–10<sup>−8</sup>，会直接下溢成 0。因此 FP16 训练必须把 Softmax 抬升到 FP32，并配合 <strong>Dynamic Loss Scaling</strong>——先把 Loss 乘以一个大系数（例如 GLM-130B 初始设为 <code>65536</code>，<code>hysteresis = 2</code>），把梯度整体“抬”进 FP16 舒适区，更新前再除回去；一旦检测到 <code>Inf/NaN</code> 就跳过该步并把系数减半。</li>
+    <li><strong>陷阱二：为什么 BF16 依然需要 FP32 Master Weights？</strong>假设某权重 <var>w</var> = 1.0，学习率乘以更新方向给出 Δ<var>w</var> = −10<sup>−4</sup>，理想新权重是 <code>0.9999</code>。在 BF16 里，区间 [0.5, 1.0) 的指数是 −1、尾数只有 7 位，刻度步长为 2<sup>−1−7</sup> = 2<sup>−8</sup> ≈ <strong>0.003906</strong>；比 1.0 小的下一个可表示数是 <code>0.996094</code>。由于 <code>0.9999</code> 离 <code>1.0</code> 远比离 <code>0.996094</code> 近，舍入后依然等于 <code>1.0</code>——<strong>100% 的参数更新悄无声息地蒸发了</strong>！所以混合精度训练必须在优化器里保留一份 FP32 的 Master Weights 负责累加微小步长（或者像第 21 章会介绍的，使用随机舍入 Stochastic Rounding），前反向矩阵乘才 cast 成 BF16。</li>
+  </ul>
+
+  <div class="callout paper">
+    <div class="callout-title">论文现场 · GLM-130B (2022) 为什么“明知山有虎”仍选 FP16？</div>
+    <p>BF16 在 NVIDIA Ampere（A100）之后才普及。2022 年 GLM-130B 团队在 96 台 DGX-A100 (8×40G) 上拿到 60 天训练窗口，训了 400B Token（中英各约 200B）。为了兼顾更广泛的 V100 推理生态，同时避免当时框架里 BF16 梯度累加转 FP32 带来的约 15% 额外运行时显存开销，他们咬牙选了 FP16 混合精度（Apex O2），代价就是花了数月时间与频繁的 Loss Spike 搏斗——并强制开启了 <code>attention_softmax_in_fp32 = True</code>。到了今天，H100/H800 与成熟框架已让 BF16 彻底成为默认底线。</p>
+  </div>
+
+  <!-- 15.2 -->
+  <h2 id="s2"><span class="sec-tag">15.2</span>Loss Spike 的常见元凶与急救手段</h2>
+
+  <p>就算换上了 BF16，Loss Spike 也不会彻底绝迹。GLM-130B 论文把百亿模型遇到的不稳定精辟地分成两类：<strong>系统性不稳定（Systematic Instability）</strong>多出现在训练早期，伴随梯度范数一路稳步爬升，靠跳过 Batch 或微调学习率只能延后崩溃，根因在架构或精度配方；<strong>数值性不稳定（Numerical Instability）</strong>多出现在训练中后期且越来越频繁，常常毫无征兆地突然飙升，有时自己恢复，有时直接崩成 NaN。</p>
+
+  <h3>1. Embedding 梯度暴走与 DeepNorm</h3>
+  <p>在 GLM-130B 的排查中，团队发现许多崩溃都源于<strong>Embedding 层的梯度范数在训练初期比其他层大出几个数量级</strong>，且剧烈震荡。视觉 Transformer 可以直接把 Patch Projection 层冻住，但语言模型离不开可学习的词表 Embedding。BLOOM-176B 曾在 Embedding 后直接加一层 LayerNorm，虽然稳住了训练，却明显伤害了 Zero-shot 能力。</p>
+
+  <p>GLM-130B 借鉴 CogView，采用了极其轻量的 <strong>Embedding Layer Gradient Shrink (EGS)</strong>：在 PyTorch 里只需一行代码，前向输出保持 100% 不变，反向传播时把流回 Embedding 的梯度乘以 <code>α = 0.1</code>：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+    <pre># 前向等价于 word_embedding；反向仅把梯度缩小 α 倍（GLM-130B 取 α = 0.1）
+alpha = 0.1
+word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha)</pre>
+  </div>
+
+  <p>这一行几乎零延迟的改动就抹掉了 GLM-130B 绝大多数尖刺（整轮 400B Token 正式训练仅出现 3 次后期发散，进一步压低 Embedding 梯度后全部拉回）。在归一化结构上，GLM-130B 共有 <strong>70 层</strong>（<code>hidden_size = 12,288</code>，为平衡 8 路流水线两端额外的词表显存，取 9×8 − 2 = 70）。团队发现 Pre-LN 在深层会让主干 Residual 数值越滚越大，最终选择了带 <strong>DeepNorm</strong> 初始化的 Post-LN：</p>
+
+  <div class="eq">
+    DeepNorm(<var>x</var>) = LayerNorm(<span class="hl-a"><var>α</var></span> · <var>x</var> + Network(<var>x</var>)), &nbsp;&nbsp; <var>α</var> = (2<var>N</var>)<sup>1/2</sup>
+    <span class="eq-note">对 70 层模型 α = √140 ≈ 11.83；同时将 FFN、v_proj、out_proj 的 Xavier 正态初始化乘以 (2N)<sup>−1/2</sup> ≈ 0.0845，偏置置零。</span>
+  </div>
+
+  <p>当然，现代 Dense/MoE 模型（Llama、Qwen、DeepSeek 等）主流仍采用 <strong>Pre-LN (RMSNorm)</strong>，配合更大的动态范围（BF16）、QK-Norm（第 7 章）和更精细的初始化与裁剪来约束数值尺度——条条大路通罗马，核心目标都是不让深层激活或梯度越界。</p>
+
+  <h3>2. 回滚、跳过脏 Batch 与现代 MoE 的裁剪</h3>
+  <p>Meta 在 2022 年公开的 <strong>OPT-175B</strong> 训练日志堪称“灾难现场教科书”：遇到 Loss Spike 时，工程师手动回滚到 100–200 步前的 Checkpoint，跳过疑似触发异常的 Batch，甚至下调学习率或重启。但 PaLM-540B 与 GLM-130B 随后都给出了一个反直觉的观察：<strong>那些触发尖刺的 Batch 单独拿出来看往往并不是“乱码脏数据”</strong>，有时仅仅改一下学习率或稍微扰动模型权重就能顺利通过——换句话说，尖刺经常是“特定参数状态 × 特定正常 Batch”共振的产物。</p>
+
+  <p>到了 2026 年的万亿级 MoE，这一现象演变成了更棘手的 <strong>Router–Outlier 恶性循环</strong>。DeepSeek-V4 技术报告指出，在训练 DeepSeek-V4-Flash（284B/13B）与 DeepSeek-V4-Pro（1.6T/49B）时，单纯回滚只能暂时恢复，尖刺会反复卷土重来，因为异常大激活会误导 Router，而 Router 把更多 Token 集中送入少数专家又进一步放大了离群值。他们的两招组合拳非常务实：</p>
+  <ul>
+    <li><strong>SwiGLU Clamping：</strong>直接把 SwiGLU 里的线性分支裁剪到 <code>[−10, 10]</code>，把门控（Gate）分支的上界封顶在 <code>10</code>，从源头摁住离群值而不掉点。</li>
+    <li><strong>Anticipatory Routing（前瞻路由）：</strong>检测到 Loss Spike 后短暂回滚并临时启用——第 <var>t</var> 步前向特征用当前权重 <var>θ<sub>t</sub></var>，但路由索引改用几步前的历史权重 <var>θ<sub>t−Δt</sub></var> 预先算好并缓存，从而打断骨干网络与 Router 同步更新的正反馈，待平稳后再切回标准模式（额外开销约 20%，因仅短时触发，整体可忽略）。</li>
+  </ul>
+
+  <h3>3. Output Softmax 漂移与 z-loss</h3>
+  <p>第 7 章已经介绍过 Attention 内部的 Logit 爆炸（可以用 QK-Norm 或 Gemma 2 的 Soft-capping 抑制，下一章还会看到 Kimi K2 的 QK-Clip）。但还有一个容易被忽略的角落：<strong>最后一层词表投影（LM Head）输出的 Softmax</strong>。由于 Softmax 具有平移不变性——把 10 万个 Logits 同时加上 <code>+500</code>，概率分布和 Cross-Entropy Loss 丝毫不变——训练久了，整个 Logits 分布可能毫无约束地漂移到几百甚至几千，导致梯度下溢或数值失稳。</p>
+
+  <p>PaLM 与 ST-MoE（2022）的解法优雅到只需多加一项极小的正则项 <strong>z-loss</strong>，把 Softmax 归一化常数 log <var>Z</var> = log ∑<sub><var>j</var></sub> exp(<var>z<sub>j</sub></var>) 轻轻拉回 0 附近：</p>
+
+  <div class="eq">
+    <var>L</var><sub>total</sub> = <var>L</var><sub>CE</sub> + <span class="hl-w"><var>c<sub>z</sub></var></span> · (log <var>Z</var>)<sup>2</sup>, &nbsp;&nbsp;&nbsp; <var>c<sub>z</sub></var> ≈ 10<sup>−4</sup>
+    <span class="eq-note">当 log Z 接近 0 时惩罚几乎为零，不干扰正常分类概率；一旦 Logits 整体漂移，二次项立刻施加温柔的拉力。</span>
+  </div>
+
+  <h3>4. 潜伏在隐藏层里的 Activation Outliers</h3>
+  <p>即便模型没有炸掉，百亿以上 LLM 的隐藏层激活也绝非“乖巧的高斯分布”。下面两张来自 GLM-130B 论文附录的真实可视化非常震撼：99.98% 的维度幅度都老老实实待在 6 以下，却有极个别通道像避雷针一样捅到 50 甚至超过 100。与 OPT-175B / BLOOM-176B 仅约 0.1% 特征维度出现离群值不同，GLM-130B 在不同样本和 Token 上累计有约 30% 的维度可能冒出离群值——而且它们承载着重要的记忆信号，不能在量化时粗暴丢弃。</p>
+
+  <figure class="paper-fig">
+    <div class="c15-fig-pair">
+      <img src="../LLM/GLM/2022-10-05.%20GLM-130B/source/figures/activation_outliers.jpeg" alt="GLM-130B 隐藏层激活离群值在 4096 维与约 375 个 Token 上的稀疏分布热力图" loading="lazy">
+      <img src="../LLM/GLM/2022-10-05.%20GLM-130B/source/figures/outlier_scale.png" alt="GLM-130B 单隐藏状态激活幅度的对数纵轴直方图，绝大部分小于 6，个别维度超过 50 和 100" loading="lazy">
+    </div>
+    <figcaption><strong>图 15-1　GLM-130B 隐藏层中的 Activation Outliers。</strong>左图：单个并行切分片（4,096 维，原隐藏维度 12,288）在一句输入上的离散亮斑分布，若干固定通道纵向反复触发；右图：单个隐藏状态激活幅度的对数尺度直方图（论文 Fig. 12），99.98% 的维度落在 6 以内，极少数离群维度却高达 50 乃至 100 以上。这些极端大值不仅让 FP16/FP8 容易溢出，也是第 41 章推理量化必须攻克的头号难题。来源：GLM-130B (Zeng et al., 2022)。</figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">工程细节 · AdamW 的 β₂ 与 ε 也有讲究</div>
+    <p>经典 CV / 小模型常用 AdamW 参数 <code>β₂ = 0.999, ε = 1e-8</code>，但 LLM 预训练几乎清一色把 <strong><code>β₂</code> 调小到 <code>0.95</code></strong>（GLM-130B、Llama 3、DeepSeek-V4 皆如此）。原因在于 <code>v_t</code> 是梯度平方的指数移动平均：如果 <code>β₂ = 0.999</code>，半衰期约 693 步，一旦发生一次小尖刺，<code>v_t</code> 会被污染几百步，导致后续有效步长长期偏小；<code>β₂ = 0.95</code> 的半衰期只有约 13.5 步，能更快遗忘陈旧异常。另外，在极大规模训练下部分层的真实梯度会非常小，DeepSeek-V4 甚至在 AdamW 参数组中把 <strong><code>ε</code> 降到 <code>10<sup>−20</sup></code></strong>（GLM-130B 仍用 <code>10<sup>−8</sup></code>），避免 <code>ε</code> 反客为主把 AdamW 退化成未归一化的 SGD。</p>
+  </div>
+
+  <!-- 15.3 -->
+  <h2 id="s3"><span class="sec-tag">15.3</span>监控面板与排查思路</h2>
+
+  <p>在千卡集群上，等 Loss 已经竖成一根针再拉警报通常已经晚了——因为你往往只能看到“尸体”，看不到“凶手”。GLM-130B 等多次百亿级实践的共同经验是：<strong>训练崩溃往往滞后于 Gradient Norm 尖刺好几个 Step</strong>。成熟的预训练团队会把监控面板细化到“逐层 + 逐 Rank”，至少盯紧四条生命体征曲线：</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 280" role="img" aria-label="四联预训练稳定性监控面板示意：Loss、Gradient Norm、Max Attention Logit 与 Adam 二阶矩 RMS">
+      <rect x="0" y="0" width="760" height="280" rx="8" fill="#ffffff"/>
+      <!-- Panel 1: Loss -->
+      <g transform="translate(18,16)">
+        <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">1. Training Loss</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#526365">滞后报警（第 t 步爆发）</text>
+        <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <!-- Warning vertical line t-5 and t -->
+        <line x1="210" y1="30" x2="210" y2="96" stroke="#8a6116" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="242" y1="30" x2="242" y2="96" stroke="#a64624" stroke-width="1" stroke-dasharray="3,3"/>
+        <!-- Healthy curve -->
+        <path d="M 38 42 Q 110 68, 190 78 T 336 86" fill="none" stroke="#0f6b61" stroke-width="2" stroke-dasharray="5,3" opacity="0.75"/>
+        <!-- Spike curve -->
+        <path d="M 38 42 Q 110 68, 190 78 L 228 81 L 242 36 L 254 56 L 270 40 L 284 32" fill="none" stroke="#a64624" stroke-width="2.2"/>
+        <circle cx="242" cy="36" r="3.5" fill="#a64624"/>
+        <text x="289" y="42" font-size="9.2" font-weight="700" fill="#a64624">Spike / NaN</text>
+        <text x="210" y="108" text-anchor="middle" font-size="9" fill="#8a6116">t−5</text>
+        <text x="242" y="108" text-anchor="middle" font-size="9" fill="#a64624">t</text>
+        <text x="30" y="44" text-anchor="end" font-size="9" fill="#526365">3.2</text>
+        <text x="30" y="88" text-anchor="end" font-size="9" fill="#526365">1.9</text>
+      </g>
+
+      <!-- Panel 2: Grad Norm -->
+      <g transform="translate(390,16)">
+        <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">2. Global / Per-Layer Grad Norm (裁剪前)</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#8a6116">提前预警！</text>
+        <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <rect x="200" y="30" width="22" height="66" fill="#fbf4e4" opacity="0.9"/>
+        <line x1="36" y1="68" x2="338" y2="68" stroke="#0f6b61" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="336" y="64" text-anchor="end" font-size="8.8" fill="#0f6b61">clip = 1.0</text>
+        <path d="M 38 78 L 70 76 L 105 80 L 140 77 L 175 79 L 195 75 L 210 38 L 222 62 L 234 44 L 246 31" fill="none" stroke="#a64624" stroke-width="2.2"/>
+        <circle cx="210" cy="38" r="3.5" fill="#8a6116"/>
+        <text x="198" y="45" text-anchor="end" font-size="9.5" font-weight="700" fill="#8a6116">先于 Loss 飙升</text>
+        <text x="210" y="108" text-anchor="middle" font-size="9" fill="#8a6116">t−5</text>
+        <text x="246" y="108" text-anchor="middle" font-size="9" fill="#a64624">t</text>
+        <text x="30" y="40" text-anchor="end" font-size="9" fill="#526365">12</text>
+        <text x="30" y="88" text-anchor="end" font-size="9" fill="#526365">0.4</text>
+      </g>
+
+      <!-- Panel 3: Max Attention Logit -->
+      <g transform="translate(18,144)">
+        <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">3. Max Attention Logit &amp; |log Z|</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#526365">慢性漂移指标</text>
+        <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <line x1="36" y1="48" x2="338" y2="48" stroke="#a64624" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="336" y="44" text-anchor="end" font-size="8.8" fill="#a64624">警戒线 (如 τ=100)</text>
+        <!-- Controlled -->
+        <path d="M 38 88 Q 120 72, 200 68 T 336 74" fill="none" stroke="#0f6b61" stroke-width="2"/>
+        <!-- Runaway -->
+        <path d="M 38 88 Q 120 78, 185 60 T 275 31" fill="none" stroke="#a64624" stroke-width="2"/>
+        <text x="145" y="90" font-size="9" fill="#0f6b61">受控（QK-Norm / QK-Clip）</text>
+        <text x="200" y="39" font-size="9" fill="#a64624">无约束指数抬升</text>
+        <text x="30" y="38" text-anchor="end" font-size="9" fill="#526365">200</text>
+        <text x="30" y="92" text-anchor="end" font-size="9" fill="#526365">20</text>
+        <text x="187" y="108" text-anchor="middle" font-size="9" fill="#526365">Training Steps →</text>
+      </g>
+
+      <!-- Panel 4: Adam v_t / Update RMS & Activation Norm -->
+      <g transform="translate(390,144)">
+        <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">4. Adam v_t / Activation Norm</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#526365">状态健康度 &amp; 硬件静默错</text>
+        <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
+        <!-- Normal v_t with beta2=0.95 recovering -->
+        <path d="M 38 78 L 150 76 L 170 46 L 188 68 L 210 75 L 265 76 L 336 75" fill="none" stroke="#0f6b61" stroke-width="2"/>
+        <!-- beta2=0.999 slow tail -->
+        <path d="M 170 46 Q 225 52, 336 62" fill="none" stroke="#235789" stroke-width="1.8" stroke-dasharray="4,3"/>
+        <text x="168" y="38" text-anchor="middle" font-size="8.6" fill="#162425">单次尖刺</text>
+        <text x="256" y="47" font-size="8.8" fill="#235789">β₂=0.999 拖尾</text>
+        <text x="215" y="88" font-size="8.8" fill="#0f6b61">β₂=0.95 快速恢复</text>
+        <text x="30" y="42" text-anchor="end" font-size="9" fill="#526365">高</text>
+        <text x="30" y="88" text-anchor="end" font-size="9" fill="#526365">稳态</text>
+        <text x="187" y="108" text-anchor="middle" font-size="9" fill="#526365">Training Steps →</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 15-2　大模型预训练核心监控面板（示意）。</strong>务必记录 <strong>Gradient Clipping 之前</strong>的原始 Gradient Norm：如果只看裁剪后的值，它永远卡在 <code>1.0</code>，会彻底掩盖即将到来的风暴。同时把 Max Attention Logit 与 Adam 二阶矩 <code>v_t</code> 并排展示，能一眼区分“短期尖刺”和“慢性漂移”。</figcaption>
+  </figure>
+
+  <p>当你半夜被报警叫醒，屏幕上躺着一根 Loss Spike 时，第一时间要做的不是盲目改超参，而是回答一个分叉问题：<strong>这是算法发散，还是硬件静默错误（Silent Data Corruption, SDC）？</strong>在万卡规模上，单张 GPU 的 HBM 比特翻转、NVLink 丢包或散热降频几乎每天都会发生。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>诊断维度</th>
+          <th>算法 / 数值发散（Algorithmic）</th>
+          <th>硬件静默错误（Hardware SDC）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>复现性</strong></td>
+          <td>换一组健康节点，从同一 Checkpoint 跑同一 Batch，尖刺<strong>必然稳定复现</strong></td>
+          <td>换节点重跑同一 Checkpoint + Batch，曲线<strong>完全恢复正常</strong></td>
+        </tr>
+        <tr>
+          <td><strong>前兆特征</strong></td>
+          <td>往往伴随某层 Activation / Grad Norm 或 Max Logit 连续多步缓慢抬头</td>
+          <td>毫无征兆，单一 Step 从平稳瞬间跳变到 <code>10<sup>20</sup></code> 或 <code>NaN</code></td>
+        </tr>
+        <tr>
+          <td><strong>空间分布</strong></td>
+          <td>通常集中在特定敏感层（如 Embedding、深层 Attention、某专家 FFN）</td>
+          <td>最初只出现在<strong>某一张特定 GPU / Rank</strong>，再经 All-Reduce 扩散到全集群</td>
+        </tr>
+        <tr>
+          <td><strong>处置动作</strong></td>
+          <td>回滚 100–200 步、跳过或打乱 Batch、临时降 LR / 启用 EGS 或裁剪、复查架构</td>
+          <td>立刻用 DCGM / 矩阵乘自检定位坏卡，踢出集群并隔离，换备机从最近 Checkpoint 续训</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 15.4 -->
+  <h2 id="s4"><span class="sec-tag">15.4</span>μP (Maximal Update Parametrization) 超参数迁移</h2>
+
+  <p>前面讨论的都是“训练跑起来之后怎么救火”，还有一个更根本的问题：<strong>第一次训 70B 甚至 1T 模型时，学习率到底该设多少？</strong>在小模型上，网格搜索 10 个学习率只要一顿饭的钱；在千亿模型上，哪怕只试跑 3 个学习率，烧掉的电费和卡时都是几百万美元。</p>
+
+  <p>为什么我们不能在 40M 小模型上搜出最优学习率（比如 <code>3×10<sup>−3</sup></code>），直接拿去训 70B 模型？让我们追踪一次 AdamW 更新如何改变隐藏层激活 <var>h</var> = <var>W x</var>（设权重宽度从 <var>n</var><sub>0</sub> 放大到 <var>n</var> = <var>m</var> · <var>n</var><sub>0</sub>）：</p>
+  <ol>
+    <li>在传统的 <strong>Standard Parametrization (SP)</strong> 下，所有层共用同一个学习率 <var>η</var>，隐藏层权重初始化为标准差 1/√<var>n</var>。第 0 步时，权重与输入随机独立，点积 <var>h</var><sub>0</sub> = <var>W</var><sub>0</sub> <var>x</var> 的每个元素由 <var>n</var> 个随机项相加，标准差恰好是 √<var>n</var> × (1/√<var>n</var>) = <strong>O(1)</strong>。</li>
+    <li>但经过一步 Adam 更新后，情况剧变！Adam 把每个元素的梯度归一化到了约 ±1，所以 Δ<var>W</var> 的每个元素大小都是 <strong>O(<var>η</var>)</strong>，而且 Δ<var>W</var> 与 <var>x</var> 不再独立——它们来自同一反向梯度，是<strong>强相关的</strong>！</li>
+    <li>于是激活变化量 Δ<var>h</var> = Δ<var>W</var> · <var>x</var> 变成了 <var>n</var> 个同号项的累加，幅度直接暴涨到 <strong>O(<var>η</var> · <var>n</var>)</strong>！宽度每翻一倍，激活的更新步子就跟着翻一倍。为了不让大模型一步踩爆，你只能被迫不断调小学习率——这就是 SP 下最优学习率随宽度一路向左漂移的数学根源。</li>
+  </ol>
+
+  <p>Yang 等人（2022，<em>Tensor Programs V</em>）提出的 <strong>μP (Maximal Update Parametrization)</strong> 的核心信念异常纯粹：<strong>无论模型宽度 <var>n</var> 怎么放大，每一层的激活 <var>h</var>、激活变化量 Δ<var>h</var> 和最终输出 Logits 的幅度，都应该严格保持在 O(1)</strong>——既不爆炸（否则发散），也不衰减到 0（否则退化成不学特征的核方法）。</p>
+
+  <p>为了让 Δ<var>h</var> = Δ<var>W</var> · <var>x</var> 恒为 O(1)，对 Adam / AdamW 而言，只需把隐藏层和输出层的学习率按宽度比例 <var>m</var> = <var>n</var> / <var>n</var><sub>0</sub> 缩小为 <var>η</var><sub>0</sub> / <var>m</var>；而输出层（LM Head）为了防止初始化时因输入与权重的微弱相关性放大 Logits，其初始化标准差也要再缩成 1/<var>m</var>（或直接初始化为 0）：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>参数类别（Adam / AdamW）</th>
+          <th>SP：初始化 std</th>
+          <th>SP：学习率</th>
+          <th>μP：初始化 std（相对基底）</th>
+          <th>μP：学习率（相对基底）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>输入层 Embedding &amp; Bias</strong></td>
+          <td class="mono">O(1)</td>
+          <td class="mono"><var>η</var><sub>0</sub></td>
+          <td class="mono">O(1)（不变）</td>
+          <td class="mono hl-a"><var>η</var><sub>0</sub>（不变）</td>
+        </tr>
+        <tr>
+          <td><strong>隐藏层权重 (<var>n</var> × <var>n</var>)</strong></td>
+          <td class="mono">O(1 / √<var>n</var>)</td>
+          <td class="mono"><var>η</var><sub>0</sub></td>
+          <td class="mono"><var>σ</var><sub>0</sub> / √<var>m</var></td>
+          <td class="mono hl-a"><var>η</var><sub>0</sub> / <var>m</var></td>
+        </tr>
+        <tr>
+          <td><strong>输出层 LM Head (<var>n</var> → <var>V</var>)</strong></td>
+          <td class="mono">O(1 / √<var>n</var>)</td>
+          <td class="mono"><var>η</var><sub>0</sub></td>
+          <td class="mono hl-w"><var>σ</var><sub>0</sub> / <var>m</var>（或 0）</td>
+          <td class="mono hl-a"><var>η</var><sub>0</sub> / <var>m</var></td>
+        </tr>
+        <tr>
+          <td><strong>Attention 缩放（若放宽 <var>d</var><sub>head</sub>）</strong></td>
+          <td colspan="2" class="mono">1 / √<var>d</var><sub>head</sub></td>
+          <td colspan="2" class="mono hl-a">1 / <var>d</var><sub>head</sub>（保持点积方差与更新稳定）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>上表中 <var>m</var> = <var>n</var> / <var>n</var><sub>0</sub> 是目标宽度与代理小模型基底宽度之比（若矩阵非方阵，隐藏层按 <code>fan_in</code> 缩放）。除了学习率，初始化方差、部分倍率超参也都能一起迁移。Yang 等人正是用这套规则，只在 <strong>40M</strong> 代理模型上调好超参，零样本直接迁移到 <strong>6.7B</strong> 规模的 GPT-3，不仅省下了巨额调参算力，验证集效果还优于原论文公开的 6.7B 基线！</p>
+
+  <section class="widget" id="c15-demo2">
+    <div class="widget-kicker">交互演示 · 15.2</div>
+    <h3>μP vs SP 学习率迁移曲线与缩放计算器</h3>
+    <p class="widget-desc">切换 SP 与 μP，并拖动目标宽度 <var>n</var>（基底代理宽度固定为 <var>n</var><sub>0</sub> = 256，最优基底学习率 <var>η</var><sub>0</sub> = 3×10<sup>−3</sup>）。左图为复现 Yang et al. (2022) 现象的示意 U 形曲线，右表给出精确的 μP 参数缩放值与单步激活更新幅度 Δ<var>h</var>。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-warm" id="c15-mode-sp">SP (Standard)</button>
+      <button type="button" class="btn-w" id="c15-mode-mup">μP (Maximal Update)</button>
+      <label>
+        <span>目标宽度 <var>n</var>：<strong id="c15-w-lbl" class="mono">2048</strong>（<var>m</var> = <strong id="c15-m-lbl" class="mono">8×</strong>）</span>
+        <input type="range" id="c15-w-slider" min="0" max="4" step="1" value="3">
+      </label>
+      <label>
+        <span>基底学习率 <var>η</var><sub>0</sub></span>
+        <select id="c15-lr-sel">
+          <option value="0.001">1 × 10⁻³</option>
+          <option value="0.003" selected>3 × 10⁻³（代理最优）</option>
+          <option value="0.01">1 × 10⁻²</option>
+        </select>
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c15-mup-grid">
+        <div>
+          <svg id="c15-mup-svg" viewBox="0 0 420 235" role="img" aria-label="SP 与 μP 在不同模型宽度下的学习率-Loss 迁移示意曲线"></svg>
+        </div>
+        <div>
+          <table class="c15-mup-tbl">
+            <thead>
+              <tr><th>层 / 指标</th><th class="num">代理 n₀=256</th><th class="num">目标模型</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Embedding LR</td><td class="num" id="c15-t-elr0">—</td><td class="num" id="c15-t-elr1">—</td></tr>
+              <tr><td>Hidden LR</td><td class="num" id="c15-t-hlr0">—</td><td class="num" id="c15-t-hlr1">—</td></tr>
+              <tr><td>LM Head LR</td><td class="num" id="c15-t-olr0">—</td><td class="num" id="c15-t-olr1">—</td></tr>
+              <tr><td>Hidden Init std</td><td class="num" id="c15-t-hi0">0.0625</td><td class="num" id="c15-t-hi1">—</td></tr>
+              <tr><td>LM Head Init std</td><td class="num" id="c15-t-oi0">0.0625</td><td class="num" id="c15-t-oi1">—</td></tr>
+              <tr><td>激活更新 |Δh|</td><td class="num">1.00×</td><td class="num" id="c15-t-dh">—</td></tr>
+            </tbody>
+          </table>
+          <div style="margin-top:0.65rem;">
+            <div style="font-size:0.75rem;color:var(--muted);margin-bottom:0.25rem;">Coordinate Check（单步 |Δh| 相对倍率）</div>
+            <div class="bar-row" style="grid-template-columns:4.2rem minmax(0,1fr) 3.8rem;">
+              <span>SP</span>
+              <span class="bar-track"><i class="warm" id="c15-bar-sp" style="width:50%"></i></span>
+              <output id="c15-out-sp">8.0×</output>
+            </div>
+            <div class="bar-row" style="grid-template-columns:4.2rem minmax(0,1fr) 3.8rem;">
+              <span>μP</span>
+              <span class="bar-track"><i id="c15-bar-mup" style="width:6%"></i></span>
+              <output id="c15-out-mup">1.0×</output>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="widget-note" id="c15-mup-note">SP 模式下，把代理宽度 n₀=256 的最优学习率直接照搬到 n=2048，会直接撞上右侧发散悬崖！切换到 μP 后，各宽度曲线的谷底严格对齐在同一个基底学习率上。</p>
+  </section>
+
+  <div class="callout intuition">
+    <div class="callout-title">防翻车秘籍 · 永远先跑 Coordinate Check！</div>
+    <p>μP 代码最容易漏掉某个乘数（比如忘了缩放 LM Head 初始化、或 Weight Tying 没拆开、或 Decoupled Weight Decay 在部分实现里没乘回 <var>m</var>）。上集群前，只要在 CPU/单卡上用宽度 <code>256, 512, 1024, 2048</code> 各跑 <strong>5 步</strong>，画出每层 <code>mean(|h|)</code> 和 <code>mean(|Δh|)</code> 随宽度的曲线（即 Coordinate Check）：如果是一条漂亮的水平线，你的 μP 就写对了；只要有一条线往上翘或往下掉，立刻回头查那一层的缩放因子！</p>
+  </div>
+
+  <p>现在，我们已经用 BF16 稳住了动态范围、用 EGS / DeepNorm / z-loss / Clamping 驯服了 Loss Spike，又用 μP 拿到了跨尺度迁移学习率的门票。但你有没有想过一个更大胆的问题：过去十年里，我们所有这些配方都围绕着同一个优化器——<strong>AdamW</strong>——打转。它把权重矩阵拆成几百万个彼此无关的孤立标量，真的合理吗？下一章，我们来看看 2025–2026 年异军突起的矩阵级优化器 <strong>Muon</strong> 与 <strong>MuonClip</strong>。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>精度选择看动态范围：</strong>FP16（1/5/10）最大仅 65,504，易在 Softmax（ln 65504 ≈ 11.09）和深层激活处上溢；BF16（1/8/7）保留 FP32 完整 8 位指数，已成为现代训练默认格式，但因尾数步长粗，仍需 FP32 Master Weights 避免微小更新被舍入吞噬。FP8 E4M3FN 为换取 448 上限取消了 <code>Inf</code> 编码。</li>
+      <li><strong>驯服 Loss Spike 靠多层防线：</strong>早期系统性不稳定靠架构与归一化（如 GLM-130B 的 DeepNorm 与 EGS <code>α = 0.1</code>）；输出 Logits 漂移靠 <strong>z-loss</strong>（<var>c<sub>z</sub></var> (log <var>Z</var>)<sup>2</sup>）；现代万亿 MoE 还会辅以 SwiGLU Clamping 与短期 Anticipatory Routing；遇到偶发尖刺则回滚 100–200 步并跳过或扰动 Batch。</li>
+      <li><strong>监控先看“前兆”再分软硬：</strong>务必记录裁剪前的 Gradient Norm（通常早于 Loss 数步抬头）、逐层 Activation Norm、Max Attention Logit 与 Adam 二阶矩 <code>v_t</code>（LLM 常用 <code>β₂ = 0.95</code> 加快遗忘尖刺）；定位尖刺第一步是换健康节点重跑同一 Batch，区分算法发散与硬件 SDC。</li>
+      <li><strong>μP 实现零样本超参迁移：</strong>SP 下 Adam 的隐藏层更新幅度 Δ<var>h</var> 随宽度按 O(<var>n</var>) 膨胀；μP 通过保持 Embedding 不变、把隐藏层与输出层 LR 缩为 <var>η</var><sub>0</sub> / <var>m</var> 并按规则缩放初始化，使各宽度共享同一最优基底学习率，并用 5 步 Coordinate Check 验真。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 把 <code>w = 1.0</code> 减去 <code>0.001</code>，为什么在 FP16 下能更新，在 BF16 下却会“原地踏步”？</summary>
+      <div class="q-ans">
+        在区间 [0.5, 1.0) 内指数为 −1。FP16 有 10 位尾数，最小刻度步长是 2<sup>−11</sup> ≈ 0.000488，<code>0.999</code> 距离 <code>1 − 2×2<sup>−11</sup> ≈ 0.999023</code> 最近，所以能成功向下跳两格；而 BF16 只有 7 位尾数，步长是 2<sup>−8</sup> ≈ 0.003906，<code>0.999</code> 的偏移量不到半格（0.001953），按最近偶数舍入会直接弹回 <code>1.0</code>。这就是为什么 BF16 训练必须把权重更新累加在 FP32 Master Weights 上。
+      </div>
+    </details>
+    <details>
+      <summary>2. GLM-130B 写的 <code>x = x * 0.1 + x.detach() * 0.9</code> 为什么不直接改成把 Embedding 层的学习率除以 10？</summary>
+      <div class="q-ans">
+        两者在 AdamW 下效果并不等价！在 AdamW 里，单个参数更新量约等于 −<var>η</var> · <var>m<sub>t</sub></var> / (√<var>v<sub>t</sub></var> + <var>ε</var>)。如果只把梯度缩小 0.1，分子 <var>m<sub>t</sub></var> 和分母 √<var>v<sub>t</sub></var> 会同时缩小 0.1，在稳态下几乎抵消；但真正变化的是<strong>全局 Gradient Clipping 的占比</strong>以及<strong><var>ε</var> 与二阶矩突变时的响应</strong>——Embedding 原本极大的异常梯度不再霸占全局梯度的 ℓ<sub>2</sub> 范数，也就不会把其他 70 层 Transformer 的正常梯度一并“误杀”裁剪成 0！（若同时配合更小的 Embedding 学习率，还可额外压低单步幅度。）
+      </div>
+    </details>
+    <details>
+      <summary>3. 在 μP 下，你从基底宽度 <code>n₀ = 256</code> 放大到 <code>n = 4096</code>，如果用 AdamW 训练且不小心沿用了 SP 的隐藏层学习率（没除以 16），单步激活更新 |Δh| 会变成原来的多少倍？</summary>
+      <div class="q-ans">
+        宽度倍率 <var>m</var> = 4096 / 256 = <strong>16</strong>。因为 Adam 更新 Δ<var>W</var> 与输入 <var>x</var> 高度相关，|Δ<var>h</var>| = |Δ<var>W</var> · <var>x</var>| 随 <code>LR × fan_in</code> 线性增长；隐藏层学习率没除以 16，意味着单步 |Δ<var>h</var>| 会直接放大约 <strong>16 倍</strong>，极大概率在最初几步就引发 Loss Spike 或梯度爆炸。在 Coordinate Check 里，这会立刻表现为一条斜率为 1 的上升折线。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GLM/2022-10-05.%20GLM-130B/README.md" target="_blank" rel="noopener">GLM-130B (Zeng et al., 2022)</a>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 (DeepSeek-AI, 2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1905.12322" target="_blank" rel="noopener">BF16 Study (Kalamkar et al., 2019)</a>
+      <a href="https://arxiv.org/abs/2205.01068" target="_blank" rel="noopener">OPT-175B (Zhang et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2202.08906" target="_blank" rel="noopener">ST-MoE / z-loss (Zoph et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2203.03466" target="_blank" rel="noopener">Tensor Programs V: μP (Yang et al., 2022)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  // ===== Widget 1: Floating-Point Bit-Layout & Precision Explorer =====
+  const FORMATS = [
+    { key: 'fp32', name: 'FP32',     spec: '1/8/23', ebits: 8, mbits: 23, isE4M3: false },
+    { key: 'bf16', name: 'BF16',     spec: '1/8/7',  ebits: 8, mbits: 7,  isE4M3: false },
+    { key: 'fp16', name: 'FP16',     spec: '1/5/10', ebits: 5, mbits: 10, isE4M3: false },
+    { key: 'e4m3', name: 'FP8 E4M3', spec: '1/4/3',  ebits: 4, mbits: 3,  isE4M3: true  },
+    { key: 'e5m2', name: 'FP8 E5M2', spec: '1/5/2',  ebits: 5, mbits: 2,  isE4M3: false },
+  ];
+
+  const f32Buf = new ArrayBuffer(4);
+  const f32View = new Float32Array(f32Buf);
+  const u32View = new Uint32Array(f32Buf);
+
+  function padBin(n, w) {
+    return (n >>> 0).toString(2).padStart(w, '0');
+  }
+
+  function encodeFP(val, fmt) {
+    const { ebits, mbits, isE4M3 } = fmt;
+    const bias = (1 << (ebits - 1)) - 1;
+    const eMaxField = (1 << ebits) - 1;
+
+    // Exact native IEEE-754 encoding for FP32 via TypedArray
+    if (ebits === 8 && mbits === 23) {
+      f32View[0] = val;
+      const u = u32View[0];
+      const s = (u >>> 31) & 1;
+      const ef = (u >>> 23) & 0xff;
+      const mf = u & 0x7fffff;
+      const q = f32View[0];
+      let status = 'Normal', cls = 'ok', expr = '';
+      if (ef === 0xff) {
+        if (mf === 0) { status = 'Overflow → Inf'; cls = 'err'; expr = s ? '−∞' : '+∞'; }
+        else { status = 'NaN'; cls = 'err'; expr = 'Not a Number'; }
+      } else if (ef === 0) {
+        if (mf === 0) {
+          status = (val !== 0 && !Number.isNaN(val)) ? 'Underflow → 0' : 'Zero';
+          cls = status === 'Zero' ? 'ok' : 'sub';
+          expr = s ? '−0' : '+0';
+        } else {
+          status = 'Subnormal'; cls = 'sub';
+          expr = `${s ? '−' : '+'}2⁻¹²⁶ × ${(mf / Math.pow(2, 23)).toFixed(6)}`;
+        }
+      } else {
+        expr = `${s ? '−' : '+'}2^(${ef - 127}) × ${(1 + mf / Math.pow(2, 23)).toFixed(7)}`;
+      }
+      return { s: String(s), eb: padBin(ef, 8), mb: padBin(mf, 23), q, status, cls, expr, hex: '0x' + u.toString(16).toUpperCase().padStart(8, '0') };
+    }
+
+    if (Number.isNaN(val)) {
+      const bits = '0' + '1'.repeat(ebits) + '1'.repeat(mbits);
+      return { s: '0', eb: '1'.repeat(ebits), mb: '1'.repeat(mbits), q: NaN, status: 'NaN', cls: 'err', expr: 'Not a Number', hex: '0x' + parseInt(bits, 2).toString(16).toUpperCase().padStart((1 + ebits + mbits) / 4, '0') };
+    }
+
+    const neg = Object.is(val, -0) || val < 0;
+    const s = neg ? 1 : 0;
+    const ax = Math.abs(val);
+    const hexW = (1 + ebits + mbits) / 4;
+    const mk = (ef, mf, q, status, cls, expr) => {
+      const eb = padBin(ef, ebits);
+      const mb = padBin(mf, mbits);
+      const hex = '0x' + parseInt(s + eb + mb, 2).toString(16).toUpperCase().padStart(hexW, '0');
+      return { s: String(s), eb, mb, q, status, cls, expr, hex };
+    };
+
+    if (ax === 0) return mk(0, 0, neg ? -0 : 0, 'Zero', 'ok', neg ? '−0' : '+0');
+
+    let ovf = false;
+    if (!Number.isFinite(ax)) {
+      ovf = true;
+    } else if (isE4M3) {
+      // OCP E4M3FN: max = 448 (e=8, m=6 even), step = 32, halfway = 464 rounds to even 448
+      ovf = ax > 464;
+    } else {
+      const maxE = (eMaxField - 1) - bias;
+      const maxM = (1 << mbits) - 1; // odd
+      const maxVal = (1 + maxM / Math.pow(2, mbits)) * Math.pow(2, maxE);
+      const halfStep = Math.pow(2, maxE - mbits - 1);
+      ovf = ax >= maxVal + halfStep;
+    }
+
+    if (ovf) {
+      if (isE4M3) return mk(eMaxField, (1 << mbits) - 1, NaN, 'Overflow → NaN (无 Inf)', 'err', 'OCP E4M3FN 无 Inf，全 1 编码为 NaN');
+      return mk(eMaxField, 0, neg ? -Infinity : Infinity, 'Overflow → Inf', 'err', neg ? '−∞' : '+∞');
+    }
+
+    let e = Math.floor(Math.log2(ax));
+    while (Math.pow(2, e + 1) <= ax) e++;
+    while (Math.pow(2, e) > ax) e--;
+
+    const minNormE = 1 - bias;
+    if (e < minNormE) {
+      const step = Math.pow(2, minNormE - mbits);
+      const scaled = ax / step;
+      const fl = Math.floor(scaled);
+      const rem = scaled - fl;
+      const m = (rem > 0.5 || (rem === 0.5 && (fl & 1))) ? fl + 1 : fl;
+      if (m === 0) return mk(0, 0, neg ? -0 : 0, 'Underflow → 0', 'sub', `|x| 小于最小次规格化步长的一半 (${(step / 2).toExponential(2)})`);
+      if (m === (1 << mbits)) {
+        const q = Math.pow(2, minNormE) * (neg ? -1 : 1);
+        return mk(1, 0, q, 'Normal', 'ok', `${neg ? '−' : '+'}2^(${minNormE}) × 1.0`);
+      }
+      const q = m * step * (neg ? -1 : 1);
+      return mk(0, m, q, 'Subnormal', 'sub', `${neg ? '−' : '+'}2^(${minNormE}) × (${m}/${1 << mbits})`);
+    }
+
+    const frac = ax / Math.pow(2, e) - 1;
+    const scaled = frac * (1 << mbits);
+    const fl = Math.floor(scaled);
+    const rem = scaled - fl;
+    let m = (rem > 0.5 || (rem === 0.5 && (fl & 1))) ? fl + 1 : fl;
+    if (m === (1 << mbits)) { m = 0; e += 1; }
+    const ef = e + bias;
+    const mantDec = 1 + m / (1 << mbits);
+    const q = mantDec * Math.pow(2, e) * (neg ? -1 : 1);
+    return mk(ef, m, q, 'Normal', 'ok', `${neg ? '−' : '+'}2^(${ef}−${bias}=${e}) × ${mantDec.toPrecision(Math.min(7, mbits + 2))}`);
+  }
+
+  function fmtVal(x) {
+    if (Number.isNaN(x)) return 'NaN';
+    if (!Number.isFinite(x)) return x < 0 ? '−Inf' : '+Inf';
+    if (x === 0) return Object.is(x, -0) ? '−0' : '0';
+    const ax = Math.abs(x);
+    if (ax >= 1e6 || ax < 1e-3) return x.toExponential(6).replace(/\.?0+e/, 'e');
+    return Number(x.toPrecision(8)).toString();
+  }
+
+  function fmtRelErr(orig, q) {
+    if (Number.isNaN(orig)) return '—';
+    if (Number.isNaN(q) || !Number.isFinite(q)) return '∞';
+    if (orig === 0) return '0%';
+    const r = Math.abs((q - orig) / orig) * 100;
+    if (r === 0) return '0%';
+    if (r < 1e-4) return r.toExponential(2) + '%';
+    if (r >= 100) return r.toFixed(1) + '%';
+    return r.toFixed(r < 0.1 ? 4 : 2) + '%';
+  }
+
+  function buildBitsSVG(s, eb, mb) {
+    const bw = 18, bh = 21, gap = 2, grp = 6;
+    const totalW = bw + grp + eb.length * (bw + gap) - gap + grp + mb.length * (bw + gap) - gap + 4;
+    let x = 2, out = '';
+    const box = (bx, ch, fill) => {
+      out += `<rect x="${bx}" y="2" width="${bw}" height="${bh}" rx="3" fill="${fill}" opacity="${ch === '1' ? '1' : '0.32'}"/>`;
+      out += `<text x="${bx + bw / 2}" y="16.5" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700" fill="${ch === '1' ? '#ffffff' : '#162425'}">${ch}</text>`;
+    };
+    box(x, s, '#a64624');
+    x += bw + grp;
+    for (let i = 0; i < eb.length; i++) { box(x, eb[i], '#0f6b61'); x += bw + gap; }
+    x += grp - gap;
+    for (let i = 0; i < mb.length; i++) { box(x, mb[i], '#235789'); x += bw + gap; }
+    return `<svg viewBox="0 0 ${totalW} 26" width="${totalW}" height="26" aria-hidden="true">${out}</svg>`;
+  }
+
+  const fpInput = document.getElementById('c15-fp-input');
+  const fpList = document.getElementById('c15-fp-list');
+  const fpPresets = document.getElementById('c15-fp-presets');
+  const stNorm = document.getElementById('c15-st-norm');
+  const stOvf = document.getElementById('c15-st-ovf');
+  const cardOvf = document.getElementById('c15-card-ovf');
+  const stSub = document.getElementById('c15-st-sub');
+  const stCmp = document.getElementById('c15-st-cmp');
+  const fpNote = document.getElementById('c15-fp-note');
+
+  function renderFP() {
+    const raw = fpInput.value.trim().replace(/−/g, '-');
+    const val = raw === '' ? NaN : Number(raw);
+    fpPresets.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('is-active', Number(b.dataset.val) === val && raw !== '');
+    });
+    if (Number.isNaN(val) && raw.toLowerCase() !== 'nan') {
+      fpNote.textContent = '请输入有效的数字（例如 3.14159、-65504、1e-6、448）。';
+      return;
+    }
+
+    let nNorm = 0, nOvf = 0, nSub = 0, nUnd = 0;
+    const resMap = {};
+    fpList.innerHTML = FORMATS.map(fmt => {
+      const r = encodeFP(val, fmt);
+      resMap[fmt.key] = r;
+      if (r.status === 'Normal' || r.status === 'Zero') nNorm++;
+      else if (r.status.startsWith('Overflow')) nOvf++;
+      else if (r.status === 'Subnormal') nSub++;
+      else if (r.status.startsWith('Underflow')) nUnd++;
+      const rowCls = r.cls === 'err' ? ' is-err' : (r.cls === 'sub' ? ' is-sub' : '');
+      const bCls = r.cls === 'err' ? ' warn' : (r.cls === 'sub' ? ' sub' : '');
+      return `
+        <div class="c15-fp-row${rowCls}">
+          <div class="c15-fp-head">
+            <span class="c15-fp-name">${fmt.name} <span style="font-weight:400;color:var(--muted);">(${fmt.spec})</span></span>
+            <span class="c15-fp-val">≈ ${window.BookUI.esc(fmtVal(r.q))} &nbsp;|&nbsp; 误差 ${window.BookUI.esc(fmtRelErr(val, r.q))} &nbsp;|&nbsp; ${r.hex}</span>
+            <span class="c15-badge${bCls}">${window.BookUI.esc(r.status)}</span>
+          </div>
+          <div class="c15-bits-wrap">${buildBitsSVG(r.s, r.eb, r.mb)}</div>
+          <div class="c15-fp-sub">${window.BookUI.esc(r.expr)}</div>
+        </div>`;
+    }).join('');
+
+    stNorm.textContent = `${nNorm} / 5`;
+    stOvf.textContent = String(nOvf);
+    cardOvf.classList.toggle('warn', nOvf > 0);
+    stSub.textContent = `${nSub} / ${nUnd}`;
+    stCmp.textContent = `${fmtRelErr(val, resMap.bf16.q)} vs ${fmtRelErr(val, resMap.fp16.q)}`;
+
+    if (Math.abs(val) === 65504) {
+      fpNote.textContent = '65504 是 FP16 的最大有限值（误差 0%）；而 BF16 在此区间步长为 256，反而舍入为 65536（误差 0.049%）。FP8 两种格式均已上溢。';
+    } else if (Math.abs(val) > 65519 && Math.abs(val) < 1e38 && resMap.fp16.status.startsWith('Overflow')) {
+      fpNote.textContent = '超过 FP16 舍入阈值（65520）后，FP16 立刻上溢成 Inf；BF16 凭借 8 位指数从容容纳。';
+    } else if (Math.abs(val) > 464 && Math.abs(val) <= 57344) {
+      fpNote.textContent = '注意 OCP FP8 E4M3FN 没有 Inf 编码，超过 464 直接变成 NaN（0x7F/0xFF）；E5M2 牺牲 1 位尾数换取更大指数，还能正常表示到 57344。';
+    } else if (resMap.fp16.status === 'Subnormal') {
+      fpNote.textContent = 'FP16 已掉入 Subnormal（次规格化）区，有效尾数位开始缩水；FP8 均已下溢归零，而 BF16 仍处于高精度 Normal 区。';
+    } else {
+      fpNote.textContent = '深色方块代表 1，浅色方块代表 0。可以试着点击 448 / 500、65504 / 70000 或 1e-6 对比五种格式的悬崖边界。';
+    }
+  }
+
+  fpInput.addEventListener('input', renderFP);
+  fpPresets.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-val]');
+    if (!btn) return;
+    fpInput.value = btn.dataset.val;
+    renderFP();
+  });
+  function fmtInputNum(x) {
+    if (!Number.isFinite(x)) return x < 0 ? '-Infinity' : 'Infinity';
+    if (x === 0) return '0';
+    return String(Number(x.toPrecision(10)));
+  }
+
+  document.getElementById('c15-fp-neg').addEventListener('click', () => {
+    const v = Number(fpInput.value.trim().replace(/−/g, '-'));
+    if (!Number.isNaN(v)) { fpInput.value = fmtInputNum(-v); renderFP(); }
+  });
+  document.getElementById('c15-fp-mul2').addEventListener('click', () => {
+    const v = Number(fpInput.value.trim().replace(/−/g, '-'));
+    if (Number.isFinite(v) && v !== 0 && Number.isFinite(v * 2)) { fpInput.value = fmtInputNum(v * 2); renderFP(); }
+  });
+  document.getElementById('c15-fp-div2').addEventListener('click', () => {
+    const v = Number(fpInput.value.trim().replace(/−/g, '-'));
+    if (Number.isFinite(v) && v !== 0 && v / 2 !== 0) { fpInput.value = fmtInputNum(v / 2); renderFP(); }
+  });
+  renderFP();
+
+  // ===== Widget 2: μP vs SP LR Transfer & Calculator =====
+  const WIDTHS = [256, 512, 1024, 2048, 4096];
+  const CURVE_WIDTHS = [
+    { n: 256,  color: '#235789', baseLoss: 2.38 },
+    { n: 512,  color: '#0f6b61', baseLoss: 2.18 },
+    { n: 1024, color: '#8a6116', baseLoss: 2.02 },
+    { n: 2048, color: '#a64624', baseLoss: 1.88 },
+  ];
+  let mupMode = 'sp';
+
+  const btnSP = document.getElementById('c15-mode-sp');
+  const btnMuP = document.getElementById('c15-mode-mup');
+  const wSlider = document.getElementById('c15-w-slider');
+  const lrSel = document.getElementById('c15-lr-sel');
+  const wLbl = document.getElementById('c15-w-lbl');
+  const mLbl = document.getElementById('c15-m-lbl');
+  const mupSvg = document.getElementById('c15-mup-svg');
+  const mupNote = document.getElementById('c15-mup-note');
+
+  function fmtLR(v) {
+    return v.toExponential(2).replace('e-0', 'e−').replace('e-', 'e−');
+  }
+
+  function renderMuP() {
+    const n = WIDTHS[Number(wSlider.value)];
+    const m = n / 256;
+    const lr0 = Number(lrSel.value);
+    const sig0 = 1 / Math.sqrt(256); // 0.0625
+
+    btnSP.classList.toggle('is-warm', mupMode === 'sp');
+    btnMuP.classList.toggle('is-active', mupMode === 'mup');
+    wLbl.textContent = String(n);
+    mLbl.textContent = `${m}×`;
+
+    // Table updates
+    document.getElementById('c15-t-elr0').textContent = fmtLR(lr0);
+    document.getElementById('c15-t-hlr0').textContent = fmtLR(lr0);
+    document.getElementById('c15-t-olr0').textContent = fmtLR(lr0);
+    document.getElementById('c15-t-hi0').textContent = sig0.toFixed(4);
+    document.getElementById('c15-t-oi0').textContent = sig0.toFixed(4);
+
+    if (mupMode === 'sp') {
+      document.getElementById('c15-t-elr1').textContent = fmtLR(lr0);
+      document.getElementById('c15-t-hlr1').textContent = fmtLR(lr0);
+      document.getElementById('c15-t-olr1').textContent = fmtLR(lr0);
+      document.getElementById('c15-t-hi1').textContent = (sig0 / Math.sqrt(m)).toFixed(4);
+      document.getElementById('c15-t-oi1').textContent = (sig0 / Math.sqrt(m)).toFixed(4);
+      const dhEl = document.getElementById('c15-t-dh');
+      dhEl.textContent = `${m.toFixed(1)}×`;
+      dhEl.style.color = m > 1 ? 'var(--warm)' : 'var(--accent-dark)';
+    } else {
+      document.getElementById('c15-t-elr1').textContent = fmtLR(lr0);
+      document.getElementById('c15-t-hlr1').textContent = fmtLR(lr0 / m);
+      document.getElementById('c15-t-olr1').textContent = fmtLR(lr0 / m);
+      document.getElementById('c15-t-hi1').textContent = (sig0 / Math.sqrt(m)).toFixed(4);
+      document.getElementById('c15-t-oi1').textContent = (sig0 / m).toFixed(4);
+      const dhEl = document.getElementById('c15-t-dh');
+      dhEl.textContent = '1.00×';
+      dhEl.style.color = 'var(--accent-dark)';
+    }
+
+    document.getElementById('c15-bar-sp').style.width = `${Math.min(100, (m / 16) * 100)}%`;
+    document.getElementById('c15-out-sp').textContent = `${m.toFixed(1)}×`;
+    document.getElementById('c15-bar-mup').style.width = `${Math.max(6.25, (1 / 16) * 100)}%`;
+    document.getElementById('c15-out-mup').textContent = '1.0×';
+
+    // Plot stylized Loss vs log10(LR) curves (log10 LR from -4.5 to -1.5)
+    const xMin = -4.5, xMax = -1.5, yMin = 1.7, yMax = 3.2;
+    const pL = 44, pR = 16, pT = 22, pB = 38;
+    const pw = 420 - pL - pR, ph = 235 - pT - pB;
+    const sx = lx => pL + ((lx - xMin) / (xMax - xMin)) * pw;
+    const sy = y => pT + ((yMax - y) / (yMax - yMin)) * ph;
+
+    let svg = `<rect x="0" y="0" width="420" height="235" rx="6" fill="#faf9f6" stroke="#dde1dc"/>`;
+    // Grid
+    [-4, -3, -2].forEach(lx => {
+      const gx = sx(lx);
+      svg += `<line x1="${gx}" y1="${pT}" x2="${gx}" y2="${pT + ph}" stroke="#dde1dc" stroke-width="1"/>`;
+      svg += `<text x="${gx}" y="${pT + ph + 15}" text-anchor="middle" font-size="9.5" fill="#526365">10^${lx}</text>`;
+    });
+    [2.0, 2.5, 3.0].forEach(y => {
+      const gy = sy(y);
+      svg += `<line x1="${pL}" y1="${gy}" x2="${pL + pw}" y2="${gy}" stroke="#dde1dc" stroke-width="1"/>`;
+      svg += `<text x="${pL - 6}" y="${gy + 3}" text-anchor="end" font-size="9.5" fill="#526365">${y.toFixed(1)}</text>`;
+    });
+    svg += `<line x1="${pL}" y1="${pT}" x2="${pL}" y2="${pT + ph}" stroke="#c2cac4"/>`;
+    svg += `<line x1="${pL}" y1="${pT + ph}" x2="${pL + pw}" y2="${pT + ph}" stroke="#c2cac4"/>`;
+
+    // Proxy optimal vertical line at log10(3e-3) ≈ -2.523
+    const optBase = Math.log10(0.003);
+    const ox = sx(optBase);
+    svg += `<line x1="${ox}" y1="${pT}" x2="${ox}" y2="${pT + ph}" stroke="${mupMode === 'mup' ? '#0f6b61' : '#a64624'}" stroke-width="1.3" stroke-dasharray="4,3"/>`;
+    svg += `<text x="${ox}" y="${pT - 6}" text-anchor="middle" font-size="9" font-weight="700" fill="${mupMode === 'mup' ? '#0f6b61' : '#a64624'}">${mupMode === 'mup' ? '共同最优 η₀ = 3e−3' : 'n₀=256 最优 (SP 不可复用)'}</text>`;
+
+    CURVE_WIDTHS.forEach(cw => {
+      const ratio = cw.n / 256;
+      const opt = mupMode === 'sp' ? (optBase - Math.log2(ratio) * 0.301) : optBase;
+      const isHi = (cw.n === n) || (n === 4096 && cw.n === 2048);
+      const pts = [];
+      for (let i = 0; i <= 70; i++) {
+        const lx = xMin + (i / 70) * (xMax - xMin);
+        const d = lx - opt;
+        // Asymmetric U-curve: gentle left, steep divergence cliff right
+        let loss = cw.baseLoss + (d < 0 ? 0.38 * d * d : 1.05 * d * d + 0.9 * Math.max(0, d - 0.35) ** 2);
+        if (loss > yMax) continue;
+        pts.push(`${sx(lx).toFixed(1)},${sy(loss).toFixed(1)}`);
+      }
+      if (pts.length > 1) {
+        svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${cw.color}" stroke-width="${isHi ? 2.8 : 1.7}" opacity="${isHi ? 1 : 0.72}"/>`;
+      }
+      svg += `<circle cx="${sx(opt).toFixed(1)}" cy="${sy(cw.baseLoss).toFixed(1)}" r="${isHi ? 4.2 : 3}" fill="${cw.color}" stroke="#fff" stroke-width="1.2"/>`;
+    });
+
+    // Legend
+    CURVE_WIDTHS.forEach((cw, idx) => {
+      const lx = pL + 6 + idx * 82;
+      svg += `<line x1="${lx}" y1="${pT + ph + 30}" x2="${lx + 14}" y2="${pT + ph + 30}" stroke="${cw.color}" stroke-width="2.5"/>`;
+      svg += `<text x="${lx + 18}" y="${pT + ph + 33}" font-size="9" fill="#162425">n=${cw.n}</text>`;
+    });
+    svg += `<text x="13" y="${pT + ph / 2}" text-anchor="middle" font-size="10" fill="#526365" transform="rotate(-90 13 ${pT + ph / 2})">Training Loss (示意)</text>`;
+    mupSvg.innerHTML = svg;
+
+    if (mupMode === 'sp') {
+      mupNote.textContent = m === 1
+        ? '当前目标宽度等于代理宽度 n₀=256。向右拖动滑块放大宽度，观察 SP 下曲线谷底如何一路向左漂移。'
+        : `SP 模式下宽度放大 ${m}×，如果仍直接套用代理最优学习率 3e−3，目标模型会落在右侧陡峭的发散悬崖上（|Δh| 膨胀 ${m}×），必须重新花钱搜索学习率。`;
+    } else {
+      mupNote.textContent = `μP 模式下，隐藏层与输出层学习率自动除以 ${m}（从 ${fmtLR(lr0)} 变为 ${fmtLR(lr0 / m)}），单步 |Δh| 恒定为 1.00×，所有宽度共享同一谷底（示意曲线，实际深度/Batch 缩放需结合 CompleteP 等扩展）。`;
+    }
+  }
+
+  btnSP.addEventListener('click', () => { mupMode = 'sp'; renderMuP(); });
+  btnMuP.addEventListener('click', () => { mupMode = 'mup'; renderMuP(); });
+  wSlider.addEventListener('input', renderMuP);
+  lrSel.addEventListener('change', renderMuP);
+  renderMuP();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 08 章　旋转位置编码 RoPE：用二维旋转表达相对距离 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c08-grid {
+    display: grid;
+    grid-template-columns: minmax(230px, 275px) minmax(0, 1fr);
+    gap: 0.9rem;
+    align-items: center;
+  }
+  @media (max-width: 720px) {
+    .c08-grid { grid-template-columns: 1fr; }
+  }
+  .c08-val {
+    font: 700 0.84rem/1 var(--mono);
+    color: var(--ink);
+    margin-left: 0.35rem;
+  }
+  .c08-btn-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
+  }
+  .c08-shift-msg {
+    font: 600 0.78rem/1.4 var(--mono);
+    color: var(--accent-dark);
+    min-height: 1.1rem;
+    margin-top: 0.35rem;
+  }
+  .c08-mat {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    gap: 0.15rem 0.7rem;
+    padding: 0.18rem 0.55rem;
+    border-left: 1.6px solid currentColor;
+    border-right: 1.6px solid currentColor;
+    border-radius: 4px;
+    vertical-align: middle;
+    font-size: 0.9em;
+    line-height: 1.45;
+  }
+</style>
+</head>
+<body data-chapter="8">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 02 篇 · 第 08 章</div>
+    <h1>旋转位置编码 RoPE：用二维旋转表达相对距离</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何不用固定长度的位置表，还能让 Attention 只关心两个词“隔了多远”？</p>
+    <p class="ch-intro">Self-Attention 本身像一只“词袋搅拌机”：如果不注入位置信息，打乱输入 Token 的顺序，输出只是跟着同样打乱。GPT-2 的做法是在最底层加一张 1024 行的绝对位置表，第 1025 个词直接无表可查，而且模型很难天然知道“位置 5 和 6 的距离”等同于“位置 500 和 501 的距离”。<strong>Rotary Position Embedding (RoPE)</strong> 用一个极其优雅的几何动作——把向量两两配对做二维旋转——用绝对位置的操作，精确算出了只依赖相对距离的点积。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 03、07 章</b></span>
+      <span>代表模型：<b>RoFormer / LLaMA / Qwen / Llama 3</b></span>
+      <span><a href="#c08-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">08.1</span>绝对位置 vs 相对位置</h2>
+  <p>思考一句很普通的话：<em>“昨天我买了苹果。”</em> 无论这句话出现在文章开头（位置 0–4），还是出现在长报告的中间（位置 500–504），“我”与“买”、“买”与“苹果”之间的语法和语义关系都完全一致。换句话说，我们希望语言模型的 Attention 具备<strong>平移不变性（Translation Invariance）</strong>：决定两个 Token 之间亲疏程度的，应当是它们的<strong>相对距离 <var>m</var> − <var>n</var></strong>，而不是它们各自坐在文档的第几行。</p>
+
+  <p>在 RoPE 流行之前，社区尝试过三类思路，各自都有明显短板：</p>
+  <ul>
+    <li><strong>可学习绝对位置表（GPT-2 / BERT）：</strong>为每个位置分配一行向量 <var>W</var><sub>pos</sub> ∈ ℝ<sup><var>L</var><sub>max</sub> × <var>d</var></sup>，在输入层直接加到 Token Embedding 上。缺点是存在硬上限（GPT-2 固定为 1024），且模型必须靠海量数据自己学会“把 5→6 的规律迁移到 500→501”。</li>
+    <li><strong>正余弦绝对位置编码（原始 Transformer）：</strong>用固定三角函数公式算位置向量，同样<strong>加</strong>在输入端。展开点积 (<var>x<sub>m</sub></var> + <var>p<sub>m</sub></var>)<sup>⊤</sup>(<var>x<sub>n</sub></var> + <var>p<sub>n</sub></var>) 时，虽然 <var>p<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 只依赖 <var>m</var> − <var>n</var>，但交叉项 <var>x<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 和 <var>p<sub>m</sub></var><sup>⊤</sup><var>x<sub>n</sub></var> 仍然把内容和绝对位置混在一起，且经过 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 投影后相对性进一步被破坏。</li>
+    <li><strong>线性相对位置偏置 ALiBi（Attention with Linear Biases，Press et al., 2021）：</strong>干脆不在 Embedding 上动手脚，而是在每个头的 Attention Logits 进入 Softmax 之前，直接减去一个与距离成正比的固定惩罚项：<code>score(m, n) = q<sub>m</sub><sup>⊤</sup> k<sub>n</sub> / √d<sub>head</sub> − λ<sub>h</sub> · |m − n|</code>（其中斜率 <code>λ<sub>h</sub></code> 是按几何级数预设的常数，零可学习参数）。ALiBi 在长度外推上表现惊艳，但代价是强制施加单调递减的局部偏置——如果想从几万 Token 外精准检索一个孤立事实，内容点积必须硬生生盖过巨大的负惩罚。</li>
+  </ul>
+
+  <p>有没有一种方法，既像绝对位置那样<strong>只需在各自的 Q、K 上独立计算</strong>（方便与 KV Cache 和 Linear Attention 兼容），又像相对位置那样<strong>让点积结果严格只取决于 <var>m</var> − <var>n</var></strong>？更进一步，它最好还不引入任何需要额外学习的参数，也不会像 ALiBi 那样粗暴地扼杀远距离检索。2021 年苏剑林等人在 RoFormer 中给出了答案：用<strong>乘法旋转</strong>替代<strong>加法偏置</strong>。有趣的是，与 GPT-2 只在输入端注入一次位置不同，RoPE 会在<strong>每一层</strong>的 Self-Attention 中、计算点积之前重新施加到 <code>Q</code> 和 <code>K</code> 上——哪怕经过几十层残差叠加与 FFN 非线性变换，位置信号也绝不会在深层被稀释或遗忘。</p>
+
+  <h2 id="s2"><span class="sec-tag">08.2</span>RoPE 的二维旋转推导</h2>
+  <p>我们的数学目标非常明确：寻找两个变换函数 <var>f<sub>q</sub></var>(<var>q</var>, <var>m</var>) 和 <var>f<sub>k</sub></var>(<var>k</var>, <var>n</var>)，使得位置 <var>m</var> 的 Query 与位置 <var>n</var> 的 Key 做内积后，只与 <var>q</var>、<var>k</var> 和相对距离 <var>m</var> − <var>n</var> 有关：</p>
+
+  <div class="eq">
+    ⟨<var>f<sub>q</sub></var>(<var>q</var>, <var>m</var>), &nbsp; <var>f<sub>k</sub></var>(<var>k</var>, <var>n</var>)⟩ = <var>g</var>(<var>q</var>, <var>k</var>, <span class="hl-a"><var>m</var> − <var>n</var></span>)
+  </div>
+
+  <p>先看最简单的二维情形：<var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>)<sup>⊤</sup>、<var>k</var> = (<var>k</var><sub>0</sub>, <var>k</var><sub>1</sub>)<sup>⊤</sup> ∈ ℝ<sup>2</sup>。回想高中几何——<strong>把平面上两个向量同时绕原点逆时针旋转相同角度，它们的长度不变，夹角也不变，所以点积完全不变！</strong>如果把位置 <var>m</var> 的向量旋转 <var>mθ</var>，位置 <var>n</var> 的向量旋转 <var>nθ</var>（其中 <var>θ</var> 是一个预设的基础角速度，单位为弧度/Token），写成 2 × 2 旋转矩阵就是：</p>
+
+  <div class="eq">
+    <var>R</var>(<var>mθ</var>) =
+    <span class="c08-mat">
+      <span>cos(<var>mθ</var>)</span><span>−sin(<var>mθ</var>)</span>
+      <span>sin(<var>mθ</var>)</span><span>cos(<var>mθ</var>)</span>
+    </span>, &nbsp;&nbsp;
+    <var>q̃<sub>m</sub></var> = <var>R</var>(<var>mθ</var>) <var>q</var>, &nbsp;&nbsp;
+    <var>k̃<sub>n</sub></var> = <var>R</var>(<var>nθ</var>) <var>k</var>
+    <span class="eq-note">等价于复数乘法：把 (q₀, q₁) 视为复数 q₀ + i q₁，乘以单位复数 e<sup>i mθ</sup>。</span>
+  </div>
+
+  <p>现在把旋转后的点积展开，利用正交旋转矩阵的恒等式 <var>R</var>(<var>mθ</var>)<sup>⊤</sup> = <var>R</var>(−<var>mθ</var>) 以及旋转加法性质 <var>R</var>(<var>α</var>)<var>R</var>(<var>β</var>) = <var>R</var>(<var>α</var> + <var>β</var>)（本质上是两角差公式 cos <var>mθ</var> cos <var>nθ</var> + sin <var>mθ</var> sin <var>nθ</var> = cos((<var>m</var> − <var>n</var>)<var>θ</var>)）：</p>
+
+  <div class="eq">
+    <var>q̃<sub>m</sub></var><sup>⊤</sup> <var>k̃<sub>n</sub></var>
+    = <span style="font-size:1.05em">(</span><var>R</var>(<var>mθ</var>) <var>q</var><span style="font-size:1.05em">)</span><sup>⊤</sup> <span style="font-size:1.05em">(</span><var>R</var>(<var>nθ</var>) <var>k</var><span style="font-size:1.05em">)</span>
+    = <var>q</var><sup>⊤</sup> <var>R</var>(−<var>mθ</var>) <var>R</var>(<var>nθ</var>) <var>k</var>
+    = <var>q</var><sup>⊤</sup> <span class="hl-a"><var>R</var>((<var>n</var> − <var>m</var>)<var>θ</var>)</span> <var>k</var>
+    <span class="eq-note">当 q = k = (1, 0)<sup>⊤</sup> 时，结果直接化简为 cos((m − n)θ)。绝对位置 m 和 n 在乘法中自动抵消，只留下相对位移！</span>
+  </div>
+
+  <p>顺带用<strong>复数</strong>来验证这个结论会更加痛快：把二维实向量 <var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>) 写成复数 <var>z<sub>q</sub></var> = <var>q</var><sub>0</sub> + i<var>q</var><sub>1</sub>，把 <var>k</var> 写成 <var>z<sub>k</sub></var> = <var>k</var><sub>0</sub> + i<var>k</var><sub>1</sub>。二维实向量的内积恰好等于 <code>Re[z<sub>q</sub> · z̄<sub>k</sub>]</code>（其中一个取共轭后相乘再取实部）。旋转后 <var>z̃<sub>q</sub></var> = <var>z<sub>q</sub></var> e<sup>i<var>mθ</var></sup>、<var>z̃<sub>k</sub></var> = <var>z<sub>k</sub></var> e<sup>i<var>nθ</var></sup>，于是共轭乘积直接变成 <code>Re[z<sub>q</sub> z̄<sub>k</sub> · e<sup>i(m − n)θ</sup>]</code>——绝对位置在指数相减的那一瞬间灰飞烟灭！同时注意，如果 <code>q</code> 和 <code>k</code> 原本并不平行（例如 <code>q = (1, 0), k = (0, 1)</code> 夹角 90°），当 <code>(m − n)θ = −90°</code> 时旋转恰好把两者对齐到同一方向，点积从 <code>0</code> 升到 <code>1</code>。也就是说，RoPE 并没有强迫模型“只看相邻词”，而是允许某对通道通过调整 <code>q</code> 与 <code>k</code> 的初始夹角，专门在<strong>特定相对距离</strong>上产生共振。</p>
+
+  <p><strong>手算验证（固定 <code>q = k = (1, 0)</code>，角速度 <code>θ = π/4</code> 即每步 45°）：</strong></p>
+  <ul>
+    <li><strong>情形 A（<code>m = 3, n = 2</code>，相对距离 +1）：</strong><code>q̃₃</code> 转 135° 得 <code>(−√2/2, √2/2)</code>；<code>k̃₂</code> 转 90° 得 <code>(0, 1)</code>。点积为 <code>(−√2/2)·0 + (√2/2)·1 = √2/2 ≈ 0.7071 = cos(45°)</code>。</li>
+    <li><strong>情形 B（整体右移 +10：<code>m = 13, n = 12</code>，相对距离仍为 +1）：</strong><code>q̃₁₃</code> 转 585°（等价于 225°）得 <code>(−√2/2, −√2/2)</code>；<code>k̃₁₂</code> 转 540°（等价于 180°）得 <code>(−1, 0)</code>。点积为 <code>(−√2/2)·(−1) + (−√2/2)·0 = +√2/2 ≈ 0.7071</code>——一模一样！</li>
+    <li><strong>范数不变性：</strong>无论转到第几万个位置，<code>‖q̃<sub>m</sub>‖ = √(cos² + sin²) · ‖q‖ = ‖q‖</code>。旋转从不放大或缩小向量长度，因此与上一章的 <strong>QK-Norm</strong> 天然配合：先对 <code>q</code>、<code>k</code> 做 RMSNorm 锁住模长，再施加 RoPE，模长依然精确受控。</li>
+  </ul>
+
+  <p>从 2 维推广到任意偶数头维度 <var>d</var><sub>head</sub> 非常直接：把向量两两配对成 <code>d<sub>head</sub> / 2</code> 个互不干扰的二维子空间，组成一个块对角旋转矩阵，各自用自己的角速度 <var>θ<sub>i</sub></var> 旋转即可：</p>
+
+  <div class="eq">
+    <span style="font-size:0.95em">(</span><var>x</var><sub>2<var>i</var></sub>, &nbsp; <var>x</var><sub>2<var>i</var>+1</sub><span style="font-size:0.95em">)</span>
+    &nbsp; → &nbsp;
+    <span style="font-size:0.95em">(</span><var>x</var><sub>2<var>i</var></sub> cos <var>mθ<sub>i</sub></var> − <var>x</var><sub>2<var>i</var>+1</sub> sin <var>mθ<sub>i</sub></var>, &nbsp;&nbsp; <var>x</var><sub>2<var>i</var></sub> sin <var>mθ<sub>i</sub></var> + <var>x</var><sub>2<var>i</var>+1</sub> cos <var>mθ<sub>i</sub></var><span style="font-size:0.95em">)</span>
+    <span class="eq-note">其中 i = 0, 1, …, d_head/2 − 1。展开后无需真的构造 d_head × d_head 稀疏矩阵，只需两次逐元素乘法和一次加减。</span>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：三个必须记牢的 RoPE 实现坑</div>
+    <p><strong>① 只转 Q 和 K，不转 V：</strong>位置只决定“看谁”（Attention 权重），不该扭曲“搬什么内容”（Value 向量）；同时 KV Cache 中直接缓存<strong>旋转后的 <code>k̃<sub>n</sub></code></strong>，这样 Decode 每步只需旋转新来的那 1 个 <code>q</code> 和 1 个 <code>k</code>。<br>
+    <strong>② 交错配对 vs 前后折半：</strong>RoFormer 论文和 Meta LLaMA 官方代码采用相邻交错配对 <code>(2i, 2i+1)</code>；HuggingFace Transformers（<code>rotate_half</code>）采用前后折半配对 <code>(i, i + d<sub>head</sub>/2)</code>。两者仅差一次通道排列，从头训练完全等价，但转换 Checkpoint 权重时必须把 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 的输出行跟着重排！<br>
+    <strong>③ 用 FP32 计算逆频与三角函数：</strong><strong>Qwen (2023)</strong> 技术报告明确指出，他们刻意用 <strong>FP32</strong>（而非 BF16/FP16）存储 RoPE 逆频矩阵 <code>θ<sub>i</sub></code>。因为在 BF16 下，当位置 <code>m</code> 很大时，<code>m · θ<sub>i</sub></code> 的 7 位尾数根本装不下小数部分，会导致高频通道的 <code>cos/sin</code> 相位严重量化漂移。</p>
+  </div>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PyTorch RoPE（FP32 缓存 + rotate_half）</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def build_rope_cache(seq_len: int, head_dim: int, base: float = 10000.0):
+    # i = 0, 1, ..., head_dim/2 - 1；强制用 FP32 保证长序列相位精度
+    idx = torch.arange(0, head_dim, 2, dtype=torch.float32)
+    inv_freq = 1.0 / (base ** (idx / head_dim))       # [d_head / 2]
+    pos = torch.arange(seq_len, dtype=torch.float32)  # [T]
+    angles = torch.outer(pos, inv_freq)               # [T, d_head / 2]
+    emb = torch.cat([angles, angles], dim=-1)         # [T, d_head] (前后折半布局)
+    return emb.cos()[None, None], emb.sin()[None, None]  # [1, 1, T, d_head]
+
+def rotate_half(x: torch.Tensor) -&gt; torch.Tensor:
+    half = x.shape[-1] // 2
+    return torch.cat([-x[..., half:], x[..., :half]], dim=-1)
+
+def apply_rotary_emb(q, k, cos, sin):
+    # q, k: [B, n_heads, T, d_head]；在 FP32 中旋转后再 cast 回原 dtype
+    q_rot = q.float() * cos + rotate_half(q.float()) * sin
+    k_rot = k.float() * cos + rotate_half(k.float()) * sin
+    return q_rot.type_as(q), k_rot.type_as(k)</pre>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">08.3</span>多频率通道：像时钟的时针和分针</h2>
+  <p>如果所有 <code>d<sub>head</sub> / 2</code> 个二维平面都用同一个角速度 <var>θ</var>，就会立刻出现“混叠”——一旦转满一整圈 <code>2π</code>，模型就分不清相距 1 个词和相距 7 个词。怎么在几万个 Token 的跨度里同时分辨近距离和远距离？就像一块机械表同时装上<strong>秒针、分针和时针</strong>！RoPE 为第 <var>i</var> 对维度分配按几何级数递减的频率（沿用原始 Transformer 的设计）：</p>
+
+  <div class="eq">
+    <var>θ<sub>i</sub></var> = <var>b</var><sup>−2<var>i</var> / <var>d</var><sub>head</sub></sup>, &nbsp;&nbsp;
+    <var>λ<sub>i</sub></var> = <span class="frac"><span>2π</span><span><var>θ<sub>i</sub></var></span></span> = 2π · <var>b</var><sup>2<var>i</var> / <var>d</var><sub>head</sub></sup>
+    <span class="eq-note">λ_i 是第 i 个通道的“波长”——即指针完整旋转 360° 所需的 Token 数。b 称为 RoPE base（常写作 θ_base 或 10,000）。</span>
+  </div>
+
+  <p>当 <var>i</var> = 0 时，<var>θ</var><sub>0</sub> = 1 rad/Token，每前进 1 个词就狂转 <strong>57.3°</strong>，每 <code>2π ≈ 6.28</code> 个词转满一圈。这根“秒针”对相邻 1–2 个词的语序极其敏感，专门捕捉局部语法（如“狗咬人” vs “人咬狗”）。随着 <var>i</var> 增大，指针越走越慢：到了最高维的 <var>i</var> = <var>d</var><sub>head</sub>/2 − 1，指针像极慢的“时针”，走完几万甚至几百万个词才勉强转一圈，专门用来区分“刚才那段话”还是“三万字前的开头”。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 235" role="img" aria-label="RoPE 多频率通道时钟指针示意">
+      <!-- Title bar & legend -->
+      <text x="20" y="24" font-size="12.5" font-weight="700" fill="#162425">d_head = 64, base = 10,000 下的 4 根典型“指针”</text>
+      <line x1="405" y1="20" x2="430" y2="20" stroke="#9aa8a6" stroke-width="1.8" stroke-dasharray="3 2"/>
+      <text x="435" y="24" font-size="11" fill="#526365">m = 0</text>
+      <line x1="485" y1="20" x2="510" y2="20" stroke="#0f6b61" stroke-width="2.6"/>
+      <text x="515" y="24" font-size="11" fill="#0f6b61" font-weight="600">m = 10</text>
+      <line x1="572" y1="20" x2="597" y2="20" stroke="#a64624" stroke-width="2.6"/>
+      <text x="602" y="24" font-size="11" fill="#a64624" font-weight="600">m = 100</text>
+
+      <!-- Clock 1: i=0, theta=1, lam=6.28; r=56, cx=98, cy=112 -->
+      <!-- m=10: 10 rad = 213.0° -> cos=-0.839, sin=-0.544 -> (51, 142.5) -->
+      <!-- m=100: 100 rad = 329.6° -> cos=0.862, sin=-0.506 -> (146.3, 140.3) -->
+      <g>
+        <circle cx="98" cy="112" r="56" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+        <circle cx="98" cy="112" r="2.8" fill="#162425"/>
+        <line x1="42" y1="112" x2="154" y2="112" stroke="#c5dbd1" stroke-width="0.9"/>
+        <line x1="98" y1="56" x2="98" y2="168" stroke="#c5dbd1" stroke-width="0.9"/>
+        <line x1="98" y1="112" x2="150" y2="112" stroke="#9aa8a6" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <line x1="98" y1="112" x2="53" y2="141" stroke="#0f6b61" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="53" cy="141" r="3.5" fill="#0f6b61"/>
+        <line x1="98" y1="112" x2="144" y2="139" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="144" cy="139" r="3.5" fill="#a64624"/>
+        <text x="98" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 0（秒针）</text>
+        <text x="98" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 1.0 · λ ≈ 6.28</text>
+        <text x="98" y="219" text-anchor="middle" font-size="9.8" fill="#0a4f47">m=100 已转 15.9 圈</text>
+      </g>
+
+      <!-- Clock 2: i=8, theta=0.1, lam=62.83; cx=279, cy=112 -->
+      <!-- m=10: 1 rad = 57.3° -> cos=0.540, sin=0.841 -> (307.6, 67.4) -->
+      <!-- m=100: 10 rad = 213.0° -> cos=-0.839, sin=-0.544 -> (234.5, 140.8) -->
+      <g>
+        <circle cx="279" cy="112" r="56" fill="#faf9f6" stroke="#c2cac4" stroke-width="1.5"/>
+        <circle cx="279" cy="112" r="2.8" fill="#162425"/>
+        <line x1="223" y1="112" x2="335" y2="112" stroke="#dde1dc" stroke-width="0.9"/>
+        <line x1="279" y1="56" x2="279" y2="168" stroke="#dde1dc" stroke-width="0.9"/>
+        <line x1="279" y1="112" x2="331" y2="112" stroke="#9aa8a6" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <line x1="279" y1="112" x2="307" y2="68" stroke="#0f6b61" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="307" cy="68" r="3.5" fill="#0f6b61"/>
+        <line x1="279" y1="112" x2="235" y2="140" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="235" cy="140" r="3.5" fill="#a64624"/>
+        <text x="279" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 8（中高频）</text>
+        <text x="279" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 0.1 · λ ≈ 62.8</text>
+        <text x="279" y="219" text-anchor="middle" font-size="9.8" fill="#526365">m=100 转 1.59 圈</text>
+      </g>
+
+      <!-- Clock 3: i=16, theta=0.01, lam=628.3; cx=460, cy=112 -->
+      <!-- m=10: 0.1 rad = 5.7° -> (512.7, 106.7) -->
+      <!-- m=100: 1 rad = 57.3° -> (488.6, 67.4) -->
+      <g>
+        <circle cx="460" cy="112" r="56" fill="#faf9f6" stroke="#c2cac4" stroke-width="1.5"/>
+        <circle cx="460" cy="112" r="2.8" fill="#162425"/>
+        <line x1="404" y1="112" x2="516" y2="112" stroke="#dde1dc" stroke-width="0.9"/>
+        <line x1="460" y1="56" x2="460" y2="168" stroke="#dde1dc" stroke-width="0.9"/>
+        <line x1="460" y1="112" x2="512" y2="112" stroke="#9aa8a6" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <line x1="460" y1="112" x2="512" y2="106.7" stroke="#0f6b61" stroke-width="2.6" stroke-linecap="round"/>
+        <line x1="460" y1="112" x2="488" y2="68" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="488" cy="68" r="3.5" fill="#a64624"/>
+        <text x="460" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 16（分针）</text>
+        <text x="460" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 0.01 · λ ≈ 628</text>
+        <text x="460" y="219" text-anchor="middle" font-size="9.8" fill="#526365">m=100 仅转 57.3°</text>
+      </g>
+
+      <!-- Clock 4: i=24, theta=0.001, lam=6283; cx=641, cy=112 -->
+      <!-- m=10: 0.01 rad = 0.57° -> (693, 111.5) -->
+      <!-- m=100: 0.1 rad = 5.73° -> (692.7, 106.8) -->
+      <g>
+        <circle cx="641" cy="112" r="56" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+        <circle cx="641" cy="112" r="2.8" fill="#162425"/>
+        <line x1="585" y1="112" x2="697" y2="112" stroke="#e1b8a6" stroke-width="0.9"/>
+        <line x1="641" y1="56" x2="641" y2="168" stroke="#e1b8a6" stroke-width="0.9"/>
+        <line x1="641" y1="112" x2="693" y2="112" stroke="#9aa8a6" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <line x1="641" y1="112" x2="692.5" y2="106.8" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="692.5" cy="106.8" r="3.5" fill="#a64624"/>
+        <text x="641" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 24（时针）</text>
+        <text x="641" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 0.001 · λ ≈ 6,283</text>
+        <text x="641" y="219" text-anchor="middle" font-size="9.8" fill="#a64624">m=100 才挪动 5.7°</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 8.1　RoPE 的多频率“时钟表盘”（<code>d<sub>head</sub> = 64, base = 10,000</code>）。</strong>所有指针都从 <code>m = 0</code> 的水平方向（0°）出发逆时针旋转。高频通道 <code>i = 0</code> 像秒针一样飞转，低频通道 <code>i = 24</code> 像时针一样在 100 个 Token 内几乎纹丝不动——两者叠加组成了高精度的多尺度位置坐标。</figcaption>
+  </figure>
+
+  <p>由此也能一眼看懂近年来各家旗舰模型为什么纷纷把 <strong>RoPE <code>base</code> 从 10,000 飙升到 500,000、1,000,000 甚至 10,000,000</strong>：调大 <code>base</code> 对最快的 <code>i = 0</code> 毫无影响（<code>b⁰ = 1</code>），却能把慢速通道的波长指数级拉长，为超长上下文腾出“转不完一圈”的宽广相位空间。下表列出 <code>d<sub>head</sub> = 128</code> 时（共 64 对维度，<code>i = 0…63</code>）的精确波长对比：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>代表模型（年份）</th>
+          <th class="num">RoPE base</th>
+          <th class="num">训练窗口</th>
+          <th class="num">最快 λ₀ (i=0)</th>
+          <th class="num">最慢 λ₆₃ (i=63)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>LLaMA (2023) / RoFormer</td><td class="num">10,000</td><td class="num">2K / 4K</td><td class="num">6.28</td><td class="num">54,410</td></tr>
+        <tr><td>Llama 3 / 3.1 (2024)</td><td class="num">500,000</td><td class="num">8K → 128K</td><td class="num">6.28</td><td class="num">2,559,196</td></tr>
+        <tr><td>Qwen3 (2025) / Gemma 3 全局层*</td><td class="num">1,000,000</td><td class="num">32K / 128K</td><td class="num">6.28</td><td class="num">5,063,256</td></tr>
+        <tr><td>Qwen2.5-1M (2025) 末阶段</td><td class="num">10,000,000</td><td class="num">262K</td><td class="num">6.28</td><td class="num">48,843,285</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">*注：Gemma 3 (2025) 采用了非常巧妙的混合策略——仅将全局 Attention 层的 RoPE base 从 10K 提到 1M，而局部 Sliding Window Attention (SWA) 层仍保留 10K，从而在局部分辨率与全局跨度之间各取所长。</p>
+
+  <!-- Interactive Widget -->
+  <section class="widget" id="c08-demo1">
+    <div class="widget-kicker">交互演示 · 08</div>
+    <h3>2D RoPE 旋转时钟与相对距离不变性</h3>
+    <p class="widget-desc">假设初始向量 <code>q = k = (1, 0)</code>，<code>d<sub>head</sub> = 64</code>（共 32 对维度）。拖动 <code>m</code>、<code>n</code> 和维度对 <code>i</code>，或点击<strong>“+10 同移”</strong>，亲眼验证两个指针剧烈旋转后，夹角与点积 <code>cos((m − n)θ<sub>i</sub>)</code> 丝毫不变！右侧曲线展示全部 32 个通道平均后的长期衰减特性。</p>
+
+    <div class="widget-controls">
+      <label>
+        <span>Token <var>m</var>（Query）<span class="c08-val" id="c08-vm">8</span></span>
+        <input type="range" id="c08-m" min="0" max="64" value="8">
+      </label>
+      <label>
+        <span>Token <var>n</var>（Key）<span class="c08-val" id="c08-vn">5</span></span>
+        <input type="range" id="c08-n" min="0" max="64" value="5">
+      </label>
+      <label>
+        <span>维度对 <var>i</var>（0–31）<span class="c08-val" id="c08-vi">0</span></span>
+        <input type="range" id="c08-i" min="0" max="31" value="0">
+      </label>
+    </div>
+
+    <div class="widget-controls" style="margin-top:-0.25rem">
+      <span class="c08-btn-group">
+        <span style="font-size:0.8rem;color:var(--muted)">RoPE base：</span>
+        <button type="button" class="btn-w is-active" id="c08-b10k">10,000</button>
+        <button type="button" class="btn-w" id="c08-b500k">500,000</button>
+      </span>
+      <span class="c08-btn-group">
+        <button type="button" class="btn-w is-warm" id="c08-shift-p">+10 同移</button>
+        <button type="button" class="btn-w" id="c08-shift-m">−10 同移</button>
+      </span>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c08-grid">
+        <svg id="c08-clock-svg" viewBox="0 0 280 280" role="img" aria-label="二维单位圆上的 RoPE 旋转向量 q_m 与 k_n"></svg>
+        <svg id="c08-decay-svg" viewBox="0 0 400 255" role="img" aria-label="多频率 RoPE 平均点积随相对距离的衰减曲线"></svg>
+      </div>
+      <div class="c08-shift-msg" id="c08-msg"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>相对距离 m − n</small>
+        <strong id="c08-st-diff">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>通道频率 θ<sub>i</sub> / 波长 λ<sub>i</sub></small>
+        <strong id="c08-st-freq">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>相对夹角 (m − n)θ<sub>i</sub></small>
+        <strong id="c08-st-ang">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>精确点积 cos((m − n)θ<sub>i</sub>)</small>
+        <strong id="c08-st-dot">—</strong>
+      </div>
+    </div>
+    <p class="widget-note">提示：把 <code>i</code> 调到 <code>0</code>（高速）并反复点击 <strong>+10 同移</strong>，注意 <code>q<sub>m</sub></code>（青绿）与 <code>k<sub>n</sub></code>（砖红）在圆周上狂转，但它们之间的扇形夹角和 <code>cos</code> 点积始终锁定在同一数值；再切换到 <code>i = 20</code> 并对比 <code>base = 10,000</code> 与 <code>500,000</code>，可以看到指针转速骤降，右侧衰减曲线也明显更平缓。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">08.4</span>长距离外推为什么还是会崩？</h2>
+  <p>既然 RoPE 不需要固定长度的位置表，理论上输入任意长度 <var>m</var> = 100,000 都能算出旋转角度，为什么把一个在 4K 长度上训练好的 LLaMA 直接喂入 16K 文本时，Perplexity 还是会像坐火箭一样飙升？答案恰恰藏在刚才的<strong>多频率表盘</strong>里：</p>
+
+  <ol>
+    <li><strong>低频通道遇到了从未见过的“分布外角度（OOD Angles）”。</strong>拿 <code>L<sub>train</sub> = 4096, base = 10,000, d<sub>head</sub> = 128</code> 举例：高频通道 <code>i = 0</code> 波长只有 6.28，训练时早已转过 <strong>650 多整圈</strong>，0° 到 360° 的每一个角度它都滚瓜烂熟；但最慢的通道 <code>i = 63</code> 波长高达 54,410，整个 4096 训练窗口内它只从 <code>0°</code> 挪到了约 <strong>27°</strong>！一旦推理时出现 <code>m − n = 16,384</code>，这根时针突然被拧到 <code>108°</code>——一个训练期间从未出现过的角度区间，余弦值甚至从正翻成负，直接打乱该通道原本学好的点积匹配。</li>
+    <li><strong>长程衰减的非单调振荡与 Softmax 熵稀释。</strong>在 RoFormer 论文中，苏剑林等人用 Abel 变换证明：当 <code>q</code>、<code>k</code> 分量有界时，多频率叠加的点积上界总体随相对距离增大而衰减（这也是你在上方右侧曲线看到的趋势）。但这种衰减带有<strong>明显振荡</strong>，并非像 ALiBi 那样严格单调下降；超过训练窗口后，各频率之间原本维持的相消干涉关系会失衡。同时，候选 Key 数量从 4K 暴涨到 16K，即使没有 OOD 角度，Softmax 分母变大也会把注意力权重稀释得更平（熵增大），削弱模型对关键 Token 的聚焦能力。</li>
+  </ol>
+
+  <div class="callout intuition">
+    <div class="callout-title">直观对比：为什么 500,000 的 base 并不能免费“白嫖” 250 万长度？</div>
+    <p>把 <code>base</code> 从 10,000 调到 500,000，确实能把 <code>λ₆₃</code> 推到 256 万，但这并没有消除“低频通道训练时没走完一圈”的事实——相反，如果在 4K 短文本上直接用 <code>base = 500,000</code> 训练，低频通道转过的角度更小（几乎像常数）。真正的作用是：当你后续进行<strong>长文继续预训练</strong>（例如 Llama 3 从 8K 扩到 128K）时，更高的 <code>base</code> 确保这 128K 之内不会发生过多低频混叠，并且中低频通道具备平滑的距离区分度。</p>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">延伸思考：那完全不加位置编码（NoPE）行不行？</div>
+    <p>读者可能会好奇：既然 Causal Mask 已经把“位置 0 只能看 1 个词、位置 5 能看 6 个词”的非对称性写进了图结构里，能不能干脆连 RoPE 也删掉？这就是 <strong>NoPE（No Positional Embedding）</strong>。理论与实验确实表明，纯因果 Transformer 靠统计被掩码后剩余 Token 的方差，能隐式还原绝对位置，甚至在零样本外推上意外稳定；但在实际长文检索与精确语序建模中，NoPE 收敛更慢、局部定位精度不如 RoPE。因此截至 2025–2026 年，绝大多数主力架构仍以 RoPE 为底座（少数前沿混合架构会在部分全局层尝试 NoPE 与 RoPE 混搭，我们将在第 22、45 章继续追踪）。</p>
+  </div>
+
+  <p>把四种经典位置编码放在一起总结对比：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>位置编码</th>
+          <th>注入方式</th>
+          <th>严格相对性</th>
+          <th>零样本外推</th>
+          <th>远距离精准检索</th>
+          <th>KV Cache 友好</th>
+          <th>代表模型</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>可学习绝对位置</td><td>输入端相加</td><td>无</td><td>不能（硬上限）</td><td>良好（窗内）</td><td>是</td><td>GPT-2</td></tr>
+        <tr><td>正余弦绝对位置</td><td>输入端相加</td><td>弱（交叉项破坏）</td><td>差</td><td>良好（窗内）</td><td>是</td><td>原始 Transformer</td></tr>
+        <tr><td>ALiBi</td><td>Logits 加负偏置</td><td>是</td><td>极强</td><td>偏弱（强局部惩罚）</td><td>是</td><td>BLOOM / MPT</td></tr>
+        <tr><td>RoPE</td><td>Q/K 乘法旋转</td><td>是</td><td>原生差，扩窗后强</td><td>极强</td><td>是（存旋转后 K）</td><td>LLaMA / Qwen / Gemma</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>另外还有一点容易被忽视：在 <strong>Causal Mask</strong> 的约束下，序列最开头的几个 Token（如 <code>&lt;bos&gt;</code>）因为几乎对所有后续位置都可见，模型常常把多余的注意力质量“倾倒”在它们身上以维持 Softmax 归一化，形成著名的 <strong>Attention Sink</strong> 现象（详见第 22 章）。当序列被拉长到超出训练窗口时，RoPE 的低频相位偏移会破坏原本稳定的注意力分配，使 Attention Sink 与正常语义检索之间的平衡崩溃，最终在输出端表现为不断复读、丢失主题或吐出无意义乱码。</p>
+
+  <p>现在，一个诱人的想法自然浮出水面：既然 RoPE 原生外推崩溃的罪魁祸首是<strong>低频通道跨入了未见过的角度区间</strong>，而高频通道早就见遍了 360°，那我们能不能在推理或少量微调时，<strong>人为把低频指针“拉慢”、把高频指针“留住”</strong>，用极低的算力把 4K 模型扩到 128K 甚至 1M？这就是下一章的主题——拉长 Context Window。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>核心巧思：</strong>RoPE 将 <code>Q</code>、<code>K</code> 向量两两配对成二维平面，按绝对位置 <var>m</var>、<var>n</var> 分别逆时针旋转 <var>mθ<sub>i</sub></var> 与 <var>nθ<sub>i</sub></var>；展开点积后绝对位置自动抵消，严格只依赖相对距离 <var>m</var> − <var>n</var>。</li>
+      <li><strong>几何优势与实现要点：</strong>旋转保持向量欧氏范数不变（与 QK-Norm 完美兼容）；只旋转 <code>Q</code> 和 <code>K</code>、不旋转 <code>V</code>；KV Cache 存储旋转后的 <code>K</code>；工程上必须用 <strong>FP32</strong> 计算逆频与 <code>cos/sin</code> 以免长序列相位漂移。</li>
+      <li><strong>多频率时钟：</strong><var>θ<sub>i</sub></var> = <var>b</var><sup>−2<var>i</var>/<var>d</var><sub>head</sub></sup> 让低维通道像秒针（<code>λ₀ ≈ 6.28</code>，分辨局部语序），高维通道像时针（感知远距离）。调大 <code>base</code>（<code>10K → 500K → 1M → 10M</code>）拉长低频波长，为超长窗口训练留出相位空间。</li>
+      <li><strong>外推失效原因：</strong>超越训练窗口时，原本只转过一小段弧角的低频通道闯入从未见过的分布外角度区间，叠加多频振荡与 Softmax 熵稀释，导致 Perplexity 骤升。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 KV Cache 应该缓存“旋转之后”的 K，而不是“旋转之前”的 K？</summary>
+      <div class="q-ans">因为每个历史 Token <var>n</var> 在整个自回归生成过程中的绝对位置 <var>n</var> 是固定不变的，所以它对应的 <code>k̃<sub>n</sub> = R(nθ) k<sub>n</sub></code> 永远不会改变。在 Decode 阶段第 <var>m</var> 步，我们只需把新生成的 <code>q<sub>m</sub></code> 旋转 <code>R(mθ)</code>，再与缓存里的 <code>k̃<sub>n</sub></code> 点积，就能自动得到 <code>R((n − m)θ)</code>。如果存旋转前的 <code>k</code>，每一步都得把整个历史缓存重新旋转一遍，白白浪费算力。（注：仅在少数需要动态重算位置编码的缓存裁剪场景下才会存旋转前的 <code>k</code>。）</div>
+    </details>
+    <details>
+      <summary>2. 如果某人把 HuggingFace 格式（rotate_half 前后折半）的 Q/K 权重，直接加载到 Meta 官方格式（相邻交错 2i, 2i+1）的 RoPE 代码里推理，会发生什么？</summary>
+      <div class="q-ans">模型输出会立刻变成乱码。虽然两种布局从头训练在数学上完全等价（只是通道顺序的置换），但训练好的 <code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 已经学好了“哪两维应该配成一对旋转”以及“每一对对应哪个频率 <code>θ<sub>i</sub></code>”。一旦加载到错误的配对代码，原本属于不同频率、不同平面的维度被硬凑在一起旋转，位置几何关系彻底错乱。</div>
+    </details>
+    <details>
+      <summary>3. 在 d<sub>head</sub> = 64、base = 10,000 时，维度对 i = 16 的波长 λ₁₆ 是多少？在 L = 4096 的序列中它大约转了几圈？</summary>
+      <div class="q-ans"><code>θ₁₆ = 10000<sup>−32/64</sup> = 10000<sup>−0.5</sup> = 0.01</code> rad/Token。波长 <code>λ₁₆ = 2π / 0.01 ≈ 628.32</code> Token。在长度为 4096 的窗口中，它大约转了 <code>4096 / 628.32 ≈ 6.52</code> 圈。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Llama/2023-02-27.%20LLaMA/README.md" target="_blank" rel="noopener">LLaMA (2023)</a>
+      <a href="../LLM/Qwen/2023-09-28.%20Qwen/README.md" target="_blank" rel="noopener">Qwen (2023)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md" target="_blank" rel="noopener">Qwen2.5-1M (2025)</a>
+      <a href="../LLM/Gemma/2025-03-25.%20Gemma%203/README.md" target="_blank" rel="noopener">Gemma 3 (2025)</a>
+      <a href="../LLM/Qwen/2025-05-14.%20Qwen3/README.md" target="_blank" rel="noopener">Qwen3 (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">RoFormer / RoPE — Su et al. (2021)</a>
+      <a href="https://arxiv.org/abs/2108.12409" target="_blank" rel="noopener">ALiBi — Press et al. (2021)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const D_HEAD = 64;
+  const PAIRS = D_HEAD / 2;
+  let base = 10000;
+
+  const elM = document.getElementById('c08-m');
+  const elN = document.getElementById('c08-n');
+  const elI = document.getElementById('c08-i');
+  const elVM = document.getElementById('c08-vm');
+  const elVN = document.getElementById('c08-vn');
+  const elVI = document.getElementById('c08-vi');
+  const elB10k = document.getElementById('c08-b10k');
+  const elB500k = document.getElementById('c08-b500k');
+  const elShiftP = document.getElementById('c08-shift-p');
+  const elShiftM = document.getElementById('c08-shift-m');
+  const elClock = document.getElementById('c08-clock-svg');
+  const elDecay = document.getElementById('c08-decay-svg');
+  const elMsg = document.getElementById('c08-msg');
+
+  function theta(i, b) {
+    return Math.pow(b, (-2 * i) / D_HEAD);
+  }
+
+  function wrapPi(a) {
+    let r = ((a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    return r;
+  }
+
+  function fmtLam(lam) {
+    if (lam >= 1e6) return (lam / 1e6).toFixed(2) + 'M';
+    if (lam >= 1e4) return (lam / 1e3).toFixed(1) + 'K';
+    if (lam >= 100) return lam.toFixed(0);
+    return lam.toFixed(2);
+  }
+
+  function drawClock(m, n, i) {
+    const cx = 140, cy = 142, R = 94;
+    const th = theta(i, base);
+    const am = m * th;
+    const an = n * th;
+    const diff = wrapPi(am - an); // shortest signed angle from k_n to q_m
+
+    // Standard math coords: counterclockwise from +x; SVG y goes down
+    const qx = cx + R * Math.cos(am);
+    const qy = cy - R * Math.sin(am);
+    const kx = cx + R * Math.cos(an);
+    const ky = cy - R * Math.sin(an);
+
+    // Shaded relative angle sector (radius 44)
+    const rs = 44;
+    let sector = '';
+    if (Math.abs(diff) > 0.008) {
+      const aStart = an;
+      const aEnd = an + diff;
+      const sx = cx + rs * Math.cos(aStart);
+      const sy = cy - rs * Math.sin(aStart);
+      const ex = cx + rs * Math.cos(aEnd);
+      const ey = cy - rs * Math.sin(aEnd);
+      // In SVG, counterclockwise in math = sweep-flag 0 when diff > 0, 1 when diff < 0
+      const sweep = diff > 0 ? 0 : 1;
+      sector = `<path d="M ${cx} ${cy} L ${sx.toFixed(2)} ${sy.toFixed(2)} A ${rs} ${rs} 0 0 ${sweep} ${ex.toFixed(2)} ${ey.toFixed(2)} Z" fill="rgba(15,107,97,0.18)" stroke="#0f6b61" stroke-width="1"/>`;
+    }
+
+    // Label positions pushed slightly outward
+    const qLx = cx + (R + 20) * Math.cos(am);
+    const qLy = cy - (R + 20) * Math.sin(am) + 4;
+    // Slight offset if q and k nearly coincide
+    const near = Math.abs(diff) < 0.28;
+    const kR = near ? R - 24 : R + 20;
+    const kLx = cx + kR * Math.cos(an);
+    const kLy = cy - kR * Math.sin(an) + 4;
+
+    elClock.innerHTML = `
+      <text x="140" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">单位圆平面（维度对 i = ${i}）</text>
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="#faf9f6" stroke="#c2cac4" stroke-width="1.4"/>
+      <line x1="${cx - R - 14}" y1="${cy}" x2="${cx + R + 14}" y2="${cy}" stroke="#dde1dc" stroke-width="1"/>
+      <line x1="${cx}" y1="${cy - R - 14}" x2="${cx}" y2="${cy + R + 14}" stroke="#dde1dc" stroke-width="1"/>
+      <text x="${cx + R + 16}" y="${cy + 3}" font-size="9.5" fill="#526365">x</text>
+      <text x="${cx + 4}" y="${cy - R - 14}" font-size="9.5" fill="#526365">y</text>
+      <line x1="${cx}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="#b4bfbd" stroke-width="1.1" stroke-dasharray="3 3"/>
+      ${sector}
+      <line x1="${cx}" y1="${cy}" x2="${kx.toFixed(2)}" y2="${ky.toFixed(2)}" stroke="#a64624" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="${kx.toFixed(2)}" cy="${ky.toFixed(2)}" r="4.5" fill="#a64624"/>
+      <line x1="${cx}" y1="${cy}" x2="${qx.toFixed(2)}" y2="${qy.toFixed(2)}" stroke="#0f6b61" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="${qx.toFixed(2)}" cy="${qy.toFixed(2)}" r="4.5" fill="#0f6b61"/>
+      <circle cx="${cx}" cy="${cy}" r="3" fill="#162425"/>
+      <text x="${qLx.toFixed(1)}" y="${qLy.toFixed(1)}" text-anchor="middle" font-size="10.8" font-weight="700" fill="#0f6b61">q${m}</text>
+      <text x="${kLx.toFixed(1)}" y="${kLy.toFixed(1)}" text-anchor="middle" font-size="10.8" font-weight="700" fill="#a64624">k${n}</text>
+      <text x="140" y="272" text-anchor="middle" font-size="10" fill="#526365">阴影夹角 = ${Math.abs(diff * 180 / Math.PI).toFixed(1)}°（cos = ${Math.cos((m - n) * th).toFixed(4)}）</text>
+    `;
+  }
+
+  function meanCos(delta, b) {
+    let s = 0;
+    for (let k = 0; k < PAIRS; k++) {
+      s += Math.cos(delta * theta(k, b));
+    }
+    return s / PAIRS;
+  }
+
+  function drawDecay(m, n) {
+    const W = 400, H = 255;
+    const pl = 42, pr = 16, pt = 34, pb = 38;
+    const pw = W - pl - pr, ph = H - pt - pb;
+    const maxD = 128;
+    const yMin = -0.25, yMax = 1.05;
+    const sx = d => pl + (d / maxD) * pw;
+    const sy = v => pt + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+    function pathFor(b) {
+      let pts = [];
+      for (let d = 0; d <= maxD; d++) {
+        pts.push(`${d === 0 ? 'M' : 'L'} ${sx(d).toFixed(1)} ${sy(meanCos(d, b)).toFixed(1)}`);
+      }
+      return pts.join(' ');
+    }
+
+    const other = base === 10000 ? 500000 : 10000;
+    const curD = Math.abs(m - n);
+    const curV = meanCos(curD, base);
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map(v => {
+      const yy = sy(v).toFixed(1);
+      return `<line x1="${pl}" y1="${yy}" x2="${W - pr}" y2="${yy}" stroke="${v === 0 ? '#b8c2be' : '#ecefe9'}" stroke-width="1"/>
+              <text x="${pl - 6}" y="${Number(yy) + 3}" text-anchor="end" font-size="9.5" fill="#526365">${v.toFixed(2)}</text>`;
+    }).join('');
+
+    const xTicks = [0, 32, 64, 96, 128].map(d => {
+      const xx = sx(d).toFixed(1);
+      return `<line x1="${xx}" y1="${pt}" x2="${xx}" y2="${H - pb}" stroke="#ecefe9" stroke-width="1"/>
+              <text x="${xx}" y="${H - pb + 14}" text-anchor="middle" font-size="9.5" fill="#526365">${d}</text>`;
+    }).join('');
+
+    elDecay.innerHTML = `
+      <text x="${pl}" y="17" font-size="11.2" font-weight="700" fill="#162425">全通道平均点积 (1/32) ∑ cos(Δ·θ_k)</text>
+      <rect x="${pl}" y="${pt}" width="${pw}" height="${ph}" fill="#faf9f6" stroke="#dde1dc" stroke-width="1"/>
+      ${yTicks}
+      ${xTicks}
+      <path d="${pathFor(other)}" fill="none" stroke="#b0bcba" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <path d="${pathFor(base)}" fill="none" stroke="#0f6b61" stroke-width="2.3"/>
+      <line x1="${sx(curD).toFixed(1)}" y1="${pt}" x2="${sx(curD).toFixed(1)}" y2="${H - pb}" stroke="#a64624" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <circle cx="${sx(curD).toFixed(1)}" cy="${sy(curV).toFixed(1)}" r="4.5" fill="#a64624" stroke="#fff" stroke-width="1.4"/>
+      <text x="${Math.min(W - pr - 4, sx(curD) + 7).toFixed(1)}" y="${Math.max(pt + 12, sy(curV) - 7).toFixed(1)}" font-size="9.5" font-weight="700" fill="#a64624" text-anchor="${curD > 95 ? 'end' : 'start'}">|Δ|=${curD}: ${curV.toFixed(3)}</text>
+      <line x1="${W - 180}" y1="48" x2="${W - 160}" y2="48" stroke="#0f6b61" stroke-width="2.3"/>
+      <text x="${W - 155}" y="51" font-size="9.2" fill="#0f6b61" font-weight="600">当前 base=${base.toLocaleString()}</text>
+      <line x1="${W - 180}" y1="62" x2="${W - 160}" y2="62" stroke="#b0bcba" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <text x="${W - 155}" y="65" font-size="9.2" fill="#526365">对比 base=${other.toLocaleString()}</text>
+      <text x="${pl + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="10" fill="#526365">相对距离 Δ = |m − n|（Token）</text>
+    `;
+  }
+
+  function render(keepMsg) {
+    const m = Number(elM.value);
+    const n = Number(elN.value);
+    const i = Number(elI.value);
+    elVM.textContent = m;
+    elVN.textContent = n;
+    elVI.textContent = i;
+
+    const th = theta(i, base);
+    const lam = (2 * Math.PI) / th;
+    const rawAng = (m - n) * th;
+    const rawDeg = (rawAng * 180) / Math.PI;
+    const dot = Math.cos(rawAng);
+
+    document.getElementById('c08-st-diff').textContent = `${m - n >= 0 ? '+' : ''}${m - n} Token`;
+    document.getElementById('c08-st-freq').textContent = `${th >= 0.001 ? th.toFixed(4) : th.toExponential(2)} / ${fmtLam(lam)}`;
+    document.getElementById('c08-st-ang').textContent = `${rawAng.toFixed(3)} rad (${rawDeg.toFixed(1)}°)`;
+    document.getElementById('c08-st-dot').textContent = dot.toFixed(6);
+
+    elShiftP.disabled = (m + 10 > 64 || n + 10 > 64);
+    elShiftM.disabled = (m - 10 < 0 || n - 10 < 0);
+    if (!keepMsg) elMsg.textContent = '';
+
+    drawClock(m, n, i);
+    drawDecay(m, n);
+  }
+
+  [elM, elN, elI].forEach(el => el.addEventListener('input', () => render(false)));
+  elB10k.addEventListener('click', () => {
+    base = 10000;
+    elB10k.classList.add('is-active');
+    elB500k.classList.remove('is-active');
+    render(false);
+  });
+  elB500k.addEventListener('click', () => {
+    base = 500000;
+    elB500k.classList.add('is-active');
+    elB10k.classList.remove('is-active');
+    render(false);
+  });
+  function shift(delta) {
+    const m = Number(elM.value);
+    const n = Number(elN.value);
+    if (m + delta < 0 || m + delta > 64 || n + delta < 0 || n + delta > 64) return;
+    elM.value = m + delta;
+    elN.value = n + delta;
+    const th = theta(Number(elI.value), base);
+    const dot = Math.cos((m - n) * th).toFixed(6);
+    elMsg.textContent = `✓ 已同移 ${delta > 0 ? '+' : ''}${delta}：(${m}, ${n}) → (${m + delta}, ${n + delta})，相对距离仍为 ${m - n}，点积精确保持 ${dot}！`;
+    render(true);
+  }
+  elShiftP.addEventListener('click', () => shift(10));
+  elShiftM.addEventListener('click', () => shift(-10));
+
+  render(false);
+})();
+</script>
+</body>
+</html>

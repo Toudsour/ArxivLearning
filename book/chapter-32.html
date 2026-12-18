@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 32 章　RLVR 与 GRPO：DeepSeek-R1 是如何学会深度思考的？ · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c32-cards {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-bottom: 0.9rem;
+  }
+  .c32-card {
+    border: 1.5px solid var(--line-strong);
+    border-radius: 7px;
+    padding: 0.45rem 0.35rem;
+    background: var(--bg);
+    text-align: center;
+    user-select: none;
+    transition: transform 0.08s, border-color 0.15s, background 0.15s;
+  }
+  .c32-card.is-ok { border-color: var(--accent); background: #eaf4ef; }
+  .c32-card.is-bad { border-color: var(--warm-border); background: #fbf1ec; }
+  .c32-card-main {
+    display: block;
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 0.1rem 0;
+  }
+  .c32-card-main:active { transform: scale(0.96); }
+  .c32-idx { display: block; font: 700 0.72rem/1.3 var(--mono); color: var(--muted); }
+  .c32-ico { display: block; font-size: 1.2rem; line-height: 1.35; }
+  .c32-rew { display: block; font: 700 0.76rem/1.3 var(--mono); color: var(--ink); }
+  .c32-fmt-btn {
+    margin-top: 0.25rem;
+    font: 600 0.66rem/1.3 var(--mono);
+    padding: 0.06rem 0.3rem;
+    border-radius: 4px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--muted);
+  }
+  .c32-fmt-btn.is-on { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .c32-chart { display: grid; gap: 0.38rem; }
+  .c32-row {
+    display: grid;
+    grid-template-columns: 3.4rem minmax(0, 1fr) 4.4rem;
+    gap: 0.55rem;
+    align-items: center;
+    font: 600 0.79rem/1.4 var(--mono);
+  }
+  .c32-axis-wrap {
+    position: relative;
+    height: 18px;
+    background: #eef2ef;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .c32-zero {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: #7c8c8e;
+    z-index: 2;
+  }
+  .c32-bar {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    border-radius: 2px;
+    transition: left 0.16s, width 0.16s;
+  }
+  .c32-bar.pos { background: var(--accent); }
+  .c32-bar.neg { background: var(--warm); }
+  .c32-row output { text-align: right; }
+  .c32-row output.pos { color: var(--accent-dark); }
+  .c32-row output.neg { color: var(--warm); }
+  .c32-btn-group { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
+  .c32-ctrl-block { display: grid; gap: 0.22rem; font-size: 0.78rem; color: var(--muted); }
+  .c32-warn-banner {
+    margin-top: 0.75rem;
+    padding: 0.6rem 0.85rem;
+    border-radius: 6px;
+    background: var(--warm-bg);
+    border: 1px solid var(--warm-border);
+    border-left: 4px solid var(--warm);
+    color: var(--warm);
+    font-size: 0.83rem;
+    font-weight: 600;
+  }
+  @media (max-width: 640px) {
+    .c32-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body data-chapter="32">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 07 篇 · 第 32 章</div>
+    <h1>RLVR 与 GRPO：DeepSeek-R1 是如何学会深度思考的？</h1>
+    <p class="lead-q"><strong>核心问题：</strong>没有人工写好的思考过程，模型是怎么自己学会“等等，我再检查一下”的？</p>
+    <p class="ch-intro">2024 年 9 月 OpenAI 发布 o1-preview 时，只展示了惊人的推理曲线，却把训练配方锁在黑盒里。四个月后，DeepSeek-R1 与 Kimi k1.5 在 2025 年 1 月 22 日同一天发表技术报告，把整套配方摊在了阳光下。它的魔法并不是什么神秘的树搜索，而是两个极度克制的减法：用客观可验证的规则奖励取代神经 Reward Model，再用 <strong>GRPO</strong> 砍掉昂贵的 Critic Network。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 29 章 · 第 31 章</b></span>
+      <span>代表模型：<b>DeepSeek-R1 · Kimi k1.5 · QwQ-32B</b></span>
+      <span><a href="#c32-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">32.1</span>RLVR：告别 Reward Hacking</h2>
+  <p>回顾第 29 章的经典 RLHF 流水线：为了让模型学会“写得更好”，我们先请人类标注偏好对，训练一个神经网络 <strong>Reward Model</strong>，再用 PPO 让 Policy Model 去最大化这个打分器的输出。一旦进入数万步的长程 RL 优化，这套做法就会撞上 <strong>Reward Hacking</strong>（Goodhart 定律）的南墙——策略模型会迅速摸清打分器的脾气，学会用华丽排比、过度自信的语气和超长篇幅去“讨好”它，哪怕推理逻辑早就一塌糊涂。</p>
+  <p><strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong> 的想法简单得近乎粗暴：<strong>只选那些有客观标准答案的题目，把神经网络打分器换成确定性程序！</strong></p>
+  <ul>
+    <li><strong>数学与逻辑题：</strong>要求模型把最终答案放进 <code>\boxed{...}</code> 或指定标签中，用规则解析与符号等价比对判对错（例如 <code>1/2</code> 与 <code>0.5</code> 等价），对得 <code>1</code>，错得 <code>0</code>。</li>
+    <li><strong>编程题：</strong>把生成的代码丢进沙箱编译器，直接跑预置的单元测试套件，通过则给正奖励。</li>
+    <li><strong>格式奖励（Format Reward）：</strong>强制要求模型把思考过程放进 <code>&lt;think&gt;...&lt;/think&gt;</code>，把最终回复放进 <code>&lt;answer&gt;...&lt;/answer&gt;</code>，满足格式规范即给予小额奖励。</li>
+  </ul>
+  <p>更重要的是，DeepSeek-R1 与 Kimi k1.5 都不约而同地<strong>放弃了 PRM 与 Monte Carlo Tree Search (MCTS)</strong>。DeepSeek 团队明确解释了原因：对一般推理任务定义“什么是细粒度的一步”本身很难；判断中间步骤是否正确也很难；而且一旦引入神经 PRM，在大规模 RL 里又会重新招来 Reward Hacking，同时带来沉重的 PRM 再训练开销。相比之下，纯粹的<strong>结果可验证奖励</strong>信号干净、无偏，而且可以直接随算力无限扩展。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">工程提醒：规则验证也不是 100% 免疫作弊</div>
+    <p>DeepSeek-R1 论文在局限性一节提醒，即便换成了规则验证，在代码沙箱与解析器里仍可能发生边缘作弊：如果单元测试覆盖太弱，模型可能写出硬编码针对样例的分支；如果数学等价器写得太死板，把正确的 <code>\sqrt{2}/2</code> 与 <code>1/\sqrt{2}</code> 误判为不等价，又会把正确推理压死。因此，高质量、防逃逸、高召回的 Verifier 是 RLVR 的生命线。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">32.2</span>GRPO：砍掉 Critic Network 的群体相对优化</h2>
+  <p>拿到了干净的奖励信号，下一个拦路虎是<strong>显存与算力</strong>。在传统 PPO（第 29 章）里，训练集群必须同时维护四个与策略同量级的超大模型：正在更新的 Policy、冻结的 Reference、冻结的 Reward Model，以及一个同样需要反向传播和 AdamW 优化器状态的 <strong>Critic（Value）Network</strong>。RLVR 已经替我们省掉了 Reward Model，但 Critic 依然吃掉将近一半的训练显存——而且它干的活其实很单纯：为每个状态估计一个基线 <var>V</var>(<var>s</var>)，好算出当前回答“比平均水平好多少”（Advantage）。</p>
+  <p><strong>Group Relative Policy Optimization (GRPO)</strong>（最早由 DeepSeekMath 2024 提出，后被 DeepSeek-R1 推向巅峰）直接把 Critic 整块砍掉。它的直觉就像学校里的<strong>同班排名（Curve）</strong>：既然我不知道这道题的绝对平均分是多少，那就让旧策略 <code>π<sub>θ_old</sub></code> 对<strong>同一道题 <var>q</var></strong> 一口气采样出一组 <strong><var>G</var></strong> 条回答 <code>{o<sub>1</sub>, o<sub>2</sub>, …, o<sub>G</sub>}</code>，逐条打出标量奖励 <code>{r<sub>1</sub>, r<sub>2</sub>, …, r<sub>G</sub>}</code>，直接拿这组人的均值和标准差当基线！</p>
+
+  <div class="eq">
+    <span class="hl-a"><var>A</var><sub><var>i</var></sub></span> = <span class="frac"><span><var>r</var><sub><var>i</var></sub> − mean({<var>r</var><sub>1</sub>, …, <var>r</var><sub><var>G</var></sub>})</span><span>std({<var>r</var><sub>1</sub>, …, <var>r</var><sub><var>G</var></sub>})</span></span>
+    <span class="eq-note">同一条回答 <var>o</var><sub><var>i</var></sub> 里的每一个 Token 共享同一个标量 Advantage <var>A</var><sub><var>i</var></sub>（实践中分母常加极小值 ε 防除零）。</span>
+  </div>
+
+  <p>有了组内相对 Advantage 后，GRPO 最大化一个类似 PPO 的带裁剪代理目标（为清晰起见，先写出 DeepSeek-R1 论文里的紧凑形式，第 33 章再把它拆开到逐 Token 求和的细节）：</p>
+
+  <div class="eq">
+    𝒥<sub>GRPO</sub>(θ) = 𝔼<sub><var>q</var>, {<var>o</var><sub><var>i</var></sub>}∼π<sub>old</sub></sub>
+    <span class="frac"><span>1</span><span><var>G</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>G</var></sup>
+    [ min( <var>ρ</var><sub><var>i</var></sub>(θ) <var>A</var><sub><var>i</var></sub>, clip(<var>ρ</var><sub><var>i</var></sub>(θ), 1 − ε, 1 + ε) <var>A</var><sub><var>i</var></sub> ) − β 𝔻<sub>KL</sub>(π<sub>θ</sub> ‖ π<sub>ref</sub>) ]
+    <span class="eq-note">其中 <var>ρ</var><sub><var>i</var>,<var>t</var></sub>(θ) = π<sub>θ</sub>(o<sub>i,t</sub> | q, o<sub>i,&lt;t</sub>) / π<sub>θ_old</sub>(o<sub>i,t</sub> | q, o<sub>i,&lt;t</sub>) 为重要性采样比率；KL 惩罚直接加在 Loss 里，而非 PPO 中混进奖励。</span>
+  </div>
+
+  <p>注意一个非常精妙的数值细节：GRPO 没有用常见的 <code>log(π<sub>θ</sub> / π<sub>ref</sub>)</code>（单样本上可能为负，导致方差大），而是采用 Schulman 提出的 <strong>K3 无偏且恒非负 KL 估计量</strong>：</p>
+
+  <div class="eq">
+    𝔻<sub>KL</sub>(π<sub>θ</sub> ‖ π<sub>ref</sub>) = <span class="frac"><span>π<sub>ref</sub>(<var>o</var><sub><var>i</var></sub> | <var>q</var>)</span><span>π<sub>θ</sub>(<var>o</var><sub><var>i</var></sub> | <var>q</var>)</span></span> − log <span class="frac"><span>π<sub>ref</sub>(<var>o</var><sub><var>i</var></sub> | <var>q</var>)</span><span>π<sub>θ</sub>(<var>o</var><sub><var>i</var></sub> | <var>q</var>)</span></span> − 1 ≥ 0
+    <span class="eq-note">令 <var>u</var> = π<sub>ref</sub> / π<sub>θ</sub> &gt; 0，由基本不等式 <var>u</var> − 1 ≥ log <var>u</var> 知该式恒非负，且在 π<sub>θ</sub> 下的期望严格等于真实 KL 散度。</span>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 290" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 与 GRPO 架构对比示意图">
+      <rect x="0" y="0" width="760" height="290" fill="#ffffff" rx="6"/>
+      <!-- Top: PPO -->
+      <rect x="14" y="14" width="732" height="122" fill="#faf9f6" stroke="#dde1dc" rx="6"/>
+      <text x="28" y="36" font-size="13" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">PPO（需常驻 4 个大模型，2 个可训练）</text>
+      <rect x="28" y="64" width="54" height="32" fill="#ffffff" stroke="#c2cac4" rx="4"/>
+      <text x="55" y="84" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" fill="#162425">q</text>
+      <line x1="82" y1="80" x2="108" y2="80" stroke="#526365" stroke-width="1.5"/>
+      <rect x="110" y="54" width="110" height="52" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5" rx="5"/>
+      <text x="165" y="76" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Policy π_θ</text>
+      <text x="165" y="94" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">可训练 + 优化器</text>
+
+      <line x1="220" y1="80" x2="252" y2="80" stroke="#526365" stroke-width="1.5"/>
+      <text x="236" y="72" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">o</text>
+
+      <rect x="254" y="42" width="108" height="26" fill="#edf3f9" stroke="#235789" rx="4"/>
+      <text x="308" y="59" text-anchor="middle" font-size="10" font-weight="600" fill="#235789" font-family="ui-monospace,monospace">Ref π_ref (冻结)</text>
+      <rect x="254" y="72" width="108" height="26" fill="#edf3f9" stroke="#235789" rx="4"/>
+      <text x="308" y="89" text-anchor="middle" font-size="10" font-weight="600" fill="#235789" font-family="ui-monospace,monospace">Reward RM (冻结)</text>
+      <rect x="254" y="102" width="108" height="26" fill="#f8ede6" stroke="#a64624" stroke-width="1.5" rx="4"/>
+      <text x="308" y="119" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Critic V_φ (可训练!)</text>
+
+      <line x1="362" y1="55" x2="412" y2="75" stroke="#526365" stroke-width="1.3"/>
+      <line x1="362" y1="85" x2="412" y2="80" stroke="#526365" stroke-width="1.3"/>
+      <line x1="362" y1="115" x2="412" y2="90" stroke="#a64624" stroke-width="1.3"/>
+
+      <rect x="414" y="64" width="106" height="36" fill="#ffffff" stroke="#c2cac4" rx="4"/>
+      <text x="467" y="80" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425" font-family="ui-monospace,monospace">GAE 算 A_t</text>
+      <text x="467" y="93" text-anchor="middle" font-size="9" fill="#526365" font-family="ui-monospace,monospace">r_t − KL − V_φ</text>
+
+      <line x1="520" y1="82" x2="556" y2="82" stroke="#526365" stroke-width="1.5"/>
+      <rect x="558" y="60" width="170" height="44" fill="#f8ede6" stroke="#e1b8a6" rx="5"/>
+      <text x="643" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">显存重灾区</text>
+      <text x="643" y="95" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Critic ≈ 再养一整个同尺寸 LLM</text>
+
+      <!-- Bottom: GRPO -->
+      <rect x="14" y="150" width="732" height="126" fill="#f2f8f5" stroke="#c5dbd1" rx="6"/>
+      <text x="28" y="172" font-size="13" font-weight="700" fill="#0a4f47" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">GRPO + RLVR（砍掉 Critic 与神经 RM，仅 1 个可训练模型）</text>
+      <rect x="28" y="202" width="54" height="32" fill="#ffffff" stroke="#c5dbd1" rx="4"/>
+      <text x="55" y="222" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" fill="#162425">q</text>
+      <line x1="82" y1="218" x2="108" y2="218" stroke="#0f6b61" stroke-width="1.5"/>
+      <rect x="110" y="192" width="110" height="52" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5" rx="5"/>
+      <text x="165" y="214" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Policy π_old/θ</text>
+      <text x="165" y="232" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">采一组 G 条 (如 16)</text>
+
+      <line x1="220" y1="210" x2="252" y2="196" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="220" y1="226" x2="252" y2="240" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="234" y="200" font-size="9" font-family="ui-monospace,monospace" fill="#162425">o₁..G</text>
+
+      <rect x="254" y="182" width="122" height="28" fill="#edf3f9" stroke="#235789" rx="4"/>
+      <text x="315" y="200" text-anchor="middle" font-size="10" font-weight="600" fill="#235789" font-family="ui-monospace,monospace">Ref π_ref → KL 项</text>
+      <rect x="254" y="226" width="122" height="28" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4" rx="4"/>
+      <text x="315" y="244" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">规则 Verifier (零显存)</text>
+
+      <line x1="376" y1="240" x2="412" y2="240" stroke="#0f6b61" stroke-width="1.5"/>
+      <rect x="414" y="220" width="132" height="40" fill="#0f6b61" rx="5"/>
+      <text x="480" y="237" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">组内归一化</text>
+      <text x="480" y="252" text-anchor="middle" font-size="9.5" fill="#eaf2ee" font-family="ui-monospace,monospace">Aᵢ = (rᵢ − μ) / σ</text>
+
+      <line x1="376" y1="196" x2="574" y2="210" stroke="#235789" stroke-width="1.3" stroke-dasharray="4 3"/>
+      <line x1="546" y1="240" x2="574" y2="228" stroke="#0f6b61" stroke-width="1.5"/>
+      <rect x="576" y="196" width="152" height="48" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5" rx="5"/>
+      <text x="652" y="216" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425" font-family="ui-monospace,monospace">GRPO Loss</text>
+      <text x="652" y="234" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Clip(ρ·Aᵢ) − β·KL</text>
+    </svg>
+    <figcaption><strong>图 32-1　PPO 与 GRPO+RLVR 对比。</strong>GRPO 去掉了需要反向传播的 Critic Network，配合规则 Verifier 又去掉了神经 RM，把多模型 RL 简化成接近“先 Rollout、再算一次带权 SFT”的轻量循环。<a class="fig-src" href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/source/figures/GRPO.pdf" target="_blank" rel="noopener">查看论文原图 GRPO.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/source/figures/ppo_vs_grpo.pdf" target="_blank" rel="noopener">ppo_vs_grpo.pdf ↗</a></figcaption>
+  </figure>
+
+  <p><strong>算一笔显存、张量与手算 Advantage 账：</strong>先看显存：以一个 7B 稠密模型为例，BF16 权重 + 梯度 + FP32 AdamW 状态约占 <code>16 bytes/param ≈ 112 GB</code>。PPO 需要同时训练 Policy 和 Critic（<code>224 GB</code>），外加冻结的 Ref 和 RM（各 <code>14 GB</code>），仅模型状态就吃掉 <strong><code>252 GB</code></strong>；换成 GRPO + 规则 Verifier，只需要 1 份 Policy 训练态 + 1 份冻结 Ref = <strong><code>126 GB</code></strong>，直接腰斩！代价则是 Rollout 阶段每道题要生成 <var>G</var> 条序列（不过第 6 章的 <code>Prefix Caching</code> 可以让 <var>G</var> 条共享同一份 Prompt 的 KV Cache）。</p>
+  <p>再手算一个具体张量样例：设 <code>G = 6</code>，某道数学题的 6 条回答奖励为 <code>r = [1, 0, 1, 0, 0, 0]</code>。组内均值 <code>μ = 2/6 ≈ 0.333</code>，总体方差 <code>σ<sup>2</sup> = (2 × (2/3)<sup>2</sup> + 4 × (1/3)<sup>2</sup>) / 6 = 2/9</code>，标准差 <code>σ = √2 / 3 ≈ 0.471</code>。于是 2 条答对的回答拿到 <code>A = +0.667 / 0.471 = +1.414</code>，4 条答错的回答拿到 <code>A = −0.333 / 0.471 = −0.707</code>。注意组内优势之和严格为 <code>2 × 1.414 + 4 × (−0.707) = 0</code>——它像一台零和杠杆，专门把概率质量从差生挪向优等生。</p>
+  <p>落地到 PyTorch 里，GRPO 的核心 Loss 甚至不到 20 行（假设已从 <code>[G, T, V]</code> 的 Logits 中用 <code>gather</code> 取出每个生成 Token 的对数概率，形状均为 <code>[G, T]</code>）：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def grpo_loss(
+    logp: torch.Tensor,      # [G, T] 当前策略 log π_θ(o_{i,t})
+    old_logp: torch.Tensor,  # [G, T] 采样策略 log π_old(o_{i,t}) (已 detach)
+    ref_logp: torch.Tensor,  # [G, T] 参考策略 log π_ref(o_{i,t}) (已 detach)
+    rewards: torch.Tensor,   # [G]    每条回答的规则奖励 r_i
+    mask: torch.Tensor,      # [G, T] 有效生成 Token 掩码 (0/1)
+    eps: float = 0.2,
+    beta: float = 0.001,
+) -&gt; torch.Tensor:
+    # 1. 组内相对 Advantage: [G] -&gt; [G, 1]
+    mean_r = rewards.mean()
+    std_r = rewards.std(unbiased=False)
+    adv = ((rewards - mean_r) / (std_r + 1e-8)).unsqueeze(1)
+
+    # 2. 逐 Token 重要性采样比率与 PPO-style 裁剪
+    ratio = torch.exp(logp - old_logp)
+    surr1 = ratio * adv
+    surr2 = torch.clamp(ratio, 1.0 - eps, 1.0 + eps) * adv
+    pg_term = torch.minimum(surr1, surr2)
+
+    # 3. Schulman K3 非负无偏 KL 估计
+    log_ref_over_pi = ref_logp - logp
+    kl = torch.exp(log_ref_over_pi) - log_ref_over_pi - 1.0
+
+    # 4. 每条先按 |o_i| 平均，再在 G 条间平均（下一章会剖开这里的隐藏偏差！）
+    per_token = -(pg_term - beta * kl) * mask
+    per_seq = per_token.sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
+    return per_seq.mean()</pre>
+  </div>
+
+  <p>马上动手试一试 GRPO 的组内 Advantage 计算——特别注意把 6 条回答全部点成 ✅ 或全部点成 ❌ 时会发生什么：</p>
+
+  <section class="widget" id="c32-demo1">
+    <span class="widget-kicker">交互实验 · 32.1</span>
+    <h3>GRPO 组内 Advantage 实时试算（<var>G</var> = 6）</h3>
+    <p class="widget-desc">点击下方 6 张 Rollout 卡片切换答对（✅）/ 答错（❌），也可以开启“格式分 +0.1”或切换到 <strong>Dr. GRPO</strong> 模式（去掉分母 <var>σ</var>）。观察每条回答的 Advantage <var>A</var><sub><var>i</var></sub> 如何随同组队友的表现剧烈变化。</p>
+    <div class="widget-controls">
+      <div class="c32-ctrl-block">
+        <span>归一化公式</span>
+        <div class="c32-btn-group" id="c32-norm-btns">
+          <button type="button" class="btn-w is-active" data-val="grpo">标准 GRPO (÷ σ)</button>
+          <button type="button" class="btn-w" data-val="dr">Dr. GRPO (仅 rᵢ − μ)</button>
+        </div>
+      </div>
+      <div class="c32-ctrl-block">
+        <span>奖励构成</span>
+        <div class="c32-btn-group" id="c32-fmt-btns">
+          <button type="button" class="btn-w is-active" data-val="off">纯准确率 (0 / 1)</button>
+          <button type="button" class="btn-w" data-val="on">含格式分 (+0.1)</button>
+        </div>
+      </div>
+      <div class="c32-ctrl-block">
+        <span>一键预设</span>
+        <div class="c32-btn-group" id="c32-preset-btns">
+          <button type="button" class="btn-w" data-val="2-4">2 对 4 错</button>
+          <button type="button" class="btn-w" data-val="5-1">5 对 1 错</button>
+          <button type="button" class="btn-w" data-val="all1">全对</button>
+          <button type="button" class="btn-w" data-val="all0">全错</button>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stage">
+      <div class="c32-cards" id="c32-cards"></div>
+      <div class="c32-chart" id="c32-chart"></div>
+      <div class="c32-warn-banner" id="c32-warn" hidden>
+        ⚠ 零梯度塌缩警告：组内所有回答的奖励完全一致，标准差 <code>σ = 0</code>！所有 <code>Aᵢ = 0</code>（即使加了 <code>1e-8</code> 也依然全为 0），这 6 次昂贵的长链 Rollout 对策略更新贡献为 <strong>0</strong>。这正是下一章 DAPO 提出 <strong>Dynamic Sampling</strong> 要解决的核心痛点！
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>组内均值 μ</small><strong id="c32-st-mu">—</strong></div>
+      <div class="stat-card" id="c32-st-sd-card"><small>组内标准差 σ</small><strong id="c32-st-sd">—</strong></div>
+      <div class="stat-card"><small>最大 |Aᵢ|</small><strong id="c32-st-max">—</strong></div>
+      <div class="stat-card" id="c32-st-grad-card"><small>梯度状态</small><strong id="c32-st-grad">—</strong></div>
+    </div>
+    <p class="widget-note">提示：点击“5 对 1 错”对比“2 对 4 错”，你会发现标准 GRPO 下“5 对 1 错”里那唯一一条错答的惩罚 <code>A = −2.236</code> 比正常组大得多——这就是第 33 章要剖析的“难度偏差”。这里使用总体标准差 <code>std(unbiased=False)</code>。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">32.3</span>DeepSeek-R1-Zero vs DeepSeek-R1 四阶段配方</h2>
+  <p>有了 RLVR 与 GRPO，DeepSeek 团队先做了一个大胆的极限实验：<strong>DeepSeek-R1-Zero</strong>——完全跳过 SFT，直接拿 <code>DeepSeek-V3-Base</code>（671B 总参 / 37B 激活 MoE）跑纯 RLVR！在论文修订版（<code>arXiv:2501.12948v2</code>）的实验配置中，学习率 <code>3×10<sup>−6</sup></code>，KL 系数 <code>β = 0.001</code>，采样 <code>Temperature = 1</code>，每题采样 <code>G = 16</code> 条；前 <code>8.2k</code> 步最大长度 <code>32,768</code>，第 <code>8.2k</code> 步起拉长到 <code>65,536</code>，总共训练 <code>10,400</code> 步（约 <code>1.6</code> 个 epoch）。</p>
+  <p>结果震惊了整个社区：没有任何人教过模型“要学会反思”，但随着 RL 步数推进，R1-Zero 自己学会了拉长思考时间，在 <strong>AIME 2024</strong> 上的 <code>pass@1</code> 从最初的 <strong><code>15.6%</code></strong> 一路飙升到 <strong><code>77.9%</code></strong>（注：2025 年 1 月 v1 预印本在 32K 长度下为 <code>71.0%</code>，v2 延展长度与步数后进一步跃升），叠加 <code>Cons@16</code> 多数投票更达到 <strong><code>86.7%</code></strong>！更令人鸡皮疙瘩起来的是训练中期涌现出的 <strong>“Aha Moment”</strong>——在解一道带根号的方程题时，模型突然停下来用拟人化口吻自我打断：</p>
+  <blockquote>“Wait, wait. Wait. That's an aha moment I can flag here. Let's reevaluate this step-by-step to identify if the correct sum can be…”</blockquote>
+  <p>然而，纯 RL 养出来的 R1-Zero 更像一位“怪才科学家”：推理极强，但<strong>可读性差、经常中英混杂</strong>，指令遵循与日常对话能力偏弱（在 v2 评测表中，其 IF-Eval 仅 <code>46.6%</code>，AlpacaEval 2.0 仅 <code>24.7%</code>，远低于非推理版本 DeepSeek-V3 的 <code>86.1%</code> 与 <code>70.0%</code>）。此外，DeepSeek-R1 在论文附录中特别指出评测陷阱：<strong>千万不要用 Greedy Decoding 评测长推理模型</strong>，否则容易陷入严重复读且不同 Checkpoint 间波动巨大；标准做法是设 <code>Temperature = 0.6</code>、<code>Top-p = 0.95</code> 多次采样算无偏 <code>pass@1</code>。</p>
+  <p>为了把 R1-Zero 打磨成兼顾顶尖推理与日常对话的产品级模型，<strong>DeepSeek-R1</strong> 采用了经典的<strong>四阶段流水线</strong>：Stage 1 用数千条人工梳理的高可读性冷启动数据做 SFT，把输出语态与分节格式立住；Stage 2 在约 80K 条覆盖数学（26K）、代码（17K）、STEM（22K）与逻辑（15K）的 RL 提示词上跑大规模 GRPO（每次 Rollout 产生 <code>8,192</code> 条样本、切成 <code>16</code> 个 minibatch 仅训 1 个 inner epoch），并直接叠加<strong>语言一致性奖励</strong>；Stage 3 从 Stage 2 的 Checkpoint 做 Rejection Sampling 攒出约 627K 条推理样本，混入约 178K 条通用非推理样本重新做全量 SFT；Stage 4 再跑一轮全场景 RL，推理题继续用规则奖励，开放写作与闲聊则接入偏好 Reward Model 对齐有用性与安全性。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 218" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepSeek-R1 四阶段训练流水线及各阶段 AIME 2024 演进">
+      <rect x="0" y="0" width="760" height="218" fill="#ffffff" rx="6"/>
+      <text x="20" y="26" font-size="12.5" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">DeepSeek-R1 四阶段配方（起点：DeepSeek-V3-Base，AIME 2024 标注为 v2 论文 pass@1）</text>
+
+      <!-- Stage 1 -->
+      <rect x="18" y="42" width="168" height="122" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4" rx="6"/>
+      <text x="30" y="62" font-size="11" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">STAGE 1 · 冷启动 SFT</text>
+      <text x="30" y="82" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">收集数千条高质量、可读</text>
+      <text x="30" y="97" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">性好的长 CoT 对话示范</text>
+      <text x="30" y="114" font-size="9.8" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">产出：R1-Dev1</text>
+      <rect x="30" y="128" width="144" height="24" fill="#ffffff" stroke="#c5dbd1" rx="4"/>
+      <text x="102" y="144" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0f6b61" font-family="ui-monospace,monospace">AIME 59.0% · 风格立住</text>
+
+      <line x1="186" y1="103" x2="202" y2="103" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="200,99 208,103 200,107" fill="#526365"/>
+
+      <!-- Stage 2 -->
+      <rect x="208" y="42" width="168" height="122" fill="#f8ede6" stroke="#a64624" stroke-width="1.4" rx="6"/>
+      <text x="220" y="62" font-size="11" font-weight="700" fill="#a64624" font-family="ui-monospace,monospace">STAGE 2 · 推理 RL</text>
+      <text x="220" y="82" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">大规模 GRPO + 规则奖励</text>
+      <text x="220" y="97" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">新增语言一致性奖励防混杂</text>
+      <text x="220" y="114" font-size="9.8" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">产出：R1-Dev2</text>
+      <rect x="220" y="128" width="144" height="24" fill="#ffffff" stroke="#e1b8a6" rx="4"/>
+      <text x="292" y="144" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624" font-family="ui-monospace,monospace">AIME 74.0% · 推理起飞</text>
+
+      <line x1="376" y1="103" x2="392" y2="103" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="390,99 398,103 390,107" fill="#526365"/>
+
+      <!-- Stage 3 -->
+      <rect x="398" y="42" width="168" height="122" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4" rx="6"/>
+      <text x="410" y="62" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">STAGE 3 · 800K SFT</text>
+      <text x="410" y="82" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Rejection Sampling 约 627K</text>
+      <text x="410" y="97" font-size="10.2" fill="#2b3c3e" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">+ 约 178K 通用/写作数据</text>
+      <text x="410" y="114" font-size="9.8" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">产出：R1-Dev3</text>
+      <rect x="410" y="128" width="144" height="24" fill="#ffffff" stroke="#c5dbd1" rx="4"/>
+      <text x="482" y="144" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0f6b61" font-family="ui-monospace,monospace">AIME 78.1% · 补齐通用</text>
+
+      <line x1="566" y1="103" x2="582" y2="103" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="580,99 588,103 580,107" fill="#526365"/>
+
+      <!-- Stage 4 -->
+      <rect x="588" y="42" width="154" height="122" fill="#162425" stroke="#162425" stroke-width="1.4" rx="6"/>
+      <text x="600" y="62" font-size="10.5" font-weight="700" fill="#eaf2ee" font-family="ui-monospace,monospace">STAGE 4 · 全场景 RL</text>
+      <text x="600" y="82" font-size="10.2" fill="#e4ecea" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">推理题继续用规则奖励</text>
+      <text x="600" y="97" font-size="10.2" fill="#e4ecea" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">通用题接 RM 对齐偏好安全</text>
+      <text x="600" y="114" font-size="9.8" fill="#9cb0ae" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">产出：DeepSeek-R1</text>
+      <rect x="600" y="128" width="130" height="24" fill="#0f6b61" rx="4"/>
+      <text x="665" y="144" text-anchor="middle" font-size="9.8" font-weight="700" fill="#ffffff" font-family="ui-monospace,monospace">AIME 79.8% · 完成!</text>
+
+      <!-- Bottom footnote bar -->
+      <rect x="18" y="176" width="724" height="28" fill="#f2f4f1" stroke="#dde1dc" rx="4"/>
+      <text x="380" y="194" text-anchor="middle" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">语言一致性奖励：Reward_lang = 目标语言词数 / CoT 总词数（牺牲极轻微推理分，换来整洁单语输出与人类可读性）</text>
+    </svg>
+    <figcaption><strong>图 32-2　DeepSeek-R1 四阶段训练配方与里程碑。</strong>Stage 3 实际共汇编 <code>804,745</code> 条 SFT 数据（平均 <code>5,355.3</code> Token），含 Math 395K、Code 211K、STEM 10K、Logic 10K（部分由 DeepSeek-V3 担任 Generative RM 过滤）以及 General 178K（复用 V3 流水线并补入软件工程样本）。<a class="fig-src" href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/source/figures/R1Pipieline_v0603.pdf" target="_blank" rel="noopener">R1Pipieline_v0603.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/source/figures/plot_aime_with_maj.pdf" target="_blank" rel="noopener">plot_aime_with_maj.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/source/figures/plot_length.pdf" target="_blank" rel="noopener">plot_length.pdf ↗</a></figcaption>
+  </figure>
+
+  <p>横向来看，同一波 RLVR 浪潮里的另外两位代表模型也走出了高度呼应却各有侧重的路线：<strong>Kimi k1.5</strong>（2025 年 1 月）没有直接套用 GRPO，而是推导出一种 <strong>online policy mirror descent</strong> 变体，结合长度惩罚与多模态联合训练；更亮眼的是它的 <strong><code>long2short</code></strong> 方案——通过模型融合与长度惩罚把长 CoT 能力压缩回短 CoT，让短链模式也能在 AIME 上拿到 <code>60.8</code>、MATH-500 拿到 <code>94.6</code>。2025 年 3 月的 <strong>QwQ-32B</strong> 则在 32B 稠密规模上验证了两阶段 outcome-based RL（先数学/代码规则验证器，再接入通用 RM 与规则混合 RL）的威力。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型</th>
+          <th>核心 RL 配方</th>
+          <th class="num">AIME 2024</th>
+          <th class="num">MATH-500</th>
+          <th>代表特点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>DeepSeek-R1-Zero</strong></td>
+          <td>Base 上纯 GRPO + 规则奖励</td>
+          <td class="num">77.9%</td>
+          <td class="num">95.9%</td>
+          <td>无 SFT 涌现 Aha Moment；Cons@16 达 86.7%；IF-Eval 46.6%</td>
+        </tr>
+        <tr>
+          <td><strong>DeepSeek-R1</strong></td>
+          <td>冷启动 → 推理 RL → 800K SFT → 全场景 RL</td>
+          <td class="num">79.8%</td>
+          <td class="num">97.3%</td>
+          <td>Codeforces 2029 (96.3%)，ArenaHard 92.3，GPQA Diamond 71.5%</td>
+        </tr>
+        <tr>
+          <td><strong>Kimi k1.5 (long-CoT)</strong></td>
+          <td>Online Policy Mirror Descent + 长度惩罚</td>
+          <td class="num">77.5%</td>
+          <td class="num">96.2%</td>
+          <td>原生图文多模态；Codeforces 94th%，MathVista 74.9%</td>
+        </tr>
+        <tr>
+          <td><strong>QwQ-32B</strong></td>
+          <td>两阶段 Outcome-based RL</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td>32B 轻量规模先数理代码验证器、再通用 RM + 规则 RL</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">32.4</span>RLVR 的能力边界争议</h2>
+  <p>DeepSeek-R1 的爆火随即引出一个尖锐的科学问题：<strong>RLVR 到底教会了 Base Model 全新的推理知识，还是只是把原本隐藏在 <code>pass@100</code> 里的好路径搬到了 <code>pass@1</code>？</strong></p>
+  <p>2025 年 4 月，Yue et al.（<em>Does RLVR Truly Incentivize Reasoning Capacity in LLMs Beyond the Base Model?</em>, <code>arXiv:2504.13837</code>）对多组 Base Model 与 RLVR 模型做了大 <var>k</var> 采样覆盖率测试（一直测到 <code>pass@128</code>、<code>pass@256</code> 乃至更高）。结果颇具冲击力：在 <var>k</var> = 1 时，RLVR 模型以压倒性优势领先；但当 <var>k</var> 不断放大时，<strong>两条曲线不断逼近，在许多基准上 Base Model 的覆盖率甚至追平或反超了 RLVR 模型！</strong></p>
+  <p>这说明，至少在许多中短期 RLVR 实验中，RLVR 扮演的主要角色是<strong>分布锐化（Distribution Sharpening）</strong>——它把概率质量从平庸的错误路径抽走，集中灌注到 Base Model 原本就“偶尔能踩中”的正确推理路径上，代价是采样多样性（Entropy）收缩。</p>
+  <p>不过，我们也不必因此低估 RLVR 的价值：第一，在真实工程里，把 <code>pass@100</code> 压缩到 <code>pass@1</code> 等价于把单次推理成本直接打掉 <strong>100 倍</strong>，这本身就是从“不可用”到“可用”的质变；第二，在极长上下文、极大规模算力下，RLVR 还能学会把 Base Model 原本分散的原子技能<strong>重新组合</strong>成超长程的验算与回溯链条；第三，一旦训练出强大的 R1，还能用它生成的数据去蒸馏小模型（我们将在第 35 章专门展开）。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">新赛题与泛化检验：不只是刷老榜</div>
+    <p>为了排除数据污染疑虑，DeepSeek-R1 v2 论文在发布后的 2024 AMC 12 与 2025 AIME 新题上也做了对照：GPT-4o-0513 的 USAMO 综合指数为 <code>104.0</code>，非推理的 DeepSeek-V3 为 <code>131.3</code>，而 DeepSeek-R1 拿到 <code>256.7</code>（AMC 12 <code>143.7</code>、AIME 2025 <code>11.3/15</code>），已跨过 <code>251.5</code> 的 USAMO 晋级线，与 OpenAI o1-1217（<code>261.0</code>）旗鼓相当。</p>
+  </div>
+
+  <div class="callout intuition">
+    <div class="callout-title">通向下一章的伏笔</div>
+    <p>现在你已经手握 GRPO 的 20 行代码了。但如果真把它放到集群上跑 32K 长思维链，不出几天你就会撞上三个诡异现象：<strong>答错的回答越写越长、全对/全错组白白烧光一半 GPU、Entropy 在几百步内骤降导致模型变成复读机</strong>。翻回上面 <code>grpo_loss</code> 的第 4 步和交互演示里的 <code>σ = 0</code> 警告——所有祸根都藏在刚才的公式里。下一章，我们把 GRPO 放到显微镜下逐行手术。</p>
+  </div>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>RLVR 用确定性规则替代神经 RM：</strong>数学符号比对与代码单元测试提供了干净、低成本、抗 Reward Hacking 的结果奖励，省去了昂贵的 PRM 与 MCTS。</li>
+      <li><strong>GRPO 用“组内相对分”取代 Critic：</strong>对同一题采样 <var>G</var> 条回答，以 <code>Aᵢ = (rᵢ − μ) / σ</code> 估计 Advantage，并配合 K3 非负无偏 KL 估计量，直接省掉约一半的训练显存。</li>
+      <li><strong>R1-Zero 证明纯 RL 可涌现反思，R1 四阶段补齐产品短板：</strong>少量冷启动 SFT → 推理 RL（含语言一致性奖励）→ 约 800K Rejection Sampling + 通用 SFT → 全场景 RL，兼得顶尖推理与对话体验。</li>
+      <li><strong>能力边界：</strong>大 <var>k</var> <code>pass@k</code> 评测显示，RLVR 在很大程度上是在锐化 Base Model 已有的推理分布；如何避免 Entropy 过早塌缩，是长链 RL 演进的核心议题。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 GRPO 中，为什么“同一个 Group 必须来自同一道题 <var>q</var>”，而不能把一个 Batch 里 16 道不同题目的回答混在一起算均值和标准差？</summary>
+      <div class="q-ans">不同题目的难度（基线期望奖励）差异极大。如果混在一起算，简单题（几乎全对）的回答会长期拿到正 Advantage，而难题（偶尔对）即便难得答对也只是拿到略高一点的分、答错却被一视同仁重罚。这会彻底扭曲基线，使模型倾向于在简单题上过度自信、在难题上放弃探索。</div>
+    </details>
+    <details>
+      <summary>2. DeepSeek-R1 的 K3 KL 估计量是 <code>r − log r − 1</code>（其中 <code>r = π_ref / π_θ</code>）。如果某次更新后 <code>π_θ = 0.25</code>、<code>π_ref = 0.50</code>，该项的值是多少？如果反过来 <code>π_θ = 0.50</code>、<code>π_ref = 0.25</code> 呢？</summary>
+      <div class="q-ans">第一种情况 <code>r = 2.0</code>，KL = <code>2.0 − ln(2) − 1 ≈ 1 − 0.693 = +0.307</code>；第二种情况 <code>r = 0.5</code>，KL = <code>0.5 − ln(0.5) − 1 ≈ −0.5 + 0.693 = +0.193</code>。无论策略偏向哪一侧，单样本估计量都严格非负，显著降低了训练方差；但要注意当 <code>π_θ ≪ π_ref</code> 时 <code>exp(ref_logp − logp)</code> 可能极大，工程上常对 <code>log_ref_over_pi</code> 做安全截断。</div>
+    </details>
+    <details>
+      <summary>3. DeepSeek-R1 在 Stage 1 加入数千条冷启动 SFT 后，AIME 2024 反而从 R1-Zero 的 77.9% 掉到了 59.0%（R1-Dev1），为什么团队不直接拿 R1-Zero 的权重继续训，而宁愿先做冷启动？</summary>
+      <div class="q-ans">因为 R1-Zero 在纯 RL 下已经固化了中英混杂、结构散乱的思维习惯，且冷启动 SFT 是在 <code>DeepSeek-V3-Base</code> 上重新起步（样本仅数千条，远未释放推理潜能）。先用少量可读性极佳的示范把“输出格式、思考语态、分节总结”的先验锚定在 Base Model 上，再跑 Stage 2 的推理 RL 就能既保持高可读性又更快收敛到高分（Dev2 立刻回升到 74.0%，最终 R1 达 79.8%）。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/README.md" target="_blank" rel="noopener">DeepSeek-R1 (2025, arXiv:2501.12948v2)</a>
+      <a href="../LLM/Kimi/2025-01-22.%20Kimi%20k1.5/README.md" target="_blank" rel="noopener">Kimi k1.5 (2025, arXiv:2501.12599v4)</a>
+      <a href="../LLM/Qwen/2025-03-06.%20QwQ-32B/README.md" target="_blank" rel="noopener">QwQ-32B (Qwen, 2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2402.03300" target="_blank" rel="noopener">DeepSeekMath / GRPO (Shao et al., 2024)</a>
+      <a href="https://arxiv.org/abs/2504.13837" target="_blank" rel="noopener">Does RLVR Truly Incentivize Reasoning? (Yue et al., 2025)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const items = [
+    { ok: true,  fmt: true },
+    { ok: false, fmt: true },
+    { ok: true,  fmt: true },
+    { ok: false, fmt: true },
+    { ok: false, fmt: false },
+    { ok: false, fmt: true },
+  ];
+  let normMode = 'grpo'; // 'grpo' | 'dr'
+  let fmtEnabled = false;
+
+  const PRESETS = {
+    '2-4':  [1, 0, 1, 0, 0, 0],
+    '5-1':  [1, 1, 1, 1, 1, 0],
+    'all1': [1, 1, 1, 1, 1, 1],
+    'all0': [0, 0, 0, 0, 0, 0],
+  };
+
+  function getReward(it) {
+    return (it.ok ? 1.0 : 0.0) + (fmtEnabled && it.fmt ? 0.1 : 0.0);
+  }
+
+  function render() {
+    const rs = items.map(getReward);
+    const n = rs.length;
+    const mu = rs.reduce((a, b) => a + b, 0) / n;
+    const variance = rs.reduce((a, r) => a + (r - mu) * (r - mu), 0) / n;
+    const sd = Math.sqrt(variance);
+    const collapsed = sd < 1e-12;
+    const advs = rs.map(r => {
+      if (collapsed) return 0;
+      return normMode === 'grpo' ? (r - mu) / sd : (r - mu);
+    });
+    const maxAbs = Math.max(0, ...advs.map(Math.abs));
+    const scale = Math.max(normMode === 'grpo' ? 2.4 : 1.0, maxAbs);
+
+    const cardsEl = document.getElementById('c32-cards');
+    cardsEl.innerHTML = items.map((it, i) => {
+      const r = rs[i];
+      const fmtBtn = fmtEnabled
+        ? `<button type="button" class="c32-fmt-btn ${it.fmt ? 'is-on' : ''}" data-fmt="${i}">格式 ${it.fmt ? '+0.1' : '+0'}</button>`
+        : '';
+      return `
+        <div class="c32-card ${it.ok ? 'is-ok' : 'is-bad'}">
+          <button type="button" class="c32-card-main" data-idx="${i}" aria-label="切换 o${i+1} 对错">
+            <span class="c32-idx">o${i + 1}</span>
+            <span class="c32-ico">${it.ok ? '✅' : '❌'}</span>
+            <span class="c32-rew">r = ${r.toFixed(fmtEnabled ? 1 : 0)}</span>
+          </button>
+          ${fmtBtn}
+        </div>`;
+    }).join('');
+
+    const chartEl = document.getElementById('c32-chart');
+    chartEl.innerHTML = advs.map((a, i) => {
+      const pct = Math.min(48, (Math.abs(a) / scale) * 48);
+      const isPos = a >= 0;
+      const left = isPos ? 50 : 50 - pct;
+      const cls = Math.abs(a) < 1e-9 ? '' : (isPos ? 'pos' : 'neg');
+      const sign = a > 1e-9 ? '+' : '';
+      return `
+        <div class="c32-row">
+          <span>A<sub>${i + 1}</sub></span>
+          <div class="c32-axis-wrap">
+            <div class="c32-zero"></div>
+            <div class="c32-bar ${cls}" style="left:${left.toFixed(2)}%;width:${pct.toFixed(2)}%"></div>
+          </div>
+          <output class="${cls}">${sign}${a.toFixed(3)}</output>
+        </div>`;
+    }).join('');
+
+    document.getElementById('c32-st-mu').textContent = mu.toFixed(3);
+    document.getElementById('c32-st-sd').textContent = sd.toFixed(3);
+    document.getElementById('c32-st-max').textContent = maxAbs.toFixed(3);
+    document.getElementById('c32-st-grad').textContent = collapsed ? '0（全组失效）' : '正常反传';
+
+    document.getElementById('c32-st-sd-card').classList.toggle('warn', collapsed);
+    document.getElementById('c32-st-grad-card').classList.toggle('warn', collapsed);
+    document.getElementById('c32-warn').hidden = !collapsed;
+  }
+
+  document.getElementById('c32-cards').addEventListener('click', e => {
+    const fmtBtn = e.target.closest('button[data-fmt]');
+    if (fmtBtn) {
+      const i = Number(fmtBtn.dataset.fmt);
+      items[i].fmt = !items[i].fmt;
+      render();
+      return;
+    }
+    const mainBtn = e.target.closest('button[data-idx]');
+    if (mainBtn) {
+      const i = Number(mainBtn.dataset.idx);
+      items[i].ok = !items[i].ok;
+      render();
+    }
+  });
+
+  function bindGroup(id, fn) {
+    const el = document.getElementById(id);
+    el.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-val]');
+      if (!btn) return;
+      if (id !== 'c32-preset-btns') {
+        el.querySelectorAll('button').forEach(b => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+      }
+      fn(btn.dataset.val);
+      render();
+    });
+  }
+
+  bindGroup('c32-norm-btns', v => { normMode = v; });
+  bindGroup('c32-fmt-btns', v => { fmtEnabled = v === 'on'; });
+  bindGroup('c32-preset-btns', v => {
+    const arr = PRESETS[v];
+    arr.forEach((flag, i) => {
+      items[i].ok = flag === 1;
+      if (v === 'all1' || v === 'all0') items[i].fmt = true;
+    });
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

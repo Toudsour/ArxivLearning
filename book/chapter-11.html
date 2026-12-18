@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 11 章　FlashAttention：数学完全等价，为什么能快好几倍？ · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c11-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.7rem; align-items: center; }
+  .c11-blocks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.65rem; margin-bottom: 0.85rem; }
+  .c11-blk { border: 1.5px solid var(--line-strong); border-radius: 7px; padding: 0.55rem 0.65rem; background: var(--surface-soft); transition: border-color 0.18s, background 0.18s, opacity 0.18s; }
+  .c11-blk.is-future { opacity: 0.48; }
+  .c11-blk.is-done { background: #ffffff; border-color: var(--tint-border); }
+  .c11-blk.is-cur { background: var(--tint); border-color: var(--accent); box-shadow: 0 2px 8px rgba(15,107,97,0.12); }
+  .c11-blk.is-jump { background: var(--warm-bg); border-color: var(--warm); box-shadow: 0 2px 8px rgba(166,70,36,0.14); }
+  .c11-blk-hd { display: flex; justify-content: space-between; align-items: center; font: 700 0.76rem/1.3 var(--mono); color: var(--muted); margin-bottom: 0.35rem; }
+  .c11-blk.is-cur .c11-blk-hd { color: var(--accent-dark); }
+  .c11-blk.is-jump .c11-blk-hd { color: var(--warm); }
+  .c11-kv-line { display: flex; justify-content: space-between; font: 600 0.8rem/1.5 var(--mono); padding: 0.12rem 0.3rem; border-radius: 4px; background: rgba(255,255,255,0.72); margin-top: 0.22rem; }
+  .c11-kv-line span:first-child { color: var(--ink); }
+  .c11-kv-line span:last-child { color: var(--muted); }
+  .c11-kv-line.is-max { background: var(--warm-bg); }
+  .c11-kv-line.is-max span:first-child { color: var(--warm); font-weight: 700; }
+  .c11-state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 0.45rem; margin: 0.55rem 0 0.7rem; }
+  .c11-cell { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.58rem; }
+  .c11-cell small { display: block; font-size: 0.71rem; color: var(--muted); font-family: var(--mono); }
+  .c11-cell strong { font: 700 0.94rem/1.35 var(--mono); color: var(--ink); }
+  .c11-cell.is-hi { background: var(--tint); border-color: var(--accent); }
+  .c11-cell.is-hi strong { color: var(--accent-dark); }
+  .c11-cell.is-warn { background: var(--warm-bg); border-color: var(--warm); }
+  .c11-cell.is-warn strong { color: var(--warm); }
+  .c11-formula-box { padding: 0.6rem 0.85rem; background: var(--surface-soft); border-left: 3.5px solid var(--accent); border-radius: 0 6px 6px 0; font: 0.83rem/1.75 var(--mono); color: var(--ink); overflow-x: auto; margin-bottom: 0.7rem; }
+  .c11-formula-box.is-warn { background: var(--warm-bg); border-left-color: var(--warm); }
+  .c11-w-bars { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.4rem; align-items: end; height: 92px; padding: 0.5rem 0.35rem 0.25rem; background: var(--surface-soft); border-radius: 6px; margin-top: 0.4rem; }
+  .c11-w-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; font: 600 0.7rem/1.2 var(--mono); color: var(--muted); }
+  .c11-w-pair { display: flex; gap: 3px; align-items: flex-end; width: 100%; justify-content: center; height: 58px; }
+  .c11-w-bar { width: 14px; border-radius: 2px 2px 0 0; transition: height 0.25s; }
+  .c11-w-bar.online { background: var(--accent); }
+  .c11-w-bar.naive { background: #c2cac4; }
+  .c11-w-lbl { margin-top: 0.2rem; }
+  .c11-val-pill { font: 700 0.78rem/1 var(--mono); color: var(--accent-dark); }
+  .c11-subhdr { font: 700 0.76rem/1.4 var(--sans); color: var(--muted); margin: 0.7rem 0 0.25rem; letter-spacing: 0.02em; }
+  .c11-io-bars .bar-row { grid-template-columns: 9.2rem minmax(0, 1fr) 7.8rem; }
+  .c11-bar-blue { background: var(--blue) !important; }
+  .c11-chk { display: inline-flex !important; grid-template-columns: none !important; align-items: center; gap: 0.35rem; font-size: 0.8rem; color: var(--ink) !important; background: var(--surface); border: 1px solid var(--line-strong); padding: 0.28rem 0.55rem; border-radius: 5px; cursor: pointer; }
+  .c11-cap-tbl th { font-size: 0.76rem; }
+  .c11-cap-tbl td { font-size: 0.82rem; line-height: 1.55; }
+  .c11-tag-ok { display: inline-block; font: 700 0.72rem/1.4 var(--sans); padding: 0.06rem 0.38rem; border-radius: 4px; background: var(--tint); color: var(--accent-dark); }
+  .c11-tag-mid { display: inline-block; font: 700 0.72rem/1.4 var(--sans); padding: 0.06rem 0.38rem; border-radius: 4px; background: var(--gold-bg); color: var(--gold); }
+  .c11-tag-no { display: inline-block; font: 700 0.72rem/1.4 var(--sans); padding: 0.06rem 0.38rem; border-radius: 4px; background: var(--warm-bg); color: var(--warm); }
+  @media (max-width: 640px) {
+    .c11-blocks { grid-template-columns: 1fr; }
+    .c11-io-bars .bar-row { grid-template-columns: 6.4rem minmax(0, 1fr) 5.8rem; font-size: 0.73rem; }
+  }
+</style>
+</head>
+<body data-chapter="11">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 02 篇 · 第 11 章</div>
+    <h1>FlashAttention：数学完全等价，为什么能快好几倍？</h1>
+    <p class="lead-q"><strong>核心问题：</strong>一行公式都没近似，怎么就能把显存从 <var>O</var>(<var>N</var>²) 降到 <var>O</var>(<var>N</var>) 还跑得更快？</p>
+    <p class="ch-intro">标准 Attention 的慢，不是因为乘法太多，而是因为 GPU 反复把 <var>N</var> × <var>N</var> 的巨大注意力矩阵在慢速大显存（HBM）和极快小缓存（SRAM）之间倒腾。FlashAttention 是 IO-Aware 算法设计的教科书级范例，也是每个 LLM 工程师必懂的底层原理。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 3、10 章</b></span>
+      <span>代表论文：<b>FlashAttention 1 / 2 / 3</b></span>
+      <span><a href="#c11-demo1">Online Softmax 手算器 ↓</a></span>
+      <span><a href="#c11-demo2">HBM I/O 对比器 ↓</a></span>
+    </div>
+  </div>
+
+  <p>在 2022 年之前，学术界花了好几年发明各种“省 FLOPs”的近似 Attention（稀疏、低秩、核函数映射），试图打破 <var>O</var>(<var>N</var>²) 的魔咒。结果一上真实 GPU，很多论文里 FLOPs 砍半的方案，跑起来反而比标准 Attention 还慢，效果还打了折。</p>
+
+  <p>Tri Dao 等人在 <strong>FlashAttention (2022)</strong> 里一针见血地指出了原因：<strong>大家数错了账。</strong>在现代 GPU 上，真正贵得离谱的早就不是浮点乘法，而是数据在显存与计算单元之间的搬运。只要你顺着 GPU 的存储层级重新编排读写顺序——学术上称为 <strong>IO-Aware（访存感知）</strong> 算法设计与 <strong>Kernel Fusion（算子融合）</strong>——就算一行数学公式都不近似、前向总 FLOPs 一模一样（仍是 4<var>N</var>²<var>d</var>）、甚至在反向传播时故意<strong>多算一遍</strong>，也能同时收获 2–4× 的真实加速与指数级的显存节省。</p>
+
+  <h2 id="s1"><span class="sec-tag">11.1</span>GPU 存储层级：HBM vs SRAM</h2>
+
+  <p>很多人脑海里的 GPU 是一块铁板：80 GB 显存 + 一堆算得飞快的 Tensor Core。但在硬件物理上，GPU 内部是一座极其陡峭的<strong>存储金字塔</strong>——越靠近计算单元，速度越快，容量也越小得可怜：</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 278" role="img" aria-label="GPU 存储层级金字塔，对比 SRAM、L2、HBM 与 CPU DRAM 的容量与带宽">
+      <rect x="0" y="0" width="760" height="278" fill="#ffffff" rx="4"/>
+      <!-- Pyramid levels (center x=220) -->
+      <!-- Level 1: SRAM -->
+      <polygon points="168,26 272,26 296,74 144,74" fill="#0f6b61" stroke="#0a4f47" stroke-width="1.5"/>
+      <text x="220" y="48" font-size="11.5" font-weight="700" fill="#ffffff" font-family="sans-serif" text-anchor="middle">片上 SRAM</text>
+      <text x="220" y="64" font-size="9.5" fill="#eaf2ee" font-family="monospace" text-anchor="middle">Shared Mem</text>
+      <!-- Level 2: L2 -->
+      <polygon points="140,80 300,80 326,128 114,128" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="220" y="102" font-size="11.5" font-weight="700" fill="#0a4f47" font-family="sans-serif" text-anchor="middle">L2 Cache</text>
+      <text x="220" y="118" font-size="9.5" fill="#526365" font-family="monospace" text-anchor="middle">全芯片共享</text>
+      <!-- Level 3: HBM -->
+      <polygon points="110,134 330,134 358,186 82,186" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="220" y="158" font-size="12" font-weight="700" fill="#a64624" font-family="sans-serif" text-anchor="middle">GPU HBM（主显存）</text>
+      <text x="220" y="174" font-size="9.5" fill="#526365" font-family="monospace" text-anchor="middle">HBM2e / HBM3</text>
+      <!-- Level 4: CPU DRAM -->
+      <polygon points="78,192 362,192 390,242 50,242" fill="#f2f4f1" stroke="#c2cac4" stroke-width="1.4"/>
+      <text x="220" y="216" font-size="12" font-weight="700" fill="#526365" font-family="sans-serif" text-anchor="middle">CPU DRAM（主机内存）</text>
+      <text x="220" y="232" font-size="9.5" fill="#526365" font-family="monospace" text-anchor="middle">经 PCIe / NVLink</text>
+      <!-- Speed arrow on left -->
+      <line x1="30" y1="232" x2="30" y2="36" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="30,28 25,39 35,39" fill="#0f6b61"/>
+      <text x="20" y="135" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="sans-serif" text-anchor="middle" transform="rotate(-90 20 135)">更快 · 更小 · 离 Tensor Core 更近</text>
+      <!-- Right side spec cards -->
+      <!-- SRAM spec -->
+      <line x1="286" y1="50" x2="412" y2="50" stroke="#0f6b61" stroke-width="1.2" stroke-dasharray="3,2"/>
+      <rect x="412" y="24" width="322" height="52" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="424" y="42" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="monospace">H100: ~33 MB 总量 (228 KB/SM 可配) · ~33 TB/s</text>
+      <text x="424" y="60" font-size="10" fill="#526365" font-family="monospace">A100: ~20 MB 总量 (164 KB/SM 可配) · ~19 TB/s</text>
+      <!-- L2 spec -->
+      <line x1="316" y1="104" x2="412" y2="104" stroke="#526365" stroke-width="1.1" stroke-dasharray="3,2"/>
+      <rect x="412" y="84" width="322" height="40" rx="6" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="424" y="101" font-size="10.5" font-weight="700" fill="#162425" font-family="monospace">H100: 50 MB  |  A100: 40 MB</text>
+      <text x="424" y="116" font-size="9.5" fill="#526365" font-family="sans-serif">自动硬件缓存，所有 SM 共享</text>
+      <!-- HBM spec -->
+      <line x1="346" y1="160" x2="412" y2="160" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,2"/>
+      <rect x="412" y="136" width="322" height="48" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="424" y="154" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace">H100 SXM: 80 GB · 3.35 TB/s (慢 ~10×!)</text>
+      <text x="424" y="172" font-size="10" fill="#526365" font-family="monospace">A100 SXM: 80 GB · 2.0 TB/s (40G 版 1.5 TB/s)</text>
+      <!-- DRAM spec -->
+      <line x1="378" y1="217" x2="412" y2="217" stroke="#c2cac4" stroke-width="1.1" stroke-dasharray="3,2"/>
+      <rect x="412" y="196" width="322" height="42" rx="6" fill="#f2f4f1" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="424" y="214" font-size="10.5" font-weight="600" fill="#526365" font-family="monospace">数百 GB ~ 数 TB · 带宽仅 ~0.06 TB/s (PCIe 5)</text>
+      <text x="424" y="229" font-size="9.5" fill="#526365" font-family="sans-serif">仅用于加载数据或超大模型卸载（Offload）</text>
+      <!-- Bottom note -->
+      <text x="380" y="266" font-size="10" fill="#526365" font-family="sans-serif" text-anchor="middle">注：H100 含 132 个 SM（每 SM 256 KB L1/SMEM，其中 228 KB 可配为 SRAM）；A100 含 108 个 SM（每 SM 192 KB，164 KB 可配）。</text>
+    </svg>
+    <figcaption><strong>图 11.1　GPU 存储层级：容量大 2,000 倍，带宽慢 10 倍。</strong>把整个 <code>N×N</code> 注意力矩阵放进单个 SM 只有 ~200 KB 的片上 SRAM 是不可能的（连 <var>N</var> = 512 都塞不下！），但它比 HBM 快了一个数量级。FlashAttention 的核心就是把计算牢牢锁在最顶层的 SRAM 里。</figcaption>
+  </figure>
+
+  <h3>标准 Attention 到底在 HBM 里倒腾了多少次？</h3>
+
+  <p>现在看你在 PyTorch 里随手写下的三行标准 Attention（单个头，<var>Q, K, V</var> ∈ ℝ<sup><var>N</var>×<var>d</var></sup>，以 BF16 存储，每元素 2 字节）：</p>
+  <ol>
+    <li><code>S = Q @ K.T / sqrt(d)</code>：从 HBM 读 <var>Q, K</var>（2<var>Nd</var>），算完把巨大的 <var>S</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。</li>
+    <li><code>P = softmax(S, dim=-1)</code>：再从 HBM 把 <var>S</var> <strong>读回来</strong>（<var>N</var>²），逐行算完再把 <var>P</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。（如果中间还串了未融合的 Causal Mask 和 Dropout，这俩各多读写一遍 <var>N</var>²，瞬间再加 4<var>N</var>²！）</li>
+    <li><code>O = P @ V</code>：第三次从 HBM 把 <var>P</var> <strong>读回来</strong>（<var>N</var>²），连同 <var>V</var>（<var>Nd</var>），最后写出 <var>O</var>（<var>Nd</var>）。</li>
+  </ol>
+
+  <p>即使不算 Mask 和 Dropout，标准 Attention 也要在 HBM 上读写 <strong>4<var>Nd</var> + 4<var>N</var>²</strong> 个元素（含未融合 Mask + Dropout 高达 <strong>4<var>Nd</var> + 8<var>N</var>²</strong>）。用第 10 章刚学过的 Arithmetic Intensity 检验一下：在 H100 上（脊点 295），当 <var>N</var> = 8,192, <var>d</var> = 128 时，第 1 步矩阵乘法的算术强度约 2<var>N</var>²<var>d</var> / (2(2<var>Nd</var> + <var>N</var>²)) ≈ 124，而第 2 步 Softmax 这种逐元素算子几乎只有 <strong>~1.25 FLOPs/byte</strong>！哪怕 Tensor Core 一眨眼算完了 <code>Q @ K.T</code>，整个 GPU 也得停下来干等 <code>S</code> 和 <code>P</code> 像搬砖一样在 HBM 里来回进出好几趟。下表列出 Llama 3 8B 单层（32 头、<var>d</var> = 128、BF16）随 <var>N</var> 增长时，标准 Attention 与 FlashAttention 的显存差距：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>序列长度 <var>N</var></th>
+          <th class="num">标准单层 <var>P</var> 显存</th>
+          <th class="num">标准 32 层合计</th>
+          <th class="num">FA 单层 <var>L</var> (FP32)</th>
+          <th class="num">FA 32 层合计</th>
+          <th class="num">显存压缩倍数</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>2,048 (2K)</td><td class="num">256 MiB</td><td class="num">8.00 GiB</td><td class="num">256 KiB</td><td class="num">8.0 MiB</td><td class="num"><strong>1,024×</strong></td></tr>
+        <tr><td>8,192 (8K)</td><td class="num">4.00 GiB</td><td class="num">128 GiB</td><td class="num">1.00 MiB</td><td class="num">32.0 MiB</td><td class="num"><strong>4,096×</strong></td></tr>
+        <tr><td>32,768 (32K)</td><td class="num">64.0 GiB</td><td class="num">2.00 TiB</td><td class="num">4.00 MiB</td><td class="num">128 MiB</td><td class="num"><strong>16,384×</strong></td></tr>
+        <tr><td>65,536 (64K)</td><td class="num">256 GiB</td><td class="num">8.00 TiB</td><td class="num">8.00 MiB</td><td class="num">256 MiB</td><td class="num"><strong>32,768×</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>好比厨师炒菜，切完一颗葱必须走回 100 米外的冷库放进冰箱，再走 100 米回来拿，炒两下又送回冷库。<strong>为什么不把一小把食材搬到灶台（SRAM）上，切、调味、翻炒一气呵成，只把最终的成菜 <var>O</var> 端回 HBM，彻底不让中间产物 <var>S</var> 和 <var>P</var> 落地？</strong></p>
+
+  <h2 id="s2"><span class="sec-tag">11.2</span>Online Softmax：分块也能算精确值</h2>
+
+  <p>如果只是矩阵乘法，分块（Tiling）几十年前的 BLAS 库就玩透了。拦住 Attention 融合的真正“绊脚石”是中间的 <strong>Softmax</strong>：</p>
+
+  <div class="eq">
+    Softmax(<var>x</var>)<sub><var>i</var></sub> = <span class="frac"><span>e<sup><var>x</var><sub><var>i</var></sub> − <var>m</var></sup></span><span>∑<sub><var>j</var>=1</sub><sup><var>N</var></sup> e<sup><var>x</var><sub><var>j</var></sub> − <var>m</var></sup></span></span> , &nbsp;&nbsp; 其中 <var>m</var> = max<sub><var>j</var></sub> <var>x</var><sub><var>j</var></sub>
+    <span class="eq-note">为什么要减全局最大值 <var>m</var>？因为 FP16 最大只能表示 65,504（e<sup>11.1</sup>），不减 <var>m</var> 一做指数立刻溢出成 NaN！这叫 <strong>Safe Softmax</strong>。</span>
+  </div>
+
+  <p>Safe Softmax 是个“全局耦合”操作：没看完整整一行 <var>N</var> 个分数，你既不知道全局最大值 <var>m</var>，也不知道分母总和 <var>l</var> = ∑ e<sup><var>x</var><sub><var>j</var></sub> − <var>m</var></sup>。传统实现只能扫描整行 <strong>3 遍</strong>（第 1 遍找 <var>m</var>，第 2 遍求分母 <var>l</var>，第 3 遍做除法）。</p>
+
+  <p><strong>Online Softmax（Milakov &amp; Gimelshein, 2018）</strong> 靠一条高中指数律打破了这个限制：<strong>先用“目前见过的局部最大值”凑合算着；等下一块来了、冒出更大的新最大值时，只需把旧分母乘上一个缩放因子 <var>α</var> = e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup>，就能瞬间把历史结果无缝对齐到新基准！</strong></p>
+
+  <p>因为 e<sup><var>x</var> − <var>m</var><sub>old</sub></sup> × e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup> = e<sup><var>x</var> − <var>m</var><sub>new</sub></sup>，完全是代数恒等式，没有任何近似！而且分子上对 <var>V</var> 的加权和也能同步跟着乘 <var>α</var>。把一行分成 <var>T</var><sub><var>c</var></sub> 个小块（每块含分数向量 <var>s</var><sup>(<var>j</var>)</sup> 与值矩阵 <var>V</var><sup>(<var>j</var>)</sup>），维护三个极小的运行状态：最大值 <var>m</var>、分母 <var>l</var>、以及<strong>未归一化的输出</strong> <var>õ</var>（初始化 <var>m</var> = −∞, <var>l</var> = 0, <var>õ</var> = 0）：</p>
+
+  <div class="eq eq-left">
+    <var>m</var><sub>new</sub> = max(<var>m</var><sub>old</sub>, max(<var>s</var><sup>(<var>j</var>)</sup>))<br>
+    <span class="hl-w"><var>α</var></span> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) &nbsp;&nbsp; <small style="color:var(--muted)">∈ (0, 1]（绝不溢出！第 1 块时规定为 0）</small><br>
+    <var>p̃</var><sup>(<var>j</var>)</sup> = exp(<var>s</var><sup>(<var>j</var>)</sup> − <var>m</var><sub>new</sub>)<br>
+    <var>l</var><sub>new</sub> = <span class="hl-w"><var>α</var></span> · <var>l</var><sub>old</sub> + rowsum(<var>p̃</var><sup>(<var>j</var>)</sup>)<br>
+    <var>õ</var><sub>new</sub> = <span class="hl-w"><var>α</var></span> · <var>õ</var><sub>old</sub> + <var>p̃</var><sup>(<var>j</var>)</sup> <var>V</var><sup>(<var>j</var>)</sup>
+    <span class="eq-note">等所有 <var>T</var><sub><var>c</var></sub> 块都扫完，最后只需做<strong>唯一一次</strong>除法：<span class="hl-a"><var>o</var> = <var>õ</var> / <var>l</var></span>！整个过程只扫数据 <strong>1 遍</strong>，结果与标准 Softmax 逐比特数学等价。</span>
+  </div>
+
+  <p>口说无凭，我们故意挑一组<strong>把全局最大值 4.0 藏在最后一块</strong>的 6 个分数：<code>[1.0, 2.0] | [0.5, 1.5] | [4.0, 3.0]</code>，配上对应的标量值 <code>V = [2.0, 0.0] | [4.0, 1.0] | [3.0, 1.0]</code>，分成 3 块手算一遍：</p>
+  <ul>
+    <li><strong>块 1 <code>[1.0, 2.0]</code>：</strong>目前最大 <var>m</var><sub>1</sub> = 2.0，<code>e<sup>−1</sup> ≈ 0.3679, e<sup>0</sup> = 1</code>，得 <var>l</var><sub>1</sub> = 1.3679，<var>õ</var><sub>1</sub> = 0.3679×2 + 1×0 = 0.7358。</li>
+    <li><strong>块 2 <code>[0.5, 1.5]</code>：</strong>都没超过 2.0，所以 <var>m</var><sub>2</sub> = 2.0，<var>α</var> = e<sup>0</sup> = <strong>1</strong>（旧账无需打折！），累加得 <var>l</var><sub>2</sub> = 1.3679 + 0.2231 + 0.6065 = 2.1975，<var>õ</var><sub>2</sub> = 0.7358 + 0.2231×4 + 0.6065×1 = 2.2348。</li>
+    <li><strong>块 3 <code>[4.0, 3.0]</code>：</strong><strong>新王登基！</strong><var>m</var><sub>3</sub> 跳到 4.0，修正因子 <var>α</var> = e<sup>2 − 4</sup> = e<sup>−2</sup> ≈ <strong>0.135335</strong>。旧分母和旧输出同时乘以 0.135335 再加上新块：
+      <var>l</var><sub>3</sub> = 0.135335 × 2.1975 + (1 + 0.3679) = <strong>1.665284</strong>；
+      <var>õ</var><sub>3</sub> = 0.135335 × 2.2348 + (1×3 + 0.3679×1) = <strong>3.670328</strong>。</li>
+    <li><strong>最终归一化：</strong><var>o</var> = 3.670328 / 1.665284 = <strong>2.204025</strong>——与一次性拿全 6 个数算出来的标准 Softmax 输出分毫不差！</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">数值精度细节 · 为什么状态量必须用 FP32？以及 FA-1 vs FA-2 的小差异</div>
+    <p>即便输入的 <var>Q, K, V</var> 和输出的 <var>O</var> 都是 Brain Float 16 (BF16) 或 FP16，片上维护的运行最大值 <var>m</var>、分母 <var>l</var>、指数 <var>p̃</var> 和输出累加器 <var>õ</var> 也<strong>必须全程保持在 FP32</strong>。因为长序列动辄把数万个小项累加到一起，若用尾数只有 7 位的 BF16 反复乘 <var>α</var> 再相加，会迅速积累舍入漂移。另外，上面写的是 <strong>FA-2 的未归一化版本</strong>（最后才除以 <var>l</var>）；最早的 FA-1 每处理完 1 块就立刻把输出归一化成 <var>o</var><sub>new</sub> = (<var>l</var><sub>old</sub> <var>α</var> <var>o</var><sub>old</sub> + <var>p̃</var><var>V</var>) / <var>l</var><sub>new</sub>，导致内循环多出额外的 FP32 除法与乘回——推迟到最后除一次，是 FA-2 提速的关键细节之一。</p>
+  </div>
+
+  <!-- Interactive Widget 1: Chunked Online Softmax Stepper -->
+  <section class="widget" id="c11-demo1">
+    <span class="widget-kicker">交互手算器 · Online Softmax</span>
+    <h3>分块 Online Softmax 单步演示：最大值藏在最后一块也不怕</h3>
+    <p class="widget-desc">把 6 个 Logits 与对应的 <var>V</var> 切成 3 块（每块 2 个）。逐块点击，观察新最大值出现时旧分母 <var>l</var> 和旧累加和 <var>õ</var> 如何乘上修正因子 <var>α</var>，最终与标准 Softmax 精确对齐。</p>
+
+    <div class="c11-row" id="c11-presets">
+      <button type="button" class="btn-w is-active" data-preset="late">默认（最大值在块 3）</button>
+      <button type="button" class="btn-w" data-preset="early">最大值在块 1</button>
+      <button type="button" class="btn-w" data-preset="huge">极端大数防溢出 [88..95]</button>
+      <button type="button" class="btn-w" data-preset="rand">随机 6 个数 ↻</button>
+    </div>
+
+    <div class="widget-controls" style="justify-content:space-between;">
+      <div class="c11-row" style="margin:0;" id="c11-step-tabs">
+        <button type="button" class="btn-w is-active" data-step="0">1. 读块 1</button>
+        <button type="button" class="btn-w" data-step="1">2. 读块 2</button>
+        <button type="button" class="btn-w" data-step="2">3. 读块 3</button>
+        <button type="button" class="btn-w" data-step="3">4. 最终归一化</button>
+      </div>
+      <div style="display:flex;gap:0.35rem;">
+        <button type="button" class="btn-w" id="c11-prev">← 上一步</button>
+        <button type="button" class="btn-w is-active" id="c11-next">下一步 →</button>
+        <button type="button" class="btn-w" id="c11-reset">重置</button>
+      </div>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c11-blocks" id="c11-blocks"></div>
+      <div class="c11-state-grid" id="c11-states"></div>
+      <div class="c11-formula-box" id="c11-formula"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.76rem;color:var(--muted);">
+        <span>当前等价注意力权重（青色） vs 全局标准 Softmax 真值（灰色）</span>
+        <span class="mono" id="c11-diff-lbl">误差：—</span>
+      </div>
+      <div class="c11-w-bars" id="c11-wbars"></div>
+    </div>
+    <p class="widget-note" id="c11-sm-note">提示：切换到“极端大数防溢出”可看到即便 Logits 高达 95（直接 <code>exp(95) ≈ 1.8×10<sup>41</sup></code>，连 FP32 都要溢出！），Online Softmax 每一步的指数自变量也始终 ≤ 0，稳如磐石。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">11.3</span>Tiling（分块）与前向融合</h2>
+
+  <p>有了 Online Softmax，把整个 Attention 塞进单个 SM 的片上 SRAM 就水到渠成。设每个 SM 可用的 SRAM 容量为 <var>M</var> 个元素（例如 H100 上 228 KB 在 BF16 下约 116,736 个元素）。我们把 <var>Q</var>（和输出 <var>O</var>）按行切成大小为 <var>B</var><sub><var>r</var></sub> × <var>d</var> 的小块，把 <var>K, V</var> 按行切成大小为 <var>B</var><sub><var>c</var></sub> × <var>d</var> 的小块：</p>
+
+  <div class="eq">
+    <var>B</var><sub><var>c</var></sub> = ⌈<span class="frac"><span><var>M</var></span><span>4<var>d</var></span></span>⌉ , &nbsp;&nbsp;
+    <var>B</var><sub><var>r</var></sub> = min<span style="font-size:1.2em">(</span>⌈<span class="frac"><span><var>M</var></span><span>4<var>d</var></span></span>⌉, <var>d</var><span style="font-size:1.2em">)</span>
+    <span class="eq-note">分母里的 4 对应 SRAM 里要同时驻留的 4 个核心小块：<var>Q</var><sub><var>i</var></sub>、<var>K</var><sub><var>j</var></sub>、<var>V</var><sub><var>j</var></sub> 与累加中的 <var>O</var><sub><var>i</var></sub>（以及小块 <var>S</var><sub><var>ij</var></sub> ∈ ℝ<sup><var>B</var><sub><var>r</var></sub>×<var>B</var><sub><var>c</var></sub></sup>）。</span>
+  </div>
+
+  <p>两重循环的顺序非常讲究——这也正是 <strong>FlashAttention-1 (2022)</strong> 与 <strong>FlashAttention-2 (2023)</strong> 之间最著名的一次改动：</p>
+  <ul>
+    <li><strong>FA-1：外循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，内循环遍历 <var>Q</var><sub><var>i</var></sub>。</strong><var>K, V</var> 只从 HBM 读 1 遍（2<var>Nd</var>），但每换一块 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，都要把所有 <var>Q</var><sub><var>i</var></sub> 读进来，还要把中间态的 <var>O</var><sub><var>i</var></sub>、(<var>l</var><sub><var>i</var></sub>, <var>m</var><sub><var>i</var></sub>) 从 HBM <strong>读出来更新后再写回去</strong>（每次迭代多 3<var>Nd</var> 读写）。总 HBM 访问量为 2<var>Nd</var> + 3<var>N</var>²<var>d</var>/<var>B</var><sub><var>c</var></sub> = <strong>Θ(<var>N</var>²<var>d</var>² / <var>M</var>)</strong>。当 <var>d</var> = 64、<var>M</var> 较大时，<var>d</var>²/<var>M</var> 远小于 1，I/O 直接砍掉 4–9 倍！</li>
+    <li><strong>FA-2：调换过来——外循环遍历 <var>Q</var><sub><var>i</var></sub>，内循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>。</strong>选定一块 <var>Q</var><sub><var>i</var></sub> 后，把它和未归一化累加器 <var>Õ</var><sub><var>i</var></sub> <strong>牢牢钉在 SRAM 和寄存器里不动</strong>，然后把 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub> 一块块流式读进来更新；等全部 <var>K, V</var> 扫完，做一次除法，把最终 <var>O</var><sub><var>i</var></sub> <strong>一次性写回 HBM</strong>！这不仅彻底省掉了 <var>O</var><sub><var>i</var></sub> 的中间反复读写（总 I/O 降至 2<var>Nd</var> + 2<var>N</var>²<var>d</var>/<var>B</var><sub><var>r</var></sub>），还带来一个巨大红利：<strong>不同 <var>Q</var><sub><var>i</var></sub> 块之间完全没有写冲突，可以直接丢给不同的 GPU Thread Block 并行执行！</strong></li>
+  </ul>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 250" role="img" aria-label="FlashAttention-1 与 FlashAttention-2 分块循环顺序对比">
+      <rect x="0" y="0" width="760" height="250" fill="#ffffff" rx="4"/>
+      <line x1="380" y1="16" x2="380" y2="234" stroke="#c2cac4" stroke-width="1.3" stroke-dasharray="5,4"/>
+      <!-- Left: FA-1 -->
+      <text x="190" y="28" font-size="13" font-weight="700" fill="#a64624" font-family="sans-serif" text-anchor="middle">FlashAttention-1（外 K,V · 内 Q）</text>
+      <!-- HBM box left -->
+      <rect x="20" y="46" width="336" height="58" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="32" y="63" font-size="10" font-weight="700" fill="#a64624" font-family="monospace">HBM</text>
+      <rect x="74" y="54" width="60" height="38" rx="3" fill="#ffffff" stroke="#162425" stroke-width="1.1"/>
+      <text x="104" y="77" font-size="11" font-weight="700" fill="#162425" font-family="monospace" text-anchor="middle">Q_i</text>
+      <rect x="148" y="54" width="70" height="38" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="183" y="77" font-size="11" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">K_j, V_j</text>
+      <rect x="232" y="54" width="108" height="38" rx="3" fill="#ffffff" stroke="#a64624" stroke-width="1.3"/>
+      <text x="286" y="72" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace" text-anchor="middle">O_i, l_i, m_i</text>
+      <text x="286" y="85" font-size="9" fill="#a64624" font-family="sans-serif" text-anchor="middle">反复读写!</text>
+      <!-- Arrows left -->
+      <line x1="104" y1="96" x2="104" y2="146" stroke="#162425" stroke-width="1.5"/>
+      <polygon points="104,151 99,142 109,142" fill="#162425"/>
+      <text x="98" y="128" font-size="9.5" fill="#526365" font-family="sans-serif" text-anchor="end">每步读</text>
+      <line x1="183" y1="96" x2="183" y2="146" stroke="#0f6b61" stroke-width="1.5"/>
+      <polygon points="183,151 178,142 188,142" fill="#0f6b61"/>
+      <text x="189" y="128" font-size="9.5" fill="#0f6b61" font-family="sans-serif">读 1 次</text>
+      <!-- Bidirectional arrow for O -->
+      <line x1="274" y1="96" x2="274" y2="146" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="274,151 269,142 279,142" fill="#a64624"/>
+      <line x1="296" y1="150" x2="296" y2="100" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="296,95 291,104 301,104" fill="#a64624"/>
+      <text x="303" y="128" font-size="9.5" font-weight="700" fill="#a64624" font-family="sans-serif">T_c 次往返</text>
+      <!-- SRAM box left -->
+      <rect x="20" y="152" width="336" height="58" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="32" y="169" font-size="10" font-weight="700" fill="#0f6b61" font-family="monospace">SRAM</text>
+      <text x="190" y="182" font-size="10.5" font-weight="600" fill="#162425" font-family="monospace" text-anchor="middle">S_ij = Q_i K_j⊤ → P̃_ij → 更新 O_i</text>
+      <text x="190" y="199" font-size="9.5" fill="#526365" font-family="sans-serif" text-anchor="middle">K_j, V_j 驻留；每次换 Q_i 都要把 O_i 存回 HBM</text>
+      <text x="190" y="232" font-size="10.5" font-family="monospace" fill="#a64624" text-anchor="middle">HBM 流量 ≈ 2Nd + 3N²d / B_c</text>
+
+      <!-- Right: FA-2 -->
+      <text x="570" y="28" font-size="13" font-weight="700" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">FlashAttention-2（外 Q · 内 K,V）</text>
+      <!-- HBM box right -->
+      <rect x="404" y="46" width="336" height="58" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="416" y="63" font-size="10" font-weight="700" fill="#a64624" font-family="monospace">HBM</text>
+      <rect x="458" y="54" width="60" height="38" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="488" y="77" font-size="11" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">Q_i</text>
+      <rect x="532" y="54" width="76" height="38" rx="3" fill="#ffffff" stroke="#162425" stroke-width="1.1"/>
+      <text x="570" y="77" font-size="11" font-weight="700" fill="#162425" font-family="monospace" text-anchor="middle">K_j, V_j</text>
+      <rect x="622" y="54" width="102" height="38" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="673" y="72" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">O_i, L_i</text>
+      <text x="673" y="85" font-size="9" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">最后写 1 次!</text>
+      <!-- Arrows right -->
+      <line x1="488" y1="96" x2="488" y2="146" stroke="#0f6b61" stroke-width="1.6"/>
+      <polygon points="488,151 483,142 493,142" fill="#0f6b61"/>
+      <text x="482" y="128" font-size="9.5" fill="#0f6b61" font-family="sans-serif" text-anchor="end">读 1 次</text>
+      <line x1="570" y1="96" x2="570" y2="146" stroke="#162425" stroke-width="1.5"/>
+      <polygon points="570,151 565,142 575,142" fill="#162425"/>
+      <text x="576" y="128" font-size="9.5" fill="#526365" font-family="sans-serif">流式读入</text>
+      <!-- Single upward arrow for O -->
+      <line x1="673" y1="150" x2="673" y2="100" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="673,95 668,104 678,104" fill="#0f6b61"/>
+      <text x="680" y="128" font-size="9.5" font-weight="700" fill="#0f6b61" font-family="sans-serif">写 1 次 ✓</text>
+      <!-- SRAM box right -->
+      <rect x="404" y="152" width="336" height="58" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="416" y="169" font-size="10" font-weight="700" fill="#0f6b61" font-family="monospace">SRAM</text>
+      <text x="572" y="182" font-size="10.5" font-weight="600" fill="#162425" font-family="monospace" text-anchor="middle">Õ_i 全程驻留寄存器 → 结束时 ÷ l_i</text>
+      <text x="572" y="199" font-size="9.5" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">各 Q_i 块无写冲突，可跨序列维度完全并行！</text>
+      <text x="570" y="232" font-size="10.5" font-family="monospace" font-weight="700" fill="#0f6b61" text-anchor="middle">HBM 流量 ≈ 2Nd + 2N²d / B_r</text>
+    </svg>
+    <figcaption><strong>图 11.2　FlashAttention-1 与 FlashAttention-2 的分块循环顺序对比。</strong>把外循环改为 <var>Q</var><sub><var>i</var></sub> 后，累加器 <var>Õ</var><sub><var>i</var></sub> 全程留在片上，不再往 HBM 写中间状态，而且长序列训练时哪怕 Batch Size = 1、头数不多，也能把整张 GPU 的上百个 SM 全部塞满。</figcaption>
+  </figure>
+
+  <p>把 FlashAttention-2 的前向核心逻辑写成 20 行纯 PyTorch 教学伪代码（含 Causal Mask 跳过优化）：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · FLASHATTENTION-2 STYLE TILED FORWARD (SINGLE HEAD)</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math, torch
+
+def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
+    # Q, K, V: [N, d] (位于 HBM); 返回 O: [N, d], L: [N] (logsumexp, 供反向使用)
+    N, d = Q.shape
+    scale = 1.0 / math.sqrt(d)
+    O = torch.empty_like(Q)
+    L = torch.empty(N, device=Q.device, dtype=torch.float32)
+
+    # 外循环: 每个 Q 块可独立分配给一个 GPU Thread Block 并行!
+    for i in range(0, N, Br):
+        Qi = Q[i:i+Br]                                  # 读 1 次到 SRAM
+        br = Qi.shape[0]
+        Oi = torch.zeros((br, d), device=Q.device, dtype=torch.float32)
+        li = torch.zeros((br, 1), device=Q.device, dtype=torch.float32)
+        mi = torch.full((br, 1), -float("inf"), device=Q.device, dtype=torch.float32)
+
+        # 内循环: 流式扫过 K, V 块; Causal 时直接跳过全被遮住的未来块!
+        j_end = (i + br) if causal else N
+        for j in range(0, j_end, Bc):
+            Kj, Vj = K[j:j+Bc], V[j:j+Bc]               # 读入 SRAM
+            Sij = (Qi @ Kj.T).float() * scale           # 仅存于 SRAM/寄存器，绝不写 HBM!
+            if causal and j + Bc &gt; i:                   # 仅对角线块需要做 Mask
+                r_idx = torch.arange(i, i + br, device=Q.device)[:, None]
+                c_idx = torch.arange(j, j + Kj.shape[0], device=Q.device)[None, :]
+                Sij = Sij.masked_fill(c_idx &gt; r_idx, -float("inf"))
+
+            m_new = torch.maximum(mi, Sij.max(dim=-1, keepdim=True).values)
+            alpha = torch.exp(mi - m_new)               # 修正因子 ∈ (0, 1]
+            P_tilde = torch.exp(Sij - m_new)            # [br, bc]
+            li = alpha * li + P_tilde.sum(dim=-1, keepdim=True)
+            Oi = alpha * Oi + P_tilde @ Vj.float()      # 未归一化累加，全程不写 HBM
+            mi = m_new
+
+        O[i:i+br] = (Oi / li).to(Q.dtype)               # 结束时唯一一次除法与写回!
+        L[i:i+br] = (mi + torch.log(li)).squeeze(-1)    # 只存 1 个标量 logsumexp!
+    return O, L</pre>
+  </div>
+
+  <p>留意 <code>causal=True</code> 时顺手捡到的另一个大便宜：由于严格下三角之外的块全是 <code>−∞</code>，FlashAttention 直接跳过整个右上三角（<strong>约一半的块连算都不算、连读都不读</strong>），仅对角线上那一条 <var>B</var><sub><var>r</var></sub> × <var>B</var><sub><var>c</var></sub> 的块才真正执行 Mask，光这一项就能再提速约 1.7–2×！</p>
+
+  <div class="callout detail">
+    <div class="callout-title">细节 · Causal Mask 下的隐藏瓶颈：SM 负载不均（Load Imbalance）</div>
+    <p>仔细看上面的内循环 <code>j_end = i + br</code>：当把外循环 <var>Q</var><sub><var>i</var></sub> 分配给不同 GPU SM 并行时，第 1 块（序列最开头）只需要扫 1 块 <var>K, V</var> 就下班了；而最后 1 块（序列最末尾）却要老老实实扫完全部 <var>T</var><sub><var>c</var></sub> 块！如果按 0 → <var>T</var><sub><var>r</var></sub>−1 顺序派发任务，结尾时会出现“131 个 SM 干坐着看 1 个 SM 跑完最后一块”的长尾现象。真实的 FA-2/FA-3 CUDA kernel 会采用<strong>逆序调度（最长的块最先发射）</strong>或把最头与最尾的块配对给同一个持久化 SM，把长尾抖动压平到最低。</p>
+  </div>
+
+  <!-- Interactive Widget 2: HBM I/O & Memory Comparator -->
+  <section class="widget" id="c11-demo2">
+    <span class="widget-kicker">交互对比器 · I/O 与显存</span>
+    <h3>HBM 读写量与激活显存对比：Standard vs FlashAttention</h3>
+    <p class="widget-desc">拖动序列长度 <var>N</var>（512 → 65,536），切换 GPU 单 SM 可用 SRAM 大小与头维度，直观感受 <var>O</var>(<var>N</var>²) 与 <var>O</var>(<var>N</var>²<var>d</var>²/<var>M</var>) 在 I/O 上的差距，以及反向激活显存 <var>O</var>(<var>N</var>²) 与 <var>O</var>(<var>N</var>) 的天壤之别。</p>
+
+    <div class="widget-controls">
+      <label>序列长度 N：<span class="c11-val-pill" id="c11-lbl-n">8,192</span>
+        <input type="range" id="c11-n" min="0" max="7" step="1" value="4">
+      </label>
+      <label>单 SM 可用 SRAM
+        <select id="c11-sram">
+          <option value="228" selected>H100 (228 KB / SM)</option>
+          <option value="164">A100 (164 KB / SM)</option>
+          <option value="96">保守 / 双缓冲 (96 KB / SM)</option>
+        </select>
+      </label>
+      <label>头维度 d_h
+        <select id="c11-dh">
+          <option value="64" selected>64（GPT-2 / FA-1 经典）</option>
+          <option value="128">128（Llama 3 / 现代主流）</option>
+        </select>
+      </label>
+      <label>头数 n_h
+        <select id="c11-nh">
+          <option value="1">1 头</option>
+          <option value="12">12 头（GPT-2）</option>
+          <option value="32" selected>32 头（Llama 3 8B）</option>
+        </select>
+      </label>
+      <label class="c11-chk">
+        <input type="checkbox" id="c11-unfused" checked>
+        <span>含未融合 Mask + Dropout</span>
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c11-subhdr" style="margin-top:0;">① 前向单层 HBM 总读写量（BF16，线性比例）</div>
+      <div class="c11-io-bars" id="c11-io-bars"></div>
+
+      <div class="c11-subhdr">② 为反向传播保存的注意力激活显存（单层，BF16 <var>P</var> vs FP32 <var>L</var>）</div>
+      <div class="c11-io-bars" id="c11-mem-bars"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card" id="c11-st-tile">
+        <small>分块尺寸 (B_c, B_r)</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c11-st-ioratio">
+        <small>FA-2 相对标准减少 I/O</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c11-st-stdmem">
+        <small>标准 32 层 P 显存</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c11-st-famem">
+        <small>FA 32 层 L 显存</small>
+        <strong>—</strong>
+      </div>
+    </div>
+    <p class="widget-note" id="c11-io-note">注：为保持对称比较，FA-1 设外循环 <var>B</var><sub><var>c</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>r</var></sub> = min(<var>B</var><sub><var>c</var></sub>, <var>d</var>)；FA-2 调换外内循环，设外循环 <var>B</var><sub><var>r</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>c</var></sub> = min(<var>B</var><sub><var>r</var></sub>, <var>d</var>)（工程实现常取 2 的幂次并结合寄存器调优）。标准裸算为 4<var>Nd</var>+4<var>N</var>²，含未融合 Mask+Dropout 为 4<var>Nd</var>+8<var>N</var>²（暂未计入 Causal 跳过右上三角带来的 ~2× 折减）。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">11.4</span>反向 Recomputation 与 FlashAttention-3 演进</h2>
+
+  <p>前向结束时，我们没存 <var>S</var> 也没存 <var>P</var>，只存了一根长度仅 <var>N</var> 的 FP32 向量 <code>L</code>（称为 <strong>logsumexp</strong>）：</p>
+
+  <div class="eq">
+    <var>L</var><sub><var>i</var></sub> = <var>m</var><sub><var>i</var></sub> + ln(<var>l</var><sub><var>i</var></sub>) &nbsp;&nbsp; ⇒ &nbsp;&nbsp;
+    <var>P</var><sub><var>ij</var></sub> = <span class="frac"><span>exp(<var>S</var><sub><var>ij</var></sub> − <var>m</var><sub><var>i</var></sub>)</span><span><var>l</var><sub><var>i</var></sub></span></span> = <span class="hl-a">exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>)</span>
+    <span class="eq-note">把两个统计量 (<var>m</var><sub><var>i</var></sub>, <var>l</var><sub><var>i</var></sub>) 合并成唯一 1 个标量 <var>L</var><sub><var>i</var></sub>！</span>
+  </div>
+
+  <p>反向传播时，FlashAttention 使用了经典的 <strong>Recomputation（重计算 / 局部激活检查点）</strong>：逐块把 <var>Q</var><sub><var>i</var></sub>, <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>, <var>O</var><sub><var>i</var></sub>, d<var>O</var><sub><var>i</var></sub> 读进 SRAM，<strong>当场再算一遍</strong> <var>S</var><sub><var>ij</var></sub> = <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup> / √<var>d</var>，立刻用 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>) 还原出注意力权重块（若有 Dropout，只需存下随机数种子，当场重新生成同一份掩码，同样零 <var>O</var>(<var>N</var>²) 显存！）。随后预先算出每行标量 <var>D</var><sub><var>i</var></sub> = rowsum(d<var>O</var><sub><var>i</var></sub> ⊙ <var>O</var><sub><var>i</var></sub>)，利用 Softmax 反向公式 d<var>S</var><sub><var>ij</var></sub> = <var>P</var><sub><var>ij</var></sub> ⊙ (d<var>O</var><sub><var>i</var></sub><var>V</var><sub><var>j</var></sub><sup>⊤</sup> − <var>D</var><sub><var>i</var></sub>) 在片上直接算出 d<var>Q</var><sub><var>i</var></sub>, d<var>K</var><sub><var>j</var></sub>, d<var>V</var><sub><var>j</var></sub> 并累加回 HBM。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉 · 为什么“多算一遍”反而更快？</div>
+    <p>这恰恰体现了现代 GPU 的算力-带宽剪刀差：在 H100 上，重算一次 <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup> 的 Tensor Core 时间极其短暂；而把一个 <var>N</var> × <var>N</var> 的 <var>P</var> 矩阵写进 HBM 再读回来，慢了足足一个数量级。用“几乎白送”的额外 FLOPs 换掉极其昂贵的 HBM I/O，就是 IO-Aware 算法最迷人的反直觉之处。</p>
+  </div>
+
+  <h3>从 FA-1 到 FA-2、FA-3：榨干每一代 GPU 硬件</h3>
+
+  <p>核心数学早在 FA-1 就已定型，后续两代则是不断贴紧新一代 GPU 硬件特性的极致系统工程：</p>
+  <ul>
+    <li><strong>FlashAttention-2 (2023)：</strong>① 把除以 <var>l</var><sub><var>i</var></sub> 推迟到循环结束，大幅削减<strong>非矩阵乘法（non-matmul）FLOPs</strong>——在 A100 上，FP16/BF16 矩阵乘高达 312 TFLOPS，而普通 FP32 标量算力只有 19.5 TFLOPS（相差 <strong>16 倍</strong>！），少做一点点指数/除法收益惊人；② 调换为外循环 <var>Q</var>、内循环 <var>K, V</var>，实现沿序列维度的并行；③ 在单个 Thread Block 内改用 <strong>Split-Q</strong> 分配给不同 Warp，避免 FA-1 中 Split-K 造成的共享内存跨 Warp 同步开销。在 A100 上可达约 50–73% 的理论算力利用率。</li>
+    <li><strong>FlashAttention-3 (2024，针对 Hopper / H100)：</strong>把 FA-2 直接搬到 H100 上利用率会掉到 ~35%，因为 FA-2 是同步阻塞式执行，没用上 Hopper 的新硬件指令。FA-3 引入三大绝招：① <strong>Warp 分工与异步重叠</strong>：利用 H100 的 Tensor Memory Accelerator (TMA) 硬件引擎让 Producer 线程组异步从 HBM 搬数据，同时 Consumer 线程组用 WGMMA 异步算矩阵乘；② <strong>Ping-Pong 流水线</strong>：让一个线程组算 Softmax 时，另一个线程组刚好在跑 GEMM，彻底掩盖低速 Softmax 延迟；③ <strong>FP8 块级量化 + Incoherent Processing</strong>：先用随机正交 Hadamard 变换把 <var>Q, K, V</var> 里的极端离群值“打散抹平”（正交矩阵不改变内积 <var>QK</var><sup>⊤</sup>！），再做 FP8 计算，在保持低误差的同时把 H100 吞吐推向接近 1.2 PFLOPS（FP8）。</li>
+  </ul>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>版本（年份）</th>
+          <th>目标硬件</th>
+          <th>外 / 内循环</th>
+          <th>并行维度</th>
+          <th>核心系统创新</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>FlashAttention-1</strong><br><small>2022</small></td>
+          <td>Ampere (A100)</td>
+          <td>外 K,V · 内 Q</td>
+          <td>Batch × Heads</td>
+          <td>Tiling + Online Softmax + 反向重算 <code>logsumexp</code>，消除 <var>O</var>(<var>N</var>²) HBM 读写。</td>
+        </tr>
+        <tr>
+          <td><strong>FlashAttention-2</strong><br><small>2023</small></td>
+          <td>Ampere (A100)</td>
+          <td><strong>外 Q · 内 K,V</strong></td>
+          <td>Batch × Heads × <strong>SeqLen</strong></td>
+          <td>延迟除以 <var>l</var> 削减非矩阵 FLOPs；Split-Q Warp 分工消除共享内存同步。</td>
+        </tr>
+        <tr>
+          <td><strong>FlashAttention-3</strong><br><small>2024</small></td>
+          <td>Hopper (H100)</td>
+          <td>外 Q · 内 K,V（异步）</td>
+          <td>Warp-Group 异步流水</td>
+          <td>TMA + WGMMA Producer-Consumer 重叠；Ping-Pong 掩盖 Softmax；FP8 + Hadamard 抗离群值。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout paper">
+    <div class="callout-title">串联 · FlashAttention 和第 10 章的 GQA / MLA 是什么关系？</div>
+    <p>它们解决的是<strong>互补的两个问题</strong>：GQA 和 MLA 改的是<strong>模型架构</strong>（减少 Decode 时需要存、读的 KV Cache），而 FlashAttention 改的是<strong>底层算子实现</strong>（消除训练和 Prefill 时 <var>N</var>×<var>N</var> 中间矩阵的 HBM 读写）。两者天然叠加：Llama 3 用“GQA-8 + FlashAttention”，DeepSeek-V2 在训练与 Prefill 用“MLA 朴素展开 + FlashAttention”，而在 Decode 阶段，由于 <var>Q</var> 长度只有 1，单纯按 <var>Q</var> 并行喂不饱 SM，工程上会换用沿 <var>K, V</var> 长度切分的 <strong>FlashDecoding</strong> 或专为 MLA 矩阵吸收定制的 <strong>FlashMLA</strong> kernel。</p>
+  </div>
+
+  <h2 id="s5"><span class="sec-tag">11.5</span>第 02 篇总对照：从 GPT-2 → LLaMA → DeepSeek-V2 逐层升级表</h2>
+
+  <p>至此，第 02 篇（第 7–11 章）的全部现代 Transformer 架构升级已经全部拼装完毕。下面这张总对照表把每一处改动对应的模块、权重是否可复用、以及对显存与速度的真实影响一次拉齐，方便你在阅读论文或改写模型代码时随时查阅：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl c11-cap-tbl">
+      <thead>
+        <tr>
+          <th>组件 / 对应章</th>
+          <th>GPT-2（2019 基线）</th>
+          <th>Llama 3（2024 Dense）</th>
+          <th>DeepSeek-V2（2024 MoE）</th>
+          <th>旧权重能否复用？</th>
+          <th>显存与速度实际影响</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>归一化</strong><br><small>第 7 章</small></td>
+          <td>Pre-LN <code>LayerNorm</code>（含均值减法与偏置 β）</td>
+          <td>Pre-LN <code>RMSNorm</code>（无均值、无偏置）</td>
+          <td>Pre-LN <code>RMSNorm</code> + 潜在向量 <var>c</var><sup><var>Q</var></sup>, <var>c</var><sup><var>KV</var></sup> 后额外 <code>RMSNorm</code></td>
+          <td><span class="c11-tag-no">否</span><br><small>需从头训或微调</small></td>
+          <td>省去均值归约与 1 次访存，Norm 算子提速约 10–30%，训练更稳。</td>
+        </tr>
+        <tr>
+          <td><strong>位置编码</strong><br><small>第 8 章</small></td>
+          <td>可学习绝对位置 Embedding（<code>wpe</code>，上限 1,024）</td>
+          <td>RoPE（<code>θ = 500,000</code>），作用于 Q、K</td>
+          <td><strong>Decoupled RoPE</strong>（仅 64 维位置分支，内容分支无 RoPE）</td>
+          <td><span class="c11-tag-no">否</span><br><small>改变 Q/K 几何</small></td>
+          <td>零额外参数，天然注入相对位置；DeepSeek 解耦版使矩阵吸收成为可能。</td>
+        </tr>
+        <tr>
+          <td><strong>长上下文扩展</strong><br><small>第 9 章</small></td>
+          <td>无（硬截断在 1K）</td>
+          <td>大底数 ABF + 长文继续预训练（8K → 128K）</td>
+          <td>YaRN 作用于 <var>k</var><sup><var>R</var></sup>（<var>s</var>=40，仅 1,000 步 32K 续训 → 128K）</td>
+          <td><span class="c11-tag-mid">部分</span><br><small>续训复用原权重</small></td>
+          <td>无需从零重训长文，极低算力把 Context Window 推至 128K。</td>
+        </tr>
+        <tr>
+          <td><strong>Attention 结构</strong><br><small>第 10 章</small></td>
+          <td>MHA（每 Q 头配独立 KV）</td>
+          <td><strong>GQA-8</strong>（8B/70B/405B 全系 8 组 KV，<var>d</var><sub><var>h</var></sub>=128）</td>
+          <td><strong>MLA</strong>（128 头，<var>d</var><sub><var>c</var></sub>=512, <var>d</var><sub><var>c</var></sub>′=1536, <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>=64）</td>
+          <td><span class="c11-tag-mid">可转</span><br><small>GQA 可 Mean Pool + 5% Uptrain；MLA 需重训/转换</small></td>
+          <td>Llama 3 KV 省 4–16×；DeepSeek-V2 MLA 比同配 MHA 省 <strong>98.2%</strong>（叠 6-bit 比 DS-67B 省 <strong>93.3%</strong>，吞吐 5.76×）。</td>
+        </tr>
+        <tr>
+          <td><strong>Attention 算子</strong><br><small>第 11 章</small></td>
+          <td>朴素 3-kernel（写回 <var>N</var>×<var>N</var> 的 <var>S, P</var>）</td>
+          <td>FlashAttention-2 / SDPA（训练 &amp; Prefill）</td>
+          <td>训练/Prefill 朴素 + FA；Decode 矩阵吸收 + 专用 kernel</td>
+          <td><span class="c11-tag-ok">完全复用</span><br><small>数学等价，零改动</small></td>
+          <td>激活显存从 <var>O</var>(<var>N</var>²) 降至 <var>O</var>(<var>N</var>)，训练与 Prefill 加速 2–4×。</td>
+        </tr>
+        <tr>
+          <td><strong>FFN / 激活</strong><br><small>第 7 / 17 章</small></td>
+          <td>2 矩阵 MLP + <code>GELU</code>（4<var>d</var>）</td>
+          <td>3 矩阵 <strong>SwiGLU</strong>（8B: 14,336 ≈ 3.5<var>d</var>）</td>
+          <td><strong>DeepSeekMoE</strong>（第 1 层 Dense；2–60 层：2 共享 + 160 路由，Top-6，专家内 SwiGLU）</td>
+          <td><span class="c11-tag-no">否</span><br><small>MoE 可 Upcycling 复用 Dense</small></td>
+          <td>SwiGLU 同算力更强；DeepSeekMoE 总参 236B 仅激活 21B，训练省 42.5%。</td>
+        </tr>
+        <tr>
+          <td><strong>Linear Bias</strong><br><small>第 7 章</small></td>
+          <td>全部开启（<code>bias=True</code>）</td>
+          <td>关闭（<code>bias=False</code>）</td>
+          <td>关闭（<code>bias=False</code>）</td>
+          <td><span class="c11-tag-no">否</span></td>
+          <td>精简代码与微弱显存，配合 Pre-RMSNorm 改善大模型训练稳定性。</td>
+        </tr>
+        <tr>
+          <td><strong>Tokenizer &amp; 词表</strong><br><small>第 2 章</small></td>
+          <td>BBPE，50,257（Weight Tying）</td>
+          <td>tiktoken BPE，<strong>128K</strong>（8B/70B/405B 不绑定）</td>
+          <td>BBPE，<strong>100K</strong>（不绑定）</td>
+          <td><span class="c11-tag-no">否</span></td>
+          <td>更高压缩率（Llama 3 英文 3.17 → 3.94 字符/Token），同算力读更多文本、缩短解码步数。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>看一眼最右面两列：从 GPT-2 到 DeepSeek-V2，现代 LLM 的架构演进本质上是一场围绕 <strong>“硬件带宽、训练稳定性、以及激活参数比”</strong> 的精密协同工程。接下来，我们要踏入<strong>第 03 篇：Scaling Laws 与预训练方法</strong>——架构图纸已经定稿，手里握着固定一笔动辄千万美元的 GPU 算力，该训一个多大的模型、准备多少 Token、又该怎么避免训到一半 Loss 炸掉？第 12 章见。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>瓶颈在搬运不在乘法：</strong>GPU 片上 SRAM 容量仅几十 MB（每 SM ~164–228 KB），但带宽比 HBM（2.0–3.35 TB/s）快约 10 倍。标准 Attention 反复把 <var>N</var>×<var>N</var> 的 <var>S, P</var> 写回 HBM（4<var>Nd</var> + 4<var>N</var>² 至 8<var>N</var>²），造成严重 Memory-Bound 与 <var>O</var>(<var>N</var>²) 显存爆炸。</li>
+      <li><strong>Online Softmax 实现单遍精确融合：</strong>借助运行最大值 <var>m</var> 与缩放因子 <var>α</var> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) ∈ (0, 1]，每遇到更大的新块就同步修正旧分母 <var>l</var> 与未归一化输出 <var>õ</var>，最后仅除一次，结果与标准 Softmax 数学完全等价。</li>
+      <li><strong>Tiling 与循环顺序：</strong>把 <var>Q, K, V</var> 切成 <var>B</var><sub><var>r</var></sub>×<var>d</var> 与 <var>B</var><sub><var>c</var></sub>×<var>d</var> 小块在 SRAM 内融合计算，HBM 访问降至 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)。FA-2 将外循环改为 <var>Q</var>、内循环改为 <var>K, V</var>，让 <var>Õ</var><sub><var>i</var></sub> 全程驻留片上，消除了中间写回并解锁沿序列维度的并行。</li>
+      <li><strong>Recomputation 与 Hopper 演进：</strong>前向只保存 <var>O</var>(<var>N</var>) 的 <code>logsumexp</code> <var>L</var><sub><var>i</var></sub> = <var>m</var><sub><var>i</var></sub> + ln(<var>l</var><sub><var>i</var></sub>)，反向在 SRAM 中重算 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>)，用廉价 FLOPs 换掉昂贵 I/O；FA-3 进一步利用 Hopper 的 TMA/WGMMA 异步重叠、Ping-Pong 流水线与 FP8 Hadamard 变换榨干 H100 算力。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 Online Softmax 中，如果第 1 块全是极端负数（如 <code>[−100, −99]</code>），第 2 块是 <code>[50, 51]</code>，更新时会发生上溢或 0/0 吗？</summary>
+      <div class="q-ans"><strong>不会上溢也不会 0/0。</strong>第 1 块后 <var>m</var><sub>1</sub> = −99，所有指数自变量都 ≤ 0。到第 2 块时，<var>m</var><sub>2</sub> = 51，修正因子 <var>α</var> = exp(−99 − 51) = exp(−150) ≈ 7.2×10<sup>−66</sup>（在 FP32 下安全下溢为极小数或 0），第 1 块微不足道的权重被直接清零；而第 2 块里 51 对应 exp(0) = 1，所以分母 <var>l</var><sub>2</sub> ≥ 1，绝不会出现 0/0。</div>
+    </details>
+    <details>
+      <summary>2. 如果某款新架构强行把单头维度 <var>d</var><sub><var>h</var></sub> 从 128 拉大到 1,024（同时 SRAM 容量 <var>M</var> 不变），FlashAttention 的 I/O 优势会发生什么变化？</summary>
+      <div class="q-ans">根据定理 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)，HBM 流量与 <var>d</var>² 成正比！在 H100 上 <var>M</var> ≈ 116K BF16 元素：当 <var>d</var> = 64 时 <var>d</var>²/<var>M</var> ≈ 0.035（省非常多）；当 <var>d</var> = 1,024 时 <var>d</var>²/<var>M</var> ≈ 9，单行 <var>K</var> 就占 2 KB，SRAM 几乎装不下多少行，分块 <var>B</var><sub><var>c</var></sub> 暴跌，FlashAttention 会频繁重复搬运 <var>K, V</var>，甚至退化到比标准 Attention 更多 I/O。这也是主流 FlashAttention 高度优化 <var>d</var><sub><var>h</var></sub> ≤ 256（以及第 10 章 MLA 在训练/Prefill 把头维保持在 192 而非 576）的底层硬件原因。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 FlashAttention-2 在“Batch Size = 1、序列长度 N = 64K”的长文训练上，比 FlashAttention-1 快得尤其明显？</summary>
+      <div class="q-ans">FA-1 只在 <code>batch_size × num_heads</code> 两个维度上分配 Thread Block。当 <code>batch_size = 1</code>、<code>num_heads = 32</code> 时，总共只有 32 个 Block，而 H100 有 132 个 SM，超过 75% 的 SM 都在空转！FA-2 把外循环换成 <var>Q</var> 后，可以把 64K 切成几百个独立的 <var>Q</var><sub><var>i</var></sub> 块一起并行（<code>1 × 32 × 512 = 16,384</code> 个 Block），瞬间把整张 GPU 的所有 SM 塞满。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md" target="_blank" rel="noopener">DeepSeek-V2 (2024，总对照表核对)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 (2024，总对照表核对)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1805.02867" target="_blank" rel="noopener">Online Normalizer Calculation for Softmax (Milakov &amp; Gimelshein, 2018)</a>
+      <a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness (Dao et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2307.08691" target="_blank" rel="noopener">FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning (Dao, 2023)</a>
+      <a href="https://arxiv.org/abs/2407.08608" target="_blank" rel="noopener">FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision (Shah et al., 2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { fmtBytes } = window.BookUI;
+  const $ = id => document.getElementById(id);
+
+  /* ===================== Widget 1: Chunked Online Softmax ===================== */
+  const SM_PRESETS = {
+    late:  { s: [1.0, 2.0, 0.5, 1.5, 4.0, 3.0],   v: [2.0, 0.0, 4.0, 1.0, 3.0, 1.0] },
+    early: { s: [4.5, 3.2, 1.0, 2.1, 0.5, 1.4],   v: [1.0, 3.0, 2.0, 4.0, 0.0, 2.0] },
+    huge:  { s: [90.0, 91.0, 89.0, 88.0, 95.0, 92.0], v: [2.0, 1.0, 3.0, 0.0, 4.0, 2.0] },
+  };
+  let smData = { s: [...SM_PRESETS.late.s], v: [...SM_PRESETS.late.v] };
+  let smStep = 0; // 0: blk1, 1: blk2, 2: blk3, 3: finalize
+
+  function computeOnlineTrace(s, v) {
+    // Naive global softmax
+    const gMax = Math.max(...s);
+    const gEx = s.map(x => Math.exp(x - gMax));
+    const gSum = gEx.reduce((a, b) => a + b, 0);
+    const gW = gEx.map(x => x / gSum);
+    const gOut = gW.reduce((a, w, i) => a + w * v[i], 0);
+
+    const trace = [];
+    let m = -Infinity, l = 0, oTilde = 0;
+    for (let b = 0; b < 3; b++) {
+      const bs = [s[b*2], s[b*2+1]];
+      const bv = [v[b*2], v[b*2+1]];
+      const bMax = Math.max(...bs);
+      const mOld = m;
+      const mNew = Math.max(mOld, bMax);
+      const alpha = (b === 0) ? 0 : Math.exp(mOld - mNew);
+      const pTilde = bs.map(x => Math.exp(x - mNew));
+      const pSum = pTilde[0] + pTilde[1];
+      const lOld = l;
+      const lNew = lOld * alpha + pSum;
+      const oOld = oTilde;
+      const pv = pTilde[0] * bv[0] + pTilde[1] * bv[1];
+      const oNew = oOld * alpha + pv;
+      const jumped = (b > 0 && mNew > mOld);
+      trace.push({ b, bs, bv, mOld, mNew, alpha, pTilde, pSum, lOld, lNew, oOld, oNew, pv, oHat: oNew / lNew, jumped });
+      m = mNew; l = lNew; oTilde = oNew;
+    }
+    return { gMax, gSum, gW, gOut, trace };
+  }
+
+  const f4 = x => Number.isFinite(x) ? x.toFixed(4) : '−∞';
+  const f6 = x => Number.isFinite(x) ? x.toFixed(6) : '−∞';
+
+  function renderSm() {
+    const { s, v } = smData;
+    const { gMax, gW, gOut, trace } = computeOnlineTrace(s, v);
+    const isFinal = smStep === 3;
+    const cur = trace[Math.min(2, smStep)];
+
+    // Render 3 blocks
+    let blkHtml = '';
+    for (let b = 0; b < 3; b++) {
+      const i0 = b * 2, i1 = b * 2 + 1;
+      let cls = 'c11-blk';
+      let tag = '待读入';
+      if (isFinal) { cls += ' is-done'; tag = '已处理 ✓'; }
+      else if (b < smStep) { cls += ' is-done'; tag = cur.jumped ? `已 ×${f4(cur.alpha)}` : '已累加'; }
+      else if (b === smStep) { cls += cur.jumped ? ' is-jump' : ' is-cur'; tag = cur.jumped ? '新最大值!' : '当前在 SRAM'; }
+      else { cls += ' is-future'; }
+      const seenMax = cur.mNew;
+      const m0 = (!isFinal && b <= smStep || isFinal) && s[i0] === seenMax;
+      const m1 = (!isFinal && b <= smStep || isFinal) && s[i1] === seenMax;
+      blkHtml += `<div class="${cls}">
+        <div class="c11-blk-hd"><span>块 ${b+1}</span><span>${tag}</span></div>
+        <div class="c11-kv-line ${m0 ? 'is-max' : ''}"><span>s<sub>${i0}</sub> = ${s[i0].toFixed(1)}</span><span>v<sub>${i0}</sub> = ${v[i0].toFixed(1)}</span></div>
+        <div class="c11-kv-line ${m1 ? 'is-max' : ''}"><span>s<sub>${i1}</sub> = ${s[i1].toFixed(1)}</span><span>v<sub>${i1}</sub> = ${v[i1].toFixed(1)}</span></div>
+      </div>`;
+    }
+    $('c11-blocks').innerHTML = blkHtml;
+
+    // Render state cards
+    const alphaStr = (smStep === 0) ? '0（首块）' : f6(cur.alpha);
+    const cells = [
+      { k: 'm_old', val: f4(cur.mOld), cls: '' },
+      { k: 'm_new', val: f4(cur.mNew), cls: cur.jumped && !isFinal ? 'is-warn' : 'is-hi' },
+      { k: 'α = exp(m_old−m_new)', val: isFinal ? '—（已全部对齐）' : alphaStr, cls: cur.jumped && !isFinal ? 'is-warn' : '' },
+      { k: '分母 l_new', val: f6(cur.lNew), cls: isFinal ? 'is-hi' : '' },
+      { k: '未归一化 õ_new', val: f6(cur.oNew), cls: isFinal ? 'is-hi' : '' },
+      { k: isFinal ? '最终 o = õ / l' : '当前暂估 ô = õ/l', val: f6(cur.oHat), cls: isFinal ? 'is-hi' : '' },
+    ];
+    $('c11-states').innerHTML = cells.map(c =>
+      `<div class="c11-cell ${c.cls}"><small>${c.k}</small><strong>${c.val}</strong></div>`
+    ).join('');
+
+    // Formula box
+    const fb = $('c11-formula');
+    fb.classList.toggle('is-warn', !isFinal && cur.jumped);
+    if (smStep === 0) {
+      fb.innerHTML =
+        `p̃ = [exp(${s[0].toFixed(1)}−${cur.mNew.toFixed(1)}), exp(${s[1].toFixed(1)}−${cur.mNew.toFixed(1)})] = [${f4(cur.pTilde[0])}, ${f4(cur.pTilde[1])}]<br>` +
+        `l₁ = 0 + (${f4(cur.pTilde[0])} + ${f4(cur.pTilde[1])}) = <b>${f6(cur.lNew)}</b> &nbsp;|&nbsp; õ₁ = ${f4(cur.pTilde[0])}×${v[0].toFixed(1)} + ${f4(cur.pTilde[1])}×${v[1].toFixed(1)} = <b>${f6(cur.oNew)}</b>`;
+    } else if (!isFinal) {
+      const note = cur.jumped
+        ? `<strong style="color:var(--warm)">最大值从 ${cur.mOld.toFixed(1)} 跳升到 ${cur.mNew.toFixed(1)}！旧账统一乘上 α = exp(${(cur.mOld-cur.mNew).toFixed(1)}) = ${f6(cur.alpha)}：</strong><br>`
+        : `未出现更大值（m 保持 ${cur.mNew.toFixed(1)}），α = exp(0) = 1.0000，直接累加：<br>`;
+      fb.innerHTML = note +
+        `p̃ = [${f4(cur.pTilde[0])}, ${f4(cur.pTilde[1])}] &nbsp;(指数自变量均 ≤ 0)<br>` +
+        `l<sub>${smStep+1}</sub> = ${f4(cur.alpha)} × ${f4(cur.lOld)} + ${f4(cur.pSum)} = <b>${f6(cur.lNew)}</b> &nbsp;|&nbsp; õ<sub>${smStep+1}</sub> = ${f4(cur.alpha)} × ${f4(cur.oOld)} + ${f4(cur.pv)} = <b>${f6(cur.oNew)}</b>`;
+    } else {
+      const diff = Math.abs(cur.oHat - gOut);
+      fb.innerHTML =
+        `全部 3 块扫描完毕，执行唯一一次除法：<br>` +
+        `o<sub>online</sub> = õ₃ / l₃ = ${f6(cur.oNew)} / ${f6(cur.lNew)} = <b style="color:var(--accent-dark)">${cur.oHat.toFixed(8)}</b><br>` +
+        `o<sub>naive</sub> &nbsp;= (全量 Softmax，m = ${gMax.toFixed(1)}) = <b>${gOut.toFixed(8)}</b> &nbsp;|&nbsp; |o<sub>online</sub> − o<sub>naive</sub>| = <b style="color:var(--accent-dark)">${diff.toExponential(2)} (&lt; 1e−6 ✓)</b>`;
+    }
+
+    // Weight comparison bars
+    const seenCount = isFinal ? 6 : (smStep + 1) * 2;
+    const onlineW = [];
+    for (let i = 0; i < 6; i++) {
+      if (i < seenCount) onlineW.push(Math.exp(s[i] - cur.mNew) / cur.lNew);
+      else onlineW.push(0);
+    }
+    $('c11-wbars').innerHTML = s.map((sv, i) => {
+      const hO = Math.max(i < seenCount ? 2 : 0, Math.round(onlineW[i] * 56));
+      const hN = Math.max(2, Math.round(gW[i] * 56));
+      return `<div class="c11-w-col" title="x${i}=${sv.toFixed(1)} | online=${onlineW[i].toFixed(4)} | naive=${gW[i].toFixed(4)}">
+        <span>${i < seenCount ? (onlineW[i]*100).toFixed(0)+'%' : '—'}</span>
+        <div class="c11-w-pair">
+          <div class="c11-w-bar online" style="height:${hO}px"></div>
+          <div class="c11-w-bar naive" style="height:${hN}px"></div>
+        </div>
+        <span class="c11-w-lbl">s${i}</span>
+      </div>`;
+    }).join('');
+
+    const diff = Math.abs(cur.oHat - gOut);
+    $('c11-diff-lbl').textContent = isFinal
+      ? `|o_online − o_naive| = ${diff.toExponential(2)} ✓`
+      : `当前暂估偏差：${diff.toFixed(4)}`;
+
+    $('c11-step-tabs').querySelectorAll('button').forEach((b, i) => {
+      b.classList.toggle('is-active', i === smStep && !(!isFinal && cur.jumped));
+      b.classList.toggle('is-warm', i === smStep && (!isFinal && cur.jumped));
+    });
+    $('c11-prev').disabled = smStep === 0;
+    $('c11-next').disabled = smStep === 3;
+  }
+
+  $('c11-presets').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-preset]');
+    if (!btn) return;
+    const key = btn.dataset.preset;
+    $('c11-presets').querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b === btn));
+    if (key === 'rand') {
+      const r = () => Math.round((Math.random() * 5 - 0.5) * 2) / 2;
+      smData.s = [r(), r(), r(), r(), r() + 1.5, r()]; // mild bias toward late peak
+      smData.v = [0,1,2,3,4,5].map(() => Math.round(Math.random() * 8) / 2);
+    } else {
+      smData = { s: [...SM_PRESETS[key].s], v: [...SM_PRESETS[key].v] };
+    }
+    smStep = 0;
+    renderSm();
+  });
+  $('c11-step-tabs').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-step]');
+    if (!btn) return;
+    smStep = Number(btn.dataset.step);
+    renderSm();
+  });
+  $('c11-prev').addEventListener('click', () => { if (smStep > 0) { smStep--; renderSm(); } });
+  $('c11-next').addEventListener('click', () => { if (smStep < 3) { smStep++; renderSm(); } });
+  $('c11-reset').addEventListener('click', () => { smStep = 0; renderSm(); });
+  renderSm();
+
+  /* ===================== Widget 2: HBM I/O & Memory Comparator ===================== */
+  const N_STOPS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+  const BPE = 2; // BF16
+
+  function renderIO() {
+    const N = N_STOPS[Number($('c11-n').value)];
+    const sramKB = Number($('c11-sram').value);
+    const d = Number($('c11-dh').value);
+    const nh = Number($('c11-nh').value);
+    const unfused = $('c11-unfused').checked;
+
+    $('c11-lbl-n').textContent = N.toLocaleString();
+
+    const M_elem = (sramKB * 1024) / BPE;
+    const tileBig = Math.max(16, Math.ceil(M_elem / (4 * d)));
+    const tileSmall = Math.min(tileBig, d);
+    // FA-1: outer K,V (Bc = tileBig), inner Q (Br = tileSmall)
+    // FA-2: outer Q (Br = tileBig), inner K,V (Bc = tileSmall)
+    const Tc = Math.ceil(N / Math.min(N, tileBig));
+    const Tr = Math.ceil(N / Math.min(N, tileBig));
+
+    // Per-head HBM accesses (elements)
+    const stdElem = 4 * N * d + (unfused ? 8 : 4) * N * N;
+    const fa1Elem = 2 * N * d + 3 * Tc * N * d + 2 * Tc * N;
+    const fa2Elem = 2 * N * d + 2 * Tr * N * d + N;
+
+    const stdB = stdElem * nh * BPE;
+    const fa1B = fa1Elem * nh * BPE;
+    const fa2B = fa2Elem * nh * BPE;
+    const maxIO = Math.max(stdB, fa1B, fa2B);
+
+    const ioRows = [
+      { name: unfused ? '标准 (含 Mask/Drop)' : '标准 (裸 Attention)', b: stdB, cls: 'warm' },
+      { name: 'FlashAttention-1', b: fa1B, cls: 'c11-bar-blue' },
+      { name: 'FlashAttention-2', b: fa2B, cls: '' },
+    ];
+    $('c11-io-bars').innerHTML = ioRows.map(r => {
+      const w = Math.max(1.5, (r.b / maxIO) * 100);
+      return `<div class="bar-row">
+        <span>${r.name}</span>
+        <span class="bar-track"><i class="${r.cls}" style="width:${w.toFixed(1)}%"></i></span>
+        <output>${fmtBytes(r.b)}</output>
+      </div>`;
+    }).join('');
+
+    // Backward-saved activation memory (1 layer)
+    const stdMem1 = nh * N * N * BPE; // P matrix in BF16 (without dropout mask)
+    const faMem1 = nh * N * 4;        // logsumexp L in FP32
+    const memRatio = stdMem1 / faMem1;
+    const faW = Math.max(0.8, (faMem1 / stdMem1) * 100);
+    $('c11-mem-bars').innerHTML = `
+      <div class="bar-row">
+        <span>标准 P [n_h,N,N]</span>
+        <span class="bar-track"><i class="warm" style="width:100%"></i></span>
+        <output>${fmtBytes(stdMem1)}</output>
+      </div>
+      <div class="bar-row">
+        <span>FA 仅存 L [n_h,N]</span>
+        <span class="bar-track"><i style="width:${faW.toFixed(2)}%"></i></span>
+        <output>${fmtBytes(faMem1)}</output>
+      </div>`;
+
+    const setCard = (id, label, val, warn) => {
+      const el = $(id);
+      el.classList.toggle('warn', !!warn);
+      el.querySelector('small').textContent = label;
+      el.querySelector('strong').textContent = val;
+    };
+    const ioSaveRatio = stdB / fa2B;
+    setCard('c11-st-tile', `SRAM ${sramKB} KB, d=${d}`, `外块 ${tileBig} · 内块 ${tileSmall}`, false);
+    setCard('c11-st-ioratio', 'FA-2 相对标准减少 HBM 读写', `${ioSaveRatio.toFixed(2)}× 更少`, false);
+    setCard('c11-st-stdmem', `标准 32 层 P 显存（${nh} 头）`, fmtBytes(stdMem1 * 32), stdMem1 * 32 > 80e9);
+    setCard('c11-st-famem', `FA 32 层 L（缩小 ${memRatio.toFixed(0)}×）`, fmtBytes(faMem1 * 32), false);
+  }
+
+  ['c11-n', 'c11-sram', 'c11-dh', 'c11-nh', 'c11-unfused'].forEach(id => {
+    $(id).addEventListener('input', renderIO);
+    $(id).addEventListener('change', renderIO);
+  });
+  renderIO();
+})();
+</script>
+</body>
+</html>

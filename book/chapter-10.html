@@ -1,0 +1,1150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 10 章　给 KV Cache 瘦身：MQA、GQA 与 MLA · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c10-preset-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
+  .c10-custom-row { display: flex; flex-wrap: wrap; gap: 0.65rem 1rem; margin: -0.2rem 0 0.8rem; padding: 0.55rem 0.75rem; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 6px; }
+  .c10-custom-row label { display: grid; gap: 0.15rem; font-size: 0.78rem; color: var(--muted); }
+  .c10-custom-row input, .c10-custom-row select { width: 5.4rem; background: var(--surface-soft); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0.2rem 0.4rem; font: 600 0.82rem/1.3 var(--mono); }
+  .c10-bar-list { margin-bottom: 0.75rem; }
+  .c10-bar-list .bar-row { grid-template-columns: 8.6rem minmax(0, 1fr) 7.4rem; }
+  .c10-bar-track-blue { background: var(--blue) !important; }
+  .c10-bar-track-gold { background: var(--gold) !important; }
+  .c10-mini-tbl { width: 100%; border-collapse: collapse; font-size: 0.79rem; margin-top: 0.6rem; }
+  .c10-mini-tbl th, .c10-mini-tbl td { padding: 0.36rem 0.5rem; border-bottom: 1px solid var(--line); text-align: left; }
+  .c10-mini-tbl th { font-size: 0.74rem; color: var(--muted); background: var(--surface-soft); }
+  .c10-mini-tbl td.num, .c10-mini-tbl th.num { text-align: right; font-family: var(--mono); }
+  .c10-mini-tbl tr.is-hi td { background: var(--tint); font-weight: 600; color: var(--accent-dark); }
+  .c10-step-tabs { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  .c10-step-eq { margin: 0.55rem 0 0.75rem; padding: 0.75rem 0.95rem; background: var(--surface-soft); border-left: 3.5px solid var(--accent); border-radius: 0 6px 6px 0; text-align: center; font: 0.98rem/1.85 var(--serif); overflow-x: auto; }
+  .c10-step-eq.is-warn { background: var(--warm-bg); border-left-color: var(--warm); }
+  .c10-step-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.4rem; margin-bottom: 0.3rem; }
+  .c10-step-head strong { font-family: var(--serif); font-size: 1.02rem; color: var(--ink); }
+  .c10-step-badge { font: 700 0.72rem/1.4 var(--mono); padding: 0.1rem 0.45rem; border-radius: 4px; background: var(--tint); color: var(--accent-dark); border: 1px solid var(--tint-border); }
+  .c10-step-badge.is-warn { background: var(--warm-bg); color: var(--warm); border-color: var(--warm-border); }
+  .c10-step-explain { margin: 0.55rem 0 0; font-size: 0.87rem; line-height: 1.75; color: var(--ink-soft); }
+  .c10-dtype-group { display: inline-flex; gap: 0.25rem; }
+  .c10-val-pill { font: 700 0.78rem/1 var(--mono); color: var(--accent-dark); }
+  @media (max-width: 640px) {
+    .c10-bar-list .bar-row { grid-template-columns: 6.2rem minmax(0, 1fr) 5.8rem; font-size: 0.73rem; }
+  }
+</style>
+</head>
+<body data-chapter="10">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 02 篇 · 第 10 章</div>
+    <h1>给 KV Cache 瘦身：MQA、GQA 与 MLA</h1>
+    <p class="lead-q"><strong>核心问题：</strong>为什么上下文一长、并发一高，GPU 算力明明很闲，生成速度却卡得要命？</p>
+    <p class="ch-intro">模型读完一份 32K Token 的合同，刚回答了一个“会”。为了接着写出依据，它还要把合同再读一遍吗？从第 6 章的 KV Cache 出发，算清一次 Decode 要搬多少数据，再比较 MHA、MQA、GQA 和 MLA 各自在缓存里留下了什么。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 3、6、8、9 章</b></span>
+      <span>代表模型：<b>Llama 3、DeepSeek-V2</b></span>
+      <span><a href="#calculator">KV Cache 计算器 ↓</a></span>
+      <span><a href="#steps">矩阵吸收推演 ↓</a></span>
+    </div>
+  </div>
+
+  <p>在第 9 章里，我们刚刚用位置插值与 YaRN 把模型的 Context Window 拉到了 128K 甚至 1M。但如果你把一份 32K Token 的合同真正喂给一台 80 GB 显存的 GPU，很快就会撞上一堵完全不同的墙：<strong>模型“看得懂”那么长，却“装不下、也读不动”那么长。</strong></p>
+
+  <p>回到开头的场景：模型已经读完 32,768 个 Token 的合同，吐出第一个字“会”。有了第 6 章介绍的 Key-Value Cache (KV Cache)，它确实不需要把 32K Token 重新过一遍 Transformer——每一层前面算好的 K 和 V 向量都躺在显存里。但每当它生成下一个字（例如“。”→“根”→“据”→“第”），GPU 仍然必须把这 32K Token 对应的<strong>全部 KV Cache 从 High Bandwidth Memory (HBM) 重新读进计算单元一遍</strong>。读完合同只要 1 次，写出 500 字依据却要把那堆缓存搬运 500 次。</p>
+
+  <h2 id="s1"><span class="sec-tag">10.1</span>Memory-Bound：Decode 阶段的 Roofline 直觉</h2>
+
+  <p>衡量一个算子究竟是“算不过来”（Compute-Bound）还是“搬不过来”（Memory-Bound），计算机体系结构里最趁手的尺子是 <strong>Arithmetic Intensity（算术强度）</strong>：每从显存搬运 1 字节数据，芯片能做多少次浮点运算（FLOPs）。</p>
+
+  <div class="eq">
+    Arithmetic Intensity = <span class="frac"><span>总浮点运算量 (FLOPs)</span><span>HBM 总读写字节数 (Bytes)</span></span>
+    <span class="eq-note">单位：FLOPs / byte。把它与 GPU 的硬件“脊点（Ridge Point）”一比，瓶颈立现。</span>
+  </div>
+
+  <p>以一块主流的 NVIDIA H100 SXM (80 GB) 为例：其 Brain Float 16 (BF16) Tensor Core 稠密（无稀疏性）峰值算力约为 <strong>989 TFLOPS</strong>（9.89 × 10<sup>14</sup> FLOPs/s），HBM3 显存带宽约为 <strong>3.35 TB/s</strong>（3.35 × 10<sup>12</sup> B/s）。两者相除，就得到它的脊点：</p>
+
+  <div class="eq">
+    <var>I</var><sub>ridge</sub> = <span class="frac"><span>989 × 10<sup>12</sup> FLOPs/s</span><span>3.35 × 10<sup>12</sup> B/s</span></span> ≈ <span class="hl-w">295 FLOPs / byte</span>
+    <span class="eq-note">凡是算术强度低于 295 的算子，Tensor Core 都在干等数据；只有超过 295，GPU 才算吃满算力。</span>
+  </div>
+
+  <h3>亲手算一遍：Prefill vs Decode</h3>
+
+  <p>先看一次<strong>线性层矩阵乘法</strong>：假设权重矩阵 <var>W</var> 含 <var>P</var> 个参数，以 BF16（每元素 2 字节）存储，占 2<var>P</var> 字节。一次前向同时处理 <var>T</var> 个 Token（乘加各算 1 FLOP，共 2<var>P</var><var>T</var> FLOPs）。当 <var>T</var> 远小于隐藏维度时，搬运量几乎全是读权重 2<var>P</var> 字节，因此算术强度约等于 <var>T</var> FLOPs/byte。在 <strong>Prefill</strong> 阶段，整份合同 32,768 个 Token 并行进入，<var>T</var> 动辄数千上万，远超 295，稳稳落在 Compute-Bound 区；而在 <strong>Decode</strong> 阶段，如果 Batch Size <var>B</var> = 1，每步只进 1 个 Token，算术强度跌到区区 <strong>1 FLOP/byte</strong>——哪怕把 <var>B</var> 拉到 64，也才 64 FLOPs/byte，仍有近八成算力空转。</p>
+
+  <p>再看<strong>Attention 内部的点积 <var>QK</var><sup>⊤</sup> 与加权和 <var>PV</var></strong>——这里的情况甚至比线性层更残酷！设每层有 <var>n</var><sub><var>h</var></sub> 个 Query 头、<var>n</var><sub><var>kv</var></sub> 组 KV 头，每组服务 <var>g</var> = <var>n</var><sub><var>h</var></sub> / <var>n</var><sub><var>kv</var></sub> 个 Query 头，单头维度为 <var>d</var><sub><var>h</var></sub>。在 Decode 第 <var>S</var> 步，Batch 里 <var>B</var> 条请求各自读的是<strong>彼此独立的合同</strong>，KV Cache 无法跨请求复用！于是对于 1 组 KV 头，我们要读取 <var>B</var>·<var>S</var>·<var>d</var><sub><var>h</var></sub> 个 BF16 的 K 值（共 2<var>B</var><var>S</var><var>d</var><sub><var>h</var></sub> 字节），同时让这组里的 <var>g</var> 个 Query 头分别做点积（共 2<var>B</var><var>g</var><var>S</var><var>d</var><sub><var>h</var></sub> FLOPs）。<var>V</var> 侧完全对称，因此：</p>
+
+  <div class="eq">
+    AI<sub>Attn, Decode</sub> (BF16) ≈ <span class="frac"><span>2 <var>B</var> · <var>g</var> · <var>S</var> · <var>d</var><sub><var>h</var></sub></span><span>2 <var>B</var> · <var>S</var> · <var>d</var><sub><var>h</var></sub></span></span> = <span class="hl-a"><var>g</var> = <span class="frac"><span><var>n</var><sub><var>h</var></sub></span><span><var>n</var><sub><var>kv</var></sub></span></span> FLOPs / byte</span>
+    <span class="eq-note">注意：Batch Size <var>B</var> 与序列长度 <var>S</var> 上下消掉了！对于标准 Multi-Head Attention (MHA)，<var>g</var> = 1，无论把并发开多大，Attention 的算术强度永远锁死在 1 FLOP/byte。</span>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 324" role="img" aria-label="H100 SXM BF16 Roofline 模型图，对比 Memory-Bound 与 Compute-Bound 区域">
+      <rect x="0" y="0" width="760" height="324" fill="#ffffff" rx="4"/>
+      <!-- Shaded zones -->
+      <rect x="72" y="36" width="458.9" height="232" fill="#f8ede6" opacity="0.58"/>
+      <rect x="530.9" y="36" width="189.1" height="232" fill="#eaf2ee" opacity="0.72"/>
+      <!-- Grid lines -->
+      <g stroke="#dde1dc" stroke-width="1">
+        <line x1="121.8" y1="36" x2="121.8" y2="268"/>
+        <line x1="221.5" y1="36" x2="221.5" y2="268"/>
+        <line x1="321.2" y1="36" x2="321.2" y2="268"/>
+        <line x1="420.9" y1="36" x2="420.9" y2="268"/>
+        <line x1="520.6" y1="36" x2="520.6" y2="268"/>
+        <line x1="620.3" y1="36" x2="620.3" y2="268"/>
+        <line x1="72" y1="225.8" x2="720" y2="225.8"/>
+        <line x1="72" y1="183.6" x2="720" y2="183.6"/>
+        <line x1="72" y1="141.5" x2="720" y2="141.5"/>
+        <line x1="72" y1="99.3" x2="720" y2="99.3"/>
+        <line x1="72" y1="57.1" x2="720" y2="57.1"/>
+      </g>
+      <!-- Axes -->
+      <line x1="72" y1="268" x2="724" y2="268" stroke="#162425" stroke-width="1.5"/>
+      <line x1="72" y1="32" x2="72" y2="268" stroke="#162425" stroke-width="1.5"/>
+      <!-- Ridge vertical dashed line -->
+      <line x1="530.9" y1="36" x2="530.9" y2="268" stroke="#526365" stroke-width="1.2" stroke-dasharray="5,4"/>
+      <!-- Zone titles -->
+      <text x="160" y="56" font-size="12" font-weight="700" fill="#a64624" font-family="sans-serif">Memory-Bound（带宽受限区）</text>
+      <text x="544" y="88" font-size="12" font-weight="700" fill="#0f6b61" font-family="sans-serif">Compute-Bound</text>
+      <text x="544" y="104" font-size="11" fill="#0f6b61" font-family="sans-serif">（算力受限区）</text>
+      <!-- Roofline curve -->
+      <polyline points="72,252.3 530.9,58.1 720,58.1" fill="none" stroke="#162425" stroke-width="3" stroke-linejoin="round"/>
+      <!-- Slope & roof annotations -->
+      <text x="278" y="138" font-size="11" fill="#526365" font-family="monospace" transform="rotate(-22.9 278 138)">斜率 = 3.35 TB/s (HBM3)</text>
+      <text x="615" y="48" font-size="11" fill="#0f6b61" font-weight="700" font-family="monospace" text-anchor="middle">峰值 989 TFLOPS (BF16)</text>
+      <!-- Ridge dot -->
+      <circle cx="530.9" cy="58.1" r="4.5" fill="#162425"/>
+      <text x="530.9" y="25" font-size="11" fill="#162425" font-weight="700" font-family="monospace" text-anchor="middle">脊点 AI ≈ 295</text>
+      <line x1="530.9" y1="29" x2="530.9" y2="52" stroke="#162425" stroke-width="1"/>
+      <!-- Workload points -->
+      <!-- MHA Decode -->
+      <circle cx="121.8" cy="231.2" r="5.5" fill="#a64624" stroke="#fff" stroke-width="1.5"/>
+      <line x1="127" y1="234" x2="156" y2="248" stroke="#a64624" stroke-width="1"/>
+      <text x="160" y="252" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif">MHA Attn Decode (AI=1, ~3.4 TF)</text>
+      <!-- GQA-8 8B -->
+      <circle cx="221.5" cy="189.0" r="5.5" fill="#a64624" stroke="#fff" stroke-width="1.5"/>
+      <line x1="227" y1="191" x2="256" y2="206" stroke="#a64624" stroke-width="1"/>
+      <text x="260" y="210" font-size="11" fill="#162425" font-family="sans-serif">GQA-8 8B (g=4, AI=4)</text>
+      <!-- GQA-8 70B -->
+      <circle cx="271.4" cy="167.9" r="5.5" fill="#a64624" stroke="#fff" stroke-width="1.5"/>
+      <line x1="277" y1="170" x2="314" y2="184" stroke="#a64624" stroke-width="1"/>
+      <text x="318" y="188" font-size="11" fill="#162425" font-family="sans-serif">GQA-8 70B (g=8, AI=8)</text>
+      <!-- Linear B=64 -->
+      <circle cx="420.9" cy="104.7" r="5.5" fill="#8a6116" stroke="#fff" stroke-width="1.5"/>
+      <line x1="416" y1="100" x2="388" y2="85" stroke="#8a6116" stroke-width="1"/>
+      <text x="384" y="88" font-size="11" fill="#8a6116" font-weight="700" font-family="sans-serif" text-anchor="end">线性层 Decode (B=64)</text>
+      <!-- MLA Absorb -->
+      <circle cx="516.5" cy="64.2" r="5.5" fill="#0f6b61" stroke="#fff" stroke-width="1.5"/>
+      <line x1="513" y1="70" x2="480" y2="128" stroke="#0f6b61" stroke-width="1.1"/>
+      <text x="476" y="140" font-size="11" font-weight="700" fill="#0f6b61" font-family="sans-serif" text-anchor="end">MLA 吸收后 Attn Decode</text>
+      <text x="476" y="154" font-size="10.5" fill="#0f6b61" font-family="monospace" text-anchor="end">(AI ≈ 242, 接近脊点!)</text>
+      <!-- Prefill -->
+      <circle cx="647.8" cy="58.1" r="5.5" fill="#0f6b61" stroke="#fff" stroke-width="1.5"/>
+      <line x1="647.8" y1="65" x2="647.8" y2="132" stroke="#0f6b61" stroke-width="1"/>
+      <text x="647.8" y="146" font-size="11" font-weight="700" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">长 Prompt Prefill</text>
+      <text x="647.8" y="160" font-size="10.5" fill="#526365" font-family="monospace" text-anchor="middle">(AI &gt; 1000, 吃满算力)</text>
+      <!-- X ticks -->
+      <g font-size="10.5" fill="#526365" font-family="monospace" text-anchor="middle">
+        <text x="121.8" y="284">1</text>
+        <text x="221.5" y="284">4</text>
+        <text x="321.2" y="284">16</text>
+        <text x="420.9" y="284">64</text>
+        <text x="520.6" y="284">256</text>
+        <text x="620.3" y="284">1024</text>
+        <text x="716.0" y="284">4096</text>
+      </g>
+      <text x="396" y="308" font-size="12" fill="#162425" font-weight="600" font-family="sans-serif" text-anchor="middle">Arithmetic Intensity (FLOPs / byte，对数坐标)</text>
+      <!-- Y ticks -->
+      <g font-size="10.5" fill="#526365" font-family="monospace" text-anchor="end">
+        <text x="64" y="272">1</text>
+        <text x="64" y="230">4</text>
+        <text x="64" y="188">16</text>
+        <text x="64" y="145">64</text>
+        <text x="64" y="103">256</text>
+        <text x="64" y="61">1024</text>
+      </g>
+      <text x="22" y="152" font-size="12" fill="#162425" font-weight="600" font-family="sans-serif" text-anchor="middle" transform="rotate(-90 22 152)">理论上限性能 (TFLOPS，对数坐标)</text>
+    </svg>
+    <figcaption><strong>图 10.1　H100 SXM (BF16 Dense) 的 Roofline 模型。</strong>MHA 的 Attention Decode 被锁死在最左下角的斜坡底部（AI = 1，利用率不到 0.4%）。压缩 KV Cache 不仅省显存、让你能塞进更大的 Batch Size 来喂饱线性层，还直接把 Attention 本身往右上角脊点推——DeepSeek-V2 矩阵吸收后的 MLA Decode 甚至能把 Attention 的算术强度推到约 242 FLOPs/byte。</figcaption>
+  </figure>
+
+  <p>更糟的是<strong>显存容量的双杀</strong>。以 32 层、32 头、<var>d</var><sub><var>h</var></sub> = 128 的 Llama 3 8B 规模为例，如果它还沿用传统 MHA（32 组 KV），在 BF16 下每多 1 个 Token 就要存：</p>
+
+  <div class="eq">
+    32 层 × 2 (K 和 V) × 32 头 × 128 维 × 2 字节 = 524,288 字节 = <span class="hl-w">512 KiB / Token</span>
+    <span class="eq-note">1 份 32K (32,768) 合同 → 16.00 GiB（和整个 8B 模型的权重一样大！）；16 并发 → 256 GiB。</span>
+  </div>
+
+  <p>于是线上推理陷入了恶性循环：KV Cache 太大 → 显存塞不下几条并发请求 → Batch Size 上不去 → 线性层（如 Feed-Forward Network (FFN) 与 <var>W</var><sup><var>Q</var></sup>）也跟着卡在 Memory-Bound 坡底 → GPU 算力集体摸鱼。看一眼 32K 合同在 <strong>16 并发</strong>下的读显存耗时（按 H100 3.35 TB/s 理论峰值算，还不算权重读取）：256 GiB 光是读 KV Cache 就要 <strong>82 ms</strong>，也就是每秒最多吐出 12 个 Token！对于更宽的 60 层 128 头模型（DeepSeek-V2 规模），若用 MHA，16 并发 32K 的 KV Cache 会膨胀到惊人的 <strong>1,920 GiB</strong>，单步读取耗时 <strong>615 ms</strong>——相当于 24 张 H100 光是装缓存就爆了。想破局，最直接的办法就是<strong>给 KV Cache 动手术</strong>。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉 · 为什么不能直接把 Batch 开大来救场？</div>
+    <p>对于线性层（如 FFN 和 <var>W</var><sup><var>Q</var></sup>），增大 Batch Size <var>B</var> 确实能把权重读取分摊到 <var>B</var> 条请求上；但每条请求都要携带自己的一整份 KV Cache，显存很快就会爆掉。而且即便显存无限大，Attention 的算术强度 <var>g</var> = <var>n</var><sub><var>h</var></sub> / <var>n</var><sub><var>kv</var></sub> 也不随 <var>B</var> 增长。只有<strong>减少每条请求要存的 KV 字节数</strong>，才能同时解开“容量”和“带宽”两把锁。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">10.2</span>MQA 与 GQA：少存几组 K、V</h2>
+
+  <p>在 MHA 中，32 个 Query 头配 32 套完全独立的 K 和 V 投影。如果把 Attention 比作“32 位律师分工审阅同一份合同”，MHA 相当于为每位律师各复印一整份带专属索引的合同（32 份副本）。很自然会问：<strong>各位律师的提问（Query）必须各不相同，但他们能不能共用一份或几份合同索引（K、V）？</strong></p>
+
+  <ul>
+    <li><strong>Multi-Query Attention (MQA, Shazeer 2019)：</strong>走向极致——所有 <var>n</var><sub><var>h</var></sub> 个 Query 头共享<strong>唯一 1 组</strong> K 和 V（<var>n</var><sub><var>kv</var></sub> = 1）。KV Cache 立刻缩小 <var>n</var><sub><var>h</var></sub> 倍（对 32 头就是 32×，对 64 头就是 64×），每 Token 只存 2<var>d</var><sub><var>h</var></sub><var>l</var> 个元素。代价也很现实：单一的 K/V 子空间表达瓶颈太窄，训练容易不稳定，长文和复杂推理任务上会出现可感知的掉点。</li>
+    <li><strong>Grouped-Query Attention (GQA, Ainslie et al. 2023)：</strong>取优雅的折中——把 <var>n</var><sub><var>h</var></sub> 个 Query 头均分成 <var>n</var><sub><var>g</var></sub> 组，每组内部共享 1 组 K、V（<var>n</var><sub><var>kv</var></sub> = <var>n</var><sub><var>g</var></sub>）。每 Token 存 2<var>n</var><sub><var>g</var></sub><var>d</var><sub><var>h</var></sub><var>l</var> 个元素：当 <var>n</var><sub><var>g</var></sub> = 1 时退化为 MQA，当 <var>n</var><sub><var>g</var></sub> = <var>n</var><sub><var>h</var></sub> 时退化为 MHA。</li>
+  </ul>
+
+  <p>这个折中迅速成了 2023–2025 年开源模型的默认标准。看 <strong>Llama 3</strong> 系列（8B / 70B / 405B）：三档模型无一例外把 <var>n</var><sub><var>kv</var></sub> 固定为 <strong>8 组</strong>（单头维度均为 <var>d</var><sub><var>h</var></sub> = 128）：</p>
+  <ul>
+    <li><strong>Llama 3 8B</strong>（32 层，<var>d</var> = 4,096，32 Q 头）：每 4 个 Q 头共用 1 组 KV，KV Cache 缩小 4×，32K 单条合同从 16.00 GiB 降到 <strong>4.00 GiB</strong>。</li>
+    <li><strong>Llama 3 70B</strong>（80 层，<var>d</var> = 8,192，64 Q 头）：每 8 个 Q 头共用 1 组 KV，KV Cache 缩小 8×，32K 单条合同从 80.00 GiB 降到 <strong>10.00 GiB</strong>。</li>
+    <li><strong>Llama 3 405B</strong>（126 层，<var>d</var> = 16,384，128 Q 头）：每 16 个 Q 头共用 1 组 KV，KV Cache 缩小 16×，32K 单条合同为 <strong>15.75 GiB</strong>。</li>
+  </ul>
+
+  <p>为什么很多模型偏偏爱选 <var>n</var><sub><var>kv</var></sub> = 8？这不仅是精度的经验甜点，也恰好对齐了单机 8 卡的 <strong>Tensor Parallelism (TP = 8)</strong>——每张 GPU 分到 1 组独立的 KV 头，无需为了对齐而跨卡复制 KV Cache（若是 MQA，TP = 8 时每张卡反而要各自冗余存一份相同的 KV）。不过也要留意一个代价：当你把并发扩大到需要更大吞吐的集群时，如果改用 TP = 16，GQA-8 同样不得不把每组 KV 复制两份放到两张卡上。更细的部署算账，我们会在后面比较 MLA 时再对比。</p>
+
+  <h3>已有 MHA 权重能无痛转成 GQA 吗？Mean Pooling + Uptraining</h3>
+
+  <p>Ainslie 等人还验证了一个非常实用的技巧：手里已经训好一个昂贵的 MHA Checkpoint，想省显存改成 GQA，不必从头重训。只需把每个分组内 <var>g</var> 个原始 Key 投影矩阵和 Value 投影矩阵分别做 <strong>Mean Pooling（逐元素求平均）</strong>：</p>
+
+  <div class="eq">
+    <var>W</var><sub><var>m</var></sub><sup><var>K</var>, GQA</sup> = <span class="frac"><span>1</span><span><var>g</var></span></span> ∑<sub><var>i</var> ∈ group(<var>m</var>)</sub> <var>W</var><sub><var>i</var></sub><sup><var>K</var></sup> , &nbsp;&nbsp;
+    <var>W</var><sub><var>m</var></sub><sup><var>V</var>, GQA</sup> = <span class="frac"><span>1</span><span><var>g</var></span></span> ∑<sub><var>i</var> ∈ group(<var>m</var>)</sub> <var>W</var><sub><var>i</var></sub><sup><var>V</var></sup>
+    <span class="eq-note">合并后只用原预训练算力的约 5% 做继续训练（Uptraining），GQA-8 就能把效果几乎拉回原版 MHA。</span>
+  </div>
+
+  <p>论文对比了三种初始化：直接选每组第 1 个头、随机重初始化、以及 Mean Pooling。Mean Pooling 显著胜出，因为它保留了组内所有头已学到的特征方向，没有瞬间丢掉关键信息。当然，到了 Llama 3 这一代，因为架构从一开始就选定 GQA-8，直接<strong>从零预训练</strong>即可，连 Uptraining 的步骤也省了。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">细节 · GQA 省下的参数去哪儿了？</div>
+    <p>把 KV 头从 64 砍到 8，会让 Attention 里的 <var>W</var><sup><var>K</var></sup> 和 <var>W</var><sup><var>V</var></sup> 参数量缩小 8 倍。为了保持总参数量（尤其是总容量）不缩水，工程上通常会把省出来的参数补给 FFN 中间层（所以你常看到使用 GQA 的模型 FFN 宽度略高于传统 8<var>d</var>/3，例如 Llama 3 8B 的 FFN 维度是 14,336 ≈ 3.5<var>d</var>），或者多加几层 Transformer。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">10.3</span>MLA (Multi-Head Latent Attention) 的核心思想</h2>
+
+  <p>GQA 已经把 KV Cache 砍掉了 4× 到 16×，但它本质上是在做“<strong>精简人头，硬性妥协</strong>”：一旦你把 <var>n</var><sub><var>g</var></sub> 压到 2 或 1，效果就会明显下滑。DeepSeek-V2 团队在 7B Dense 模型（1.33T Tokens 同等参数对齐）的消融实验里就观察到：MMLU 上 MHA 为 <strong>45.2</strong>，GQA-8 掉到 <strong>41.2</strong>，MQA 进一步掉到 <strong>37.9</strong>；C-Eval 上三者分别是 42.9、37.7、30.0。</p>
+
+  <p>于是 DeepSeek-V2（2024 年 5 月）换了一个<strong>完全正交</strong>的思路，提出 <strong>Multi-Head Latent Attention (MLA)</strong>：<strong>别逼 128 位律师看同一份阉割版索引！把整份合同压缩成一张高密度的“共享潜在笔记”（Compressed Latent Vector），推理时只缓存这张笔记；每位律师要用时，再通过各自的专属解压矩阵，还原出属于自己的 K 和 V。</strong></p>
+
+  <p>写成公式非常简洁。设第 <var>t</var> 个 Token 在当前层的输入隐状态为 <var>h</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var></sup>，MLA 先用一个下投影矩阵 <var>W</var><sup><var>DKV</var></sup> ∈ ℝ<sup><var>d</var><sub><var>c</var></sub> × <var>d</var></sup> 把 K 和 V <strong>联合压缩</strong>进一个极窄的潜在向量 <var>c</var><sub><var>t</var></sub><sup><var>KV</var></sup> ∈ ℝ<sup><var>d</var><sub><var>c</var></sub></sup>（其中 <var>d</var><sub><var>c</var></sub> ≪ <var>n</var><sub><var>h</var></sub><var>d</var><sub><var>h</var></sub>），再由两个上投影矩阵恢复出全部 <var>n</var><sub><var>h</var></sub> 个头的内容 Key 与 Value：</p>
+
+  <div class="eq eq-left">
+    <span class="hl-a"><var>c</var><sub><var>t</var></sub><sup><var>KV</var></sup></span> = <var>W</var><sup><var>DKV</var></sup> <var>h</var><sub><var>t</var></sub> &nbsp;&nbsp; ∈ ℝ<sup><var>d</var><sub><var>c</var></sub></sup> &nbsp;&nbsp; <small style="color:var(--accent-dark)">← 推理期唯一要缓存的主体！</small><br>
+    <var>k</var><sub><var>t</var></sub><sup><var>C</var></sup> = <var>W</var><sup><var>UK</var></sup> <var>c</var><sub><var>t</var></sub><sup><var>KV</var></sup> &nbsp;&nbsp; ∈ ℝ<sup><var>n</var><sub><var>h</var></sub><var>d</var><sub><var>h</var></sub></sup><br>
+    <var>v</var><sub><var>t</var></sub><sup><var>C</var></sup> = <var>W</var><sup><var>UV</var></sup> <var>c</var><sub><var>t</var></sub><sup><var>KV</var></sup> &nbsp;&nbsp; ∈ ℝ<sup><var>n</var><sub><var>h</var></sub><var>d</var><sub><var>h</var></sub></sup>
+    <span class="eq-note">注：DeepSeek-V2 同时对 Query 也做了类似的低秩压缩 <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup> = <var>W</var><sup><var>DQ</var></sup> <var>h</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var><sub><var>c</var></sub>′</sup>（<var>d</var><sub><var>c</var></sub>′ = 1536），这不是为了省 KV Cache，而是为了大幅降低<strong>训练时的激活显存</strong>。并在 <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup> 与 <var>c</var><sub><var>t</var></sub><sup><var>KV</var></sup> 之后各加了一层额外 RMSNorm 以稳定训练。</span>
+  </div>
+
+  <p>再加上下一节为了兼容 RoPE 而单独分出的一条 64 维共享位置键 <var>k</var><sub><var>t</var></sub><sup><var>R</var></sup> ∈ ℝ<sup><var>d</var><sub><var>h</var></sub><sup><var>R</var></sup></sup>，每层每个 Token 需要放进 KV Cache 的就只有 <strong><var>d</var><sub><var>c</var></sub> + <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup></strong> 个元素！看一组 <strong>DeepSeek-V2</strong>（236B 总参 / 21B 激活，60 层，<var>d</var> = 5,120）的真实数字：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>Attention 机制</th>
+          <th>每 Token 缓存元素数（共 <var>l</var> 层）</th>
+          <th class="num">DeepSeek-V2 同配<br>每层元素数</th>
+          <th class="num">BF16 每 Token<br>（60 层）</th>
+          <th>表达能力（论文评估）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>MHA</strong>（128 头）</td>
+          <td>2 <var>n</var><sub><var>h</var></sub> <var>d</var><sub><var>h</var></sub> <var>l</var></td>
+          <td class="num">32,768</td>
+          <td class="num">3,840 KiB</td>
+          <td>强（Strong）</td>
+        </tr>
+        <tr>
+          <td><strong>GQA</strong>（<var>n</var><sub><var>g</var></sub> 组，以 8 组计）</td>
+          <td>2 <var>n</var><sub><var>g</var></sub> <var>d</var><sub><var>h</var></sub> <var>l</var></td>
+          <td class="num">2,048</td>
+          <td class="num">240 KiB</td>
+          <td>中等（Moderate）</td>
+        </tr>
+        <tr>
+          <td><strong>MQA</strong>（1 组）</td>
+          <td>2 <var>d</var><sub><var>h</var></sub> <var>l</var></td>
+          <td class="num">256</td>
+          <td class="num">30 KiB</td>
+          <td>较弱（Weak）</td>
+        </tr>
+        <tr>
+          <td><strong>MLA</strong>（<var>d</var><sub><var>c</var></sub>=512, <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>=64）</td>
+          <td>(<var>d</var><sub><var>c</var></sub> + <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>) <var>l</var> = <span class="frac"><span>9</span><span>2</span></span> <var>d</var><sub><var>h</var></sub> <var>l</var></td>
+          <td class="num"><strong>576</strong></td>
+          <td class="num"><strong>67.5 KiB</strong></td>
+          <td><strong>更强（Stronger）</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>为什么 <var>d</var><sub><var>c</var></sub> = 512 加上 <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup> = 64 总共才 <strong>576 维</strong>，却能让 <strong>128 个 <var>d</var><sub><var>h</var></sub> = 128 的头</strong>（展开后 K 和 V 各 16,384 维，甚至超过 <var>d</var> = 5,120 本身！）发挥出比同规模 MHA 更强的效果？有两个直观原因：</p>
+  <ol>
+    <li><strong>头间自由线性组合，而非死板复制：</strong>576 维换算成 <var>d</var><sub><var>h</var></sub> = 128 的 GQA，仅等价于 576 / (2 × 128) = <strong>2.25 组</strong>。但 GQA 强迫整组 Q 头看一模一样的 128 维 K 向量；MLA 则允许 128 个头各自通过独立的 <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> 与 <var>W</var><sub><var>i</var></sub><sup><var>UV</var></sup>，从 512 维的共享池里“软抽取”不同的线性子空间——好比 128 个头共享 512 个基向量，而不是被硬切进 2 个孤立的 128 维房间。</li>
+    <li><strong>允许把头数拉宽而不惩罚显存：</strong>因为 KV Cache 大小与 <var>n</var><sub><var>h</var></sub> 彻底脱钩，DeepSeek-V2 敢把 <var>n</var><sub><var>h</var></sub> × <var>d</var><sub><var>h</var></sub> 做到 128 × 128 = 16,384（是隐藏维度 5,120 的 3.2 倍！），同时让 512 维的潜在瓶颈迫使模型只把真正跨步有用的语义塞进缓存。</li>
+  </ol>
+
+  <p>DeepSeek-V2 论文在附录中给出了两组非常硬核的受控消融实验（同语料、除 Attention 外架构一致），把“MQA/GQA 掉点”和“MLA 反超 MHA”同时摆上了台面：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型配置（论文附录受控消融）</th>
+          <th class="num">KV 元素/Token</th>
+          <th class="num">BBH (3-shot)</th>
+          <th class="num">MMLU (5-shot)</th>
+          <th class="num">C-Eval (5-shot)</th>
+          <th class="num">CMMLU (5-shot)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Dense 7B w/ MQA（1.33T）</td>
+          <td class="num">—</td>
+          <td class="num">33.2</td>
+          <td class="num">37.9</td>
+          <td class="num">30.0</td>
+          <td class="num">34.6</td>
+        </tr>
+        <tr>
+          <td>Dense 7B w/ GQA-8（1.33T）</td>
+          <td class="num">—</td>
+          <td class="num">35.6</td>
+          <td class="num">41.2</td>
+          <td class="num">37.7</td>
+          <td class="num">38.4</td>
+        </tr>
+        <tr>
+          <td>Dense 7B w/ MHA（1.33T）</td>
+          <td class="num">—</td>
+          <td class="num"><strong>37.0</strong></td>
+          <td class="num"><strong>45.2</strong></td>
+          <td class="num"><strong>42.9</strong></td>
+          <td class="num"><strong>43.5</strong></td>
+        </tr>
+        <tr>
+          <td>Small MoE 16B w/ MHA（1.33T）</td>
+          <td class="num">110.6K</td>
+          <td class="num">37.9</td>
+          <td class="num">48.7</td>
+          <td class="num"><strong>51.6</strong></td>
+          <td class="num">52.3</td>
+        </tr>
+        <tr>
+          <td>Small MoE 16B w/ <strong>MLA</strong>（1.33T）</td>
+          <td class="num"><strong>15.6K (14%)</strong></td>
+          <td class="num"><strong>39.0</strong></td>
+          <td class="num"><strong>50.0</strong></td>
+          <td class="num">50.9</td>
+          <td class="num"><strong>53.4</strong></td>
+        </tr>
+        <tr>
+          <td>Large MoE 250B w/ MHA（420B）</td>
+          <td class="num">860.2K</td>
+          <td class="num">46.6</td>
+          <td class="num">57.5</td>
+          <td class="num">57.9</td>
+          <td class="num">60.7</td>
+        </tr>
+        <tr>
+          <td>Large MoE 250B w/ <strong>MLA</strong>（420B）</td>
+          <td class="num"><strong>34.6K (4%)</strong></td>
+          <td class="num"><strong>50.7</strong></td>
+          <td class="num"><strong>59.0</strong></td>
+          <td class="num"><strong>59.2</strong></td>
+          <td class="num"><strong>62.5</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 780 286" role="img" aria-label="MHA、GQA、MQA 与 MLA 四种注意力机制结构对比">
+      <defs>
+        <pattern id="c10-hatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+          <rect width="6" height="6" fill="#eaf2ee"/>
+          <line x1="0" y1="0" x2="0" y2="6" stroke="#0f6b61" stroke-width="2.2"/>
+        </pattern>
+        <pattern id="c10-hatch-w" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+          <rect width="6" height="6" fill="#f8ede6"/>
+          <line x1="0" y1="0" x2="0" y2="6" stroke="#a64624" stroke-width="2.2"/>
+        </pattern>
+      </defs>
+      <rect x="0" y="0" width="780" height="286" fill="#ffffff" rx="4"/>
+      <!-- Legend -->
+      <rect x="448" y="10" width="22" height="12" rx="2" fill="url(#c10-hatch)" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="476" y="20" font-size="11" fill="#162425" font-family="sans-serif">推理期写入 KV Cache</text>
+      <rect x="610" y="10" width="22" height="12" rx="2" fill="#f2f4f1" stroke="#526365" stroke-width="1.1" stroke-dasharray="3,2"/>
+      <text x="638" y="20" font-size="11" fill="#526365" font-family="sans-serif">不缓存 / 矩阵吸收</text>
+      <!-- Row labels -->
+      <g font-size="11.5" font-weight="600" fill="#526365" font-family="sans-serif" text-anchor="end">
+        <text x="52" y="101">Values</text>
+        <text x="52" y="168">Keys</text>
+        <text x="52" y="232">Queries</text>
+      </g>
+      <!-- Dividers -->
+      <g stroke="#c2cac4" stroke-width="1.3" stroke-dasharray="5,5">
+        <line x1="216" y1="36" x2="216" y2="274"/>
+        <line x1="382" y1="36" x2="382" y2="274"/>
+        <line x1="548" y1="36" x2="548" y2="274"/>
+      </g>
+      <!-- Titles -->
+      <g font-size="13" font-weight="700" fill="#162425" font-family="sans-serif" text-anchor="middle">
+        <text x="136" y="50">MHA</text>
+        <text x="299" y="50">GQA (n_g = 4)</text>
+        <text x="465" y="50">MQA (n_g = 1)</text>
+        <text x="664" y="50" fill="#0f6b61">MLA</text>
+      </g>
+      <!-- Col 1: MHA (8 heads, x = 66..199 step 19) -->
+      <g stroke="#0f6b61" stroke-width="1.2">
+        <rect x="66" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="85" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="104" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="123" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="142" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="161" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="180" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="199" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="66" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="85" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="104" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="123" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="142" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="161" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="180" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="199" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+      </g>
+      <g stroke="#526365" stroke-width="1" stroke-dasharray="2,2">
+        <line x1="71.5" y1="118" x2="71.5" y2="138"/><line x1="71.5" y1="184" x2="71.5" y2="204"/>
+        <line x1="90.5" y1="118" x2="90.5" y2="138"/><line x1="90.5" y1="184" x2="90.5" y2="204"/>
+        <line x1="109.5" y1="118" x2="109.5" y2="138"/><line x1="109.5" y1="184" x2="109.5" y2="204"/>
+        <line x1="128.5" y1="118" x2="128.5" y2="138"/><line x1="128.5" y1="184" x2="128.5" y2="204"/>
+        <line x1="147.5" y1="118" x2="147.5" y2="138"/><line x1="147.5" y1="184" x2="147.5" y2="204"/>
+        <line x1="166.5" y1="118" x2="166.5" y2="138"/><line x1="166.5" y1="184" x2="166.5" y2="204"/>
+        <line x1="185.5" y1="118" x2="185.5" y2="138"/><line x1="185.5" y1="184" x2="185.5" y2="204"/>
+        <line x1="204.5" y1="118" x2="204.5" y2="138"/><line x1="204.5" y1="184" x2="204.5" y2="204"/>
+      </g>
+      <g fill="#f2f4f1" stroke="#162425" stroke-width="1">
+        <rect x="66" y="204" width="11" height="44" rx="2"/><rect x="85" y="204" width="11" height="44" rx="2"/>
+        <rect x="104" y="204" width="11" height="44" rx="2"/><rect x="123" y="204" width="11" height="44" rx="2"/>
+        <rect x="142" y="204" width="11" height="44" rx="2"/><rect x="161" y="204" width="11" height="44" rx="2"/>
+        <rect x="180" y="204" width="11" height="44" rx="2"/><rect x="199" y="204" width="11" height="44" rx="2"/>
+      </g>
+      <!-- Col 2: GQA (4 KV groups, 8 Q) -->
+      <g stroke="#0f6b61" stroke-width="1.2">
+        <rect x="237.5" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="275.5" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="313.5" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="351.5" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="237.5" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="275.5" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="313.5" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+        <rect x="351.5" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)"/>
+      </g>
+      <g stroke="#526365" stroke-width="1" stroke-dasharray="2,2">
+        <line x1="243" y1="118" x2="243" y2="138"/><line x1="243" y1="184" x2="233.5" y2="204"/><line x1="243" y1="184" x2="252.5" y2="204"/>
+        <line x1="281" y1="118" x2="281" y2="138"/><line x1="281" y1="184" x2="271.5" y2="204"/><line x1="281" y1="184" x2="290.5" y2="204"/>
+        <line x1="319" y1="118" x2="319" y2="138"/><line x1="319" y1="184" x2="309.5" y2="204"/><line x1="319" y1="184" x2="328.5" y2="204"/>
+        <line x1="357" y1="118" x2="357" y2="138"/><line x1="357" y1="184" x2="347.5" y2="204"/><line x1="357" y1="184" x2="366.5" y2="204"/>
+      </g>
+      <g fill="#f2f4f1" stroke="#162425" stroke-width="1">
+        <rect x="228" y="204" width="11" height="44" rx="2"/><rect x="247" y="204" width="11" height="44" rx="2"/>
+        <rect x="266" y="204" width="11" height="44" rx="2"/><rect x="285" y="204" width="11" height="44" rx="2"/>
+        <rect x="304" y="204" width="11" height="44" rx="2"/><rect x="323" y="204" width="11" height="44" rx="2"/>
+        <rect x="342" y="204" width="11" height="44" rx="2"/><rect x="361" y="204" width="11" height="44" rx="2"/>
+      </g>
+      <!-- Col 3: MQA (1 KV, 8 Q) -->
+      <rect x="459.5" y="72" width="11" height="46" rx="2" fill="url(#c10-hatch)" stroke="#0f6b61" stroke-width="1.2"/>
+      <rect x="459.5" y="138" width="11" height="46" rx="2" fill="url(#c10-hatch)" stroke="#0f6b61" stroke-width="1.2"/>
+      <g stroke="#526365" stroke-width="1" stroke-dasharray="2,2">
+        <line x1="465" y1="118" x2="465" y2="138"/>
+        <line x1="465" y1="184" x2="399.5" y2="204"/><line x1="465" y1="184" x2="418.5" y2="204"/>
+        <line x1="465" y1="184" x2="437.5" y2="204"/><line x1="465" y1="184" x2="456.5" y2="204"/>
+        <line x1="465" y1="184" x2="475.5" y2="204"/><line x1="465" y1="184" x2="494.5" y2="204"/>
+        <line x1="465" y1="184" x2="513.5" y2="204"/><line x1="465" y1="184" x2="532.5" y2="204"/>
+      </g>
+      <g fill="#f2f4f1" stroke="#162425" stroke-width="1">
+        <rect x="394" y="204" width="11" height="44" rx="2"/><rect x="413" y="204" width="11" height="44" rx="2"/>
+        <rect x="432" y="204" width="11" height="44" rx="2"/><rect x="451" y="204" width="11" height="44" rx="2"/>
+        <rect x="470" y="204" width="11" height="44" rx="2"/><rect x="489" y="204" width="11" height="44" rx="2"/>
+        <rect x="508" y="204" width="11" height="44" rx="2"/><rect x="527" y="204" width="11" height="44" rx="2"/>
+      </g>
+      <!-- Col 4: MLA (8 virtual K^C/V^C + cached c^KV & k^R) -->
+      <g fill="#eaf2ee" stroke="#0f6b61" stroke-width="1" stroke-dasharray="3,2" opacity="0.88">
+        <rect x="562" y="72" width="10" height="46" rx="2"/><rect x="577" y="72" width="10" height="46" rx="2"/>
+        <rect x="592" y="72" width="10" height="46" rx="2"/><rect x="607" y="72" width="10" height="46" rx="2"/>
+        <rect x="622" y="72" width="10" height="46" rx="2"/><rect x="637" y="72" width="10" height="46" rx="2"/>
+        <rect x="652" y="72" width="10" height="46" rx="2"/><rect x="667" y="72" width="10" height="46" rx="2"/>
+        <rect x="562" y="138" width="10" height="46" rx="2"/><rect x="577" y="138" width="10" height="46" rx="2"/>
+        <rect x="592" y="138" width="10" height="46" rx="2"/><rect x="607" y="138" width="10" height="46" rx="2"/>
+        <rect x="622" y="138" width="10" height="46" rx="2"/><rect x="637" y="138" width="10" height="46" rx="2"/>
+        <rect x="652" y="138" width="10" height="46" rx="2"/><rect x="667" y="138" width="10" height="46" rx="2"/>
+      </g>
+      <g fill="#f2f4f1" stroke="#162425" stroke-width="1">
+        <rect x="562" y="204" width="10" height="44" rx="2"/><rect x="577" y="204" width="10" height="44" rx="2"/>
+        <rect x="592" y="204" width="10" height="44" rx="2"/><rect x="607" y="204" width="10" height="44" rx="2"/>
+        <rect x="622" y="204" width="10" height="44" rx="2"/><rect x="637" y="204" width="10" height="44" rx="2"/>
+        <rect x="652" y="204" width="10" height="44" rx="2"/><rect x="667" y="204" width="10" height="44" rx="2"/>
+      </g>
+      <g stroke="#526365" stroke-width="0.9" stroke-dasharray="2,2">
+        <line x1="567" y1="118" x2="567" y2="138"/><line x1="567" y1="184" x2="567" y2="204"/>
+        <line x1="612" y1="118" x2="612" y2="138"/><line x1="612" y1="184" x2="612" y2="204"/>
+        <line x1="642" y1="118" x2="642" y2="138"/><line x1="642" y1="184" x2="642" y2="204"/>
+        <line x1="672" y1="118" x2="672" y2="138"/><line x1="672" y1="184" x2="672" y2="204"/>
+      </g>
+      <!-- Projection funnel to c^KV -->
+      <line x1="679" y1="74" x2="730" y2="90" stroke="#0f6b61" stroke-width="1.1" stroke-dasharray="2,2"/>
+      <line x1="679" y1="182" x2="730" y2="162" stroke="#0f6b61" stroke-width="1.1" stroke-dasharray="2,2"/>
+      <path d="M726 126 L690 126" stroke="#162425" stroke-width="3.2" fill="none"/>
+      <polygon points="682,126 693,120 693,132" fill="#162425"/>
+      <text x="704" y="116" font-size="9.5" fill="#162425" font-family="monospace" text-anchor="middle">W^UK,W^UV</text>
+      <!-- Cached c^KV -->
+      <rect x="732" y="88" width="18" height="76" rx="3" fill="url(#c10-hatch)" stroke="#0f6b61" stroke-width="1.6"/>
+      <text x="741" y="79" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">c^KV</text>
+      <text x="741" y="177" font-size="9.5" fill="#526365" font-family="monospace" text-anchor="middle">512</text>
+      <!-- Cached shared k^R -->
+      <rect x="732" y="194" width="18" height="30" rx="3" fill="url(#c10-hatch-w)" stroke="#a64624" stroke-width="1.6"/>
+      <text x="741" y="237" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace" text-anchor="middle">k^R</text>
+      <text x="741" y="249" font-size="9.5" fill="#526365" font-family="monospace" text-anchor="middle">64</text>
+      <!-- Footers -->
+      <g font-size="10.5" font-family="monospace" fill="#526365" text-anchor="middle">
+        <text x="136" y="270">2·n_h·d_h·l</text>
+        <text x="299" y="270">2·n_g·d_h·l</text>
+        <text x="465" y="270">2·d_h·l</text>
+        <text x="664" y="270" fill="#0f6b61" font-weight="700">(d_c + d_h^R)·l</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 10.2　MHA、GQA、MQA 与 MLA 的缓存结构对比。</strong>前三者都是直接缓存部分或全部 K、V 向量；MLA 则在缓存里只保留一条低维联合潜在向量 <var>c</var><sup><var>KV</var></sup>（512 维）和一条所有头共享的 RoPE 位置键 <var>k</var><sup><var>R</var></sup>（64 维），逻辑上仍拥有完整的 <var>n</var><sub><var>h</var></sub> 个独立头。<a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/dsattn.pdf" target="_blank" rel="noopener">查看论文原图 dsattn.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/deepseekv2.pdf" target="_blank" rel="noopener">完整架构图 deepseekv2.pdf ↗</a></figcaption>
+  </figure>
+
+  <div class="callout paper">
+    <div class="callout-title">论文核对 · DeepSeek-V2 著名的“93.3%”究竟是跟谁比的？</div>
+    <p>DeepSeek-V2 论文摘要写着：KV Cache 减少 <strong>93.3%</strong>、最大生成 Throughput 提升至 <strong>5.76×</strong>（单机 8×H800 超过 50K tokens/s，Prompt 输入吞吐超过 100K tokens/s）、训练成本节省 <strong>42.5%</strong>（每万亿 Token 从 300.6K 降至 172.8K GPU 小时）。注意读清它的<strong>对比基准</strong>——是上一代 <strong>DeepSeek 67B (Dense)</strong>（95 层、GQA-8、<var>d</var><sub><var>h</var></sub>=128，BF16 下 389.1 KB/Token）。DeepSeek-V2 仅靠 MLA（BF16，60 层 × 576 × 2 B = 69.1 KB/Token）就比它少了 <strong>82.2%</strong>；线上部署再叠加平均 <strong>6-bit KV Cache 量化</strong>（25.9 KB/Token），合计恰好减少 <strong>93.3%</strong>。而如果跟<strong>同形状的 60 层 128 头 MHA</strong>（BF16 下 3,932 KB/Token）直接对比，MLA 本身就能削减 <strong>98.24%</strong>（缩小约 56.9×）！</p>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 168" role="img" aria-label="DeepSeek-V2 对比 DeepSeek 67B 的三项实测效率指标">
+      <rect x="0" y="0" width="740" height="168" fill="#ffffff" rx="4"/>
+      <!-- Panel 1: Training Cost -->
+      <text x="122" y="24" font-size="11.5" font-weight="700" fill="#162425" font-family="sans-serif" text-anchor="middle">训练成本 (K GPU·h / 1T Tok)</text>
+      <text x="20" y="54" font-size="10" fill="#526365" font-family="sans-serif">DS 67B</text>
+      <rect x="68" y="42" width="154" height="18" rx="3" fill="#dde1dc"/>
+      <text x="216" y="55" font-size="9.5" font-weight="700" fill="#162425" font-family="monospace" text-anchor="end">300.6K</text>
+      <text x="20" y="88" font-size="10" font-weight="700" fill="#0f6b61" font-family="sans-serif">DS-V2</text>
+      <rect x="68" y="76" width="88.5" height="18" rx="3" fill="#0f6b61"/>
+      <text x="162" y="89" font-size="9.5" font-weight="700" fill="#0f6b61" font-family="monospace">172.8K</text>
+      <rect x="68" y="108" width="118" height="24" rx="4" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="127" y="124" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="sans-serif" text-anchor="middle">节省 42.5%</text>
+      <line x1="246" y1="16" x2="246" y2="148" stroke="#dde1dc" stroke-width="1"/>
+      <!-- Panel 2: KV Cache -->
+      <text x="370" y="24" font-size="11.5" font-weight="700" fill="#162425" font-family="sans-serif" text-anchor="middle">部署期 KV Cache (KB / Tok)</text>
+      <text x="266" y="54" font-size="10" fill="#526365" font-family="sans-serif">DS 67B</text>
+      <rect x="314" y="42" width="154" height="18" rx="3" fill="#dde1dc"/>
+      <text x="462" y="55" font-size="9.5" font-weight="700" fill="#162425" font-family="monospace" text-anchor="end">389.1 KB</text>
+      <text x="266" y="88" font-size="10" font-weight="700" fill="#0f6b61" font-family="sans-serif">DS-V2</text>
+      <rect x="314" y="76" width="10.3" height="18" rx="2" fill="#0f6b61"/>
+      <text x="330" y="89" font-size="9.5" font-weight="700" fill="#0f6b61" font-family="monospace">25.9 KB (6-bit)</text>
+      <rect x="314" y="108" width="118" height="24" rx="4" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="373" y="124" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="sans-serif" text-anchor="middle">减少 93.3%</text>
+      <line x1="494" y1="16" x2="494" y2="148" stroke="#dde1dc" stroke-width="1"/>
+      <!-- Panel 3: Max Throughput -->
+      <text x="616" y="24" font-size="11.5" font-weight="700" fill="#162425" font-family="sans-serif" text-anchor="middle">最大生成吞吐 (8×H800)</text>
+      <text x="514" y="54" font-size="10" fill="#526365" font-family="sans-serif">DS 67B</text>
+      <rect x="562" y="42" width="26.7" height="18" rx="2" fill="#dde1dc"/>
+      <text x="595" y="55" font-size="9.5" font-weight="700" fill="#162425" font-family="monospace">1.00× (基准)</text>
+      <text x="514" y="88" font-size="10" font-weight="700" fill="#a64624" font-family="sans-serif">DS-V2</text>
+      <rect x="562" y="76" width="154" height="18" rx="3" fill="#a64624"/>
+      <text x="710" y="89" font-size="9.5" font-weight="700" fill="#ffffff" font-family="monospace" text-anchor="end">&gt;50K tok/s</text>
+      <rect x="562" y="108" width="118" height="24" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
+      <text x="621" y="124" font-size="10.5" font-weight="700" fill="#a64624" font-family="sans-serif" text-anchor="middle">提升至 5.76×</text>
+      <text x="370" y="156" font-size="9.5" fill="#526365" font-family="sans-serif" text-anchor="middle">数据来源：DeepSeek-V2 技术报告（图 1b 与第 3.1.4 节）。部署期 DS-V2 采用 FP8 权重与平均 6-bit KV Cache 量化。</text>
+    </svg>
+    <figcaption><strong>图 10.3　DeepSeek-V2 相比 DeepSeek 67B (Dense) 的三项核心效率收益。</strong>训练成本下降主要来自 DeepSeekMoE 的稀疏激活（236B 总参仅激活 21B），而 KV Cache 暴降与最大生成吞吐飙升 5.76 倍的核心功臣正是 MLA 与 KV 量化。<a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/efficiency.pdf" target="_blank" rel="noopener">查看论文原图 efficiency.pdf ↗</a></figcaption>
+  </figure>
+
+  <!-- Interactive Widget 1: KV Cache Calculator (REQUIRED id="calculator") -->
+  <section class="widget" id="calculator">
+    <span class="widget-kicker">交互计算器 · KV Cache</span>
+    <h3>KV Cache 实时对比计算器：MHA vs GQA vs MQA vs MLA</h3>
+    <p class="widget-desc">切换模型预设，拖动上下文长度（默认 32K 合同）、Batch Size 与 GQA 组数，实时查看每种机制的显存占用与 H100 SXM (3.35 TB/s) 单步 Decode 读取耗时。</p>
+
+    <div class="c10-preset-row" id="c10-presets">
+      <button type="button" class="btn-w is-active" data-preset="dsv2">DeepSeek-V2 (60L, 128H)</button>
+      <button type="button" class="btn-w" data-preset="l3_8b">Llama 3 8B (32L, 32H)</button>
+      <button type="button" class="btn-w" data-preset="l3_70b">Llama 3 70B (80L, 64H)</button>
+      <button type="button" class="btn-w" data-preset="custom">自定义</button>
+    </div>
+
+    <div class="c10-custom-row" id="c10-custom-box" hidden>
+      <label>层数 L
+        <input type="number" id="c10-in-l" min="1" max="160" value="40">
+      </label>
+      <label>Q 头数 n_h
+        <select id="c10-in-nh">
+          <option value="8">8</option>
+          <option value="16">16</option>
+          <option value="32" selected>32</option>
+          <option value="64">64</option>
+          <option value="128">128</option>
+        </select>
+      </label>
+      <label>头维度 d_h
+        <select id="c10-in-dh">
+          <option value="64">64</option>
+          <option value="128" selected>128</option>
+        </select>
+      </label>
+      <label>MLA d_c
+        <input type="number" id="c10-in-dc" min="64" max="2048" step="64" value="512">
+      </label>
+      <label>MLA d_h^R
+        <input type="number" id="c10-in-dr" min="16" max="256" step="16" value="64">
+      </label>
+    </div>
+
+    <div class="widget-controls">
+      <label>序列长度 seq_len：<span class="c10-val-pill" id="c10-lbl-seq">32K</span>
+        <input type="range" id="c10-seq" min="0" max="8" step="1" value="5">
+      </label>
+      <label>并发 Batch Size：<span class="c10-val-pill" id="c10-lbl-bs">16</span>
+        <input type="range" id="c10-bs" min="1" max="64" step="1" value="16">
+      </label>
+      <label>GQA 组数 n_g：<span class="c10-val-pill" id="c10-lbl-gqa">8 组</span>
+        <input type="range" id="c10-gqa" min="0" max="7" step="1" value="3">
+      </label>
+      <label>缓存精度 dtype
+        <span class="c10-dtype-group">
+          <button type="button" class="btn-w is-active" id="c10-dt-bf16">BF16 (2B)</button>
+          <button type="button" class="btn-w" id="c10-dt-fp8">FP8 (1B)</button>
+        </span>
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c10-bar-list" id="c10-bars"></div>
+      <table class="c10-mini-tbl">
+        <thead>
+          <tr>
+            <th>机制</th>
+            <th class="num">每层元素/Tok</th>
+            <th class="num">总字节/Tok</th>
+            <th class="num">总 KV Cache</th>
+            <th class="num">H100 单步读取</th>
+            <th class="num">相对 MHA</th>
+          </tr>
+        </thead>
+        <tbody id="c10-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card" id="c10-st-mha">
+        <small>MHA 总 KV Cache</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c10-st-gqa">
+        <small>GQA 总 KV Cache</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c10-st-mla">
+        <small>MLA 总 KV Cache</small>
+        <strong>—</strong>
+      </div>
+      <div class="stat-card" id="c10-st-save">
+        <small>MLA 相对 MHA 节省</small>
+        <strong>—</strong>
+      </div>
+    </div>
+    <p class="widget-note" id="c10-calc-note">说明：1K = 1,024；容量按二进制单位（KiB / MiB / GiB / TiB）显示；单步读取耗时 = 总字节数 ÷ (3.35 × 10<sup>12</sup> B/s)，未计入模型权重读取与通信开销。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">10.4</span>Matrix Absorption 与 Decoupled RoPE</h2>
+
+  <p>看到这里，敏锐的读者一定会提出一个致命质疑：“既然推理时只存了 <var>c</var><sup><var>KV</var></sup>，那每生成一个新 Token，我是不是得把前面 32K 个 <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> 全部乘一遍 <var>W</var><sup><var>UK</var></sup> 和 <var>W</var><sup><var>UV</var></sup>，重新展开成 128 个头的 K 和 V？”</p>
+
+  <p>如果真这么干，显存是省了，计算量却会暴涨，而且展开后的庞大矩阵无处安放。MLA 真正封神的地方，在于用了一招极其漂亮的线性代数——<strong>Matrix Absorption（矩阵吸收）</strong>——以及它顺手解决的 <strong>RoPE 冲突</strong>。</p>
+
+  <p>先看没有 RoPE 时的单个头 <var>i</var>。第 <var>t</var> 个新 Token 的 Query 与第 <var>j</var> 个历史 Token 的 Key 做点积：</p>
+
+  <div class="eq">
+    (<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> (<var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>)
+    = <span class="hl-a">((<var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup>)<sup>⊤</sup> <var>W</var><sub><var>i</var></sub><sup><var>UQ</var></sup> <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup>)<sup>⊤</sup></span> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>
+    <span class="eq-note">只是挪动了一下乘法括号！原本要对 <var>S</var> 个历史 Token 重复乘 <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup>，现在只需在新 Token 的 Q 侧乘 1 次，直接去点积缓存里的 <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>！</span>
+  </div>
+
+  <p>但只要引入第 8 章的 <strong>Rotary Position Embedding (RoPE)</strong>，这招立刻卡壳！因为 RoPE 会给 Query 乘上位置 <var>t</var> 的旋转矩阵 <var>R</var><sub><var>t</var></sub>，给 Key 乘上位置 <var>j</var> 的旋转矩阵 <var>R</var><sub><var>j</var></sub>：</p>
+
+  <div class="eq">
+    (<var>R</var><sub><var>t</var></sub> <var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> (<var>R</var><sub><var>j</var></sub> <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>)
+    = (<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> <span class="hl-w">(<var>R</var><sub><var>t</var></sub><sup>⊤</sup> <var>R</var><sub><var>j</var></sub>)</span> <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>
+    <span class="eq-note">旋转矩阵 <var>R</var><sub><var>j</var>−<var>t</var></sub> = <var>R</var><sub><var>t</var></sub><sup>⊤</sup><var>R</var><sub><var>j</var></sub> 像一颗楔子钉死在中间。矩阵乘法不满足交换律，且每个历史位置 <var>j</var> 的角度都不同，<var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> 根本跨不过去！</span>
+  </div>
+
+  <p>解法极其干脆——<strong>Decoupled RoPE（解耦 RoPE）</strong>：既然 RoPE 挡路，就<strong>把“内容”和“位置”分成两条平行拼接的分支</strong>！原本的 128 维内容分支 <var>q</var><sup><var>C</var></sup>, <var>k</var><sup><var>C</var></sup> <strong>彻底不加 RoPE</strong>，保持纯粹可吸收；另外新建一条极小的 64 维位置分支（<var>d</var><sub><var>h</var></sub><sup><var>R</var></sup> = 64）专门用来做 RoPE 旋转：</p>
+
+  <div class="eq eq-left">
+    <var>q</var><sub><var>t,i</var></sub><sup><var>R</var></sup> = RoPE(<var>W</var><sub><var>i</var></sub><sup><var>QR</var></sup> <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup>) ∈ ℝ<sup>64</sup> &nbsp;&nbsp;（每个头独立，128 份）<br>
+    <span class="hl-w"><var>k</var><sub><var>t</var></sub><sup><var>R</var></sup></span> = RoPE(<var>W</var><sup><var>KR</var></sup> <var>h</var><sub><var>t</var></sub>) ∈ ℝ<sup>64</sup> &nbsp;&nbsp;（<strong>所有 128 个头共享 1 份，像 MQA，直接缓存！</strong>）<br>
+    <var>q</var><sub><var>t,i</var></sub> = [<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup> ; <var>q</var><sub><var>t,i</var></sub><sup><var>R</var></sup>] ∈ ℝ<sup>192</sup> , &nbsp;&nbsp; <var>k</var><sub><var>j,i</var></sub> = [<var>k</var><sub><var>j,i</var></sub><sup><var>C</var></sup> ; <var>k</var><sub><var>j</var></sub><sup><var>R</var></sup>] ∈ ℝ<sup>192</sup>
+    <span class="eq-note">注意两个细节：<var>k</var><sub><var>t</var></sub><sup><var>R</var></sup> 直接从 <var>h</var><sub><var>t</var></sub> 投影（不经过 <var>c</var><sup><var>KV</var></sup>），而 <var>q</var><sub><var>t</var></sub><sup><var>R</var></sup> 从 <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup> 投影；Softmax 缩放分母是 √(<var>d</var><sub><var>h</var></sub> + <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>) = √192，即使在吸收后也保持 √192 不变（因为点积数值完全相等）。</span>
+  </div>
+
+  <!-- Interactive Widget 2: MLA Matrix Absorption Step-by-Step (REQUIRED id="steps") -->
+  <section class="widget" id="steps">
+    <span class="widget-kicker">单步推演 · Matrix Absorption</span>
+    <h3>MLA 矩阵吸收与 Decoupled RoPE 五步拆解</h3>
+    <p class="widget-desc">以 DeepSeek-V2 真实维度（<var>d</var>=5120, <var>n</var><sub><var>h</var></sub>=128, <var>d</var><sub><var>h</var></sub>=128, <var>d</var><sub><var>c</var></sub>=512, <var>d</var><sub><var>c</var></sub>′=1536, <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>=64）逐步跟踪括号如何移动、张量形状如何变化。</p>
+
+    <div class="widget-controls" style="justify-content:space-between;">
+      <div class="c10-step-tabs" id="c10-step-tabs">
+        <button type="button" class="btn-w is-active" data-step="0">1. 朴素展开</button>
+        <button type="button" class="btn-w" data-step="1">2. 吸收 W_UK</button>
+        <button type="button" class="btn-w" data-step="2">3. RoPE 拦路</button>
+        <button type="button" class="btn-w" data-step="3">4. 解耦 RoPE</button>
+        <button type="button" class="btn-w" data-step="4">5. 吸收 W_UV</button>
+      </div>
+      <div style="display:flex;gap:0.35rem;">
+        <button type="button" class="btn-w" id="c10-prev-step">← 上一步</button>
+        <button type="button" class="btn-w is-active" id="c10-next-step">下一步 →</button>
+      </div>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c10-step-head">
+        <strong id="c10-step-title">第 1 步 / 5：朴素展开路径（训练与 Prefill 使用）</strong>
+        <span class="c10-step-badge" id="c10-step-badge">需展开 S × 128 × 128</span>
+      </div>
+      <div class="c10-step-eq" id="c10-step-eq"></div>
+      <svg id="c10-step-svg" viewBox="0 0 740 164" role="img" aria-label="MLA 矩阵吸收张量形状示意"></svg>
+      <p class="c10-step-explain" id="c10-step-explain"></p>
+    </div>
+  </section>
+
+  <p>把上面五步落成可对照的 PyTorch 代码，你会发现 <strong>Naive（朴素展开）</strong> 与 <strong>Absorbed（矩阵吸收）</strong> 在数学上完全等价——在浮点精度内（约 10<sup>−5</sup>）输出一模一样，唯一区别是 <code>einsum</code> / 矩阵乘法的先后顺序：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · MLA SINGLE-TOKEN DECODE (NAIVE VS ABSORBED)</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math, torch
+import torch.nn.functional as F
+
+# 维度: d=5120, nh=128, dh=128, dc=512, dc_q=1536, dr=64, S=历史长度(含当前)
+# 缓存张量: c_kv_cache: [S, dc],  k_r_cache: [S, dr]  (每 token 仅 576 维)
+# 已归一化后的 c_kv 与旋转后的 k_r 写入缓存; h_t: [d]
+
+def mla_decode_naive(h_t, c_kv_cache, k_r_cache, W, rope_fn, pos_t):
+    scale = 1.0 / math.sqrt(W["dh"] + W["dr"])          # 1 / sqrt(192)
+    c_q = W["q_norm"](W["dq"] @ h_t)                    # [dc_q]
+    q_c = (W["uq"] @ c_q).view(W["nh"], W["dh"])        # [nh, dh]
+    q_r = rope_fn((W["qr"] @ c_q).view(W["nh"], W["dr"]), pos_t)
+
+    # 朴素路径: 对全部 S 个历史 token 反复上投影 -> 巨大 [S, nh, dh] 张量!
+    k_c = torch.einsum("hdk,sk-&gt;shd", W["uk"], c_kv_cache)
+    v_c = torch.einsum("hdk,sk-&gt;shd", W["uv"], c_kv_cache)
+    k_r = k_r_cache.unsqueeze(1).expand(-1, W["nh"], -1)
+
+    q = torch.cat([q_c, q_r], dim=-1)                   # [nh, 192]
+    k = torch.cat([k_c, k_r], dim=-1)                   # [S, nh, 192]
+    attn = F.softmax(torch.einsum("hd,shd-&gt;hs", q, k) * scale, dim=-1)
+    o = torch.einsum("hs,shd-&gt;hd", attn, v_c)           # [nh, dh]
+    return W["o"] @ o.reshape(-1)                       # [d]
+
+def mla_decode_absorbed(h_t, c_kv_cache, k_r_cache, W, rope_fn, pos_t):
+    scale = 1.0 / math.sqrt(W["dh"] + W["dr"])          # 依然是 1 / sqrt(192)!
+    c_q = W["q_norm"](W["dq"] @ h_t)                    # [dc_q]
+    q_c = (W["uq"] @ c_q).view(W["nh"], W["dh"])        # [nh, dh]
+    q_r = rope_fn((W["qr"] @ c_q).view(W["nh"], W["dr"]), pos_t)
+
+    # 1) 把 W_UK 吸收到 Q 侧 (只算 1 次当前 token，绝不展开历史 K!)
+    #    注: 也可离线预合并 W_uk^T @ W_uq，但会增大 4x 权重体积，工程常分步算
+    q_abs = torch.einsum("hd,hdk-&gt;hk", q_c, W["uk"])    # [nh, dc=512]
+
+    # 2) 直接在潜在空间与共享 cache 点积 (所有 128 头复用同一份 [S, 576]!)
+    scores = (torch.einsum("hk,sk-&gt;hs", q_abs, c_kv_cache)
+            + torch.einsum("hr,sr-&gt;hs", q_r, k_r_cache)) * scale
+    attn = F.softmax(scores, dim=-1)                    # [nh, S]
+
+    # 3) 先在潜在空间对 c_kv 加权求和，再乘 W_UV 与 W_O (绝不展开历史 V!)
+    o_latent = torch.einsum("hs,sk-&gt;hk", attn, c_kv_cache)   # [nh, dc=512]
+    o = torch.einsum("hk,hdk-&gt;hd", o_latent, W["uv"])        # [nh, dh=128]
+    return W["o"] @ o.reshape(-1)                            # [d]</pre>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">工程陷阱 · 为什么 Prefill 不用吸收，而 Decode 才用？</div>
+    <p>把吸收版和朴素版的 Attention 算术量比一比就明白了：朴素版每次点积的维度是 128 + 64 = 192、加权和维度是 128；吸收版每次点积变成 512 + 64 = <strong>576（3×）</strong>、加权和变成 <strong>512（4×）</strong>！在 <strong>Compute-Bound 的 Prefill 与训练阶段</strong>，矩阵吸收反而会白白多做 3–4 倍算力，所以推理引擎（如 vLLM、SGLang）在 Prefill 会走朴素展开；只有进入 <strong>Memory-Bound 的 Decode 阶段</strong>，引擎才切到吸收路径——不仅省下 KV Cache，还因为 128 个 Q 头共用同一份从 HBM 读出的 576 维缓存，把 Attention 的算术强度一举从 1 拉升到约 <strong>242 FLOPs/byte</strong>（即图 10.1 中逼近脊点的那个绿点）！此外，实际代码里在 <var>c</var><sup><var>KV</var></sup> 后加的 <code>RMSNorm</code> 发生在<strong>写入缓存之前</strong>，因此完全不破坏吸收的结合律；而由于预合并后的 <code>W_O @ W_UV</code> 尺寸会从 5120×128 膨胀到 5120×512（4× 权重显存），高并发下许多实现会像上面代码那样在单个新 Token 上依次乘两个小矩阵，兼顾显存与带宽。</p>
+  </div>
+
+  <p>最后还有一个在多卡集群上极易忽略的<strong>并行部署差异</strong>。前面算过，DeepSeek-V2 吸收后的 Decode 每读出 1 个历史 Token 的 BF16 缓存（(512 + 64) × 2 = 1,152 字节），全部 128 个 Query 头都要共用它完成 512 维内容点积、64 维位置点积与 512 维加权求和，共做 128 × 2 × (512 + 64 + 512) = 278,528 FLOPs，因此单步 Attention 算术强度高达 <strong>278,528 / 1,152 ≈ 241.8 FLOPs/byte</strong>！如果把 128 个头简单用 TP = 8 切到 8 张卡上，每张卡分到 16 个头，却依然要各自存一份完整的 576 维 <var>c</var><sup><var>KV</var></sup> 和 <var>k</var><sup><var>R</var></sup>（相当于复制了 8 份，算术强度也降成 1/8）。所以生产级部署 DeepSeek-V2/V3 时，工程团队往往对 <strong>Attention 部分采用 Data Parallelism (DP)</strong>（每张卡独立服务不同 Batch 的请求、保留全部 128 个头，实现零 KV 缓存复制且吃满 242 FLOPs/byte 算术强度），仅对后面的 Mixture-of-Experts (MoE) 层采用 Expert Parallelism (EP)——这部分架构与系统的深度联动，我们将在第 19 章和第 40 章继续展开。</p>
+
+  <p>到这里，我们把 Decode 阶段最头疼的 KV Cache 压缩到了极致。但请别忘了另一半战场：在<strong>训练与长 Prompt Prefill</strong> 阶段，即使没有 KV Cache 的跨步搬运，标准 Attention 依然要把一个庞大的 <var>N</var> × <var>N</var> 注意力矩阵反复写回 HBM 再读出来。下一章，我们就把视线从“显存里存什么”转向“GPU 片上 SRAM 和 HBM 之间怎么搬”，拆开让整个 LLM 时代提速的 <strong>FlashAttention</strong>。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Roofline 与瓶颈本质：</strong>H100 SXM (BF16 Dense) 的脊点约 295 FLOPs/byte。Decode 阶段因为每次只推进 1 个 Token 且 KV Cache 无法跨请求共享，标准 MHA 的 Attention 算术强度恒为 1 FLOP/byte，属于典型的 Memory-Bound。</li>
+      <li><strong>MQA 与 GQA：</strong>通过减少 K、V 组数实现显存与带宽压缩。Llama 3 全系采用 GQA-8（每 Token 存 2<var>n</var><sub><var>g</var></sub><var>d</var><sub><var>h</var></sub><var>l</var> 元素），兼顾 TP=8 并行与效果；已有 MHA 权重可通过组内 Mean Pooling 加约 5% 算力的 Uptraining 无痛迁移。</li>
+      <li><strong>MLA 联合低秩压缩：</strong>不直接删减头数，而是把 K、V 联合压入 512 维潜在向量 <var>c</var><sup><var>KV</var></sup> 并附加 64 维共享 <var>k</var><sup><var>R</var></sup>，总缓存仅 (<var>d</var><sub><var>c</var></sub> + <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>)<var>l</var> = 576<var>l</var>（等价于 2.25 组 GQA），表达能力反而超过同规模 MHA。</li>
+      <li><strong>Matrix Absorption 与 Decoupled RoPE：</strong>把 RoPE 剥离到独立的 64 维分支后，内容分支免受位置旋转矩阵阻挡，利用矩阵结合律在 Decode 时把 <var>W</var><sup><var>UK</var></sup> 吸收到 Q 侧、<var>W</var><sup><var>UV</var></sup> 吸收到输出侧，彻底免去展开历史 K/V 的开销；Prefill 仍走朴素展开以避免 3–4× 的多余点积算力。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果把 Llama 3 8B（GQA-8）的并发 Batch Size 从 1 提高到 32，线性层和 Attention 两部分的算术强度分别怎么变？</summary>
+      <div class="q-ans"><strong>线性层</strong>的权重被 32 条请求共享读取，因此算术强度从约 1 提升到约 <strong>32 FLOPs/byte</strong>，明显更快；但 <strong>Attention (QK<sup>⊤</sup> 与 PV)</strong> 中每条请求的 KV Cache 彼此独立，增大 Batch 同时把计算量和读取量各放大 32 倍，算术强度依然锁定在 <var>g</var> = 32 / 8 = <strong>4 FLOPs/byte</strong>（BF16），不会因为加大 Batch 而摆脱带宽受限（不过总体吞吐仍受限于读完更大 KV Cache 的时间）。</div>
+    </details>
+    <details>
+      <summary>2. DeepSeek-V2 中 <var>d</var><sub><var>c</var></sub> = 512、<var>d</var><sub><var>h</var></sub><sup><var>R</var></sup> = 64、<var>d</var><sub><var>h</var></sub> = 128，为什么论文说“等价于 2.25 组 GQA”？如果把 <var>k</var><sub><var>t</var></sub><sup><var>R</var></sup> 也改成每个头独立（不共享），会发生什么？</summary>
+      <div class="q-ans">1 组 GQA 每层每 Token 要存 1 个 K 和 1 个 V，共 2 × 128 = 256 个元素；MLA 存 512 + 64 = 576 个元素，576 / 256 = <strong>2.25</strong>。如果把 64 维的 <var>k</var><sub><var>t</var></sub><sup><var>R</var></sup> 改成 128 个头各自独立，缓存立刻从 576 暴涨到 512 + 128 × 64 = <strong>8,704</strong>（膨胀 15 倍！），MLA 的省显存优势将瞬间荡然无存——这也是位置键 <var>k</var><sub><var>t</var></sub><sup><var>R</var></sup> 必须跨头共享的原因。</div>
+    </details>
+    <details>
+      <summary>3. 在 DeepSeek-V2 矩阵吸收后的 Decode 中，我们计算 <var>q̃</var><sub><var>t,i</var></sub><sup><var>C</var></sup> · <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> + <var>q</var><sub><var>t,i</var></sub><sup><var>R</var></sup> · <var>k</var><sub><var>j</var></sub><sup><var>R</var></sup> 时，向量长度是 512 + 64 = 576，为什么 Softmax 的缩放系数依然除以 √192 而不是 √576？</summary>
+      <div class="q-ans">因为吸收只是<strong>代数恒等改写</strong>：(<var>q̃</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> 的数值与训练时 (<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> <var>k</var><sub><var>j,i</var></sub><sup><var>C</var></sup> 的数值完全一致，其方差由训练时的 128 + 64 = 192 维和投影矩阵权重缩放决定。如果误改成 √576，所有 Attention Logits 会平白缩小 √3 ≈ 1.73 倍，彻底破坏训练与推理的等价性。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md" target="_blank" rel="noopener">DeepSeek-V2 (2024)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">The Llama 3 Herd of Models (2024)</a>
+      <a href="../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/README.md" target="_blank" rel="noopener">DeepSeek LLM 67B (2024)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1911.02150" target="_blank" rel="noopener">Fast Transformer Decoding / MQA (Shazeer, 2019)</a>
+      <a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">GQA: Training Generalized Multi-Query Transformer Models (Ainslie et al., 2023)</a>
+      <a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">DeepSeek-V2 Technical Report (arXiv:2405.04434)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { fmtBytes } = window.BookUI;
+  const $ = id => document.getElementById(id);
+
+  /* ===================== Widget 1: KV Cache Calculator ===================== */
+  const PRESETS = {
+    dsv2:   { L: 60, nh: 128, dh: 128, gqa: 8, dc: 512, dr: 64, native: 'MLA', label: 'DeepSeek-V2' },
+    l3_8b:  { L: 32, nh: 32,  dh: 128, gqa: 8, dc: 512, dr: 64, native: 'GQA', label: 'Llama 3 8B' },
+    l3_70b: { L: 80, nh: 64,  dh: 128, gqa: 8, dc: 512, dr: 64, native: 'GQA', label: 'Llama 3 70B' },
+  };
+  const SEQ_STOPS = [1, 2, 4, 8, 16, 32, 64, 128, 256]; // in K (1024)
+  const H100_BW = 3.35e12; // bytes/s
+  const H100_MEM = 80 * 1e9; // 80 GB
+
+  let state = { preset: 'dsv2', L: 60, nh: 128, dh: 128, gqa: 8, dc: 512, dr: 64, bpe: 2, native: 'MLA' };
+
+  function divisors(n) {
+    const out = [];
+    for (let i = 1; i <= n; i++) if (n % i === 0) out.push(i);
+    return out;
+  }
+
+  function syncGqaSlider(preferred) {
+    const divs = divisors(state.nh);
+    const sl = $('c10-gqa');
+    sl.min = 0;
+    sl.max = divs.length - 1;
+    let idx = divs.indexOf(preferred);
+    if (idx === -1) {
+      idx = divs.reduce((best, d, i) => Math.abs(d - preferred) < Math.abs(divs[best] - preferred) ? i : best, 0);
+    }
+    sl.value = idx;
+    state.gqa = divs[idx];
+  }
+
+  function fmtMs(bytes) {
+    const ms = (bytes / H100_BW) * 1000;
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + ' s';
+    if (ms >= 10) return ms.toFixed(1) + ' ms';
+    if (ms >= 0.1) return ms.toFixed(2) + ' ms';
+    return (ms * 1000).toFixed(1) + ' µs';
+  }
+
+  function renderCalc() {
+    if (state.preset === 'custom') {
+      state.L = Math.max(1, Math.min(256, Number($('c10-in-l').value) || 40));
+      const newNh = Number($('c10-in-nh').value) || 32;
+      if (newNh !== state.nh) {
+        state.nh = newNh;
+        syncGqaSlider(state.gqa);
+      }
+      state.dh = Number($('c10-in-dh').value) || 128;
+      state.dc = Math.max(32, Math.min(4096, Number($('c10-in-dc').value) || 512));
+      state.dr = Math.max(8, Math.min(512, Number($('c10-in-dr').value) || 64));
+    }
+
+    const seqK = SEQ_STOPS[Number($('c10-seq').value)];
+    const seq = seqK * 1024;
+    const bs = Number($('c10-bs').value);
+    const divs = divisors(state.nh);
+    state.gqa = divs[Math.min(divs.length - 1, Number($('c10-gqa').value))];
+
+    $('c10-lbl-seq').textContent = `${seqK}K (${seq.toLocaleString()})`;
+    $('c10-lbl-bs').textContent = `${bs}`;
+    const perGroup = state.nh / state.gqa;
+    $('c10-lbl-gqa').textContent = `${state.gqa} 组（每组 ${perGroup} Q）`;
+
+    const rows = [
+      { key: 'MHA', name: `MHA (${state.nh} KV)`, elemL: 2 * state.nh * state.dh, cls: 'warm' },
+      { key: 'GQA', name: `GQA (${state.gqa} 组)`, elemL: 2 * state.gqa * state.dh, cls: 'c10-bar-track-gold' },
+      { key: 'MLA', name: `MLA (${state.dc}+${state.dr})`, elemL: state.dc + state.dr, cls: '' },
+      { key: 'MQA', name: 'MQA (1 KV)', elemL: 2 * state.dh, cls: 'c10-bar-track-blue' },
+    ];
+    const mhaElem = rows[0].elemL;
+
+    $('c10-bars').innerHTML = rows.map(r => {
+      const total = r.elemL * state.L * state.bpe * seq * bs;
+      const pct = (r.elemL / mhaElem) * 100;
+      const w = Math.max(1.2, Math.min(100, pct));
+      const tag = (state.native === r.key) ? ' ★' : '';
+      return `<div class="bar-row">
+        <span>${r.name}${tag}</span>
+        <span class="bar-track"><i class="${r.cls}" style="width:${w.toFixed(2)}%"></i></span>
+        <output>${fmtBytes(total)}</output>
+      </div>`;
+    }).join('');
+
+    $('c10-tbody').innerHTML = rows.map(r => {
+      const bpt = r.elemL * state.L * state.bpe;
+      const total = bpt * seq * bs;
+      const ratio = (r.elemL / mhaElem) * 100;
+      const isHi = state.native === r.key;
+      return `<tr class="${isHi ? 'is-hi' : ''}">
+        <td>${r.name}${isHi ? '（原配）' : ''}</td>
+        <td class="num">${r.elemL.toLocaleString()}</td>
+        <td class="num">${fmtBytes(bpt)}</td>
+        <td class="num">${fmtBytes(total)}</td>
+        <td class="num">${fmtMs(total)}</td>
+        <td class="num">${ratio < 0.1 ? ratio.toFixed(3) : ratio.toFixed(2)}%</td>
+      </tr>`;
+    }).join('');
+
+    const mhaTot = mhaElem * state.L * state.bpe * seq * bs;
+    const gqaTot = (2 * state.gqa * state.dh) * state.L * state.bpe * seq * bs;
+    const mlaTot = (state.dc + state.dr) * state.L * state.bpe * seq * bs;
+    const mlaSave = (1 - (state.dc + state.dr) / mhaElem) * 100;
+
+    const setCard = (id, label, val, warn) => {
+      const el = $(id);
+      el.classList.toggle('warn', !!warn);
+      el.querySelector('small').textContent = label;
+      el.querySelector('strong').textContent = val;
+    };
+    setCard('c10-st-mha', `MHA 总 KV · 读 ${fmtMs(mhaTot)}`, fmtBytes(mhaTot), mhaTot > H100_MEM);
+    setCard('c10-st-gqa', `GQA-${state.gqa} 总 KV · 读 ${fmtMs(gqaTot)}`, fmtBytes(gqaTot), gqaTot > H100_MEM);
+    setCard('c10-st-mla', `MLA 总 KV · 读 ${fmtMs(mlaTot)}`, fmtBytes(mlaTot), mlaTot > H100_MEM);
+    const eqGqa = ((state.dc + state.dr) / (2 * state.dh)).toFixed(2);
+    setCard('c10-st-save', `MLA 等价 GQA-${eqGqa} 组`, `节省 ${mlaSave.toFixed(1)}%`, false);
+
+    const extra = state.preset.startsWith('l3')
+      ? `注：${PRESETS[state.preset].label} 原生采用 GQA-8（表中标 ★）；MLA 行为“若按 d_c=${state.dc}, d_h^R=${state.dr} 改用 MLA”的理论对比。`
+      : '提示：卡片变红表示仅 KV Cache 就已超过单张 80 GB H100 显存上限（尚未计入模型权重）。';
+    $('c10-calc-note').innerHTML = `说明：1K = 1,024；容量按二进制单位（KiB / MiB / GiB / TiB）显示；单步读取耗时 = 总字节数 ÷ (3.35 × 10<sup>12</sup> B/s)。${extra}`;
+  }
+
+  $('c10-presets').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-preset]');
+    if (!btn) return;
+    const key = btn.dataset.preset;
+    $('c10-presets').querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b === btn));
+    state.preset = key;
+    const isCustom = key === 'custom';
+    $('c10-custom-box').hidden = !isCustom;
+    if (!isCustom) {
+      Object.assign(state, PRESETS[key]);
+      syncGqaSlider(PRESETS[key].gqa);
+    } else {
+      state.native = '';
+      syncGqaSlider(state.gqa);
+    }
+    renderCalc();
+  });
+
+  ['c10-seq', 'c10-bs', 'c10-gqa', 'c10-in-l', 'c10-in-nh', 'c10-in-dh', 'c10-in-dc', 'c10-in-dr'].forEach(id => {
+    $(id).addEventListener('input', renderCalc);
+    $(id).addEventListener('change', renderCalc);
+  });
+  $('c10-dt-bf16').addEventListener('click', () => {
+    state.bpe = 2;
+    $('c10-dt-bf16').classList.add('is-active');
+    $('c10-dt-fp8').classList.remove('is-active');
+    renderCalc();
+  });
+  $('c10-dt-fp8').addEventListener('click', () => {
+    state.bpe = 1;
+    $('c10-dt-fp8').classList.add('is-active');
+    $('c10-dt-bf16').classList.remove('is-active');
+    renderCalc();
+  });
+  syncGqaSlider(8);
+  renderCalc();
+
+  /* ===================== Widget 2: MLA Absorption Stepper ===================== */
+  function box(x, y, w, h, title, shape, fill, stroke, textCol) {
+    return `<g>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>
+      <text x="${x + w/2}" y="${y + h/2 - 5}" font-size="12" font-weight="700" fill="${textCol || '#162425'}" font-family="monospace" text-anchor="middle">${title}</text>
+      <text x="${x + w/2}" y="${y + h/2 + 12}" font-size="10" fill="#526365" font-family="monospace" text-anchor="middle">${shape}</text>
+    </g>`;
+  }
+  function sym(x, y, txt, col) {
+    return `<text x="${x}" y="${y}" font-size="18" font-weight="700" fill="${col || '#162425'}" font-family="serif" text-anchor="middle">${txt}</text>`;
+  }
+  function brace(x1, x2, y, label, col) {
+    const mid = (x1 + x2) / 2;
+    return `<path d="M${x1} ${y-6} L${x1} ${y+2} L${x2} ${y+2} L${x2} ${y-6}" fill="none" stroke="${col}" stroke-width="1.6"/>
+      <text x="${mid}" y="${y+17}" font-size="10.5" font-weight="700" fill="${col}" font-family="sans-serif" text-anchor="middle">${label}</text>`;
+  }
+
+  const STEPS = [
+    {
+      title: '第 1 步 / 5：朴素展开（Naive Unfold）',
+      badge: '历史 K 需展开 S 次',
+      warn: true,
+      eq: `score<sub><var>t,j,i</var></sub> = (<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> · <span class="hl-w">(<var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> · <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>)</span>`,
+      explain: '如果不挪动括号，Decode 第 t 步必须把缓存里的全部 S 个历史潜在向量 c_j^KV（每个 512 维）逐一乘上 W_i^UK（128×512），重新还原出 [S, 128, 128] 的庞大 Key 矩阵。对 32K 合同来说，单层就要凭空再造出 1 GiB 的临时 K，完全抵消了省显存的初衷。',
+      svg: () =>
+        box(32, 48, 108, 56, 'q^C_(t,i)⊤', '[1 × 128]', '#f2f4f1', '#162425') +
+        sym(158, 82, '·') +
+        `<rect x="174" y="32" width="286" height="88" rx="8" fill="#f8ede6" stroke="#a64624" stroke-width="1.6" stroke-dasharray="5,3"/>` +
+        box(188, 48, 118, 56, 'W^UK_i', '[128 × 512]', '#ffffff', '#a64624', '#a64624') +
+        sym(324, 82, '·') +
+        box(340, 48, 106, 56, 'c^KV_j', '[512 × S]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(480, 82, '→') +
+        box(500, 48, 112, 56, 'score_i', '[1 × S]', '#f2f4f1', '#162425') +
+        brace(176, 458, 132, '必须先算：对全部 S 个历史 Token 乘一遍 W^UK（慢！）', '#a64624') +
+        `<text x="676" y="72" font-size="10.5" fill="#526365" font-family="sans-serif" text-anchor="middle">展开后 K 占</text>` +
+        `<text x="676" y="88" font-size="11" font-weight="700" fill="#a64624" font-family="monospace" text-anchor="middle">S×128×128</text>`
+    },
+    {
+      title: '第 2 步 / 5：结合律改写——把 W_UK 吸收到 Q 侧',
+      badge: '仅算 1 次新 Token！',
+      warn: false,
+      eq: `score<sub><var>t,j,i</var></sub> = <span class="hl-a">((<var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup>)<sup>⊤</sup> <var>W</var><sub><var>i</var></sub><sup><var>UQ</var></sup> <var>c</var><sub><var>t</var></sub><sup><var>Q</var></sup>)<sup>⊤</sup></span> · <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> = (<var>q̃</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> · <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>`,
+      explain: '矩阵乘法满足结合律！把括号向左一移，W_i^UK 先与当前唯一的 Query 合并，生成 512 维的吸收后查询 q̃_(t,i)^C。这一步的计算量与历史长度 S 无关（只算 1 次！）。随后 128 个头的 q̃ 直接去和 HBM 里同一份 [512 × S] 的 c^KV 缓存做点积，根本无需还原 K^C。',
+      svg: () =>
+        `<rect x="20" y="32" width="290" height="88" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.8"/>` +
+        box(32, 48, 124, 56, '(W^UQ c^Q)⊤', '[1 × 128]', '#ffffff', '#0f6b61', '#0f6b61') +
+        sym(172, 82, '·') +
+        box(186, 48, 112, 56, 'W^UK_i', '[128 × 512]', '#ffffff', '#0f6b61', '#0f6b61') +
+        sym(328, 82, '=') +
+        box(344, 48, 108, 56, 'q̃^C_(t,i)⊤', '[1 × 512]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(468, 82, '·') +
+        box(484, 48, 106, 56, 'c^KV_j', '[512 × S]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(606, 82, '→') +
+        box(622, 48, 98, 56, 'score_i', '[1 × S]', '#f2f4f1', '#162425') +
+        brace(22, 308, 132, '只对当前 1 个新 Token 执行（与 S 无关）', '#0f6b61') +
+        brace(486, 588, 132, '直接复用缓存', '#0f6b61')
+    },
+    {
+      title: '第 3 步 / 5：为什么直接加 RoPE 会破坏吸收？',
+      badge: '不满足交换律 ✗',
+      warn: true,
+      eq: `(<var>R</var><sub><var>t</var></sub> <var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> (<var>R</var><sub><var>j</var></sub> <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>) = (<var>q</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> · <span class="hl-w"><var>R</var><sub><var>t</var></sub><sup>⊤</sup> <var>R</var><sub><var>j</var></sub></span> · <var>W</var><sub><var>i</var></sub><sup><var>UK</var></sup> · <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup>`,
+      explain: 'RoPE 必须作用在已经展开的 128 维 K 向量上。把括号展开后，相对旋转矩阵 R_(j−t) = R_t⊤ R_j 恰好夹在 q 与 W_i^UK 正中间！因为矩阵乘法不满足交换律（R_(j−t) W^UK ≠ W^UK R_(j−t)），而且每个历史位置 j=1..S 的旋转角各不相同，W_i^UK 无法提前与 W_i^UQ 合并。',
+      svg: () =>
+        box(32, 48, 110, 56, 'q^C_(t,i)⊤', '[1 × 128]', '#f2f4f1', '#162425') +
+        sym(160, 82, '·') +
+        box(178, 42, 134, 68, 'R_t⊤ R_j = R_(j-t)', '[128 × 128] 随 j 变!', '#f8ede6', '#a64624', '#a64624') +
+        `<line x1="172" y1="30" x2="172" y2="122" stroke="#a64624" stroke-width="2.5" stroke-dasharray="4,3"/>` +
+        `<line x1="318" y1="30" x2="318" y2="122" stroke="#a64624" stroke-width="2.5" stroke-dasharray="4,3"/>` +
+        sym(336, 82, '·') +
+        box(354, 48, 116, 56, 'W^UK_i', '[128 × 512]', '#ffffff', '#0f6b61', '#0f6b61') +
+        sym(488, 82, '·') +
+        box(506, 48, 108, 56, 'c^KV_j', '[512 × S]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        brace(176, 314, 132, '楔子！阻断 q 与 W^UK 合并', '#a64624') +
+        `<text x="676" y="72" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif" text-anchor="middle">无法跨过</text>` +
+        `<text x="676" y="88" font-size="10" fill="#526365" font-family="monospace" text-anchor="middle">R·W ≠ W·R</text>`
+    },
+    {
+      title: '第 4 步 / 5：Decoupled RoPE——内容与位置分家拼接',
+      badge: '总缓存 512 + 64 = 576',
+      warn: false,
+      eq: `<span class="frac"><span>(<var>q̃</var><sub><var>t,i</var></sub><sup><var>C</var></sup>)<sup>⊤</sup> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> + <span class="hl-w">(<var>q</var><sub><var>t,i</var></sub><sup><var>R</var></sup>)<sup>⊤</sup> <var>k</var><sub><var>j</var></sub><sup><var>R</var></sup></span></span><span>√(128 + 64)</span></span>`,
+      explain: '两个拼接向量的点积，等于各自段落点积之和！让 128 维内容分支完全不加 RoPE，照常享受第 2 步的矩阵吸收；再单独辟出 64 维位置分支，做完 RoPE 后只缓存 1 条全头共享的 k_j^R（类 MQA）。把两条缓存拼成 [c^KV; k^R] ∈ ℝ^576，缩放分母仍保持训练时的 √192。',
+      svg: () =>
+        // Top branch: content
+        `<text x="24" y="54" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="sans-serif">内容分支（无 RoPE）</text>` +
+        box(156, 24, 108, 48, 'q̃^C_(t,i)⊤', '[1 × 512]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(282, 54, '·') +
+        box(300, 24, 118, 48, 'c^KV (缓存)', '[512 × S]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        // Bottom branch: RoPE
+        `<text x="24" y="122" font-size="10.5" font-weight="700" fill="#a64624" font-family="sans-serif">位置分支（带 RoPE）</text>` +
+        box(156, 92, 108, 48, 'q^R_(t,i)⊤', '[1 × 64]', '#f8ede6', '#a64624', '#a64624') +
+        sym(282, 122, '·') +
+        box(300, 92, 118, 48, 'k^R (共享缓存)', '[64 × S]', '#f8ede6', '#a64624', '#a64624') +
+        // Sum
+        `<path d="M422 48 L466 48 L466 80 L488 80 M422 116 L466 116 L466 86 L488 86" fill="none" stroke="#162425" stroke-width="1.5"/>` +
+        `<circle cx="504" cy="83" r="15" fill="#ffffff" stroke="#162425" stroke-width="1.6"/>` +
+        `<text x="504" y="89" font-size="18" font-weight="700" fill="#162425" text-anchor="middle">+</text>` +
+        sym(536, 89, '→') +
+        box(554, 55, 162, 56, 'Softmax(· / √192)', 'attn a_i: [1 × S]', '#f2f4f1', '#162425')
+    },
+    {
+      title: '第 5 步 / 5：输出侧把 W_UV 吸收进 W_O',
+      badge: 'K 与 V 全程零展开 ✓',
+      warn: false,
+      eq: `<var>u</var><sub><var>t</var></sub> = ∑<sub><var>i</var>=1</sub><sup>128</sup> <span class="hl-a">(<var>W</var><sub><var>i</var></sub><sup><var>O</var></sup> <var>W</var><sub><var>i</var></sub><sup><var>UV</var></sup>)</span> · <span style="font-size:1.3em">(</span> ∑<sub><var>j</var>=1</sub><sup><var>S</var></sup> <var>a</var><sub><var>t,j,i</var></sub> <var>c</var><sub><var>j</var></sub><sup><var>KV</var></sup> <span style="font-size:1.3em">)</span>`,
+      explain: '同样不用展开历史 V^C！把常数矩阵 W_i^UV 提到对 j 的求和符号外面：先用注意力权重 a_(t,j,i) 在 512 维潜在空间直接加权求和，得到每个头的压缩输出 õ_(t,i) ∈ ℝ^512；最后再把 W_i^UV 与 W_i^O 一起作用在 õ 上（可离线预合并或分步乘），汇总成 5120 维输出 u_t。',
+      svg: () =>
+        `<rect x="18" y="32" width="236" height="88" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.6"/>` +
+        box(30, 48, 92, 56, 'attn a_i', '[1 × S]', '#ffffff', '#0f6b61', '#0f6b61') +
+        sym(134, 82, '·') +
+        box(146, 48, 96, 56, 'c^KV_j⊤', '[S × 512]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(270, 82, '→') +
+        box(286, 48, 92, 56, 'õ_(t,i)', '[1 × 512]', '#eaf2ee', '#0f6b61', '#0f6b61') +
+        sym(394, 82, '·') +
+        `<rect x="408" y="32" width="212" height="88" rx="8" fill="#edf3f9" stroke="#235789" stroke-width="1.6" stroke-dasharray="4,2"/>` +
+        box(420, 48, 86, 56, 'W^UV_i⊤', '[512×128]', '#ffffff', '#235789', '#235789') +
+        sym(516, 82, '·') +
+        box(526, 48, 84, 56, 'W^O_i⊤', '[128×5120]', '#ffffff', '#235789', '#235789') +
+        sym(634, 82, '→') +
+        box(648, 48, 76, 56, 'u_t', '[5120]', '#f2f4f1', '#162425') +
+        brace(20, 252, 132, '直接在 512 维缓存上加权求和', '#0f6b61') +
+        brace(410, 618, 132, '吸收组合 W^O · W^UV（跨头求和）', '#235789')
+    }
+  ];
+
+  let curStep = 0;
+  function renderStep() {
+    const s = STEPS[curStep];
+    $('c10-step-title').textContent = s.title;
+    const badge = $('c10-step-badge');
+    badge.textContent = s.badge;
+    badge.classList.toggle('is-warn', s.warn);
+    const eq = $('c10-step-eq');
+    eq.innerHTML = s.eq;
+    eq.classList.toggle('is-warn', s.warn);
+    $('c10-step-svg').innerHTML = s.svg();
+    $('c10-step-explain').textContent = s.explain;
+    $('c10-step-tabs').querySelectorAll('button').forEach((b, i) => {
+      b.classList.toggle('is-active', i === curStep && !s.warn);
+      b.classList.toggle('is-warm', i === curStep && s.warn);
+    });
+    $('c10-prev-step').disabled = curStep === 0;
+    $('c10-next-step').disabled = curStep === STEPS.length - 1;
+  }
+
+  $('c10-step-tabs').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-step]');
+    if (!btn) return;
+    curStep = Number(btn.dataset.step);
+    renderStep();
+  });
+  $('c10-prev-step').addEventListener('click', () => { if (curStep > 0) { curStep--; renderStep(); } });
+  $('c10-next-step').addEventListener('click', () => { if (curStep < STEPS.length - 1) { curStep++; renderStep(); } });
+  renderStep();
+})();
+</script>
+</body>
+</html>

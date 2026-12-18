@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 23 章　SSM 与 Linear Attention · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c23-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .c23-stage-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 820px) {
+    .c23-stage-grid { grid-template-columns: 1fr; }
+  }
+  .c23-card {
+    background: #ffffff;
+    border: 1px solid #dde1dc;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .c23-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #162425;
+    margin: 0 0 8px 0;
+  }
+  .c23-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .c23-mem-bars { margin-top: 10px; }
+  .c23-mem-bars .bar-row.is-warm-bar i { background: #a64624; }
+  .c23-mem-bars .bar-row.is-teal-bar i { background: #0f6b61; }
+  .c23-mem-bars .bar-row.is-hyb-bar i { background: #4d7c76; }
+  .c23-shape-box {
+    transition: all 0.22s ease;
+  }
+</style>
+</head>
+<body data-chapter="23">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 05 篇 · 第 23 章</div>
+    <h1>SSM 与 Linear Attention：把历史压进固定大小的状态</h1>
+    <p class="lead-q"><strong>核心问题：</strong>能不能像 RNN 一样，不管前面读了 100 万字，脑子里永远只存一个固定大小的矩阵？</p>
+    <p class="ch-intro">Standard Attention 像开卷考试，每答一题都要回头翻整本笔记；Recurrent Neural Network (RNN) 像闭卷考试，边读边把重点写进一张固定大小的草稿纸。老一代 RNN 之所以在十年前输给 Transformer，核心原因是训练时无法跨时间步并行。Linear Attention 与 State Space Model (SSM) 用极其漂亮的矩阵代数，重新夺回了并行训练的能力。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 03、10、22 章</b></span>
+      <span>代表模型：<b>MiniMax-01 · Mamba · Mamba-2</b></span>
+      <span><a href="#c23-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>上一章的 Sliding Window Attention (SWA) 选择把窗口之外的历史直接丢弃，但只要留下哪怕一层 Global Attention，它的 KV Cache 依然会随长度 <var>N</var> 线性增长。这一章我们换一条更彻底的路线：<strong>不丢弃历史，而是把全部历史压缩进一个与序列长度 <var>N</var> 无关的固定尺寸状态矩阵里</strong>。</p>
+
+  <h2 id="s1"><span class="sec-tag">23.1</span>Linear Attention：去掉 Softmax 换结合律</h2>
+
+  <p>标准 Softmax Attention 的公式写成矩阵形式非常简单，假设单个注意力头的 <var>Q</var>, <var>K</var>, <var>V</var> ∈ ℝ<sup><var>N</var> × <var>d</var></sup>：</p>
+
+  <div class="eq">
+    <var>O</var> = Softmax(<var>Q</var><var>K</var><sup>⊤</sup> / √<var>d</var>) · <var>V</var>
+    <div class="eq-note"><strong>左乘（Left Product）：</strong>[<var>N</var>, <var>d</var>] × [<var>d</var>, <var>N</var>] → <span class="hl-w">[<var>N</var>, <var>N</var>]</span>，再 × [<var>N</var>, <var>d</var>] → [<var>N</var>, <var>d</var>]。忽略 Softmax 本身，两次矩阵乘法的计算量为 2<var>N</var><sup>2</sup><var>d</var> + 2<var>N</var><sup>2</sup><var>d</var> = <strong>4<var>N</var><sup>2</sup><var>d</var> FLOPs</strong>（因果掩码下约减半）。</div>
+  </div>
+
+  <p>为什么我们不能利用矩阵乘法结合律，先算右边的 <var>K</var><sup>⊤</sup><var>V</var>？<strong>罪魁祸首正是夹在中间的非线性函数 Softmax</strong>（以及指数核 exp(<var>q</var><sup>⊤</sup><var>k</var>)）。它把 <var>Q</var> 和 <var>K</var><sup>⊤</sup> 死死锁在一起，逼得我们必须先生成巨大的 <var>N</var> × <var>N</var> 注意力矩阵。</p>
+
+  <p>2020 年 <em>Transformers are RNNs</em>（Katharopoulos et al., 2020）提出：如果用可分解的核特征映射 <var>φ</var>(·) 取代 Softmax（即用 <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 近似 exp(<var>q</var><sub><var>i</var></sub><sup>⊤</sup><var>k</var><sub><var>j</var></sub>)，典型选择为 <code>elu(x) + 1</code> 以保证非负），原本的归一化公式就可以写成分子、分母两个独立的累加器：分子累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)<var>v</var><sub><var>j</var></sub><sup>⊤</sup>，分母累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)，括号从此得以瞬间右移！</p>
+
+  <p>然而，早期带显式分母的 Linear Attention 在训练规模稍大时就频繁崩溃。TransNormer（Qin et al., 2022）指出了背后的“无界梯度”陷阱：分母 ∑<sub><var>j</var></sub> <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 一旦非常接近 0，除法就会产生剧烈的梯度尖峰；此外，没有指数函数 Softmax 的尖锐化效果，注意力分布过于平坦，容易出现“注意力稀释（Attention Dilution）”。为此，现代 Lightning Attention 干脆<strong>彻底去掉分母</strong>，改在每个注意力头的输出端加上 <strong>RMSNorm / GroupNorm</strong> 来稳定幅值，并辅以随距离衰减的斜率权重防止远距噪声无休止累积。</p>
+
+  <div class="eq">
+    <var>O</var> = <var>Q</var> · (<var>K</var><sup>⊤</sup><var>V</var>)
+    <div class="eq-note"><strong>右乘（Right Product）：</strong>[<var>d</var>, <var>N</var>] × [<var>N</var>, <var>d</var>] → <span class="hl-a">[<var>d</var>, <var>d</var>]</span>，再由 [<var>N</var>, <var>d</var>] × [<var>d</var>, <var>d</var>] → [<var>N</var>, <var>d</var>]。总计算量为 2<var>N</var><var>d</var><sup>2</sup> + 2<var>N</var><var>d</var><sup>2</sup> = <strong>4<var>N</var><var>d</var><sup>2</sup> FLOPs</strong>！</div>
+  </div>
+
+  <p>对比 4<var>N</var><sup>2</sup><var>d</var> 与 4<var>N</var><var>d</var><sup>2</sup>，两者的精确交叉点就在 <strong><var>N</var> = <var>d</var></strong>（通常 <var>d</var> = 128）。只要序列长度超过 128 个 Token，Linear Attention 就在理论计算量上全面反超；当 <var>N</var> = 1M（1,048,576）时，二者相差整整 <var>N</var>/<var>d</var> = <strong>8,192 倍</strong>！</p>
+
+  <p>在自回归 Decode 阶段，我们只需要把右乘写成因果累加递推形式（为与第 24 章 Kimi Linear 保持一致，我们采用列向量约定 <var>q</var><sub><var>t</var></sub>, <var>k</var><sub><var>t</var></sub>, <var>v</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var></sup>，状态矩阵 <var>S</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var> × <var>d</var></sup>）：</p>
+
+  <div class="eq">
+    <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>，&emsp;
+    <var>o</var><sub><var>t</var></sub><sup>⊤</sup> = <var>q</var><sub><var>t</var></sub><sup>⊤</sup><var>S</var><sub><var>t</var></sub>
+    <div class="eq-note">这就是一个不折不扣的 <strong>线性 RNN</strong>！每来一个新 Token，只需用外积 <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup> 更新状态 <var>S</var><sub><var>t</var></sub>，再用 <var>q</var><sub><var>t</var></sub> 查询。无论前面读了 1K 还是 100M Token，显存里永远只存一个 <var>d</var> × <var>d</var> 矩阵，单步 Decode 时间与显存均为 <strong><var>O</var>(1)</strong>（相对 <var>N</var>）。</div>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">数值算账：KV Cache vs 固定状态矩阵（<var>L</var> = 64, <var>H</var> = 32, <var>d</var> = 128, BF16）</div>
+    • <strong>标准 MHA 的 KV Cache</strong>：每 Token 占 2 × 64 × 32 × 128 × 2 B = 1,048,576 B = <strong>1 MiB/Token</strong>。当 <var>N</var> = 1K 时为 <strong>1 GiB</strong>；<var>N</var> = 128K 时为 <strong>128 GiB</strong>；<var>N</var> = 1M 时暴涨到 <strong>1,024 GiB = 1 TiB</strong>！<br>
+    • <strong>Linear Attention 状态</strong>：<var>L</var> · <var>H</var> · <var>d</var> · <var>d</var> × 2 B = 64 × 32 × 128 × 128 × 2 B = 67,108,864 B = <strong>64 MiB</strong>（即使为了数值稳定用 FP32 保存，也仅 <strong>128 MiB</strong>）。<br>
+    在 <var>N</var> = 1M 时，BF16 固定状态比 MHA KV Cache 小了 <strong>16,384 倍</strong>（1 TiB / 64 MiB）；即便换用 4× 压缩的 GQA（8 KV 头，256 GiB），也依然小了 4,096 倍。
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">23.2</span>Lightning Attention 与 Chunkwise 并行</h2>
+
+  <p>既然 2020 年就有了 Linear Attention，为什么直到 2025 年才出现 456B 级别的超大规模工业模型？答案卡在<strong>因果掩码（Causal Mask）与 GPU 硬件利用率</strong>上。</p>
+
+  <p>在语言模型训练时，每个位置 <var>t</var> 只能看到 <var>j</var> ≤ <var>t</var> 的历史，不能偷看未来。一旦加上下三角掩码 <var>M</var>，完整公式变成 [(<var>Q</var><var>K</var><sup>⊤</sup>) ⊙ <var>M</var>] <var>V</var>——这又把结合律破坏了！你不能先把整条序列的 <var>K</var><sup>⊤</sup><var>V</var> 乘起来；而如果退回递推形式 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>，就必须做 <var>N</var> 步串行累加（<code>cumsum</code>）。每步都在 HBM 里读写一个 <var>d</var> × <var>d</var> 状态矩阵，GPU 上每秒能跑上千 TFLOPs 的 Tensor Core 几乎全在干等显存带宽，实际墙钟速度甚至比 FlashAttention-2 还慢！</p>
+
+  <p><strong>Lightning Attention-2</strong>（Qin et al., 2024）与 <strong>MiniMax-01</strong>（2025）用一套经典的“分而治之”策略打通了最后一公里——<strong>Chunkwise 分块并行（Tiling）</strong>。把长度为 <var>N</var> 的序列切成 <var>N</var>/<var>B</var> 个长度为 <var>B</var> 的连续块（如 <var>B</var> = 64 或 256），第 <var>c</var> 块的输出严格拆成两项之和：</p>
+
+  <div class="eq">
+    <var>O</var><sub><var>c</var></sub> = <span class="hl-a"><var>Q</var><sub><var>c</var></sub> <var>S</var><sub><var>c</var>−1</sub></span><sub>（块间 · 右乘）</sub> + <span class="hl-w">[(<var>Q</var><sub><var>c</var></sub><var>K</var><sub><var>c</var></sub><sup>⊤</sup>) ⊙ <var>M</var><sub><var>B</var></sub>] <var>V</var><sub><var>c</var></sub></span><sub>（块内 · 左乘）</sub>，&emsp;
+    <var>S</var><sub><var>c</var></sub> = <var>S</var><sub><var>c</var>−1</sub> + <var>K</var><sub><var>c</var></sub><sup>⊤</sup><var>V</var><sub><var>c</var></sub>
+    <div class="eq-note">块内因为 <var>B</var> 很小（如 128），直接用标准<strong>左乘</strong>在 SRAM 与 Tensor Core 里高效并行算出局部因果依赖（Lightning Attention-2 还会乘上指数衰减掩码 <var>λ</var>）；块间因为一整块都在当前块之前、无需掩码，直接用<strong>右乘</strong>查询上一块传来的状态 <var>S</var><sub><var>c</var>−1</sub>，并用一次完整的 <var>K</var><sub><var>c</var></sub><sup>⊤</sup><var>V</var><sub><var>c</var></sub> 矩阵乘把状态推进到 <var>S</var><sub><var>c</var></sub>。总复杂度为 <strong><var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)</strong>，完全是线性的！</div>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="矩阵结合律与 Chunkwise 分块并行示意图">
+      <rect x="0" y="0" width="860" height="320" rx="12" fill="#ffffff" stroke="#dde1dc"/>
+
+      <!-- Top half: Associativity -->
+      <text x="26" y="30" font-size="14.5" font-weight="700" fill="#162425">(a) 矩阵结合律：如何消灭 N × N 中间矩阵</text>
+
+      <!-- Left product -->
+      <rect x="26" y="44" width="385" height="106" rx="8" fill="#f8ede6" stroke="#e4c5b8"/>
+      <text x="40" y="64" font-size="12.5" font-weight="700" fill="#a64624">左乘 (Q K⊤) V — O(N² d)</text>
+      <rect x="42" y="76" width="22" height="58" rx="3" fill="#0f6b61"/>
+      <text x="53" y="109" text-anchor="middle" font-size="10" fill="#fff">Q</text>
+      <text x="72" y="109" font-size="12" fill="#162425">×</text>
+      <rect x="86" y="92" width="56" height="22" rx="3" fill="#0f6b61"/>
+      <text x="114" y="107" text-anchor="middle" font-size="10" fill="#fff">K⊤</text>
+      <text x="150" y="109" font-size="13" fill="#a64624">→</text>
+      <rect x="168" y="76" width="58" height="58" rx="3" fill="#a64624"/>
+      <text x="197" y="103" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">N × N</text>
+      <text x="197" y="118" text-anchor="middle" font-size="9.5" fill="#fde9e0">瓶颈!</text>
+      <text x="234" y="109" font-size="12" fill="#162425">×</text>
+      <rect x="248" y="76" width="22" height="58" rx="3" fill="#4d7c76"/>
+      <text x="259" y="109" text-anchor="middle" font-size="10" fill="#fff">V</text>
+      <text x="278" y="109" font-size="13" fill="#162425">=</text>
+      <rect x="294" y="76" width="22" height="58" rx="3" fill="#162425"/>
+      <text x="305" y="109" text-anchor="middle" font-size="10" fill="#fff">O</text>
+      <text x="326" y="100" font-size="10.5" fill="#7c2f15">Softmax 锁死</text>
+      <text x="326" y="116" font-size="10.5" fill="#7c2f15">左乘顺序</text>
+
+      <!-- Right product -->
+      <rect x="434" y="44" width="400" height="106" rx="8" fill="#eaf2ee" stroke="#b9d6cd"/>
+      <text x="448" y="64" font-size="12.5" font-weight="700" fill="#0f6b61">右乘 Q (K⊤ V) — O(N d²)</text>
+      <rect x="450" y="76" width="22" height="58" rx="3" fill="#0f6b61"/>
+      <text x="461" y="109" text-anchor="middle" font-size="10" fill="#fff">Q</text>
+      <text x="480" y="109" font-size="12" fill="#162425">×</text>
+      <rect x="494" y="92" width="56" height="22" rx="3" fill="#0f6b61"/>
+      <text x="522" y="107" text-anchor="middle" font-size="10" fill="#fff">K⊤</text>
+      <text x="558" y="109" font-size="12" fill="#162425">×</text>
+      <rect x="572" y="76" width="22" height="58" rx="3" fill="#4d7c76"/>
+      <text x="583" y="109" text-anchor="middle" font-size="10" fill="#fff">V</text>
+      <text x="602" y="109" font-size="13" fill="#0f6b61">→</text>
+      <rect x="620" y="76" width="22" height="58" rx="3" fill="#0f6b61"/>
+      <text x="631" y="109" text-anchor="middle" font-size="10" fill="#fff">Q</text>
+      <text x="649" y="109" font-size="12" fill="#162425">×</text>
+      <rect x="664" y="90" width="32" height="32" rx="3" fill="#0f6b61" stroke="#162425" stroke-width="1.5"/>
+      <text x="680" y="109" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">d×d</text>
+      <text x="704" y="109" font-size="13" fill="#162425">=</text>
+      <rect x="720" y="76" width="22" height="58" rx="3" fill="#162425"/>
+      <text x="731" y="109" text-anchor="middle" font-size="10" fill="#fff">O</text>
+      <text x="752" y="100" font-size="10.5" fill="#0f534b">中间状态 S</text>
+      <text x="752" y="116" font-size="10.5" fill="#0f534b">仅 d × d !</text>
+
+      <!-- Bottom half: Chunkwise -->
+      <text x="26" y="182" font-size="14.5" font-weight="700" fill="#162425">(b) Lightning Attention Chunkwise 并行（块内左乘吃满 Tensor Core，块间递推传状态）</text>
+
+      <!-- Chunks -->
+      <rect x="26" y="200" width="165" height="96" rx="8" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="108" y="220" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">Chunk 1 (长度 B)</text>
+      <rect x="38" y="230" width="141" height="24" rx="4" fill="#f8ede6" stroke="#e4c5b8"/>
+      <text x="108" y="246" text-anchor="middle" font-size="10.5" fill="#7c2f15">块内: (Q₁K₁⊤ ⊙ M)V₁</text>
+      <rect x="38" y="261" width="141" height="24" rx="4" fill="#eaf2ee" stroke="#b9d6cd"/>
+      <text x="108" y="277" text-anchor="middle" font-size="10.5" fill="#0f534b">块间: Q₁ · S₀</text>
+
+      <line x1="191" y1="248" x2="262" y2="248" stroke="#0f6b61" stroke-width="2.2"/>
+      <polygon points="262,243 272,248 262,253" fill="#0f6b61"/>
+      <rect x="200" y="218" width="62" height="22" rx="4" fill="#0f6b61"/>
+      <text x="231" y="233" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">S₁ [d,d]</text>
+
+      <rect x="274" y="200" width="165" height="96" rx="8" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="356" y="220" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">Chunk 2 (长度 B)</text>
+      <rect x="286" y="230" width="141" height="24" rx="4" fill="#f8ede6" stroke="#e4c5b8"/>
+      <text x="356" y="246" text-anchor="middle" font-size="10.5" fill="#7c2f15">块内: (Q₂K₂⊤ ⊙ M)V₂</text>
+      <rect x="286" y="261" width="141" height="24" rx="4" fill="#eaf2ee" stroke="#b9d6cd"/>
+      <text x="356" y="277" text-anchor="middle" font-size="10.5" fill="#0f534b">块间: Q₂ · S₁</text>
+
+      <line x1="439" y1="248" x2="510" y2="248" stroke="#0f6b61" stroke-width="2.2"/>
+      <polygon points="510,243 520,248 510,253" fill="#0f6b61"/>
+      <rect x="448" y="218" width="62" height="22" rx="4" fill="#0f6b61"/>
+      <text x="479" y="233" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">S₂ [d,d]</text>
+
+      <rect x="522" y="200" width="165" height="96" rx="8" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="604" y="220" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">Chunk 3 (长度 B)</text>
+      <rect x="534" y="230" width="141" height="24" rx="4" fill="#f8ede6" stroke="#e4c5b8"/>
+      <text x="604" y="246" text-anchor="middle" font-size="10.5" fill="#7c2f15">块内: (Q₃K₃⊤ ⊙ M)V₃</text>
+      <rect x="534" y="261" width="141" height="24" rx="4" fill="#eaf2ee" stroke="#b9d6cd"/>
+      <text x="604" y="277" text-anchor="middle" font-size="10.5" fill="#0f534b">块间: Q₃ · S₂</text>
+
+      <rect x="704" y="208" width="130" height="80" rx="8" fill="#162425"/>
+      <text x="769" y="232" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">总复杂度</text>
+      <text x="769" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#9fd0c8">O(Nd² + NBd)</text>
+      <text x="769" y="274" text-anchor="middle" font-size="10" fill="#cfd8d7">块内 B×B 并行 GEMM</text>
+    </svg>
+    <figcaption><strong>图 23.1</strong>　(a) 去掉 Softmax 后利用矩阵结合律把中间张量从 <var>N</var>×<var>N</var> 压缩到 <var>d</var>×<var>d</var>；(b) Chunkwise 分块并行把因果线性注意力拆为“块内左乘 + 块间右乘”，同时兼得 <var>O</var>(<var>N</var>) 复杂度与高 Tensor Core 利用率。参考原图：<a class="fig-src" href="../LLM/MiniMax/2025-01-14.%20MiniMax-01/source/figures/softmax_vs_linear.pdf" target="_blank" rel="noopener">MiniMax-01 Softmax vs Linear PDF ↗</a> <a class="fig-src" href="../LLM/MiniMax/2025-01-14.%20MiniMax-01/source/figures/latency_real.pdf" target="_blank" rel="noopener">MiniMax-01 实测 Prefill 延迟 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>凭借这项 IO 感知的分块实现，2025 年 1 月发布的 <strong>MiniMax-Text-01</strong> 首次在超大规模 MoE 上跑通了 Linear Attention：它拥有 <strong>456B 总参数、45.9B 每 Token 激活参数</strong>（32 个专家，Top-2 路由，隐藏维度 6144，专家 FFN 维度 9216），共 <strong>80 层</strong>，采用 <strong>7:1</strong> 混合排布——每 7 层 Lightning Attention 后插入 1 层 Softmax Attention（即 70 层 Lightning + 10 层 Softmax；64 头、<code>head_dim = 128</code>，Softmax 层配 GQA 分组大小为 8、半维度 RoPE）。它的上下文窗口在训练期就达到了 <strong>1M Token</strong>，推理期更能外推到 <strong>4M Token</strong>！</p>
+
+  <div class="callout detail">
+    <div class="callout-title">硬件与分布式细节：为什么 MiniMax-01 把总参数定在 456B？</div>
+    这并非拍脑袋的数字，而是从部署边界倒推出来的：团队希望用<strong>单台 8 卡 GPU 服务器（总显存 640 GiB）配合 8-bit 权重量化</strong>，就能流畅推理超过 100 万 Token 的上下文。按 456B 权重占约 456 GiB 计算，剩下的显存还要容纳 10 层 Softmax 的 KV Cache 与 70 层 Lightning Attention 的状态矩阵——如果全部 80 层都是 Softmax Attention，根本塞不进单机。在多卡训练的序列并行（Sequence Parallelism）上，Lightning Attention 也展现出惊人优势：因为块间传递的只有一个小小的 <var>d</var> × <var>d</var> 状态矩阵，不需要像 Ring Attention 那样把整段 <var>K</var>, <var>V</var> 历史在机器间来回搬运，大幅降低了长序列跨卡通信开销。
+  </div>
+
+  <p>下面这段约 25 行的 PyTorch 代码完整演示了带常数衰减的 Chunkwise 前向计算（以及 Decode 时的等价单步递推）：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · CHUNKWISE LINEAR ATTENTION</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def chunk_linear_attn(Q, K, V, B=64):
+    # Q, K, V: [N, d]，假设 N 可被 B 整除
+    N, d = Q.shape
+    mask = torch.tril(torch.ones(B, B, device=Q.device, dtype=Q.dtype))
+    S = torch.zeros(d, d, device=Q.device, dtype=Q.dtype)  # 固定状态 [d, d]
+    outs = []
+    for start in range(0, N, B):
+        q = Q[start:start+B]                               # [B, d]
+        k = K[start:start+B]                               # [B, d]
+        v = V[start:start+B]                               # [B, d]
+        o_inter = q @ S                                    # 块间右乘: [B, d]
+        o_intra = ((q @ k.T) * mask) @ v                   # 块内左乘: [B, d]
+        outs.append(o_inter + o_intra)
+        S = S + (k.T @ v)                                  # 更新状态: [d, d]
+    return torch.cat(outs, dim=0), S
+
+def decode_step(q_t, k_t, v_t, S):
+    # q_t, k_t, v_t: [d]，Decode 阶段 O(d^2) 单步更新
+    S = S + torch.outer(k_t, v_t)                          # [d, d]
+    o_t = q_t @ S                                          # [d]
+    return o_t, S</pre>
+  </div>
+
+  <section class="widget" id="c23-demo1">
+    <div class="widget-kicker">交互演示 · 23.1</div>
+    <h3>矩阵结合律与状态大小动画</h3>
+    <p class="widget-desc">切换左乘 <code>(QK⊤)V</code> 与右乘 <code>Q(K⊤V)</code>，拖动序列长度 <var>N</var>（从 64 一路拉到 1M，默认模型规格 <var>L</var> = 64, <var>H</var> = 32, <var>d</var> = 128），观察中间张量如何从 <code>[N, N]</code> 坍缩为 <code>[d, d]</code>，以及 FLOPs 交叉点（<var>N</var> = <var>d</var> = 128）与 KV Cache / 固定状态显存的巨大分化。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c23-mode-left">左乘 (QK⊤)V · Softmax</button>
+      <button type="button" class="btn-w" id="c23-mode-right">右乘 Q(K⊤V) · Linear</button>
+      <label>序列长度 N：<output id="c23-n-out">32,768 (32K)</output>
+        <input type="range" id="c23-n" min="6" max="20" step="0.1" value="15">
+      </label>
+      <button type="button" class="btn-w" id="c23-btn-gqa">Attention: MHA (32 KV)</button>
+      <button type="button" class="btn-w" id="c23-btn-fp32">State 精度: BF16</button>
+    </div>
+    <div class="c23-presets" id="c23-presets">
+      <button type="button" class="btn-w" data-exp="7">128 (N = d 交叉点)</button>
+      <button type="button" class="btn-w" data-exp="10">1K</button>
+      <button type="button" class="btn-w" data-exp="13">8K</button>
+      <button type="button" class="btn-w is-active" data-exp="15">32K</button>
+      <button type="button" class="btn-w" data-exp="17">128K</button>
+      <button type="button" class="btn-w" data-exp="20">1M</button>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c23-stage-grid">
+        <div class="c23-card">
+          <p class="c23-card-title" id="c23-pipe-title">计算顺序与中间张量形状（单头）</p>
+          <svg class="c23-svg" id="c23-pipe-svg" viewBox="0 0 400 185" xmlns="http://www.w3.org/2000/svg"></svg>
+          <p class="widget-note" id="c23-pipe-note" style="margin-top:6px;"></p>
+        </div>
+        <div class="c23-card">
+          <p class="c23-card-title">对数尺度 FLOPs 曲线（全模型 64 层 × 32 头）</p>
+          <svg class="c23-svg" id="c23-chart-svg" viewBox="0 0 400 185" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div class="c23-mem-bars" id="c23-mem-bars"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card warn"><span>左乘 FLOPs (4N²d · 全模型)</span><strong id="c23-st-fl">-</strong></div>
+      <div class="stat-card"><span>右乘 FLOPs (4Nd² · 全模型)</span><strong id="c23-st-fr">-</strong></div>
+      <div class="stat-card warn"><span>Attention KV Cache</span><strong id="c23-st-kv">-</strong></div>
+      <div class="stat-card"><span>Linear 固定状态 (L·H·d²)</span><strong id="c23-st-st">-</strong></div>
+    </div>
+    <p class="widget-note" id="c23-note">注：FLOPs 比较使用标准矩阵乘法 4N²d vs 4Nd²（因果掩码下左乘约减半）；右乘的交叉点在 N = d = 128。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">23.3</span>Mamba：Selective SSM 的选择性遗忘</h2>
+
+  <p>几乎在同一时期，来自控制论与信号处理阵营的 <strong>State Space Model (SSM)</strong> 也沿着另一条山路爬到了山顶。连续时间 SSM 用两个线性微分方程描述输入信号 <var>x</var>(<var>t</var>) 到输出 <var>y</var>(<var>t</var>) 的映射：</p>
+
+  <div class="eq">
+    <var>h′</var>(<var>t</var>) = <var>A</var><var>h</var>(<var>t</var>) + <var>B</var><var>x</var>(<var>t</var>)，&emsp;
+    <var>y</var>(<var>t</var>) = <var>C</var><var>h</var>(<var>t</var>)
+    <div class="eq-note">处理离散文本时，引入步长参数 <var>Δ</var> 通过零阶保持（Zero-Order Hold, ZOH）离散化，得到 <var>Ā</var> = exp(<var>Δ</var><var>A</var>)、<var>B̄</var> ≈ <var>Δ</var><var>B</var>（精确为 (<var>Δ</var><var>A</var>)<sup>−1</sup>(exp(<var>Δ</var><var>A</var>) − <var>I</var>) · <var>Δ</var><var>B</var>），递推为 <strong><var>h</var><sub><var>t</var></sub> = <var>Ā</var><var>h</var><sub><var>t</var>−1</sub> + <var>B̄</var><var>x</var><sub><var>t</var></sub></strong>。</div>
+  </div>
+
+  <p>早期 SSM（如 S4）的矩阵 (<var>A</var>, <var>B</var>, <var>C</var>, <var>Δ</var>) 是<strong>线性时不变（LTI）</strong>的——对序列里每一个词都用一模一样的常数衰减和写入强度。好处是训练时可以展开成一条长卷积核，用快速傅里叶变换（FFT）并行计算；致命坏处是它<strong>分不清重点和废话</strong>！面对“把这段文本里标了 <code>[重点]</code> 的词抄下来，忽略所有乱码”的选择性复制任务（Selective Copying），LTI SSM 彻底失灵。</p>
+
+  <p><strong>Mamba</strong>（Gu &amp; Dao, 2023，核心层 S6）做出了一个看似微小却极具威力的改动：<strong>让 <var>B</var><sub><var>t</var></sub>、<var>C</var><sub><var>t</var></sub> 和步长 <var>Δ</var><sub><var>t</var></sub> 成为当前输入 <var>x</var><sub><var>t</var></sub> 的函数</strong>（同时保持 <var>A</var> 为负值对角矩阵，确保衰减稳定）：</p>
+  <ul>
+    <li><strong>当遇到重要新信息</strong>：模型把 <var>Δ</var><sub><var>t</var></sub> 调大 → <var>Ā</var><sub><var>t</var></sub> = exp(<var>Δ</var><sub><var>t</var></sub><var>A</var>) 变小（主动清空部分旧状态），同时 <var>B̄</var><sub><var>t</var></sub> ≈ <var>Δ</var><sub><var>t</var></sub><var>B</var><sub><var>t</var></sub> 变大（用力写入当前 <var>x</var><sub><var>t</var></sub>）。</li>
+    <li><strong>当遇到填充符或废话</strong>：模型把 <var>Δ</var><sub><var>t</var></sub> 压向 0 → <var>Ā</var><sub><var>t</var></sub> → 1（原封不动保住旧记忆），同时 <var>B̄</var><sub><var>t</var></sub> → 0（直接忽略当前 Token）。</li>
+  </ul>
+
+  <div class="callout intuition">
+    <div class="callout-title">Mamba-2 的大一统：State Space Duality (SSD)</div>
+    Mamba 变成时变后失去了 FFT 卷积，只能靠手写硬件感知的并行扫描（Parallel Scan）算子。到了 2024 年的 <strong>Mamba-2</strong>（Dao &amp; Gu, 2024），作者把对角转移矩阵 <var>Ā</var><sub><var>t</var></sub> 进一步简化为<strong>标量乘单位阵</strong> <var>a</var><sub><var>t</var></sub><var>I</var>（其中 <var>a</var><sub><var>t</var></sub> ∈ (0, 1)），惊人地证明了 SSM 与 Linear Attention 在数学上是<strong>完全等价的对偶关系</strong>：<br>
+    <code>Y = (L ⊙ (C B⊤)) X</code>，其中 <var>L</var> 是下三角 1-半可分衰减矩阵（<var>L</var><sub><var>ij</var></sub> = ∏<sub><var>k</var>=<var>j</var>+1</sub><sup><var>i</var></sup> <var>a</var><sub><var>k</var></sub>）。对照一下字母表：<strong><var>C</var> ↔ <var>Q</var>、<var>B</var> ↔ <var>K</var>、<var>X</var> ↔ <var>V</var></strong>！从此 SSM 和 Linear Attention 两条路线彻底合流，全部都能用 Chunkwise 矩阵乘法吃满 GPU Tensor Core。
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>序列建模架构</th>
+          <th>训练计算复杂度</th>
+          <th>单步 Decode 显存</th>
+          <th>衰减 / 遗忘机制</th>
+          <th>训练期并行方式</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Softmax Attention</strong></td>
+          <td><var>O</var>(<var>N</var><sup>2</sup><var>d</var>)</td>
+          <td><var>O</var>(<var>N</var><var>d</var>)（随长度增长）</td>
+          <td>无（保留全部原文 KV）</td>
+          <td>全并行（FlashAttention）</td>
+        </tr>
+        <tr>
+          <td><strong>S4（传统 LTI SSM）</strong></td>
+          <td><var>O</var>(<var>N</var> log <var>N</var>)</td>
+          <td><var>O</var>(<var>d</var><sub>state</sub>) 常数</td>
+          <td>固定常数（不可选）</td>
+          <td>全局 FFT 卷积</td>
+        </tr>
+        <tr>
+          <td><strong>Lightning Attention-2</strong></td>
+          <td><var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)</td>
+          <td><var>O</var>(<var>d</var><sup>2</sup>) 常数</td>
+          <td>按头固定斜率指数衰减</td>
+          <td>Chunkwise 分块 GEMM</td>
+        </tr>
+        <tr>
+          <td><strong>Mamba (S6)</strong></td>
+          <td><var>O</var>(<var>N</var><var>d</var> · <var>d</var><sub>state</sub>)</td>
+          <td><var>O</var>(<var>d</var> · <var>d</var><sub>state</sub>) 常数</td>
+          <td>输入相关对角门 exp(<var>Δ</var><sub><var>t</var></sub><var>A</var>)</td>
+          <td>硬件感知 Parallel Scan</td>
+        </tr>
+        <tr>
+          <td><strong>Mamba-2 (SSD)</strong></td>
+          <td><var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)</td>
+          <td><var>O</var>(<var>d</var><sup>2</sup>) 常数</td>
+          <td>输入相关标量门 <var>a</var><sub><var>t</var></sub><var>I</var></td>
+          <td>Chunkwise SSD 块矩阵乘</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">23.4</span>固定状态的天然天花板</h2>
+
+  <p>既然 Linear Attention 和 Mamba-2 在 1M 上下文下快出几千倍、显存省出上万倍，为什么今天的顶尖 LLM 没有把 Softmax Attention 全部淘汰掉？答案藏在信息论最朴素的<strong>鸽巢原理</strong>里。</p>
+
+  <p>一个大小为 <var>d</var> × <var>d</var> 的状态矩阵 <var>S</var><sub><var>t</var></sub>，容量是严格有限的（即便不考虑精度误差，一个 <var>d</var> = 128 的空间里最多也只能放 128 个互相正交的 Key 向量）。当任务是概括文章主旨、追踪语义氛围或处理代码语法时，历史可以被高度有损压缩，固定状态游刃有余；但当任务是<strong>多查询联想召回（Associative Recall）</strong>——比如“在 10 万字日志里随机藏着 500 个 <code>订单号 → 验证码</code>，现在把第 317 号一字不差背出来”——固定大小的草稿纸就会被彻底写满，不同键值对在矩阵里发生严重叠加与串扰（Interference）。</p>
+
+  <p>实验也反复印证了这一点：纯线性模型在 Needle-In-A-Haystack、长文档精确抄写和某些上下文学习（In-Context Learning, ICL）任务上会明显落后于 Full Attention。这里还有一个常被忽略的工程细节：状态矩阵 <var>S</var> 的<strong>数值精度</strong>。因为所有历史都要反复累加或乘衰减，如果把 <var>S</var> 存成只有 7 位尾数的 BF16，几千步后的微小更新会直接被舍入吞掉（“下溢失忆”）；因此几乎所有工业级线性注意力都会在 Tensor Core 里用 BF16/FP16 做乘加，但将跨块传递的持久状态矩阵 <var>S</var><sub><var>t</var></sub> 用 <strong>FP32</strong> 累加保存——好在 <var>S</var><sub><var>t</var></sub> 本身极小，翻倍成 FP32 也完全承受得起。即便如此，容量上限依然无法靠精度突破。因此，2025–2026 年的工业界几乎全部收敛到了两个方向：</p>
+  <ol>
+    <li><strong>架构层面走向 Hybrid</strong>：保留绝大多数极快的线性层，同时每隔几层穿插少量 Softmax Attention（如 MiniMax-01 的 7:1，或后文的 3:1）负责精确回查原文；</li>
+    <li><strong>算法层面升级“写记忆”的方式</strong>：仔细看 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>——这其实是一个<strong>只能做加法、永远不会擦除旧值</strong>的死板草稿纸！就算只有 10 个键值对，只要同一个键被改写三次，旧值和新值就会糊成一团。</li>
+  </ol>
+
+  <p>如何把一张“只会累加”的草稿纸，升级成一块能“精准擦旧写新”的白板？下一章，我们走进 Gated DeltaNet 与 Kimi Delta Attention (KDA)。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Linear Attention 与结合律</strong>：去掉 Softmax 后可将 (<var>Q</var><var>K</var><sup>⊤</sup>)<var>V</var>（4<var>N</var><sup>2</sup><var>d</var>）改写为 <var>Q</var>(<var>K</var><sup>⊤</sup><var>V</var>)（4<var>N</var><var>d</var><sup>2</sup>），交叉点为 <var>N</var> = <var>d</var>；Decode 时等价于固定大小 <var>d</var> × <var>d</var> 状态的线性 RNN，<var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>。</li>
+      <li><strong>Chunkwise 分块并行</strong>：Lightning Attention 把序列切成长度 <var>B</var> 的块，块内用左乘吃满 GPU Tensor Core，块间用右乘递推状态，总复杂度 <var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)。MiniMax-01（456B/45.9B，80 层，7:1 混合）借此实现 1M 训练 / 4M 推理上下文。</li>
+      <li><strong>Mamba 与 SSD 对偶</strong>：Mamba 让 <var>B</var><sub><var>t</var></sub>, <var>C</var><sub><var>t</var></sub>, <var>Δ</var><sub><var>t</var></sub> 依赖输入 <var>x</var><sub><var>t</var></sub>，实现选择性写入与遗忘；Mamba-2 的 SSD 证明标量衰减 SSM 等价于结构化掩码 Linear Attention（<var>Y</var> = (<var>L</var> ⊙ (<var>C</var><var>B</var><sup>⊤</sup>))<var>X</var>），两条路线正式合流。</li>
+      <li><strong>有限状态天花板</strong>：固定 <var>d</var> × <var>d</var> 矩阵无法无损塞下远超其维度的随机键值对，这推动了 Hybrid 混合架构与下一章 Delta Rule 改写机制的诞生。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 <var>L</var> = 64, <var>H</var> = 32, <var>d</var> = 128（BF16）的 MHA 模型中，序列长度 <var>N</var> 为多少时，标准 KV Cache 刚好等于 Linear Attention 状态矩阵的大小？</summary>
+      <div class="q-ans">单头 KV Cache 存 K 和 V 两个矩阵，大小为 <code>2 · N · d</code>；Linear Attention 状态矩阵大小为 <code>d²</code>。令 <code>2 N d = d²</code>，得 <code>N = d / 2 = 64</code> Token（64 MiB）。也就是说只要超过 64 个词，Linear Attention 状态就已经比 MHA KV Cache 更省显存；如果是 8 KV 头的 GQA（4× 压缩），交叉点也仅在 <code>N = 256</code> Token。</div>
+    </details>
+    <details>
+      <summary>2. 在 Lightning Attention 的 Chunkwise 算法中，块大小 <var>B</var> 为什么不能设得太大（如 <var>B = N</var>），也不能设得太小（如 <var>B = 1</var>）？</summary>
+      <div class="q-ans">算法总复杂度是 <code>O(N d² + N B d)</code>。若 <code>B = N</code>，退化为纯左乘 <code>O(N² d)</code>，失去线性复杂度；若 <code>B = 1</code>，退化为纯串行 RNN，每步都要在 HBM 反复读写状态矩阵，算术强度（Arithmetic Intensity）极低、吃不满 Tensor Core。通常取 <code>B ≈ 64 ~ 256</code>（与 <code>d</code> 同量级），既保证 <code>N B d ≈ N d²</code> 的线性开销，又让块内矩阵乘刚好塞进 SRAM 并跑满 Tensor Core。</div>
+    </details>
+    <details>
+      <summary>3. 在 Mamba 中，为什么对角矩阵 <var>A</var> 通常被约束为负数？如果把某个 Token 的 <var>Δ</var><sub><var>t</var></sub> 设为 0，会发生什么？</summary>
+      <div class="q-ans">离散化后的状态转移因子是 <code>Ā_t = exp(Δ_t A)</code>（且 <code>Δ_t &gt; 0</code>）。只有当 <code>A &lt; 0</code> 时，才满足 <code>0 &lt; Ā_t &lt; 1</code>，历史状态会随时间平滑衰减而不会指数爆炸。当 <code>Δ_t → 0</code> 时，<code>Ā_t = exp(0) = 1</code> 且 <code>B̄_t ≈ 0</code>，于是 <code>h_t = h_{t-1}</code>——模型完全跳过当前 Token，把之前的记忆原封不动地保留下来。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/MiniMax/2025-01-14.%20MiniMax-01/README.md" target="_blank" rel="noopener">MiniMax-01 (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2006.16236" target="_blank" rel="noopener">Transformers are RNNs (2020)</a>
+      <a href="https://arxiv.org/abs/2401.04658" target="_blank" rel="noopener">Lightning Attention-2 (2024)</a>
+      <a href="https://arxiv.org/abs/2501.08313v1" target="_blank" rel="noopener">MiniMax-01 arXiv (2025)</a>
+      <a href="https://arxiv.org/abs/2312.00752" target="_blank" rel="noopener">Mamba (Gu &amp; Dao, 2023)</a>
+      <a href="https://arxiv.org/abs/2405.21060" target="_blank" rel="noopener">Mamba-2 / SSD (Dao &amp; Gu, 2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { fmtBytes } = window.BookUI;
+  const L = 64;
+  const H = 32;
+  const D = 128;
+
+  const btnLeft = document.getElementById('c23-mode-left');
+  const btnRight = document.getElementById('c23-mode-right');
+  const nEl = document.getElementById('c23-n');
+  const nOut = document.getElementById('c23-n-out');
+  const btnGqa = document.getElementById('c23-btn-gqa');
+  const btnFp32 = document.getElementById('c23-btn-fp32');
+  const presetsEl = document.getElementById('c23-presets');
+  const pipeTitle = document.getElementById('c23-pipe-title');
+  const pipeSvg = document.getElementById('c23-pipe-svg');
+  const pipeNote = document.getElementById('c23-pipe-note');
+  const chartSvg = document.getElementById('c23-chart-svg');
+  const memBars = document.getElementById('c23-mem-bars');
+  const stFl = document.getElementById('c23-st-fl');
+  const stFr = document.getElementById('c23-st-fr');
+  const stKv = document.getElementById('c23-st-kv');
+  const stSt = document.getElementById('c23-st-st');
+  const noteEl = document.getElementById('c23-note');
+
+  let mode = 'left'; // 'left' | 'right'
+  let useGqa = false; // 32 vs 8 KV heads
+  let useFp32 = false; // 2 vs 4 bytes for linear state
+
+  function fmtN(n) {
+    if (n >= 1048576) return `${(n / 1048576).toFixed(n % 1048576 === 0 ? 0 : 2)}M`;
+    if (n >= 1024) return `${(n / 1024).toFixed(n % 1024 === 0 ? 0 : 1)}K`;
+    return `${n}`;
+  }
+
+  function fmtFlops(f) {
+    if (f >= 1e18) return (f / 1e18).toFixed(2) + ' EF';
+    if (f >= 1e15) return (f / 1e15).toFixed(2) + ' PF';
+    if (f >= 1e12) return (f / 1e12).toFixed(2) + ' TF';
+    if (f >= 1e9) return (f / 1e9).toFixed(2) + ' GF';
+    if (f >= 1e6) return (f / 1e6).toFixed(2) + ' MF';
+    return f.toFixed(0) + ' F';
+  }
+
+  function render() {
+    const exp = Number(nEl.value);
+    const N = Math.round(Math.pow(2, exp));
+    const nLabel = fmtN(N);
+    nOut.textContent = `${N.toLocaleString('en-US')} (${nLabel})`;
+
+    btnLeft.classList.toggle('is-active', mode === 'left');
+    btnLeft.classList.toggle('is-warm', mode === 'left');
+    btnRight.classList.toggle('is-active', mode === 'right');
+    btnGqa.textContent = useGqa ? 'Attention: GQA (8 KV)' : 'Attention: MHA (32 KV)';
+    btnGqa.classList.toggle('is-active', useGqa);
+    btnFp32.textContent = useFp32 ? 'State 精度: FP32' : 'State 精度: BF16';
+    btnFp32.classList.toggle('is-active', useFp32);
+
+    presetsEl.querySelectorAll('[data-exp]').forEach(b => {
+      b.classList.toggle('is-active', Math.abs(Number(b.getAttribute('data-exp')) - exp) < 0.06);
+    });
+
+    // Visual scaling for matrix boxes (log scaled so 64..1M looks clean)
+    const nPx = Math.round(28 + ((exp - 6) / 14) * 74); // 28..102
+    const dPx = 30;
+    const midY = 92;
+
+    if (mode === 'left') {
+      pipeTitle.textContent = `左乘 (Q K⊤) V — 先生成 [${nLabel}, ${nLabel}] 巨型矩阵`;
+      const qy = midY - nPx / 2;
+      const ky = midY - dPx / 2;
+      const kw = Math.min(nPx, 78);
+      const midW = Math.min(nPx, 92);
+      const midH = Math.min(nPx, 92);
+      pipeSvg.innerHTML = `
+        <rect x="14" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#0f6b61" class="c23-shape-box"/>
+        <text x="${14 + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">Q</text>
+        <text x="${14 + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${nLabel},${D}]</text>
+        <text x="53" y="${midY + 4}" font-size="13" fill="#162425">×</text>
+        <rect x="66" y="${ky}" width="${kw}" height="${dPx}" rx="4" fill="#0f6b61" class="c23-shape-box"/>
+        <text x="${66 + kw/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">K⊤</text>
+        <text x="${66 + kw/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${D},${nLabel}]</text>
+        <text x="${74 + kw}" y="${midY + 4}" font-size="14" fill="#a64624">→</text>
+        <rect x="${92 + kw}" y="${midY - midH/2}" width="${midW}" height="${midH}" rx="5" fill="#a64624" class="c23-shape-box"/>
+        <text x="${92 + kw + midW/2}" y="${midY - 2}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">QK⊤</text>
+        <text x="${92 + kw + midW/2}" y="${midY + 12}" text-anchor="middle" font-size="9" fill="#fde9e0">${nLabel}×${nLabel}</text>
+        <text x="${92 + kw + midW/2}" y="160" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">O(N²) 峰值</text>
+        <text x="${100 + kw + midW}" y="${midY + 4}" font-size="13" fill="#162425">×</text>
+        <rect x="${114 + kw + midW}" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#4d7c76" class="c23-shape-box"/>
+        <text x="${114 + kw + midW + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">V</text>
+        <text x="${114 + kw + midW + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${nLabel},${D}]</text>
+        <text x="${Math.round((114 + kw + midW + dPx + 352) / 2)}" y="${midY + 4}" text-anchor="middle" font-size="14" fill="#162425">=</text>
+        <rect x="352" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#162425" class="c23-shape-box"/>
+        <text x="${352 + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">O</text>
+        <text x="${352 + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#162425">[${nLabel},${D}]</text>
+      `;
+      const attnElems = N * N;
+      const attnBytes = attnElems * 2;
+      pipeNote.textContent = `单头完整 Softmax 分数矩阵含 ${attnElems.toLocaleString('en-US')} 个元素（BF16 下约 ${fmtBytes(attnBytes)}）；虽然 FlashAttention 避免了将其落盘到 HBM，但 O(N²) 计算量无法消除。`;
+    } else {
+      pipeTitle.textContent = `右乘 Q (K⊤ V) — 中间状态永远锁定 [${D}, ${D}]`;
+      const qy = midY - nPx / 2;
+      const ky = midY - dPx / 2;
+      const kw = Math.min(nPx, 86);
+      pipeSvg.innerHTML = `
+        <rect x="18" y="${ky}" width="${kw}" height="${dPx}" rx="4" fill="#0f6b61" class="c23-shape-box"/>
+        <text x="${18 + kw/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">K⊤</text>
+        <text x="${18 + kw/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${D},${nLabel}]</text>
+        <text x="${26 + kw}" y="${midY + 4}" font-size="13" fill="#162425">×</text>
+        <rect x="${40 + kw}" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#4d7c76" class="c23-shape-box"/>
+        <text x="${40 + kw + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">V</text>
+        <text x="${40 + kw + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${nLabel},${D}]</text>
+        <text x="${48 + kw + dPx}" y="${midY + 4}" font-size="14" fill="#0f6b61">→</text>
+        <rect x="${192}" y="${midY - 22}" width="44" height="44" rx="5" fill="#0f6b61" stroke="#162425" stroke-width="2"/>
+        <text x="214" y="${midY - 1}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">S</text>
+        <text x="214" y="${midY + 12}" text-anchor="middle" font-size="8.8" fill="#eaf2ee">${D}×${D}</text>
+        <text x="214" y="160" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61">恒定常数!</text>
+        <text x="247" y="${midY + 4}" font-size="13" fill="#162425">×左</text>
+        <rect x="278" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#0f6b61" class="c23-shape-box"/>
+        <text x="${278 + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">Q</text>
+        <text x="${278 + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#4f5d5e">[${nLabel},${D}]</text>
+        <text x="318" y="${midY + 4}" font-size="14" fill="#162425">=</text>
+        <rect x="338" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#162425" class="c23-shape-box"/>
+        <text x="${338 + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">O</text>
+        <text x="${338 + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#162425">[${nLabel},${D}]</text>
+      `;
+      const stateBytesHead = D * D * (useFp32 ? 4 : 2);
+      pipeNote.textContent = `单头状态矩阵 S 仅含 ${D * D} = 16,384 个元素（${useFp32 ? 'FP32' : 'BF16'} 仅 ${fmtBytes(stateBytesHead)}）！无论你把 N 拖到 1K 还是 1M，绿色方块 S 纹丝不动。`;
+    }
+
+    // FLOPs & memory calculations
+    const totalHeads = L * H;
+    const flLeft = totalHeads * 4 * N * N * D;
+    const flRight = totalHeads * 4 * N * D * D;
+    const kvHeads = useGqa ? 8 : 32;
+    const kvBytes = 2 * L * kvHeads * D * 2 * N;
+    const stBytes = L * H * D * D * (useFp32 ? 4 : 2);
+    const hyb71Bytes = (kvBytes * 1 / 8) + (stBytes * 7 / 8);
+
+    stFl.textContent = fmtFlops(flLeft);
+    stFr.textContent = fmtFlops(flRight);
+    stKv.textContent = fmtBytes(kvBytes);
+    stSt.textContent = fmtBytes(stBytes);
+
+    // Log-log chart for FLOPs (exp 6..20 -> log10 FLOPs ~ 9..18.2)
+    const padL = 44, padR = 16, padT = 16, padB = 26;
+    const cw = 400 - padL - padR;
+    const ch = 155 - padT - padB;
+    const minE = 6, maxE = 20;
+    const minLog = 9, maxLog = 18.5;
+    const xOf = e => padL + ((e - minE) / (maxE - minE)) * cw;
+    const yOf = lg => padT + (1 - (lg - minLog) / (maxLog - minLog)) * ch;
+
+    let ptsL = [], ptsR = [];
+    for (let e = minE; e <= maxE; e += 0.5) {
+      const nn = Math.pow(2, e);
+      ptsL.push(`${xOf(e).toFixed(1)},${yOf(Math.log10(totalHeads * 4 * nn * nn * D)).toFixed(1)}`);
+      ptsR.push(`${xOf(e).toFixed(1)},${yOf(Math.log10(totalHeads * 4 * nn * D * D)).toFixed(1)}`);
+    }
+    const cx = xOf(7); // N = 128 = d
+    const cy = yOf(Math.log10(totalHeads * 4 * 128 * 128 * D));
+    const curX = xOf(exp);
+    const curYL = yOf(Math.log10(flLeft));
+    const curYR = yOf(Math.log10(flRight));
+
+    const ticks = [
+      { e: 7, t: '128' }, { e: 10, t: '1K' }, { e: 13, t: '8K' },
+      { e: 15, t: '32K' }, { e: 17, t: '128K' }, { e: 20, t: '1M' }
+    ];
+    const yTicks = [
+      { lg: 10, t: '10G' }, { lg: 12, t: '1T' }, { lg: 15, t: '1P' }, { lg: 18, t: '1E' }
+    ];
+
+    chartSvg.innerHTML = `
+      <rect x="${padL}" y="${padT}" width="${cw}" height="${ch}" fill="#fafbfa" stroke="#dde1dc"/>
+      ${yTicks.map(y => `<line x1="${padL}" y1="${yOf(y.lg)}" x2="${padL+cw}" y2="${yOf(y.lg)}" stroke="#ecefe9"/><text x="${padL-6}" y="${yOf(y.lg)+3.5}" text-anchor="end" font-size="9.5" fill="#5b6869">${y.t}</text>`).join('')}
+      ${ticks.map(t => `<line x1="${xOf(t.e)}" y1="${padT}" x2="${xOf(t.e)}" y2="${padT+ch}" stroke="#ecefe9"/><text x="${xOf(t.e)}" y="${padT+ch+14}" text-anchor="middle" font-size="9.5" fill="#5b6869">${t.t}</text>`).join('')}
+      <polyline points="${ptsL.join(' ')}" fill="none" stroke="#a64624" stroke-width="2.2"/>
+      <polyline points="${ptsR.join(' ')}" fill="none" stroke="#0f6b61" stroke-width="2.2"/>
+      <line x1="${curX.toFixed(1)}" y1="${padT}" x2="${curX.toFixed(1)}" y2="${padT+ch}" stroke="#162425" stroke-dasharray="3 3"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="#ffffff" stroke="#162425" stroke-width="1.8"/>
+      <text x="${(cx+6).toFixed(1)}" y="${(cy-6).toFixed(1)}" font-size="9" font-weight="700" fill="#162425">N=d=128</text>
+      <circle cx="${curX.toFixed(1)}" cy="${curYL.toFixed(1)}" r="4" fill="#a64624"/>
+      <circle cx="${curX.toFixed(1)}" cy="${curYR.toFixed(1)}" r="4" fill="#0f6b61"/>
+      <text x="64" y="176" font-size="10" fill="#a64624" font-weight="700">● 左乘 O(N²d)</text>
+      <text x="175" y="176" font-size="10" fill="#0f6b61" font-weight="700">● 右乘 O(Nd²)</text>
+      <text x="282" y="176" font-size="10" fill="#162425">当前 N = ${nLabel}</text>
+    `;
+
+    // Memory bar comparison (log or linear clamped so tiny bars remain visible)
+    const maxMem = Math.max(kvBytes, stBytes, hyb71Bytes);
+    const barData = [
+      { label: 'KV Cache', val: kvBytes, cls: 'is-warm-bar' },
+      { label: '7:1 混合', val: hyb71Bytes, cls: 'is-hyb-bar' },
+      { label: 'Linear 状态', val: stBytes, cls: 'is-teal-bar' }
+    ];
+    memBars.innerHTML = barData.map(b => {
+      const pct = Math.max(1.2, (b.val / maxMem) * 100);
+      return `<div class="bar-row ${b.cls}"><span>${b.label}</span><span class="bar-track"><i style="width:${pct.toFixed(2)}%"></i></span><output>${fmtBytes(b.val)}</output></div>`;
+    }).join('');
+
+    const flopRatio = N / D;
+    const memRatio = kvBytes / stBytes;
+    if (N < D) {
+      noteEl.textContent = `当前 N = ${N} < d = ${D}：序列极短时，右乘反而多算 ${(D / N).toFixed(1)}×；超过 N = 128 后才会发生反转。`;
+    } else if (N === D) {
+      noteEl.textContent = `恰好位于交叉点 N = d = 128！左乘与右乘理论 FLOPs 完全相等（${fmtFlops(flLeft)}）。继续向右拖动观察差距爆发！`;
+    } else {
+      noteEl.textContent = `当前 N = ${nLabel}：右乘 FLOPs 仅为左乘的 1 / ${flopRatio.toFixed(flopRatio >= 100 ? 0 : 1)}；Linear 状态显存比 ${useGqa ? 'GQA' : 'MHA'} KV Cache 省 ${memRatio.toFixed(memRatio >= 100 ? 0 : 1)}×（若采用 7:1 混合架构总显存约 ${fmtBytes(hyb71Bytes)}）。`;
+    }
+  }
+
+  btnLeft.addEventListener('click', () => { mode = 'left'; render(); });
+  btnRight.addEventListener('click', () => { mode = 'right'; render(); });
+  nEl.addEventListener('input', render);
+  btnGqa.addEventListener('click', () => { useGqa = !useGqa; render(); });
+  btnFp32.addEventListener('click', () => { useFp32 = !useFp32; render(); });
+  presetsEl.addEventListener('click', e => {
+    const ev = e.target.getAttribute('data-exp');
+    if (ev !== null) {
+      nEl.value = ev;
+      render();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

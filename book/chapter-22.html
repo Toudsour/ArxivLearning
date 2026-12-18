@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 22 章　Sliding Window 与 Attention Sink · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c22-grid-wrap {
+    display: grid;
+    grid-template-columns: minmax(260px, 1.15fr) minmax(240px, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 780px) {
+    .c22-grid-wrap { grid-template-columns: 1fr; }
+  }
+  .c22-mat {
+    display: grid;
+    grid-template-columns: 26px repeat(12, minmax(16px, 1fr));
+    gap: 2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    user-select: none;
+  }
+  .c22-hdr {
+    text-align: center;
+    color: #5b6869;
+    padding: 2px 0;
+    font-weight: 600;
+  }
+  .c22-hdr.is-row {
+    cursor: pointer;
+    border-radius: 4px;
+  }
+  .c22-hdr.is-row:hover { background: #eaf2ee; }
+  .c22-hdr.is-active-row {
+    background: #162425;
+    color: #ffffff;
+  }
+  .c22-cell {
+    aspect-ratio: 1 / 1;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: transform 0.08s ease;
+  }
+  .c22-cell:hover { transform: scale(1.1); }
+  .c22-future { background: #f6f7f5; border-color: #ecefe9; cursor: default; }
+  .c22-masked { background: #e3e7e2; }
+  .c22-rf { background: #b8dcd6; border-color: #8cc4ba; }
+  .c22-direct { background: #0f6b61; }
+  .c22-sink { background: #a64624; }
+  .c22-active-ring { box-shadow: inset 0 0 0 2px #162425; }
+  .c22-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #3d4b4c;
+  }
+  .c22-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .c22-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+    border: 1px solid rgba(22,36,37,0.12);
+  }
+  .c22-panel {
+    background: #ffffff;
+    border: 1px solid #dde1dc;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .c22-panel-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #162425;
+    margin: 0 0 8px 0;
+  }
+  .c22-sub {
+    font-size: 12px;
+    color: #536162;
+    margin: 0 0 10px 0;
+    line-height: 1.5;
+  }
+  .c22-bars .bar-row { margin-bottom: 5px; font-size: 12px; }
+  .c22-bars .bar-row.is-sink i { background: #a64624; }
+  .c22-bars .bar-row.is-bias i { background: #6b4e9b; }
+  .c22-bars .bar-row.is-evicted { opacity: 0.42; }
+  .c22-bars .bar-row.is-evicted i { background: #9aa5a4; }
+  .c22-kv-box {
+    margin-top: 14px;
+    background: #f8faf8;
+    border: 1px solid #dde1dc;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .c22-kv-box.is-hidden { display: none; }
+  .c22-kv-box .bar-row.is-sink i { background: #a64624; }
+</style>
+</head>
+<body data-chapter="22">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 05 篇 · 第 22 章</div>
+    <h1>Sliding Window 与 Attention Sink：只看最近的局部窗口够吗？</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如果每个词只看前面最近的 4096 个词，远处的信息会彻底丢失吗？</p>
+    <p class="ch-intro">哪怕用上了 FlashAttention 和 Multi-Head Latent Attention (MLA)，标准 Self-Attention 的计算量依然是 <var>O</var>(<var>N</var><sup>2</sup>)，KV Cache 显存依然随序列长度 <var>N</var> 线性膨胀。进入百万 Token 时代，打破瓶颈最朴素的思路就是“少看一点”：只保留一个固定宽度的滑动窗口。但工程上直接把窗口外最早的 Token 扔掉，模型却会在几步内瞬间崩溃——背后的原因非常反直觉。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 03、10、17 章</b></span>
+      <span>代表模型：<b>Mistral 7B · Gemma 3 · MiMo-V2-Flash</b></span>
+      <span><a href="#c22-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>从本章开始，我们进入第 05 篇的超长序列演进路线：<strong>切窗口 → 压状态 → 改写记忆 → 动态稀疏</strong>。本章先看最直观、改动最小的“切窗口”方案。它几乎保留了标准 Transformer 与 Softmax Attention 的全部基础设施，只需要改一下掩码形状和 KV Cache 的淘汰策略——但也正因为保留了 Softmax，它撞上了一个藏在数学归一化里的幽灵。</p>
+
+  <h2 id="s1"><span class="sec-tag">22.1</span>Sliding Window Attention (SWA) 与感受野叠加</h2>
+
+  <p>自然语言和代码都具有强烈的局部性：代词通常指代前几句的名词，函数体的括号配对往往就在几十行之内。在标准因果注意力（Causal Mask）中，位置 <var>i</var> 要与前面全部 <var>j</var> ∈ [0, <var>i</var>] 做点积；而 <strong>Sliding Window Attention (SWA)</strong> 给每个位置加上了一条硬性边界：只允许关注距离自己不超过窗口宽度 <var>W</var> 的最近 Token（包含自身）：</p>
+
+  <div class="eq">
+    <var>j</var> ∈ [max(0, <var>i</var> − <var>W</var> + 1), <var>i</var>]，即 0 ≤ <var>i</var> − <var>j</var> &lt; <var>W</var>
+    <div class="eq-note">注意 off-by-one：当 <var>W</var> = 3 且 <var>i</var> = 5 时，可见位置是 {3, 4, 5} 共 3 个 Token，最远只能回看 <var>W</var> − 1 = 2 步。</div>
+  </div>
+
+  <p>把全下三角矩阵削成一条宽度为 <var>W</var> 的斜带状矩阵后，单层注意力的计算复杂度立刻从 <var>O</var>(<var>N</var><sup>2</sup><var>d</var>) 降为 <var>O</var>(<var>N</var><var>W</var><var>d</var>)。只要 <var>W</var> 固定为常数，计算量就只随序列长度 <var>N</var> 线性增长。2023 年的 <strong>Mistral 7B</strong> 率先把 SWA 与 Grouped-Query Attention (GQA) 组合推广到主流开源模型中：它共有 <var>L</var> = 32 层、隐藏维度 4096、32 个 Q 头与 8 个 KV 头（<code>head_dim = 128</code>），窗口宽度设为 <var>W</var> = 4096。</p>
+
+  <h3>像 CNN 一样逐层叠出远距感受野</h3>
+  <p>有人会立刻发问：只看 4096 个词，第 10,000 个词岂不是永远不知道第 1 个词写了什么？答案是<strong>单层看不到，但多层叠加看得到</strong>。假设第 1 层里，位置 <var>i</var> 读取了位置 <var>i</var> − <var>W</var> + 1 的信息；进入第 2 层时，位置 <var>i</var> 再次读取位置 <var>i</var> − <var>W</var> + 1 的隐藏状态，而后者已经混合了 <var>i</var> − 2(<var>W</var> − 1) 的信息。这与卷积神经网络（CNN）堆叠 3×3 卷积核扩大感受野（Receptive Field）完全同构。</p>
+
+  <div class="eq">
+    <span class="hl-a">第 <var>L</var> 层理论感受野</span> = <var>L</var> × (<var>W</var> − 1) + 1 ≈ <var>L</var> × <var>W</var>
+    <div class="eq-note">当 <var>W</var> = 1 时，无论堆多少层感受野永远是 1（只能看自己）；代入 Mistral 7B 的 <var>L</var> = 32、<var>W</var> = 4096，顶层理论感受野为 32 × 4095 + 1 = 131,041 ≈ <strong>131K</strong> Token。</div>
+  </div>
+
+  <h3>Rolling Buffer Cache：把 KV Cache 封死在常数大小</h3>
+  <p>SWA 在推理 Decode 阶段最大的红利来自显存。既然第 <var>l</var> 层在任何时刻都只会读取最近 <var>W</var> 个 Token 的 Key 和 Value，那么更早的 KV 就可以直接覆写。Mistral 7B 为每层分配了一块长度固定为 <var>W</var> 的环形缓冲区——<strong>Rolling Buffer Cache</strong>：时间步 <var>i</var> 的 K/V 向量直接写入槽位 <code>i mod W</code>。</p>
+
+  <p>我们来算一笔具体的显存账（按 BF16，每个标量 2 字节）：Mistral 7B 单个 Token 在全部 32 层上的 KV Cache 大小为 2 × 32 × 8 × 128 × 2 = 131,072 字节 = <strong>128 KiB</strong>。如果上下文长到 <var>N</var> = 32K（32,768），标准 KV Cache 需要 32,768 × 128 KiB = <strong>4 GiB</strong>；而启用 <var>W</var> = 4096 的 Rolling Buffer 后，显存被永久封顶在 4,096 × 128 KiB = <strong>512 MiB</strong>，直接省下 <strong>8×</strong> 显存。在计算速度上，Mistral 7B 在 16K 序列长度下配合改造后的 FlashAttention 与 xFormers，也拿到了约 <strong>2×</strong> 的 Prefill 加速。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：Prefill 阶段也要“分块切窗”</div>
+    如果推理时一口气塞进 16K 的 Prompt，直接构造完整张量依然浪费算力。Mistral 7B 在 Prefill 时同样以 <var>W</var> 为块大小对 Prompt 分块（Chunking）：处理第 2 块（位置 4096..8191）时，每个查询 Token 既要看块内已经出现的自己与左侧 Token（因果下三角），也要看 Rolling Buffer 中保留的上一块末尾（上三角带），避免跨块丢失近邻。
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 285" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Rolling Buffer Cache 与 5:1 Hybrid SWA 结构示意图">
+      <rect x="0" y="0" width="860" height="285" rx="12" fill="#ffffff" stroke="#dde1dc"/>
+
+      <!-- Left: Rolling Buffer -->
+      <text x="28" y="34" font-size="15" font-weight="700" fill="#162425">(a) Rolling Buffer Cache（W = 4，槽位 i mod 4）</text>
+      <text x="28" y="54" font-size="12" fill="#5b6869">当写入 t₅ 时，直接覆写槽位 5 mod 4 = 1 中的旧 t₁，显存封顶</text>
+
+      <!-- Step labels -->
+      <text x="28" y="96" font-size="12" font-weight="600" fill="#3d4b4c">t = 0..3</text>
+      <text x="28" y="152" font-size="12" font-weight="600" fill="#3d4b4c">写入 t₄</text>
+      <text x="28" y="208" font-size="12" font-weight="600" fill="#3d4b4c">写入 t₅</text>
+
+      <!-- Column headers -->
+      <text x="128" y="75" text-anchor="middle" font-size="11" fill="#5b6869">slot 0</text>
+      <text x="198" y="75" text-anchor="middle" font-size="11" fill="#5b6869">slot 1</text>
+      <text x="268" y="75" text-anchor="middle" font-size="11" fill="#5b6869">slot 2</text>
+      <text x="338" y="75" text-anchor="middle" font-size="11" fill="#5b6869">slot 3</text>
+
+      <!-- Row 1 -->
+      <rect x="96" y="80" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="128" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₀, v₀</text>
+      <rect x="166" y="80" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="198" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₁, v₁</text>
+      <rect x="236" y="80" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="268" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₂, v₂</text>
+      <rect x="306" y="80" width="64" height="32" rx="6" fill="#0f6b61"/>
+      <text x="338" y="100" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">k₃, v₃</text>
+
+      <!-- Row 2 -->
+      <rect x="96" y="136" width="64" height="32" rx="6" fill="#a64624"/>
+      <text x="128" y="156" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">k₄, v₄</text>
+      <rect x="166" y="136" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="198" y="156" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₁, v₁</text>
+      <rect x="236" y="136" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="268" y="156" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₂, v₂</text>
+      <rect x="306" y="136" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="338" y="156" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₃, v₃</text>
+      <text x="128" y="128" text-anchor="middle" font-size="10" fill="#a64624">覆写 t₀</text>
+
+      <!-- Row 3 -->
+      <rect x="96" y="192" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="128" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₄, v₄</text>
+      <rect x="166" y="192" width="64" height="32" rx="6" fill="#a64624"/>
+      <text x="198" y="212" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">k₅, v₅</text>
+      <rect x="236" y="192" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="268" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₂, v₂</text>
+      <rect x="306" y="192" width="64" height="32" rx="6" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="338" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="#162425">k₃, v₃</text>
+      <text x="198" y="184" text-anchor="middle" font-size="10" fill="#a64624">覆写 t₁</text>
+
+      <rect x="28" y="240" width="342" height="28" rx="6" fill="#f8ede6" stroke="#e4c5b8"/>
+      <text x="199" y="258" text-anchor="middle" font-size="11.5" fill="#7c2f15">缓冲总长恒为 W；若覆写 t₀ (Sink)，模型立刻失稳</text>
+
+      <!-- Divider -->
+      <line x1="406" y1="24" x2="406" y2="264" stroke="#dde1dc" stroke-dasharray="4 4"/>
+
+      <!-- Right: 5:1 Hybrid SWA vs Full -->
+      <text x="434" y="34" font-size="15" font-weight="700" fill="#162425">(b) Full Attention vs 5:1 Hybrid SWA</text>
+      <text x="434" y="54" font-size="12" fill="#5b6869">以 6 层为一个重复块：仅 1 层保存完整 O(N) KV Cache</text>
+
+      <!-- Full row -->
+      <text x="434" y="92" font-size="12" font-weight="700" fill="#162425">Full Attention（每层均存 N）</text>
+      <rect x="434" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="463" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <rect x="498" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="527" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <rect x="562" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="591" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <rect x="626" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="655" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <rect x="690" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="719" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <rect x="754" y="100" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="783" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <text x="822" y="122" font-size="11" font-weight="700" fill="#a64624">6N</text>
+
+      <!-- Hybrid row -->
+      <text x="434" y="168" font-size="12" font-weight="700" fill="#162425">5:1 Hybrid SWA（Gemma 3 / MiMo-V2-Flash）</text>
+      <rect x="434" y="176" width="58" height="36" rx="5" fill="#0f6b61"/>
+      <text x="463" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">SWA</text>
+      <rect x="498" y="176" width="58" height="36" rx="5" fill="#0f6b61"/>
+      <text x="527" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">SWA</text>
+      <rect x="562" y="176" width="58" height="36" rx="5" fill="#0f6b61"/>
+      <text x="591" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">SWA</text>
+      <rect x="626" y="176" width="58" height="36" rx="5" fill="#0f6b61"/>
+      <text x="655" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">SWA</text>
+      <rect x="690" y="176" width="58" height="36" rx="5" fill="#0f6b61"/>
+      <text x="719" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">SWA</text>
+      <rect x="754" y="176" width="58" height="36" rx="5" fill="#a64624"/>
+      <text x="783" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">GA</text>
+      <text x="822" y="198" font-size="11" font-weight="700" fill="#0f6b61">N+5W</text>
+
+      <!-- Callout pill -->
+      <rect x="434" y="240" width="398" height="28" rx="6" fill="#eaf2ee" stroke="#b9d6cd"/>
+      <text x="633" y="258" text-anchor="middle" font-size="11.5" fill="#0f534b">当 N ≫ W（如 N = 128K, W = 128）时，KV 占比趋近 1/6（省近 6×）</text>
+    </svg>
+    <figcaption><strong>图 22.1</strong>　(a) Rolling Buffer Cache 利用取模覆写把 SWA 显存封顶在 <var>W</var>；(b) 5:1 Hybrid SWA 在每 5 层局部 SWA 后插入 1 层 Global Attention (GA)，长序列下将总 KV Cache 压低至接近原来的 1/6。参考原图：<a class="fig-src" href="../LLM/Mistral/2023-10-10.%20Mistral%207B/source/images/rolling_buffer.pdf" target="_blank" rel="noopener">Mistral Rolling Buffer PDF ↗</a> <a class="fig-src" href="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/local_global.pdf" target="_blank" rel="noopener">Gemma 3 Local:Global 消融 PDF ↗</a> <a class="fig-src" href="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/kv.pdf" target="_blank" rel="noopener">Gemma 3 KV 显存对比 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/mimo-v2-arch.pdf" target="_blank" rel="noopener">MiMo-V2-Flash 架构 PDF ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">22.2</span>Attention Sink 现象：为什么要留住开头几个词？</h2>
+
+  <p>Rolling Buffer 听起来无懈可击。但如果把一个正常预训练好的 LLM（比如 Llama-2）拿来做流式推理，一旦生成长度超过窗口 <var>W</var> = 4096 并把第 0 个 Token 踢出缓存，就会出现匪夷所思的画面：模型的 Perplexity 会从正常的个位数瞬间飙升到上千，吐出完全失控的乱码。</p>
+
+  <p>更奇怪的是，即便把第 0 个 Token 替换成一个毫无语义的换行符 <code>\n</code> 或句号 <code>.</code>，只要它留在缓存里，模型就能立刻恢复正常。2023 年 <strong>StreamingLLM</strong>（Xiao et al., 2023）揭开了这个现象的真相，并将其命名为 <strong>Attention Sink</strong>。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直觉：Softmax 没有“弃权票”</div>
+    Softmax 强迫所有位置的注意力权重严格非负且总和恒等于 1（∑<sub><var>j</var></sub> <var>s</var><sub><var>ij</var></sub> = 1）。但某个注意力头在当前这一步，可能根本不需要读取任何前文——它只想投一张“弃权票”。既然不允许弃权，模型只能把多余的注意力概率全都倾倒进一个<strong>几乎每个位置都能看到、且 Value 向量接近零</strong>的公共“垃圾桶”里。在自回归 Causal Mask 下，谁是唯一对所有后续 Token 都 100% 可见的位置？正是序列最开头的几个 Token（如 <code>&lt;bos&gt;</code>、第 0–3 个 Token）！
+  </div>
+
+  <p>一旦滑动窗口把这几个充当垃圾桶的初始 Token 踢掉，所有原本应该“无害排泄”的注意力权重（有时高达 70%–90%）瞬间无处可去，被 Softmax 强行重新分摊到窗口内普通的局部 Token 上。本来只需要 1% 权重的词突然分到了 30%，注意力输出向量彻底畸变，层层放大后导致整个模型崩溃。</p>
+
+  <h3>StreamingLLM：4 个 Sink + 局部窗口</h3>
+  <p>看透原理后，StreamingLLM 给出的修复方案简单到令人拍案叫绝：在不重新训练的前提下，把 KV Cache 拆成两段——<strong>永远锁死在最前面的 4 个初始 Token（Attention Sink）</strong> + <strong>最近 <var>W</var> − 4 个滚动的局部 Token</strong>。只要这 4 个“泄洪阀”还在，哪怕已经连续生成了 400 万个 Token，Perplexity 也能稳如一条直线。</p>
+
+  <p>这里有一个极容易踩坑的位置编码细节：在计算 Rotary Positional Embedding (RoPE) 时，不能给滚动窗口里的 Token 保留它们在原始文本中的绝对索引（比如 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code>），否则第 3 个词与第 99997 个词之间会出现训练时从未见过的巨大相对距离，也会破坏 RoPE 外推。StreamingLLM 的做法是<strong>在缓存槽位上赋予连续的相对位置</strong>：先存未施加 RoPE 的 K，每次做注意力时按它们在当前缓存中的下标 <code>[0, 1, 2, ..., W − 1]</code> 重新赋予位置（这要求缓存内部保持相邻）。</p>
+
+  <h3>从“霸占开头词”到 Learnable Attention Sink Bias</h3>
+  <p>StreamingLLM 属于事后补救。如果我们要从头训练一个带极窄 SWA 窗口的模型，难道非得牺牲真正的第 0 个 Token 来当垃圾桶吗？2025–2026 年的新一代模型（如 <code>gpt-oss</code> 与 <strong>MiMo-V2-Flash</strong>）给出了一种更优雅的做法：直接在每个注意力头的 Softmax 分母里放一个<strong>可学习的标量偏置</strong> <var>sink</var> ∈ ℝ，正式给 Softmax 发一张“弃权票”：</p>
+
+  <div class="eq">
+    <var>a</var><sub><var>ij</var></sub> = <span class="frac"><span><var>q</var><sub><var>i</var></sub><var>k</var><sub><var>j</var></sub><sup>⊤</sup></span><span>√<var>d</var></span></span>，&emsp;
+    <var>s</var><sub><var>ij</var></sub> = <span class="frac"><span>exp(<var>a</var><sub><var>ij</var></sub> − <var>m</var><sub><var>i</var></sub>)</span><span><span class="hl-w">exp(<var>sink</var> − <var>m</var><sub><var>i</var></sub>)</span> + ∑<sub><var>j′</var></sub> exp(<var>a</var><sub><var>ij′</var></sub> − <var>m</var><sub><var>i</var></sub>)</span></span>
+    <div class="eq-note">其中 <var>m</var><sub><var>i</var></sub> = max(max<sub><var>j</var></sub> <var>a</var><sub><var>ij</var></sub>, <var>sink</var>) 用于数值稳定。最终输出仅对真实 Token 的 Value 求和：<var>o</var><sub><var>i</var></sub> = ∑<sub><var>j</var></sub> <var>s</var><sub><var>ij</var></sub> <var>v</var><sub><var>j</var></sub>。这等价于永久挂载了一个 Logit 为 <var>sink</var>、Value 为<strong>全零向量</strong>的虚拟 Token，彻底免去了在滚动缓存里特殊保留第 0 列的麻烦。</div>
+  </div>
+
+  <p>不过，现实中的神经网络总是比教科书更微妙。下图来自 MiniMax-M3 架构报告（2026）对 GPT-OSS 风格可学习 Sink 参数的实测诊断：即便显式加入了可学习 Sink，不同注意力头依然出现了明显分化——Head 8 与 Head 9 把大量权重（均值 0.43 与 0.76）转交给可学习 Sink，而 Head 4 与 Head 5 的 Sink 权重几乎为 0.00，依然坚持把 0.23 与 0.47 的权重投向真实的首个 Token。这也解释了为什么它在不同架构里收益不一：在 MiMo-V2-Flash 这种激进的极窄 SWA 架构中它至关重要，而在 MiniMax-M3 的稀疏注意力架构中反而因为未完全消除首词汇聚且缺乏稳定收益而被放弃。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/source/figures/learnable_sink_vis.png" alt="MiniMax-M3 中加入可学习 Attention Sink 后 4 个注意力头的权重分布" loading="lazy">
+    <figcaption><strong>图 22.2</strong>　加入可学习 Attention Sink 偏置后，四个注意力头在不同查询位置（512–8192）上分配给 <em>Learnable sink</em>（赤陶色）与 <em>First token</em>（浅蓝色）的注意力质量对比。Head 8/9（均值 0.43/0.76）成功把多余权重转移至可学习 Sink；但 Head 4/5（均值 0.00/0.00）依然大量依赖真实的首个 Token（0.23/0.47）。来源：MiniMax-M3 MSA Architecture Report (2026)。</figcaption>
+  </figure>
+
+  <section class="widget" id="c22-demo1">
+    <div class="widget-kicker">交互演示 · 22.1</div>
+    <h3>窗口与感受野画板（含 Attention Sink 权重溢出）</h3>
+    <p class="widget-desc">观察 12×12 因果注意力矩阵（位置 0..11）。点击任意行号切换当前查询位置 <var>i</var>，拖动窗口宽度 <var>W</var> 与堆叠层数 <var>L</var>，观察直接可见带与跨层理论感受野如何扩张；右侧实时展示当窗口内没有强相关词时，是否保留 Attention Sink 如何剧烈改变 Softmax 权重分布。</p>
+    <div class="widget-controls">
+      <label>窗口宽度 W：<output id="c22-w-out">3</output>
+        <input type="range" id="c22-w" min="1" max="8" step="1" value="3">
+      </label>
+      <label>堆叠层数 L：<output id="c22-l-out">2</output>
+        <input type="range" id="c22-l" min="1" max="4" step="1" value="2">
+      </label>
+      <label>查询位置 i：<output id="c22-q-out">10</output>
+        <input type="range" id="c22-q" min="2" max="11" step="1" value="10">
+      </label>
+      <button type="button" class="btn-w is-active" id="c22-btn-sink">保留 Attention Sink (第 0,1 列)</button>
+      <button type="button" class="btn-w" id="c22-btn-bias">改用可学习 Sink Bias</button>
+      <button type="button" class="btn-w" id="c22-btn-kv">Hybrid 5:1 KV 预算对比</button>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c22-grid-wrap">
+        <div>
+          <div class="c22-mat" id="c22-mat" aria-label="12x12 因果注意力矩阵"></div>
+          <div class="c22-legend">
+            <span><i class="c22-swatch" style="background:#0f6b61"></i>当前层直接可见</span>
+            <span><i class="c22-swatch" style="background:#b8dcd6"></i>第 L 层间接感受野</span>
+            <span><i class="c22-swatch" style="background:#a64624"></i>Attention Sink (0,1)</span>
+            <span><i class="c22-swatch" style="background:#e3e7e2"></i>超出视野（不可达）</span>
+            <span><i class="c22-swatch" style="background:#f6f7f5"></i>未来 Token（Mask）</span>
+          </div>
+        </div>
+        <div class="c22-panel">
+          <p class="c22-panel-title" id="c22-bar-title">Softmax 权重分配（查询 i = 10）</p>
+          <p class="c22-sub" id="c22-bar-sub">假设当前头只想“弃权”：局部 Token 的 Logits 都很平庸（0.6–1.4），而首词 t₀/t₁ 的 Logits 为 7.2 / 4.1。</p>
+          <div class="c22-bars" id="c22-bars"></div>
+        </div>
+      </div>
+
+      <div class="c22-kv-box is-hidden" id="c22-kv-box">
+        <p class="c22-panel-title">Hybrid 5:1 KV Cache 预算对比（序列长度 N = 128K，48 层，BF16，统一 8 KV 头 / dim=128 便于公平比较）</p>
+        <p class="c22-sub">每 Token 单层 KV = 2 × 8 × 128 × 2 B = 4 KiB。点击下面按钮快速对比代表模型配置：</p>
+        <div class="widget-controls" style="margin-bottom:10px;">
+          <button type="button" class="btn-w is-active" data-c22-preset="128">W = 128（MiMo-V2-Flash 级）</button>
+          <button type="button" class="btn-w" data-c22-preset="1024">W = 1024（Gemma 3 级）</button>
+          <button type="button" class="btn-w" data-c22-preset="4096">W = 4096（Mistral 级）</button>
+        </div>
+        <div id="c22-kv-bars"></div>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><span>单层可见 Token 数</span><strong id="c22-st-direct">5</strong></div>
+      <div class="stat-card"><span>第 L 层理论局部跨度</span><strong id="c22-st-rf">5</strong></div>
+      <div class="stat-card"><span>泄洪/Sink 吸收权重</span><strong id="c22-st-sink-mass">96.2%</strong></div>
+      <div class="stat-card warn" id="c22-st-card-spill"><span>局部词获得总权重</span><strong id="c22-st-spill">3.8%</strong></div>
+    </div>
+    <p class="widget-note" id="c22-note">提示：取消“保留 Attention Sink”按钮，立刻可以看到原本 96%+ 的多余概率如何瞬间涌入局部 Token。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">22.3</span>Hybrid SWA：局部层与全局层交替</h2>
+
+  <p>解决了 Attention Sink 之后，纯 SWA 就能彻底替代 Full Attention 了吗？不能。还记得我们前面算出的“理论感受野 131K”吗？注意其中<strong>“理论”</strong>二字。</p>
+
+  <p>理论感受野只是说信息存在一条通往 131K 之外的路径，并不代表信息能<strong>无损</strong>走完这条路。每跨过一层，远处的精确细节（例如 10 万字前日志里的一个 UUID 密钥 <code>7f3a-91c2</code>）都要被挤压进一个有限维度的隐藏向量，再和沿途几千个词混合在一起，像玩“传话游戏”一样迅速模糊。实验表明，纯 SWA 的<em>有效感受野</em>远小于 <var>L</var> × <var>W</var>，在“大海捞针”（Needle-In-A-Haystack）这类需要精确复制的远距检索任务上会严重失分。</p>
+
+  <p>在真实的代码仓库问答与多轮 Agent 工具调用中，这种衰减尤为致命：Agent 在第 1 轮读完一个接口定义或报错堆栈，经过 30 轮检索与试错之后再回头修改代码，如果底层全部是纯 SWA，关键字段早已在几十次跨层搬运中丢失殆尽。不仅如此，Mistral 7B 后续的开源迭代（例如 Mistral 7B v0.3）也在部分配置里关掉了默认纯 SWA 以便直接支持更长的全注意力上下文。既然大部分注意力头其实只关心邻近语义，只有少数头需要跨越大海精确捞针，那最聪明的折中就是<strong>Hybrid SWA：用大量极便宜的 SWA 层负责局部语法与短距理解，每隔几层穿插 1 层真正的 Global Attention (GA) 充当“远距高速公路”</strong>。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">论文实证：5:1 成为 Hybrid SWA 的黄金比例</div>
+    在 Gemma 3 (2025) 的消融实验中，作者从 Gemma 2 的 1:1（<var>W</var> = 4096）一路拉大局部与全局层的比例，发现哪怕做到 5:1 甚至 7:1，验证集 Perplexity 也几乎没有上升；于是最终定型为 <strong>5:1（每 5 层 SWA + 1 层 GA）</strong>，且把窗口猛砍到 <strong><var>W</var> = 1024</strong>。更妙的是，Gemma 3 在两种层上采用了<strong>不同的 RoPE 基频</strong>：全局层从 10k 提到 1M 以支撑 128K 长上下文（1B 版为 32K），而局部层因为永远只看 1024 个词，直接保持 10k 基频获得更精细的近距分辨率。在 32K Prefill 的 2B 模型消融中，纯全局注意力的 KV Cache 显存开销高达 60%，而改为 3:1 且 <var>W</var> = 1024 后便已压到 15% 以下，5:1 更是进一步收窄。
+  </div>
+
+  <p>到了 2026 年的 <strong>MiMo-V2-Flash</strong>（309B 总参数 MoE，每 Token 激活 15B），这一思路被推向了新的极致。它共有 48 层，由 8 个重复的 5:1 混合块组成（唯一例外是第 1 层为了稳定早期表征改成了带稠密 FFN 的 GA，因此全模型精确为 <strong>39 层 SWA + 9 层 GA</strong>），而每层 SWA 的窗口宽度被直接压缩到了惊人的 <strong><var>W</var> = 128 Token</strong>！同时它还在 GQA 上做了不对称设计：SWA 用 64 Q / 8 KV 头，而最吃显存的 GA 进一步压到 64 Q / 4 KV 头（QK 维度 192，V 维度 128）。</p>
+
+  <p>窗口只有 128 个词，为什么模型没变傻？关键正是上一节提到的<strong>可学习 Attention Sink Bias</strong> 与 5:1 全局层的配合：MiMo-V2-Flash 的消融显示，若不加可学习 Sink，如此激进的 <var>W</var> = 128 确实会掉点；加上之后，它在 32K 到 256K 的长上下文检索任务中依然取得了接近 100% 的成功率，并在长序列下实现了接近 <strong>6×</strong> 的 KV Cache 与注意力计算量削减。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>代表模型（年份）</th>
+          <th>参数量（总/激活）</th>
+          <th>层数与结构比例</th>
+          <th class="num">窗口 <var>W</var></th>
+          <th>Sink 机制</th>
+          <th>最大上下文</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Mistral 7B</strong> (2023)</td>
+          <td>7B / 7B</td>
+          <td>32 层纯 SWA</td>
+          <td class="num">4,096</td>
+          <td>无（训练于 8K）</td>
+          <td>8K（理论 131K）</td>
+        </tr>
+        <tr>
+          <td><strong>StreamingLLM</strong> (2023)</td>
+          <td>通用推理策略</td>
+          <td>沿用原模型</td>
+          <td class="num">按预算</td>
+          <td>保留前 4 个初始 Token</td>
+          <td>流式无限（4M+ 验证）</td>
+        </tr>
+        <tr>
+          <td><strong>Gemma 2</strong> (2024)</td>
+          <td>Dense 系列</td>
+          <td>1:1（SWA : GA）</td>
+          <td class="num">4,096</td>
+          <td>无</td>
+          <td>8K</td>
+        </tr>
+        <tr>
+          <td><strong>Gemma 3</strong> (2025)</td>
+          <td>1B / 4B / 12B / 27B</td>
+          <td>5:1（SWA : GA）</td>
+          <td class="num">1,024</td>
+          <td>无</td>
+          <td>128K（1B 为 32K）</td>
+        </tr>
+        <tr>
+          <td><strong>MiMo-V2-Flash</strong> (2026)</td>
+          <td>309B / 15B (MoE)</td>
+          <td>48 层（39 SWA + 9 GA，约 5:1）</td>
+          <td class="num">128</td>
+          <td>每头可学习 Sink Bias</td>
+          <td>256K</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Hybrid SWA 的思想极为实用，但它依然留着一条“尾巴”：如果把 5/6 的层变成了只能看 128 个词的 SWA，那么窗口之外的所有历史，在这 5/6 的层里就真的<strong>彻底丢弃</strong>了。有没有一种办法，让这占绝大多数的“便宜层”不再粗暴地丢掉过去，而是像 RNN 一样把前面 100 万字的历史<strong>持续压缩</strong>进一个固定大小的记忆矩阵里？下一章，我们来看 SSM 与 Linear Attention。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>SWA 与感受野</strong>：每层只看 <var>0 ≤ i − j &lt; W</var> 的最近邻居，将复杂度降至 <var>O</var>(<var>NWd</var>)；经 <var>L</var> 层堆叠后理论感受野为 <var>L(W − 1) + 1 ≈ LW</var>，但受限于信息传话衰减，有效感受野远小于理论值。</li>
+      <li><strong>Rolling Buffer Cache</strong>：按 <code>i mod W</code> 覆写旧 KV，将 SWA 层的 KV Cache 显存封顶在常数 <var>W</var>（如 Mistral 7B 在 32K 下省下 8× 显存）。</li>
+      <li><strong>Attention Sink</strong>：Softmax 强制权重之和为 1 导致模型把多余注意力倾倒在最开头的几个全局可见 Token 上；直接踢掉首词会让权重溢出到局部词并引发崩溃。StreamingLLM 靠锁定前 4 个初始 Token（配连续缓存相对位置）修复；MiMo-V2-Flash 等则采用每头可学习 Sink 标量偏置（等价于零值虚拟 Token）。</li>
+      <li><strong>Hybrid SWA</strong>：Gemma 3（5:1，<var>W</var> = 1024）与 MiMo-V2-Flash（39 SWA + 9 GA，<var>W</var> = 128 + 可学习 Sink）证明，用 5:1 的局部/全局交替即可在几乎不损长文检索的前提下把 KV 显存砍掉近 6×。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 StreamingLLM 保留 4 个初始 Token 后，还必须按“缓存下标”而不是“原始文本下标”重新分配 RoPE 位置？</summary>
+      <div class="q-ans">如果保留原始下标，缓存中的位置会变成 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code>。RoPE 依赖查询与键的相对距离 <code>i − j</code>，此时新词与 Sink 之间的距离会暴涨到训练时从未见过的数值，导致位置相位失真、注意力分布崩坏。将它们重新映射为连续的 <code>[0, 1, ..., W − 1]</code>，就能让所有相对距离永远落在预训练窗口内。</div>
+    </details>
+    <details>
+      <summary>2. 把可学习标量 <code>sink</code> 加进 Softmax 分母，为什么等价于增加一个“Value 为全零向量”的虚拟 Token？</summary>
+      <div class="q-ans">设新虚拟 Token 的索引为 0，其点积 Logit 为 <code>a_{i,0} = sink</code>，Value 为 <code>v_0 = 0</code>。做标准 Softmax 后，分母正是 <code>exp(sink) + ∑ exp(a_{ij})</code>，真实 Token 的权重变成 <code>s_{ij}</code>（总和小于 1），剩余权重 <code>s_{i,0} = 1 − ∑ s_{ij}</code> 乘以 <code>v_0 = 0</code> 对输出贡献为零。这样当所有真实 Logits 都很小时，输出自然趋近于零，相当于安全地投出“弃权票”。</div>
+    </details>
+    <details>
+      <summary>3. 在 MiMo-V2-Flash 的配置（39 层 SWA <code>W=128</code>、8 KV 头；9 层 GA、4 KV 头；QK=192, V=128, BF16）中，当上下文 <var>N</var> = 256K 时，SWA 层和 GA 层的 KV Cache 分别占多大？</summary>
+      <div class="q-ans">单个 KV 对（1 个 K + 1 个 V）在单头上占 <code>(192 + 128) × 2 = 640</code> 字节。<br>• <strong>39 层 SWA</strong>（每层封顶 128 Token、8 KV 头）：<code>39 × 128 × 8 × 640 B = 25,559,040 B ≈ 24.4 MiB</code>（几乎可以忽略不计！）。<br>• <strong>9 层 GA</strong>（262,144 Token、4 KV 头）：<code>9 × 262,144 × 4 × 640 B = 6,039,797,760 B ≈ 5.625 GiB</code>。<br>相比 48 层全是 8 KV 头 GA 所需的 <code>60 GiB</code>，总 KV Cache 缩小了超过 <strong>10×</strong>！</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Mistral/2023-10-10.%20Mistral%207B/README.md" target="_blank" rel="noopener">Mistral 7B (2023)</a>
+      <a href="../LLM/Gemma/2025-03-25.%20Gemma%203/README.md" target="_blank" rel="noopener">Gemma 3 (2025)</a>
+      <a href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/README.md" target="_blank" rel="noopener">MiMo-V2-Flash (2026)</a>
+      <a href="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/README.md" target="_blank" rel="noopener">MiniMax-M3 MSA (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2310.06825v1" target="_blank" rel="noopener">Mistral 7B arXiv (2023)</a>
+      <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">StreamingLLM (Xiao et al., 2023)</a>
+      <a href="https://arxiv.org/abs/2503.19786v1" target="_blank" rel="noopener">Gemma 3 arXiv (2025)</a>
+      <a href="https://arxiv.org/abs/2601.02780v2" target="_blank" rel="noopener">MiMo-V2-Flash arXiv (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const N = 12;
+  const { softmax, fmtBytes } = window.BookUI;
+
+  const wEl = document.getElementById('c22-w');
+  const lEl = document.getElementById('c22-l');
+  const qEl = document.getElementById('c22-q');
+  const wOut = document.getElementById('c22-w-out');
+  const lOut = document.getElementById('c22-l-out');
+  const qOut = document.getElementById('c22-q-out');
+  const btnSink = document.getElementById('c22-btn-sink');
+  const btnBias = document.getElementById('c22-btn-bias');
+  const btnKv = document.getElementById('c22-btn-kv');
+  const matEl = document.getElementById('c22-mat');
+  const barsEl = document.getElementById('c22-bars');
+  const barTitle = document.getElementById('c22-bar-title');
+  const barSub = document.getElementById('c22-bar-sub');
+  const kvBox = document.getElementById('c22-kv-box');
+  const kvBars = document.getElementById('c22-kv-bars');
+  const stDirect = document.getElementById('c22-st-direct');
+  const stRf = document.getElementById('c22-st-rf');
+  const stSinkMass = document.getElementById('c22-st-sink-mass');
+  const stSpill = document.getElementById('c22-st-spill');
+  const stCardSpill = document.getElementById('c22-st-card-spill');
+  const noteEl = document.getElementById('c22-note');
+
+  const TOKENS = ['<bos>', '的', '系统', '昨日', '记录', '了', '一条', '普通', '状态', '日志', '提示', '。'];
+  const BASE_LOGITS = [7.2, 4.1, 0.8, 1.3, 0.6, 1.1, 0.9, 1.4, 0.7, 1.2, 1.0, 0.85];
+  const LEARNABLE_SINK_LOGIT = 7.4;
+
+  let sinkMode = 'token'; // 'token' | 'none' | 'bias'
+  let showKv = false;
+  let kvPresetW = 128;
+
+  function renderKv() {
+    const seq = 131072; // 128K
+    const layers = 48;
+    const bytesPerTokLayer = 2 * 8 * 128 * 2; // 4 KiB
+    const full = layers * seq * bytesPerTokLayer;
+    const swaOnly = layers * kvPresetW * bytesPerTokLayer;
+    const hyb11 = (24 * seq + 24 * kvPresetW) * bytesPerTokLayer;
+    const hyb51 = (8 * seq + 40 * kvPresetW) * bytesPerTokLayer;
+    const rows = [
+      { label: '纯 Full (48 GA)', val: full, cls: 'is-sink' },
+      { label: '1:1 Hybrid (24+24)', val: hyb11, cls: '' },
+      { label: '5:1 Hybrid (40+8)', val: hyb51, cls: '' },
+      { label: '纯 SWA (48 SWA)', val: swaOnly, cls: '' }
+    ];
+    kvBars.innerHTML = rows.map(r => {
+      const pct = Math.max(0.4, (r.val / full) * 100);
+      const ratio = (full / r.val).toFixed(r.val < full / 20 ? 0 : 1);
+      return `<div class="bar-row ${r.cls}"><span>${r.label}</span><span class="bar-track"><i style="width:${pct.toFixed(2)}%"></i></span><output>${fmtBytes(r.val)} (${ratio}× 节省)</output></div>`;
+    }).join('');
+  }
+
+  function render() {
+    const W = Number(wEl.value);
+    const L = Number(lEl.value);
+    const qi = Number(qEl.value);
+    wOut.textContent = W;
+    lOut.textContent = L;
+    qOut.textContent = qi;
+
+    btnSink.classList.toggle('is-active', sinkMode === 'token');
+    btnBias.classList.toggle('is-active', sinkMode === 'bias');
+    btnKv.classList.toggle('is-active', showKv);
+    kvBox.classList.toggle('is-hidden', !showKv);
+
+    const keepSinkCols = sinkMode === 'token';
+    const rfSpan = L * (W - 1) + 1;
+
+    // Build 12x12 grid
+    let html = '<div class="c22-hdr">i\\j</div>';
+    for (let j = 0; j < N; j++) {
+      html += `<div class="c22-hdr">${j}</div>`;
+    }
+    for (let i = 0; i < N; i++) {
+      html += `<div class="c22-hdr is-row ${i === qi ? 'is-active-row' : ''}" data-row="${i}">${i}</div>`;
+      for (let j = 0; j < N; j++) {
+        let cls = 'c22-cell ';
+        if (j > i) {
+          cls += 'c22-future';
+        } else {
+          const isDirect = (i - j) < W;
+          const isSink = keepSinkCols && j < 2;
+          const isRf = (i - j) < rfSpan;
+          if (isSink && !isDirect) cls += 'c22-sink';
+          else if (isDirect) cls += 'c22-direct';
+          else if (isRf) cls += 'c22-rf';
+          else cls += 'c22-masked';
+        }
+        if (i === qi && j <= i) cls += ' c22-active-ring';
+        const clickAttr = j <= i ? `data-row="${i}"` : '';
+        html += `<div class="${cls}" ${clickAttr} title="i=${i}, j=${j}"></div>`;
+      }
+    }
+    matEl.innerHTML = html;
+
+    // Compute visible indices for active query row qi
+    const winStart = Math.max(0, qi - W + 1);
+    const activeEntries = [];
+    for (let j = 0; j <= qi; j++) {
+      const inWin = j >= winStart;
+      const isSinkTok = keepSinkCols && j < 2;
+      if (inWin || isSinkTok) {
+        activeEntries.push({
+          idx: j,
+          label: `t${j} ${TOKENS[j]}`,
+          logit: sinkMode === 'bias' && j < 2 ? 1.0 : BASE_LOGITS[j],
+          isSinkTok: isSinkTok && !inWin ? true : (j < 2 && sinkMode !== 'bias')
+        });
+      }
+    }
+    if (sinkMode === 'bias') {
+      activeEntries.unshift({
+        idx: -1,
+        label: 'sink 偏置(虚)',
+        logit: LEARNABLE_SINK_LOGIT,
+        isBias: true
+      });
+    }
+
+    const probs = softmax(activeEntries.map(e => e.logit));
+    let sinkMass = 0;
+    let localMass = 0;
+    activeEntries.forEach((e, k) => {
+      e.p = probs[k];
+      if (e.isBias || e.isSinkTok) sinkMass += e.p;
+      else localMass += e.p;
+    });
+
+    barTitle.textContent = `Softmax 权重分配（查询 i = ${qi}）`;
+    if (sinkMode === 'token') {
+      barSub.textContent = `已锁定 t0/t1 作为 Sink，加上局部窗口 [${winStart}..${qi}]（W=${W}）。`;
+    } else if (sinkMode === 'bias') {
+      barSub.textContent = `使用可学习 Sink Bias（logit = ${LEARNABLE_SINK_LOGIT}，Value = 0），仅看窗口 [${winStart}..${qi}]。`;
+    } else {
+      barSub.textContent = `未保留 Sink！Softmax 被迫只在窗口 [${winStart}..${qi}] 内凑齐 100%。`;
+    }
+
+    // Show up to 10 visible bars + indicate evicted sink if dropped
+    let barHtml = '';
+    if (sinkMode === 'none' && winStart > 0) {
+      barHtml += `<div class="bar-row is-evicted"><span>t0/t1 (已踢出)</span><span class="bar-track"><i style="width:0%"></i></span><output>0.0%</output></div>`;
+    }
+    activeEntries.forEach(e => {
+      const cls = e.isBias ? 'is-bias' : (e.isSinkTok ? 'is-sink' : '');
+      const pct = (e.p * 100);
+      barHtml += `<div class="bar-row ${cls}"><span>${e.label}</span><span class="bar-track"><i style="width:${pct.toFixed(1)}%"></i></span><output>${pct.toFixed(1)}%</output></div>`;
+    });
+    barsEl.innerHTML = barHtml;
+
+    // Stats
+    const directCount = activeEntries.filter(e => !e.isBias).length;
+    const actualRfSpan = Math.min(qi + 1, rfSpan);
+    stDirect.textContent = `${directCount} / ${qi + 1}`;
+    stRf.textContent = `${actualRfSpan}（公式 ${rfSpan}）`;
+    stSinkMass.textContent = `${(sinkMass * 100).toFixed(1)}%`;
+    stSpill.textContent = `${(localMass * 100).toFixed(1)}%`;
+    const isDanger = sinkMode === 'none' && winStart > 0;
+    stCardSpill.classList.toggle('warn', isDanger);
+
+    if (isDanger) {
+      noteEl.textContent = `警告：t0 已滑出窗口 [${winStart}..${qi}]！原本想投给 Sink 的多余概率全部溢出到平庸的局部词上（总计 ${(localMass * 100).toFixed(1)}%），这正是流式生成瞬间崩溃的根源。`;
+    } else if (sinkMode === 'bias') {
+      noteEl.textContent = `可学习 Sink Bias 吸收了 ${(sinkMass * 100).toFixed(1)}% 的多余权重并乘以零向量，局部词只收到 ${(localMass * 100).toFixed(1)}%，且无需在 Rolling Buffer 里特殊留出第 0 列。`;
+    } else {
+      noteEl.textContent = `当前 t0/t1 吸收了 ${(sinkMass * 100).toFixed(1)}% 的多余概率；叠加 ${L} 层后，位置 ${qi} 的局部理论感受野覆盖 [${Math.max(0, qi - rfSpan + 1)}..${qi}]。`;
+    }
+  }
+
+  matEl.addEventListener('click', e => {
+    const r = e.target.getAttribute('data-row');
+    if (r !== null) {
+      const val = Math.max(2, Math.min(11, Number(r)));
+      qEl.value = val;
+      render();
+    }
+  });
+  [wEl, lEl, qEl].forEach(el => el.addEventListener('input', render));
+  btnSink.addEventListener('click', () => {
+    sinkMode = sinkMode === 'token' ? 'none' : 'token';
+    render();
+  });
+  btnBias.addEventListener('click', () => {
+    sinkMode = sinkMode === 'bias' ? 'token' : 'bias';
+    render();
+  });
+  btnKv.addEventListener('click', () => {
+    showKv = !showKv;
+    if (showKv) renderKv();
+    render();
+  });
+  kvBox.addEventListener('click', e => {
+    const p = e.target.getAttribute('data-c22-preset');
+    if (!p) return;
+    kvPresetW = Number(p);
+    kvBox.querySelectorAll('[data-c22-preset]').forEach(b => {
+      b.classList.toggle('is-active', Number(b.getAttribute('data-c22-preset')) === kvPresetW);
+    });
+    renderKv();
+  });
+
+  renderKv();
+  render();
+})();
+</script>
+</body>
+</html>
