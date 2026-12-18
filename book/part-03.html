@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 03 篇导读 · Scaling Laws 与预训练方法 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="3">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 03 篇 · 篇导读（第 12–16 章）</div>
+    <h1>Scaling Laws 与预训练方法</h1>
+    <p class="essay-sub">现代 Transformer 的零件已经装齐了。现在真正花钱的时刻到了：假如你手里握着一笔固定的 GPU 算力，该把模型做多大、喂多少书、分几步喂，又怎么保证跑两个月不炸炉？</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-12.html">直接去第 12 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">从图纸走进机房</h2>
+
+  <p>回顾一下前两篇走过的路。第 01 篇里，我们从“猜下一个词”搭出了一台 GPT-2，并用最基础的反向传播和 AdamW 让它转了起来；第 02 篇里，我们把它的五个短板换成了 RMSNorm、SwiGLU、RoPE、GQA/MLA 和 FlashAttention。至此，你手里已经有了一副足以支撑几百亿参数、读得懂十万字长文的现代架构图纸。</p>
+
+  <p>可架构本身是空的，里面全是一堆随机数字。让它真正懂语言、懂世界、懂代码的，是接下来被称为 Pre-training（预训练）的漫长阶段。这一阶段动辄在成百上千张 GPU 上连跑几周甚至几个月，一启动就很难反悔。因此，本篇的五章不再讨论“网络该怎么连”，而是沿着一次真实预训练从立项到收尾的顺序，讲清楚<strong>怎么算账、怎么洗菜、怎么下锅、怎么救火，以及 2025 年后大家为什么开始换“炒菜的铲子”</strong>。</p>
+
+  <h2 id="plan">先算账，再备料，然后分阶段下锅</h2>
+
+  <p>立项第一天，最让人纠结的问题是：预算就这么多，是该训一个 175B 的大模型但只喂它 300B Token（就像当年的 GPT-3），还是训一个 70B 甚至 8B 的小模型、喂它几万亿甚至十几万亿 Token？<a href="chapter-12.html">第 12 章</a>的 Scaling Laws 给了整个行业一颗定心丸——在双对数坐标下，模型的 Loss 会随着参数量、数据量和算力平滑地按幂律下降，你甚至可以先在小模型上做实验，再相当准确地预测大模型的效果。你会先看到 Chinchilla 定律如何给出“每参数大约配 20 个 Token”的训练最省钱比例，再明白为什么后来 Llama 3、Qwen 纷纷主动“违背”这个比例：如果一个模型上线后要被调用几十亿次，推理省下来的钱远超多花的那点训练费，所以宁可把小模型故意喂得极饱（Over-training）。顺便，我们也会看看规模跨过临界点后，模型怎么突然学会了不用改权重、只看几个例子就能照着干活（In-Context Learning）。</p>
+
+  <p>知道了要喂多少 Token，马上就得问：喂什么？互联网上爬下来的网页里塞满了乱码、广告、重复段落和垃圾文本，同样训十万亿 Token，有的模型聪明绝顶，有的却像没读过书。<a href="chapter-13.html">第 13 章</a>带你走一遍现代语料清洗的流水线：从 Common Crawl 原始网页出发，怎么去掉噪音和脏字、怎么做精确去重和模糊去重（免得模型把同一段话死背下来）、怎么决定网页、书籍、代码和数学的比例。你会发现一个很有趣的规律——哪怕你不打算做编程助手，多混一点高质量代码往往也能让模型的通用逻辑变强。最后还会澄清一个常被忽略的公平性细节：两个词表不一样的模型不能直接比 Perplexity，得折算成 Bits-Per-Byte (BPB)。</p>
+
+  <p>早年的 GPT-2 和 GPT-3 下锅方式非常粗暴：把所有语料倒进一口锅里，用一条学习率曲线从头煮到尾。但到了 2024–2026 年，大家发现这样太浪费火候了。<a href="chapter-14.html">第 14 章</a>把现代预训练配方拆成更细腻的几个阶段：前期用海量“粗粮”打底，学习率保持平稳；快收尾时再切换成高纯度的数学、代码和合成数据“退火”（Annealing），并专门穿插一段拉长上下文的 Mid-training。为了让训练随时可以分叉试错而不必一开始就猜准总步数，Warmup-Stable-Decay (WSD) 逐渐流行起来。与此同时，人们也在训练目标上动了脑筋——除了只猜下一个词，还加入了代码补全常用的 Fill-in-the-Middle (FIM)、同时预测未来多个词的 Multi-Token Prediction (MTP)，甚至在预训练阶段就直接让小模型去模仿大教师的完整概率分布。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 218" role="img" aria-label="从早年单段预训练到现代多阶段预训练与稳定性保障的对照">
+      <rect x="0" y="0" width="760" height="218" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">一次真实预训练的五个环节：从预算到收尾</text>
+
+      <!-- Top row: 3 phases of recipe -->
+      <rect x="38" y="54" width="196" height="66" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="136" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">1. 定算力与规模</text>
+      <text x="136" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Scaling Laws · 20:1 与 Over-training</text>
+      <text x="136" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 12 章</text>
+
+      <rect x="282" y="54" width="196" height="66" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="380" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">2. 清洗与配比语料</text>
+      <text x="380" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">过滤 · 去重 · 领域配比 · BPB</text>
+      <text x="380" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 13 章</text>
+
+      <rect x="526" y="54" width="196" height="66" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="624" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">3. 分阶段下锅</text>
+      <text x="624" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">WSD · 退火 · Mid-training · MTP</text>
+      <text x="624" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 14 章</text>
+
+      <line x1="238" y1="87" x2="276" y2="87" stroke="#8b9694" stroke-width="1.4"/>
+      <line x1="482" y1="87" x2="520" y2="87" stroke="#8b9694" stroke-width="1.4"/>
+
+      <!-- Bottom foundation bar: stability & optimizer -->
+      <rect x="38" y="142" width="328" height="50" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="202" y="164" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">防炸炉：BF16、监控面板与 μP（第 15 章）</text>
+      <text x="202" y="181" text-anchor="middle" font-size="10" fill="#5e6b6c">跑在千卡上，不让 Loss Spike 毁掉两个月心血</text>
+
+      <rect x="394" y="142" width="328" height="50" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="558" y="164" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">换引擎：从 AdamW 到 Muon（第 16 章）</text>
+      <text x="558" y="181" text-anchor="middle" font-size="10" fill="#5e6b6c">把权重当完整矩阵来更新，再配 QK-Clip 稳住分数</text>
+    </svg>
+    <figcaption>上面三步决定“训什么、怎么训”，下面两步是托住整趟长跑的底层护栏与优化器。</figcaption>
+  </figure>
+
+  <h2 id="guard">跑在千卡上最怕什么？以及优化器的新变化</h2>
+
+  <p>如果一切按计划走，故事到第 14 章就该结束了。可但凡真正训过大模型的人都知道，小模型怎么折腾都很乖，一旦放大到千亿参数，跑着跑着 Loss 曲线会毫无征兆地竖起一根尖刺（Loss Spike），甚至直接变成 <code>NaN</code>。<a href="chapter-15.html">第 15 章</a>讲的就是实战里的踩坑与排雷：为什么动态范围太窄的 FP16 很容易溢出，而保留了 8 位指数的 BF16 彻底接管了训练；GLM-130B、OPT 等先驱总结出了哪些急救手段和监控指标；还有，大模型训一次太贵根本试不起学习率，怎么借助 μP (Maximal Update Parametrization) 在几千万参数的小模型上调好超参，直接搬到大模型上。</p>
+
+  <p>最后，把目光回到第 05 章我们用得很顺手的 AdamW。它统治了深度学习差不多十年，却有一个长期被忽略的盲区：它把一个权重矩阵拆成几百万个互不相干的数字，各自算各自的步长，忘了它本质上是一个整体性的线性变换。2025–2026 年，矩阵级优化器 Muon 打破了这种沉默。<a href="chapter-16.html">第 16 章</a>会带你直觉地理解它怎么用几步极快的矩阵乘法（Newton-Schulz 迭代）把更新方向近似正交化，让原本学得很慢的弱方向也能跟上节奏；同时看看 Kimi K2 把它推到万亿规模时踩到的新坑——注意力分数飙升——以及怎么用 MuonClip 温和地按住它。到了 Kimi K3 和 DeepSeek-V4，Muon 已经成为新一代旗舰预训练的重要主角。</p>
+
+  <h2 id="end">把单块 Dense 推到头之后</h2>
+
+  <p>走到第 16 章末尾，你已经拿到了一套完整的固定算力预训练方案。但紧接着会撞上一堵非常朴素的物理墙：不管配方多精巧、优化器多聪明，只要模型还是传统的 Dense 结构，参数量翻一倍，每个 Token 要做的乘加运算就必须老老实实翻一倍。如果想把总参数推到几千亿甚至几万亿，算力和单卡显存都会立刻吃不消。下一篇——<a href="part-04.html">第 04 篇</a>——我们就来把“总容量”和“每次算多少”彻底拆开，走进 MoE 与千卡分布式系统的世界。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">12</span><a href="chapter-12.html">Scaling Laws：算力、参数与数据怎么分配最划算？</a></li>
+      <li><span class="ei-num">13</span><a href="chapter-13.html">预训练数据工程：高质量语料是怎么炼成的？</a></li>
+      <li><span class="ei-num">14</span><a href="chapter-14.html">预训练配方演进：从 Next-Token Prediction 到 Mid-training</a></li>
+      <li><span class="ei-num">15</span><a href="chapter-15.html">训练稳定性实战：驯服 Loss Spike 与超参数迁移</a></li>
+      <li><span class="ei-num">16</span><a href="chapter-16.html">超越 AdamW：矩阵级优化器 Muon 与 MuonClip</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-12.html">开始阅读第 12 章 →</a>
+    <a class="cta-secondary" href="chapter-11.html">← 回看第 11 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

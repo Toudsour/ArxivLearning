@@ -68,6 +68,16 @@
 
   const pad = n => String(n).padStart(2, '0');
   const chFile = n => `chapter-${pad(n)}.html`;
+  const partFile = p => `part-${pad(p)}.html`;
+  const FLOW = [
+    { type: 'preface', num: 0, href: 'preface.html', label: '全书导读 · 从 GPT-2 到前沿 LLM 的完整故事' },
+  ];
+  PARTS.forEach(([pn, pt]) => {
+    FLOW.push({ type: 'part', num: pn, href: partFile(pn), label: `第 ${pad(pn)} 篇导读 · ${pt}` });
+    CHAPTERS.filter(c => c[1] === pn).forEach(([cn, , ct]) => {
+      FLOW.push({ type: 'chapter', num: cn, part: pn, href: chFile(cn), label: `${pad(cn)}　${ct}` });
+    });
+  });
   const STORAGE_READ = 'llm_book_read_v1';
   const STORAGE_LAST = 'llm_book_last_v1';
   const STORAGE_FONT = 'llm_book_font_v1';
@@ -86,9 +96,23 @@
     CHAPTERS,
     pad,
     chFile,
+    partFile,
+    FLOW,
     getReadSet,
     getLastChapter: () => {
-      try { return Number(localStorage.getItem(STORAGE_LAST) || '0'); } catch { return 0; }
+      try { return Number(localStorage.getItem(STORAGE_LAST) || '0') || 0; } catch { return 0; }
+    },
+    getLastStop: () => {
+      try {
+        const v = String(localStorage.getItem(STORAGE_LAST) || '');
+        if (v === 'preface') return { type: 'preface', num: 0 };
+        if (/^p\d+$/.test(v)) {
+          const pn = Number(v.slice(1));
+          return pn >= 1 && pn <= PARTS.length ? { type: 'part', num: pn } : null;
+        }
+        const n = Number(v);
+        return n >= 1 && n <= CHAPTERS.length ? { type: 'chapter', num: n } : null;
+      } catch { return null; }
     },
     clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
     softmax: arr => {
@@ -122,14 +146,19 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     const curNum = Number(document.body.dataset.chapter || '0');
-    if (!curNum) return; // index.html or custom page
+    const curPart = Number(document.body.dataset.part || '0');
+    const isPreface = document.body.dataset.preface === '1';
+    if (!curNum && !curPart && !isPreface) return; // index.html or custom page
+    const isPart = !curNum && !isPreface && curPart > 0;
+    const isEssay = isPreface || isPart;
 
-    try { localStorage.setItem(STORAGE_LAST, String(curNum)); } catch {}
+    try { localStorage.setItem(STORAGE_LAST, isPreface ? 'preface' : (isPart ? `p${curPart}` : String(curNum))); } catch {}
 
-    const chMeta = CHAPTERS.find(c => c[0] === curNum) || [curNum, 1, ''];
-    const partMeta = PARTS.find(p => p[0] === chMeta[1]) || [1, ''];
-    const prevMeta = CHAPTERS.find(c => c[0] === curNum - 1);
-    const nextMeta = CHAPTERS.find(c => c[0] === curNum + 1);
+    const chMeta = isEssay ? null : (CHAPTERS.find(c => c[0] === curNum) || [curNum, 1, '']);
+    const partMeta = isPreface ? null : (PARTS.find(p => p[0] === (isPart ? curPart : chMeta[1])) || [1, '']);
+    const flowIdx = FLOW.findIndex(x => isPreface ? x.type === 'preface' : (isPart ? (x.type === 'part' && x.num === curPart) : (x.type === 'chapter' && x.num === curNum)));
+    const prevStop = flowIdx > 0 ? FLOW[flowIdx - 1] : null;
+    const nextStop = flowIdx >= 0 && flowIdx < FLOW.length - 1 ? FLOW[flowIdx + 1] : null;
     const readSet = getReadSet();
 
     // Progress bar
@@ -138,6 +167,12 @@
     document.body.prepend(prog);
 
     // Topbar
+    const crumbText = isPreface
+      ? '全书导读'
+      : (isPart ? `第 ${pad(partMeta[0])} 篇导读 · ${partMeta[1]}` : `第 ${pad(partMeta[0])} 篇 · 第 ${pad(curNum)} 章 ${chMeta[2]}`);
+    const rightAction = isEssay
+      ? `<span class="tb-pill">${isPreface ? '全书导读' : '篇导读'}</span>`
+      : `<button type="button" class="tb-btn${readSet.has(curNum) ? ' is-done' : ''}" id="mark-read">${readSet.has(curNum) ? '✓ 已读' : '标记已读'}</button>`;
     const topbar = document.createElement('header');
     topbar.className = 'book-topbar';
     topbar.innerHTML = `
@@ -148,13 +183,13 @@
           <span>从 GPT-2 到前沿 LLM</span>
         </a>
         <span class="tb-sep">/</span>
-        <span class="tb-crumb">第 ${pad(partMeta[0])} 篇 · 第 ${pad(curNum)} 章 ${chMeta[2]}</span>
+        <span class="tb-crumb">${window.BookUI.esc(crumbText)}</span>
       </div>
       <div class="tb-right">
         <a class="tb-link" href="outline.html">大纲</a>
         <button type="button" class="tb-btn" id="font-dec" aria-label="缩小字号">A−</button>
         <button type="button" class="tb-btn" id="font-inc" aria-label="放大字号">A+</button>
-        <button type="button" class="tb-btn${readSet.has(curNum) ? ' is-done' : ''}" id="mark-read">${readSet.has(curNum) ? '✓ 已读' : '标记已读'}</button>
+        ${rightAction}
       </div>`;
     prog.after(topbar);
 
@@ -174,19 +209,23 @@
         ? headings.map(h => `<a href="#${h.id}" class="${h.tagName === 'H3' ? 'is-h3' : ''}">${window.BookUI.esc(h.textContent.trim())}</a>`).join('')
         : '<p style="color:var(--muted);padding:0.4rem">本章暂无子目录</p>';
 
-      const fullTocHtml = PARTS.map(([pn, pt]) => {
+      const prefaceRow = `<a href="preface.html" class="ft-preface${isPreface ? ' is-current' : ''}">` +
+        `<span class="ft-num">序</span><span>全书导读：十篇的完整故事</span></a>`;
+      const fullTocHtml = prefaceRow + PARTS.map(([pn, pt]) => {
+        const introRow = `<a href="${partFile(pn)}" class="ft-intro${isPart && pn === curPart ? ' is-current' : ''}">` +
+          `<span class="ft-num">导</span><span>本篇导读</span></a>`;
         const rows = CHAPTERS.filter(c => c[1] === pn).map(([cn, , ct]) =>
-          `<a href="${chFile(cn)}" class="${cn === curNum ? 'is-current' : ''}" data-cn="${cn}">` +
+          `<a href="${chFile(cn)}" class="${!isEssay && cn === curNum ? 'is-current' : ''}" data-cn="${cn}">` +
           `<span class="ft-num">${pad(cn)}</span><span>${window.BookUI.esc(ct)}</span>` +
           `<span class="ft-chk">${readSet.has(cn) ? '✓' : ''}</span></a>`
         ).join('');
-        return `<div class="ft-part">第 ${pad(pn)} 篇 · ${window.BookUI.esc(pt)}</div>${rows}`;
+        return `<div class="ft-part">第 ${pad(pn)} 篇 · ${window.BookUI.esc(pt)}</div>${introRow}${rows}`;
       }).join('');
 
       sidebar.innerHTML = `
         <div class="sb-tabs">
           <button type="button" class="sb-tab is-active" data-tab="page">本页目录</button>
-          <button type="button" class="sb-tab" data-tab="full">全书 46 章</button>
+          <button type="button" class="sb-tab" data-tab="full">全书目录</button>
         </div>
         <nav class="page-toc" id="sb-page">${pageTocHtml}</nav>
         <nav class="full-toc" id="sb-full" hidden>${fullTocHtml}</nav>
@@ -205,10 +244,12 @@
         const nav = document.createElement('nav');
         nav.className = 'ch-nav';
         nav.setAttribute('aria-label', '章节翻页');
+        const prevTag = prevStop ? (prevStop.type === 'preface' ? '← 全书导读' : (prevStop.type === 'part' ? '← 本篇导读' : '← 上一章')) : '';
+        const nextTag = nextStop ? (nextStop.type === 'part' ? (isPreface ? '进入第一篇 →' : '下一篇导读 →') : (isPart ? '开始阅读正文 →' : '下一章 →')) : '';
         nav.innerHTML = `
-          ${prevMeta ? `<a href="${chFile(prevMeta[0])}"><small>← 上一章</small><strong>${pad(prevMeta[0])}　${window.BookUI.esc(prevMeta[2])}</strong></a>` : '<span></span>'}
+          ${prevStop ? `<a href="${prevStop.href}"><small>${prevTag}</small><strong>${window.BookUI.esc(prevStop.label)}</strong></a>` : '<span></span>'}
           <a class="nav-mid" href="index.html">返回目录</a>
-          ${nextMeta ? `<a class="nav-next" href="${chFile(nextMeta[0])}"><small>下一章 →</small><strong>${pad(nextMeta[0])}　${window.BookUI.esc(nextMeta[2])}</strong></a>` : '<span></span>'}`;
+          ${nextStop ? `<a class="nav-next" href="${nextStop.href}"><small>${nextTag}</small><strong>${window.BookUI.esc(nextStop.label)}</strong></a>` : '<span></span>'}`;
         article.appendChild(nav);
       }
 
@@ -264,7 +305,7 @@
 
     // Mark read toggle
     const markBtn = topbar.querySelector('#mark-read');
-    markBtn.onclick = () => {
+    if (markBtn) markBtn.onclick = () => {
       const s = getReadSet();
       if (s.has(curNum)) s.delete(curNum);
       else s.add(curNum);
@@ -322,8 +363,8 @@
     document.addEventListener('keydown', e => {
       if (e.target.closest('input, textarea, select, button')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'ArrowLeft' && prevMeta) location.href = chFile(prevMeta[0]);
-      if (e.key === 'ArrowRight' && nextMeta) location.href = chFile(nextMeta[0]);
+      if (e.key === 'ArrowLeft' && prevStop) location.href = prevStop.href;
+      if (e.key === 'ArrowRight' && nextStop) location.href = nextStop.href;
     });
   });
 })();

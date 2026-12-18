@@ -732,6 +732,7 @@ footer {
     </div>
     <div class="topbar-links">
       <a href="index.html">书籍首页 →</a>
+      <a href="preface.html">全书导读</a>
       <a href="outline.md">Markdown 版</a>
       <a href="references.bib" download>BibTeX 书目 ↓</a>
       <a href="../LLM/README.md">本地论文库</a>
@@ -824,7 +825,7 @@ footer {
           <li><strong>本地底本</strong>：基于本仓库 <a href="../LLM/README.md">LLM 资料库</a>（截至 2026-11-29，共 16 个系列、214 条主流模型资料，含 55 份 LaTeX 源码、70 份 PDF、89 份官方 HTML 快照）。本大纲已直接引用 <strong>78 条本地条目</strong>（覆盖全部 <strong>55 / 55 份 LaTeX 源码</strong>与 23 份关键 PDF / HTML 里程碑），并配合经典基础 arXiv 论文。另见 <a href="../LLM/TIMELINE.md">原始时间线</a>，以及两份中文译本 PDF：<a href="../output/pdf/deepseek-v2-zh.pdf">deepseek-v2-zh.pdf</a>、<a href="../output/pdf/gpt-oss-120b-20b-model-card-zh.pdf">gpt-oss-120b-20b-model-card-zh.pdf</a>。</li>
           <li><strong>BibTeX 题录</strong>：<a href="references.bib" download>references.bib</a> 完整保留了 254 条原始题录（含 arXiv 编号与作者）。注意：其中的 <code>Chapter XX</code> 关键词沿用旧版编号，保持原文件未改动。</li>
           <li><strong>本地底本 vs 外部补充约定</strong>：每章参考拆分为「本地底本」（优先指向仓库内已下载文件，旁附「原文 ↗」外链）与「外部补充」（经典方法论 arXiv 论文，仓库仅收录模型系列技术报告）。</li>
-          <li><strong>正文已全部上线</strong>：全书 <strong>46 / 46 章</strong>（<code>chapter-01.html</code>–<code>chapter-46.html</code>）已编写完成，零外部 CDN 依赖、100% 离线可用，支持阅读进度记忆、图片灯箱、代码复制、公式排版与交互式演示。可从 <a href="index.html">书籍首页</a> 开始连续阅读，或在下方展开任意章节直达正文。</li>
+          <li><strong>正文已全部上线</strong>：全书包含 <strong>1 篇<a href="preface.html">全书导读</a></strong>（用通俗文字串联十篇演进脉络）、<strong>10 篇分篇导读</strong>（<code>part-01.html</code>–<code>part-10.html</code>，每篇开头先回顾前文、再慢慢引出本篇各章）与 <strong>46 章正文</strong>（<code>chapter-01.html</code>–<code>chapter-46.html</code>），零外部 CDN 依赖、100% 离线可用。</li>
           <li><strong>2026 年 12 月末增补线索</strong>：如后续扩写第 39 / 13 章，可参考 <a href="https://arxiv.org/abs/2612.16864" target="_blank" rel="noopener">Tree-MSA</a>（树形轨迹前缀共享）与 <a href="https://arxiv.org/abs/2612.19608" target="_blank" rel="noopener">Nex N3</a>（数据流水线级质量监督）。</li>
         </ul>
       </section>
@@ -1351,6 +1352,9 @@ footer {
         <div class="eyebrow">第 ${pad(pnum)} 篇 · 第 ${pad(c0)}–${pad(c1)} 章</div>
         <h2>${esc(ptitle)}</h2>
         <p class="part-lead">${fmt(lead)}</p>
+        <div class="ch-read-bar" style="margin-bottom:0.15rem">
+          <a class="ch-read-btn" href="part-${pad(pnum)}.html">先读第 ${pad(pnum)} 篇导读 →</a>
+        </div>
       </div>
       <div class="chapter-list">${items}</div>
       <div class="deliverable"><strong>本篇产出：</strong>${fmt(deliv)}</div>

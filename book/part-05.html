@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 05 篇导读 · 突破长序列：线性、稀疏与混合 Attention · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="5">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 05 篇 · 篇导读（第 22–26 章）</div>
+    <h1>突破长序列：线性、稀疏与混合 Attention</h1>
+    <p class="essay-sub">就算用上了 FlashAttention 和 MLA，一百万 Token 依然会让标准 Attention 吃不消。这一篇沿着两条截然不同的赌注——“压缩”与“检索”——看懂 2023 到 2026 年的超长上下文大战。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-22.html">直接去第 22 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">为什么第 02 篇的优化还不够用？</h2>
+
+  <p>先轻轻回想一下我们之前对 Attention 做过的两件好事。第 10 章里，我们用 GQA 和 MLA 把 KV Cache 压瘦了一大圈；第 11 章里，我们用 FlashAttention 消掉了中间矩阵的显存浪费。但这两招都守着一条底线：<strong>一个词依然要和前面所有词一一算一遍相关性</strong>。也就是说，计算量还是跟着长度的平方增长，缓存也还是跟着长度一路线性膨胀。</p>
+
+  <p>当上下文只有几千甚至几万字时，这笔开销还算客气。可到了 2024–2026 年，人们把整个开源代码库、几十份财报 PDF，或者 Agent 连续跑了几百轮工具调用的完整日志一股脑塞进去，长度冲到了 128K、256K 甚至 1M Token。平方级的计算和海量的缓存终于彻底扛不住了。本篇的五章，就是研究者们被迫打破“全员两两互看”这个铁律之后，一步步试出来的五种思路。</p>
+
+  <h2 id="compress">第一条路：少看一点，或者把历史压成一张草稿纸</h2>
+
+  <p>最朴素的想法来自日常生活：你读一本书的第 300 页时，平时主要也就盯着最近几段话。于是<a href="chapter-22.html">第 22 章</a>的 Sliding Window Attention (SWA) 干脆给每层开一个小窗——比如只看前面最近的 4096 个词，靠几十层一层叠一层，把视野间接传到更远处，缓存也固定成一块循环使用的环形缓冲区。可工程师把窗口外最早的词直接扔掉时，怪事发生了：模型瞬间开始胡言乱语。原因很反直觉——Softmax 逼着所有注意力权重加起来必须等于 1，当模型当前不需要看任何词时，它会把多余的权重像倒垃圾一样全倒进最开头的几个词里（Attention Sink）。只要留住开头那几个词，窗口就能安稳地滑下去。后来像 Gemma 3 和 MiMo-V2-Flash 更进一步，干脆 5 层极窄的局部窗口穿插 1 层全局注意力，既省内存又不忘远事。</p>
+
+  <p>另一批研究者想得更彻底：既然不想让缓存随文章变长，能不能像老式 RNN 那样，<strong>不管前面读了一万字还是一百万字，脑子里永远只留一张固定大小的草稿纸</strong>？当年 RNN 输给 Transformer，是因为它必须一个字一个字顺序读，训练时吃不满 GPU。在<a href="chapter-23.html">第 23 章</a>里，你会看到 Linear Attention 和 SSM (State Space Model，代表作 Mamba 与 MiniMax-01 的 Lightning Attention) 怎么用漂亮的数学把并行训练夺回来：去掉 Softmax、换一下矩阵乘法的括号顺序，把序列切块后块内并行、块间递推，让理论上的线性复杂度变成真实的提速。</p>
+
+  <p>不过，固定大小的草稿纸很快露出了一个致命弱点：早期的 Linear Attention 只会往纸上做<strong>加法</strong>。打个比方，前面说“今天会议室在 201”，十页之后又通知“改到 302”，它擦不掉 201，只能把两个叠加成一团糊涂账。<a href="chapter-24.html">第 24 章</a>的 Gated DeltaNet (GDN) 和 Kimi Delta Attention (KDA) 借来了一个经典的纠错思想——Delta Rule：写入新值之前，先看看自己原来记得什么，只把<strong>差值</strong>写回去，这样就能精准“擦旧写新”；再配上一个快速清屏的遗忘门，遇到换话题时一键清理。即便如此，想在一百万字里精确记住几百个随机密钥，固定草稿纸总有写满的一天，所以今天的 Qwen3-Next、Qwen3.8-Flash-Next 和 Kimi Linear / K3，几乎都不约而同采用了“每 3 层线性记忆穿插 1 层全局注意力”的 3:1 混合方案。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 232" role="img" aria-label="突破长序列的两条主线：压缩派与检索派">
+      <rect x="0" y="0" width="760" height="232" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">面对一百万 Token，本篇的两条路线像考试时的两种策略</text>
+
+      <!-- Left: Compression -->
+      <rect x="34" y="52" width="332" height="150" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="54" y="77" font-size="12" font-weight="700" fill="#0f6b61">路线一 · 闭卷压缩（固定大小）</text>
+      <text x="54" y="95" font-size="10.5" fill="#5e6b6c">边读边记重点，不留整本原始笔记</text>
+      <text x="54" y="124" font-size="11.5" fill="#162425"><tspan font-weight="700" fill="#0f6b61">22</tspan>　只看近处：SWA + 留住 Attention Sink</text>
+      <text x="54" y="150" font-size="11.5" fill="#162425"><tspan font-weight="700" fill="#0f6b61">23</tspan>　压进状态：SSM / Linear Attention</text>
+      <text x="54" y="176" font-size="11.5" fill="#162425"><tspan font-weight="700" fill="#0f6b61">24</tspan>　学会擦改：GDN / KDA + 3:1 混合</text>
+
+      <!-- Right: Retrieval -->
+      <rect x="394" y="52" width="332" height="150" rx="8" fill="#fbf3ee" stroke="#e8cbb9"/>
+      <text x="414" y="77" font-size="12" font-weight="700" fill="#a64624">路线二 · 开卷检索（保留原文按需查）</text>
+      <text x="414" y="95" font-size="10.5" fill="#5e6b6c">怕压缩丢细节，只翻最相关的那一小页</text>
+      <text x="414" y="128" font-size="11.5" fill="#162425"><tspan font-weight="700" fill="#a64624">25</tspan>　少算一点：Sparse Attention（粗筛 → 精读）</text>
+      <text x="414" y="154" font-size="11" fill="#5e6b6c">　　代表：NSA、MoBA、DSA、MSA、QSA</text>
+      <text x="414" y="180" font-size="11.5" fill="#162425"><tspan font-weight="700" fill="#a64624">26</tspan>　少存一点：CSA / HCA / CSA2 + FP4</text>
+    </svg>
+    <figcaption>两条路线并不是死敌——2026 年的 Qwen3.8-Flash-Next 甚至把 GDN 线性层和 QSA 稀疏层放进了同一个模型里。</figcaption>
+  </figure>
+
+  <h2 id="retrieve">第二条路：保留原文，但装上搜索引擎和多层复用</h2>
+
+  <p>如果你不放心把原文压成草稿纸、生怕丢掉关键细节，那就走开卷考试的路线。既然真正回答问题时只用得上前面极少几段，不如在<a href="chapter-25.html">第 25 章</a>里给长上下文装上一台极轻量的“搜索引擎”（Indexer）：先粗略扫一遍历史，挑出最相关的少数几个块或位置，再让主 Attention 只对这 5% 的候选做精确阅读。2025–2026 年，无论是 DeepSeek-V3.2 的 DSA、MiniMax-M3 的 MSA，还是 Qwen3.8-Flash-Next 的 QSA，甚至更早的 NSA 与 MoBA，核心都是这套“先粗筛、后精读”的两阶段配合，只是在块粒度、索引器怎么训、梯度该不该回传给主干上各有巧思。</p>
+
+  <p>稀疏检索把“算得太多”的问题压下去了，可到了<a href="chapter-26.html">第 26 章</a>，工程师又发现另一个躲不开的账单：就算每步只挑两千个词来算，剩下九十九万八千个词的 KV 依然得老老实实躺在显存里等着被挑！于是 DeepSeek-V4 和 V4.1-Flash 接连出了两招绝活：先沿着序列把相邻的几个词合并压缩（CSA / HCA），再让相邻的解码层直接共用同一份 KV 甚至同一份索引结果（CSA2 的 <code>Full / Reindex / Reuse</code> 分工），最后再叠上一层 FP4 量化，硬生生把一百万上下文下的常驻全局 HBM 缓存压到了每 Token 890 字节——大约只有不到 1 GB。</p>
+
+  <h2 id="end">至此，博览群书的“怪才”已经造好</h2>
+
+  <p>读完第 26 章末尾的横向决策矩阵，全书前半本（预训练与底座篇）就正式告一段落了。你现在手握一台总参数上万亿、算得起、也读得下百万字长文的强悍 Base Model。可它还只是一位整天埋头背书、不懂人情世故的怪才——你向它提问，它只会本能地替你往下续写。从<a href="part-06.html">第 06 篇</a>开始，全书的画风会从“架构与算力”轻轻转向“教育与养成”，看看怎么把它训练成一个真正听话、靠谱的对话助手。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">22</span><a href="chapter-22.html">Sliding Window 与 Attention Sink：只看最近的局部窗口够吗？</a></li>
+      <li><span class="ei-num">23</span><a href="chapter-23.html">SSM 与 Linear Attention：把历史压进固定大小的状态</a></li>
+      <li><span class="ei-num">24</span><a href="chapter-24.html">会“改写”的记忆：Gated DeltaNet 与 KDA</a></li>
+      <li><span class="ei-num">25</span><a href="chapter-25.html">Sparse Attention：给长上下文装上“搜索引擎”</a></li>
+      <li><span class="ei-num">26</span><a href="chapter-26.html">极致 KV Cache 压缩：CSA、HCA 与跨层复用</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-22.html">开始阅读第 22 章 →</a>
+    <a class="cta-secondary" href="chapter-21.html">← 回看第 21 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

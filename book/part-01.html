@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 01 篇导读 · 从零搭起一台 GPT-2 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="1">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 01 篇 · 篇导读（第 01–06 章）</div>
+    <h1>从零搭起一台 GPT-2</h1>
+    <p class="essay-sub">在谈论千亿参数和深度思考之前，我们先退回到最简单的问题：一个只会做加减乘除的计算机程序，到底怎么学会“写一句话”？</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 6 章</span>
+      <span><a href="chapter-01.html">直接去第 01 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="start">从零开始，别把大模型想得太玄</h2>
+
+  <p>在<a href="preface.html">全书导读</a>里，我们提到今天几乎所有大模型最底层的本事，其实就是“猜下一个词”。这句话听起来轻飘飘的，很多人第一次听到还会怀疑：真的假的？写诗、改 Bug、做数学题，难道背后没有一套复杂的逻辑引擎吗？</p>
+
+  <p>还真没有。为了让你彻底打消这种神秘感，第一篇我们只挑一个最朴素的目标：从一张白纸起步，把 2019 年的 GPT-2 一步步拼出来。你不需要事先懂什么深度学习黑话，只要写过一点 Python、还记得高中函数和一点微积分的影子，就能跟着走完全程。更重要的是，后面四十几章的所有大招，全都是在这六个基础零件上做出来的改装——把第一篇的六步看顺眼了，后面的路会轻松一半。</p>
+
+  <h2 id="story">六步拼装：每解决一件事，下一件事就自然冒出来</h2>
+
+  <p>第一步最反直觉：我们先不碰神经网络，而是先想清楚<strong>怎么把“写文章”变成一道可以打分的题</strong>。计算机没法直接理解“这段话写得真优美”，它只认得一个越来越小的误差数字。在<a href="chapter-01.html">第 01 章</a>里，我们会把“生成整句话”拆成一连串“根据上文猜下一个 Token”，再引出 Cross-Entropy Loss——即使模型猜的第一名都错了，给正确答案留了 0.3 概率的模型，也应该比只留 0.01 的少扣很多分。有了这把尺子，模型才知道往哪儿努力。</p>
+
+  <p>打分规则定好了，马上遇到第二个实际问题：<strong>神经网络根本不认识汉字、英文字母、缩进空格和 Emoji，它只吃数字。</strong>而且怎么切分文字也很讲究——按整个词切，词表动辄几百万，生僻字还不认识；按单个字母切，一句话又太长了。于是<a href="chapter-02.html">第 02 章</a>请出了 Tokenizer 和 Embedding。你会看到 GPT-2 怎么用 Byte-level BPE (Byte-Pair Encoding) 从 256 个字节起步，把高频片段慢慢拼成 50,257 个 Token，彻底消灭“未知词”；再把每个离散编号查表变成一串连续的向量，并叠加上一个“你排在第几位”的位置向量，免得模型分不清“狗咬人”和“人咬狗”。</p>
+
+  <p>现在句子里的每个词都有了自己的向量，但它们还像坐在一排隔间里的陌生人——“它”并不知道前面出现过“小猫”。这时候，整个 Transformer 最核心的零件终于登场了。<a href="chapter-03.html">第 03 章</a>会带你拆开 Self-Attention：每个词手里拿着自己的“问题”（Query），去和前面所有词的“标签”（Key）比对，谁最相关，就把谁的内容（Value）多搬一点回来。同时，为了不让模型在训练时偷偷瞄一眼后面的标准答案，我们还得盖上一块斜三角形的遮罩——Causal Mask。再把一套注意力拆成多个头并行去看（Multi-Head Attention），有的头盯语法，有的头盯指代，句子的上下文就活过来了。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 228" role="img" aria-label="一句话穿过微型 GPT-2 的完整旅程，对应第 01 到第 06 章">
+      <defs>
+        <marker id="p1-arr" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
+          <path d="M0,0 L8,3.5 L0,7 Z" fill="#0f6b61"/>
+        </marker>
+        <marker id="p1-arr-w" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
+          <path d="M0,0 L8,3.5 L0,7 Z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="228" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">一条文本如何穿过 GPT-2，又如何把六个章节自然串起来</text>
+
+      <!-- Main pipeline -->
+      <rect x="26" y="64" width="110" height="72" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="81" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">切词变向量</text>
+      <text x="81" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">BPE + Embedding</text>
+      <text x="81" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 02 章</text>
+
+      <line x1="140" y1="100" x2="164" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
+
+      <rect x="169" y="64" width="124" height="72" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="231" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">回头互相看</text>
+      <text x="231" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Attention + Mask</text>
+      <text x="231" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 03 章</text>
+
+      <line x1="297" y1="100" x2="321" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
+
+      <rect x="326" y="64" width="132" height="72" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="392" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">叠成整座网络</text>
+      <text x="392" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Residual · LN · FFN</text>
+      <text x="392" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 04 章</text>
+
+      <line x1="462" y1="100" x2="486" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
+
+      <rect x="491" y="64" width="112" height="72" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="547" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">猜词与打分</text>
+      <text x="547" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Cross-Entropy</text>
+      <text x="547" y="125" text-anchor="middle" font-size="9.5" fill="#a64624">第 01 章</text>
+
+      <line x1="607" y1="100" x2="629" y2="100" stroke="#a64624" stroke-width="1.5" marker-end="url(#p1-arr-w)"/>
+
+      <rect x="634" y="64" width="102" height="72" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="685" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">开口吐字</text>
+      <text x="685" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Sampling · KV</text>
+      <text x="685" y="125" text-anchor="middle" font-size="9.5" fill="#a64624">第 06 章</text>
+
+      <!-- Feedback loop for Ch 05 -->
+      <path d="M547,140 L547,178 L231,178 L231,142" fill="none" stroke="#a64624" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#p1-arr-w)"/>
+      <rect x="292" y="164" width="194" height="28" rx="14" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="389" y="182" text-anchor="middle" font-size="10.5" font-weight="600" fill="#a64624">反向传播 · AdamW（第 05 章）</text>
+
+      <!-- Small loop hint for Ch 06 -->
+      <path d="M685,140 L685,178 L612,178" fill="none" stroke="#8b9694" stroke-width="1.2" stroke-dasharray="3 3"/>
+      <text x="668" y="196" text-anchor="middle" font-size="9.5" fill="#6f7c7d">写完接回末尾继续猜</text>
+    </svg>
+    <figcaption>第 01–04 章搭出前向计算的通路，第 05 章用误差反推把随机权重训活，第 06 章让训好的模型真正开始往外续写。</figcaption>
+  </figure>
+
+  <p>不过，光让词互相交流还不够——开会讨论完，每个人还得回工位独立消化、消化完才能记下知识。这就是为什么<a href="chapter-04.html">第 04 章</a>要给 Attention 配上一个 Feed-Forward Network (FFN)，再用 Residual Connection（残差连接）给梯度修一条“高速公路”，加上 LayerNorm 把信号拉回舒适的尺度，拼成一个完整的 Decoder Block。把这样的模块叠上十几层，末尾接上输出头，再顺手学一下 GPT-2 怎么把输入词表和输出头共享同一份权重（Weight Tying）来省参数，一台真正的 GPT-2 外壳就组装好了。</p>
+
+  <p>刚组装好的模型里塞满了随机数，让它续写只会吐出一串乱码。<a href="chapter-05.html">第 05 章</a>把整套训练闭环跑通：算完 Loss 之后，用反向传播顺藤摸瓜算出每个参数该往哪边挪一点；再解释工程里大家总在用的几个细节——为什么是 AdamW 而不是朴素的 SGD，为什么学习率要先慢热（Warmup）再缓缓下降，为什么要给梯度设一个上限防止某批脏数据把模型炸飞。</p>
+
+  <p>等模型终于学会说人话，最后一件事就是把它从训练场请出来干活。<a href="chapter-06.html">第 06 章</a>讲文本生成：如果每次都死板地选概率最高的那个词，模型很容易变成复读机，所以需要 Temperature、Top-k 和 Top-p 这些采样旋钮；更重要的是，推理时模型必须先读完你的整段输入（Prefill），再一个词一个词往外吐（Decode）。因为有 Causal Mask，前面算过的 Key 和 Value 永远不会变，把它们存进一张备忘录——KV Cache——就不用每吐一个词都把整篇文章从头重算一遍。</p>
+
+  <h2 id="end">读完之后，会顺手带出下一个问题</h2>
+
+  <p>走完这六章，你会对微型 GPT-2 里的每一块代码心里有底，甚至知道怎么用两小段单元测试检查自己有没有写漏 Causal Mask 或 KV Cache。但第 06 章末尾也会悄悄埋下一颗伏笔：KV Cache 确实省下了大量重复计算，可它的代价是用显存去换的；同时，GPT-2 那套 2019 年的固定位置表、LayerNorm 和 FFN，一旦遇到百亿参数和几万字长文，马上就会显得吃力。到了<a href="part-02.html">第 02 篇</a>，我们就会亲手把这些旧零件一个个换掉。</p>
+
+  <p>初次读这一篇时，如果觉得第 03 章的矩阵形状一时转不过弯，完全不必着急——拿纸笔跟着例子的三四个词画一遍，它比想象中直观得多。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">01</span><a href="chapter-01.html">自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss</a></li>
+      <li><span class="ei-num">02</span><a href="chapter-02.html">Tokenizer 与 Embedding：把文字变成数字向量</a></li>
+      <li><span class="ei-num">03</span><a href="chapter-03.html">Self-Attention 与 Multi-Head：让每个 Token 学会“回头看”</a></li>
+      <li><span class="ei-num">04</span><a href="chapter-04.html">组装 Transformer Block：Residual、LayerNorm 与 FFN</a></li>
+      <li><span class="ei-num">05</span><a href="chapter-05.html">训练闭环：反向传播、AdamW 与 Learning Rate 调度</a></li>
+      <li><span class="ei-num">06</span><a href="chapter-06.html">文本生成入门：Sampling 策略与 KV Cache</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-01.html">开始阅读第 01 章 →</a>
+    <a class="cta-secondary" href="preface.html">← 回到全书导读</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

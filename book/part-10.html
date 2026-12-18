@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 10 篇导读 · 2026 前沿架构与科学评测 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="10">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 10 篇 · 篇导读（第 43–46 章）</div>
+    <h1>2026 前沿架构与科学评测</h1>
+    <p class="essay-sub">前面九篇，我们几乎把 Transformer 里能换的零件都换了一遍。最后一篇站上 2026 年底，看看大家怎样开始动两个更古老的默认假设，再把全书积木拼成三款旗舰的完整全景。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 4 章</span>
+      <span><a href="chapter-43.html">直接去第 43 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">已经走到 2026 年的门口</h2>
+
+  <p>一路读到这里，其实你已经不再是那个打开论文就被满屏缩写劝退的读者了。回顾一下我们刚刚收官的前九篇：Attention 从标准一路演进到 MLA、FlashAttention、线性记忆、稀疏检索和跨层压缩；FFN 从 Dense 演进到细粒度 MoE 和 LatentMoE；训练从 AdamW 走到 Muon、DualPipe 和 FP8；能力从续写走到 SFT、DPO、RLVR 深度推理、OPD 蒸馏和多模态 Agent；线上部署又集齐了分页缓存、低比特量化和投机解码。</p>
+
+  <p>可回头一瞧，从 2019 年 GPT-2 算起的整整八年里，有两条几乎没人动过、早就被当成空气一样的默认习惯，一直安静地躺在 Transformer 最底层。到了 2026 年，这两条习惯终于同时被改写了。</p>
+
+  <h2 id="two">两个被重新审视的古老假设</h2>
+
+  <p>第一条假设，藏在第 04 章那句再熟悉不过的 <code>x + f(x)</code> 里。我们一直习惯把每一层的输出等权加回同一条残差高速公路上；过去八年，大家拼命改进“沿着序列方向”怎么互看（Attention），却几乎没管“沿着深度方向”各层之间怎么交流。当网络叠到六七十层甚至近百层时，浅层那些细腻的特征早就被一路粗暴相加淹没了；可如果直接把残差改成任意可学习的多路混合，信号和梯度又会在深层像脱缰野马一样爆炸。<a href="chapter-43.html">第 43 章</a>会介绍 2026 年的三条优雅破局：DeepSeek-V4 的 mHC 把单条残差扩成 4 条并行流，再用 20 步 Sinkhorn-Knopp 迭代把混合矩阵稳稳锁在“行和列和全为 1”的双随机流形里，既能灵活混合又不怕爆炸；Kimi K3 的 Block AttnRes 干脆把 Attention 旋转 90 度，让深层直接沿着深度挑着读需要的早期层；Qwen3.8-Flash-Next 则给出了 4 路 Gated Residual。同时我们也会冷静算一笔显存账——多路残差虽然没多算多少乘法，却把残差流的读写流量放大了好几倍，这也是为什么 V4.1-Flash 又进一步提炼出了 Single-Pass mHC。</p>
+
+  <p>第二条假设，更贴近我们的直觉：<strong>记住“亚历山大大帝”或一个固定成语，真的需要每次都动用昂贵的 GPU 算力、激活十几个 MoE 专家的矩阵乘法去“算”出来吗？</strong>以前大模型扩容只有一条路：加参数、做计算（哪怕是稀疏计算 MoE）。<a href="chapter-44.html">第 44 章</a>带来的“条件记忆（Conditional Memory）”把静态的、死记硬背的短语映射从计算层里搬了出来——Engram 和 Qwen3.8-Flash-Next 的 N-gram 查表，直接拿输入 Token 的编号做哈希，以极快的速度从一张几百亿参数的超大表里取出对应向量，再经过语境门控（免得把“今天压力亚历山大”误认成历史人物）注进早期层。最绝的是它的系统巧思：因为查表只看原始输入编号，根本不用等前面几层算完，所以这张 51B 甚至更大的大表可以直接挂在便宜的主机内存（Host RAM）里，GPU 刚开始算第 0、1 层时，顺手通过 PCIe 提前异步预取过来，几乎零延迟地把海量静态记忆“白嫖”出珍贵的显存。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 222" role="img" aria-label="第 10 篇结构：第 43 和 44 章两项底层新变，在第 45 章汇入三大旗舰全景，第 46 章交出面向未来的评测尺子">
+      <rect x="0" y="0" width="760" height="222" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">最后一篇：先补齐两块 2026 新拼图，再合拢全景、收尾成尺</text>
+
+      <!-- Left two: 43 & 44 -->
+      <rect x="30" y="54" width="210" height="60" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="46" y="78" font-size="12" font-weight="700" fill="#162425">改写深度通路　<tspan font-size="10" fill="#0f6b61">第 43 章</tspan></text>
+      <text x="46" y="97" font-size="10" fill="#5e6b6c">mHC · Block AttnRes · GR</text>
+
+      <rect x="30" y="128" width="210" height="60" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="46" y="152" font-size="12" font-weight="700" fill="#162425">搬出静态记忆　<tspan font-size="10" fill="#0f6b61">第 44 章</tspan></text>
+      <text x="46" y="171" font-size="10" fill="#5e6b6c">Engram · 离卡 N-gram 预取</text>
+
+      <line x1="244" y1="84" x2="278" y2="112" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="244" y1="158" x2="278" y2="130" stroke="#0f6b61" stroke-width="1.4"/>
+
+      <!-- Middle: 45 -->
+      <rect x="282" y="66" width="206" height="110" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="385" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">全书合流 · 第 45 章</text>
+      <text x="385" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">2026 三大旗舰拆解</text>
+      <text x="385" y="136" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Kimi K3</text>
+      <text x="385" y="151" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Qwen3.8-Flash-Next</text>
+      <text x="385" y="166" text-anchor="middle" font-size="10.5" fill="#5e6b6c">DeepSeek-V4.1-Flash</text>
+
+      <line x1="492" y1="121" x2="520" y2="121" stroke="#a64624" stroke-width="1.5"/>
+      <text x="506" y="113" text-anchor="middle" font-size="12" fill="#a64624">→</text>
+
+      <!-- Right: 46 -->
+      <rect x="524" y="66" width="206" height="110" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="627" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">面向未来 · 第 46 章</text>
+      <text x="627" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">科学评测与拆读</text>
+      <text x="627" y="138" text-anchor="middle" font-size="10.5" fill="#5e6b6c">看穿跑分与隐藏条件</text>
+      <text x="627" y="155" text-anchor="middle" font-size="10.5" fill="#5e6b6c">事实 / 推论 / 未知项</text>
+    </svg>
+    <figcaption>第 45 章把前九篇与第 43–44 章的所有零件收回同一张桌上；第 46 章则留给你一把读懂未来新模型的尺子。</figcaption>
+  </figure>
+
+  <h2 id="finish">合拢全景，然后告别这本书</h2>
+
+  <p>把这两块 2026 新拼图放进箱子后，我们终于可以在<a href="chapter-45.html">第 45 章</a>做一次畅快淋漓的总检阅。这一章把 2026 年下半年三份最具代表性的开源技术报告并排摊开：<strong>Kimi K3</strong>（约 2.78T 总参 / 104B 激活，集齐 KDA + Gated MLA、Block AttnRes、896 选 16 的 Stable LatentMoE 与 Per-Head Muon）、<strong>Qwen3.8-Flash-Next</strong>（125B / 6B 激活再挂 51B 离卡 N-gram 表，3:1 GDN 配 QSA 稀疏层与 4 路 Gated Residual，把性价比推到极致），以及专为长输入 Agent 打造的 <strong>DeepSeek-V4.1-Flash</strong>（552B 主干配 20+20 层的因果编解码 CED，读输入时只激活 8B、生成时激活 16B，再叠上 CSA2 + FP4 KV 与 Engram）。你会第一次真正体会到，之前四十多章学到的每一个零件，都在真实的旗舰架构里各司其职；你也能看清，为什么三家在细粒度 MoE、非标准残差、百万上下文上殊途同归，又在具体选型上走出了三种风格。</p>
+
+  <p>任何一本技术书都注定会停在出版的那一天，但大模型不会停在 2026 年底。所以全书的终章——<a href="chapter-46.html">第 46 章</a>——没有去预测未来，而是交给你一项能用很久的手艺：<strong>怎么科学地读一份新模型发布页</strong>。当又一家公司甩出满屏“SOTA”柱状图时，我们怎么识破思考预算不对等、工具开关不一致、<code>pass@k</code> 偷换和题目污染？面对透明度完全不同的技术报告、模型卡、系统卡和发布博客（比如 Qwen4-Max、GPT-6.2、Gemini 4 Neon、Claude Opus 5.5、GLM-5.4、Mistral Large 4），怎么守住“原文事实、可复算推论、未披露未知项”的三栏纪律，绝不脑补闭源细节？</p>
+
+  <p>等你合上第 46 章，从 2019 年那台 124M 的微型 GPT-2 到 2026 年底的万亿多模态前沿，八年的脉络就真正在你心里连成了一整条河。以后再看到 2027 年的新论文，相信你不会再被陌生的缩写吓住——你会下意识地问一句：“它想翻过哪一堵旧墙？又留下了什么新代价？”到那时，这本书就真正完成了它的使命。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">43</span><a href="chapter-43.html">重塑深度通路：mHC、AttnRes 与 Gated Residual</a></li>
+      <li><span class="ei-num">44</span><a href="chapter-44.html">把“死记硬背”搬出计算层：Engram 与 Conditional Memory</a></li>
+      <li><span class="ei-num">45</span><a href="chapter-45.html">2026 前沿架构全景拆解：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1</a></li>
+      <li><span class="ei-num">46</span><a href="chapter-46.html">科学评测与技术报告拆读：如何看穿跑分、辨别真创新？</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-43.html">开始阅读第 43 章 →</a>
+    <a class="cta-secondary" href="chapter-42.html">← 回看第 42 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

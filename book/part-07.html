@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 07 篇导读 · 深度推理、RLVR 与现代蒸馏 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="7">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 07 篇 · 篇导读（第 31–35 章）</div>
+    <h1>深度推理、RLVR 与现代蒸馏</h1>
+    <p class="essay-sub">从“照着人类写好的答案模仿”，到“在客观对错里自己学会停下来验算与反思”——这一篇记录了 2024 到 2026 年大模型最惊艳的一次能力跃迁，以及随之而来的工程账单。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-31.html">直接去第 31 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">告别容易被钻空子的“主观打分器”</h2>
+
+  <p>在<a href="part-06.html">第 06 篇</a>的末尾，我们留了一个挺让人无奈的结论：不管是需要四个模型的 PPO，还是省掉打分器的 DPO，只要奖励信号来自人类主观偏好，就总逃不开两个麻烦——标注太贵、而且模型很容易学会“讨好打分器”而不是把题真正做对（Reward Hacking）。</p>
+
+  <p>可换个角度想想：世界上有一大类极其重要的问题，根本不需要人类坐在电脑前给它打几分。一道数学竞赛题，算出来的数对就是对、错就是错；一段 Python 代码，扔进单元测试跑一遍，通过就是通过、报错就是报错。当研究者把目光挪到这类<strong>可客观验证的题目</strong>上时，2024 年底 OpenAI o1 和 2025 年初 DeepSeek-R1 接连引爆了整场“推理模型”革命。</p>
+
+  <h2 id="think">先学会打草稿，再自己学会“等等，我再检查一下”</h2>
+
+  <p>故事其实要从一个更早、甚至不用改任何权重的小发现说起。回想第 04 章，Transformer 每吐出一个 Token，只往前走固定几十层的计算——如果你逼它直接写出“347 × 829 = ”，就相当于不许打草稿、硬让人心算三位数乘法。Chain-of-Thought (CoT) 做的事，就是递给模型一张草稿纸：允许它先把中间推理步骤一个个写出来，每多写一个草稿词，就相当于多了一次前向计算和回头检查的机会。<a href="chapter-31.html">第 31 章</a>从这里起步，讲清如何用“推理时的思考时间”（Test-Time Compute）去换准确率——包括让模型多答几遍做多数投票（Self-Consistency），以及什么时候投票会反被系统性错觉锁死；还有给最终答案打分的 ORM 与给每一步过程打分的 PRM。</p>
+
+  <p>既然多打草稿这么有用，能不能不用人手写草稿，直接让模型自己练？这就是<a href="chapter-32.html">第 32 章</a>的 RLVR (Reinforcement Learning with Verifiable Rewards) 与 GRPO。在 DeepSeek-R1 的故事里，两个改动恰好凑成绝配：一是用数学比对和代码测试取代了神经网络 Reward Model，奖励干净得几乎没法钻空子；二是用 GRPO 砍掉了第 29 章 PPO 里最占显存的 Critic 模型——做法出奇地接地气：对同一道题一次让模型生成一组 <em>G</em> 份答案，谁的得分高于这组人的平均分就多学一点，低于就少学一点。结果，没有任何人工示范的 DeepSeek-R1-Zero 在纯强化学习里竟自己涌现出了“Aha Moment”：写到一半会突然停下来，自己说“等等，我好像算错了，换个思路验算一下”。随后我们也会看到，为了治好它中英混杂、可读性差的毛病，正式版 R1 又怎么拼出了那套经典的四阶段配方。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 226" role="img" aria-label="从草稿纸到 RLVR、算法修补、异步系统与现代蒸馏的五章演进">
+      <rect x="0" y="0" width="760" height="226" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">推理模型诞生后的连锁反应：每往前走一步，就遇到一个新麻烦</text>
+
+      <!-- Step 31 -->
+      <rect x="28" y="54" width="128" height="128" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="92" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">第 31 章</text>
+      <text x="92" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">给它草稿纸</text>
+      <text x="92" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">CoT · 多数投票</text>
+      <text x="92" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">PRM / ORM</text>
+      <text x="92" y="166" text-anchor="middle" font-size="9.5" fill="#6f7c7d">不改权重换准确率</text>
+
+      <!-- Step 32 -->
+      <rect x="172" y="54" width="128" height="128" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="236" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">第 32 章</text>
+      <text x="236" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">自己学会反思</text>
+      <text x="236" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">RLVR 规则验真</text>
+      <text x="236" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">GRPO 去 Critic</text>
+      <text x="236" y="166" text-anchor="middle" font-size="9.5" fill="#0f6b61">DeepSeek-R1 破圈</text>
+
+      <!-- Step 33 -->
+      <rect x="316" y="54" width="128" height="128" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="380" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">第 33 章</text>
+      <text x="380" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">修好长链暗坑</text>
+      <text x="380" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">DAPO · Dr. GRPO</text>
+      <text x="380" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">CISPO · GSPO</text>
+      <text x="380" y="166" text-anchor="middle" font-size="9.5" fill="#a64624">长度偏差与 MoE 稳定</text>
+
+      <!-- Step 34 -->
+      <rect x="460" y="54" width="128" height="128" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="524" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">第 34 章</text>
+      <text x="524" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">解耦与控快慢</text>
+      <text x="524" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">异步 RL 治长尾</text>
+      <text x="524" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">混合思考按需开关</text>
+      <text x="524" y="166" text-anchor="middle" font-size="9.5" fill="#a64624">训得快、答得不啰嗦</text>
+
+      <!-- Step 35 -->
+      <rect x="604" y="54" width="128" height="128" rx="8" fill="#f3f4f4" stroke="#cfd5d5"/>
+      <text x="668" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">第 35 章</text>
+      <text x="668" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">把本事传给小模型</text>
+      <text x="668" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">离线 R1 蒸馏</text>
+      <text x="668" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">OPD 与 MOPD</text>
+      <text x="668" y="166" text-anchor="middle" font-size="9.5" fill="#5e6b6c">在踩坑处当场纠偏</text>
+
+      <text x="164" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="308" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="452" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="596" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+
+      <text x="380" y="205" text-anchor="middle" font-size="10" fill="#6f7c7d">从算法发现 → 数学排雷 → 系统提速与体验 → 能力向下迁移</text>
+    </svg>
+    <figcaption>第 07 篇五章几乎严格沿着 2024–2026 年的真实演进节奏推进，每一章都在修补前一章放大之后暴露出的问题。</figcaption>
+  </figure>
+
+  <h2 id="fix">把思维链拉长之后，算法、系统和小模型接连遇上难题</h2>
+
+  <p>DeepSeek-R1 开源后不到半年，全球实验室纷纷拿原版 GRPO 去训 32K 甚至更长的思维链，结果立刻踩出一串隐蔽的坑：有人发现模型在不会做的题上越写越啰嗦——原来是按“每条回答先平均”算损失时，把长错答里每个词的惩罚稀释掉了；有人发现一组全对或全错时梯度直接归零；还有人把 MoE 模型放进 RL，动不动就训炸，因为推理引擎和训练引擎微小的数值差异，会让同一个词被路由到不同的专家。<a href="chapter-33.html">第 33 章</a>就像一场精准的外科手术，把 2025 年最核心的几剂药方——Dr. GRPO、DAPO、MiniMax-M1 的 CISPO 和 Qwen 团队的 GSPO——一一摆在显微镜下，看每一招各自治哪一个病灶。</p>
+
+  <p>算法终于稳住了，很快又撞上两个极其现实的工程和体验痛点。第一个在训练端：一组一百条推理轨迹里，只要有一条想了六万多个 Token，剩下九十九张早已写完的卡就得傻等着它，GPU 利用率跌到谷底；于是 AReaL、GLM-5 的 <code>slime</code> 和 MiniMax-M2 的 <code>Forge</code> 纷纷转向<strong>异步 RL</strong>，把“生成”和“训练”拆开跑，再去小心处理样本略微变旧（Policy Lag）的麻烦。第二个在用户端：上线之后，如果用户只是问一句“1+1 等于几”，模型也要先默念五百字草稿，体验实在太差；于是 Qwen3、Claude 3.7 Sonnet、Hunyuan-TurboS 和 gpt-oss 等都做起了<strong>混合思考</strong>，让同一个权重既能秒答，也能在需要时深度推演。这两件事，都在<a href="chapter-34.html">第 34 章</a>里一起聊透。</p>
+
+  <p>最后还有一个让人既震撼又心痒的发现。DeepSeek-R1 论文里有一组著名的数据：拿一个 32B 模型直接做纯 RL，在 AIME 2024 数学竞赛上考了 47.0 分；可如果直接把大 R1 写出来的推理过程喂给它做蒸馏，分数一下子飙到了 72.6！不过，这种“离线照抄教师笔记”的蒸馏有一个隐蔽的短板叫 Exposure Bias——平时学生永远跟在老师写对的前缀后面续写，一上考场自己第一步写歪了，后面就彻底懵了。<a href="chapter-35.html">第 35 章</a>会把故事推向 2026 年的新主角：On-Policy Distillation (OPD) 以及 MiMo-V2-Flash / MiMo-V2.6 的多教师版本 MOPD。它干脆让学生先自己往下写，就算写偏了，再把这段偏掉的前缀交给老师，让老师在每一个位置当场指点“你刚才走岔了，下一步该怎么拉回来”。</p>
+
+  <h2 id="end">很聪明了，但还被关在纯文字盒子里</h2>
+
+  <p>读完第 35 章，我们的模型已经不仅懂礼貌，还学会了自己打草稿、反思纠错、按需控制思考深度，甚至能把一身本事传给小模型。但它依然是一个被关在纯文字房间里的“缸中之脑”——看不见你发过去的一张表格截图，听不见你的声音，查不到今天早上的新闻，也改不了你电脑里的代码文件。下一篇——<a href="part-08.html">第 08 篇</a>——我们就把这间屋子的门窗一扇扇打开。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">31</span><a href="chapter-31.html">CoT 与 Test-Time Compute：用推理时间换准确率</a></li>
+      <li><span class="ei-num">32</span><a href="chapter-32.html">RLVR 与 GRPO：DeepSeek-R1 是如何学会深度思考的？</a></li>
+      <li><span class="ei-num">33</span><a href="chapter-33.html">长链 RL 演进：DAPO、CISPO、GSPO 与训练稳定性</a></li>
+      <li><span class="ei-num">34</span><a href="chapter-34.html">异步 RL 系统与混合思考：效率与速度的兼得</a></li>
+      <li><span class="ei-num">35</span><a href="chapter-35.html">现代知识蒸馏：从 R1 蒸馏到 On-Policy Distillation</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-31.html">开始阅读第 31 章 →</a>
+    <a class="cta-secondary" href="chapter-30.html">← 回看第 30 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>
