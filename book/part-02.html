@@ -11,76 +11,48 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 02 篇 · 篇导读（第 07–11 章）</div>
     <h1>现代 Transformer 架构升级</h1>
-    <p class="essay-sub">你刚刚搭好的 GPT-2 是一台 2019 年的老爷车——跑起来很顺，但一旦要装上百亿参数的发动机、开上十万字的长途高速，五处旧零件会依次撑不住。</p>
+    <p class="essay-sub">现代解码器沿用 GPT-2 的基本结构：每层先读上文，再加工各位置的向量。新设计可以改变特征变换、位置表示和历史存取，也可以只改变同一公式的执行方式。</p>
     <div class="meta-strip">
-      <span>阅读约 <b>6 min</b></span>
-      <span>本篇共 5 章</span>
-      <span><a href="chapter-07.html">直接去第 07 章 →</a></span>
+      <span><a href="#overview">一层的全图</a></span>
+      <span><a href="#next">判断改动的代价</a></span>
+      <span><a href="chapter-07.html">进入第 07 章 →</a></span>
     </div>
   </div>
 
-  <h2 id="recap">先回头看一眼：我们手里现在有什么？</h2>
+  <h2 id="overview">在同一层里，哪些东西要留到下一步？</h2>
+  <p id="recap">从<a href="part-01.html#overview">第一篇的整机图</a>里取出中间一层。它接收每个位置的一行向量，交给下一层的仍是同样宽的一行。生成时，它还要给<strong>下一步的自己</strong>留下一份记录。沿着这两个方向看，就知道该把新方法放在哪里。</p>
 
-  <p>在<a href="part-01.html">第 01 篇</a>里，我们从零拼出了一台完整的 GPT-2。简单回忆一下它的样子：一段文字先被切成 Token、查表变成向量，再叠加上一张最多 1024 行的绝对位置表；接着穿过十几层相同的 Decoder Block，每层里先过 LayerNorm 和带 Causal Mask 的 Multi-Head Attention，再过 LayerNorm 和 GELU 激活的 FFN，靠 Residual Connection 把梯度一路护送到底；推理时，我们把旧 Token 的 K 和 V 存进 KV Cache，省得每生成一个新词都重算整句话。</p>
-
-  <p>在几亿参数、一千字以内的年代，这套设计已经足够惊艳。有意思的是，如果你今天打开 LLaMA、Qwen 或 DeepSeek 的源码，会发现<strong>整张宏观骨架几乎没变</strong>。真正把 2019 年的 GPT-2 变成现代旗舰的，不是推倒重来，而是把上面这副骨架里的五个具体零件，在规模变大之后逐一换成了更顺手的版本。</p>
-
-  <figure class="svg-fig">
-    <svg viewBox="0 0 760 258" role="img" aria-label="GPT-2 骨架里的五处旧零件与第 07 到 11 章的替换对应">
-      <rect x="0" y="0" width="760" height="258" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">同一副 GPT-2 骨架上，即将被逐一升级的五个位置</text>
-
-      <!-- Left column: GPT-2 -->
-      <rect x="46" y="52" width="220" height="176" rx="8" fill="#f7f7f5" stroke="#d9ddd8"/>
-      <text x="156" y="76" text-anchor="middle" font-size="12" font-weight="700" fill="#5e6b6c">GPT-2（2019）</text>
-      <text x="68" y="106" font-size="11.5" fill="#162425">LayerNorm 与 GELU FFN</text>
-      <text x="68" y="134" font-size="11.5" fill="#162425">写死 1024 行的绝对位置表</text>
-      <text x="68" y="162" font-size="11.5" fill="#162425">只能在训练长度内阅读</text>
-      <text x="68" y="190" font-size="11.5" fill="#162425">每个头各存一份完整 K、V</text>
-      <text x="68" y="218" font-size="11.5" fill="#162425">N×N 矩阵在显存里反复读写</text>
-
-      <!-- Middle arrows / causes -->
-      <text x="380" y="104" text-anchor="middle" font-size="10.5" fill="#a64624">更稳、更省算力  →</text>
-      <text x="380" y="132" text-anchor="middle" font-size="10.5" fill="#a64624">只看相对距离  →</text>
-      <text x="380" y="160" text-anchor="middle" font-size="10.5" fill="#a64624">低成本拉到 128K / 1M  →</text>
-      <text x="380" y="188" text-anchor="middle" font-size="10.5" fill="#a64624">别让显存带宽堵死  →</text>
-      <text x="380" y="216" text-anchor="middle" font-size="10.5" fill="#a64624">不近似却快好几倍  →</text>
-
-      <!-- Right column: Modern -->
-      <rect x="494" y="52" width="220" height="176" rx="8" fill="#f1f7f4" stroke="#c3dbd0"/>
-      <text x="604" y="76" text-anchor="middle" font-size="12" font-weight="700" fill="#0f6b61">现代标准架构</text>
-      <text x="516" y="106" font-size="11.5" font-weight="600" fill="#162425">RMSNorm · SwiGLU　<tspan font-size="10" fill="#0f6b61">07</tspan></text>
-      <text x="516" y="134" font-size="11.5" font-weight="600" fill="#162425">旋转位置编码 RoPE　<tspan font-size="10" fill="#0f6b61">08</tspan></text>
-      <text x="516" y="162" font-size="11.5" font-weight="600" fill="#162425">PI · NTK · YaRN　<tspan font-size="10" fill="#0f6b61">09</tspan></text>
-      <text x="516" y="190" font-size="11.5" font-weight="600" fill="#162425">MQA · GQA · MLA　<tspan font-size="10" fill="#0f6b61">10</tspan></text>
-      <text x="516" y="218" font-size="11.5" font-weight="600" fill="#162425">FlashAttention　<tspan font-size="10" fill="#0f6b61">11</tspan></text>
-    </svg>
-    <figcaption>这一篇没有改变 Transformer 的大骨架，只是沿着“放大”和“变长”两条压力线，换掉了五处最先吃紧的零件。</figcaption>
+  <figure class="guide-map">
+    <span class="map-label">同一次计算，沿深度往下一层走</span>
+    <ol class="guide-flow">
+      <li><strong>接收表示</strong>上一层交来向量。先归一化，再算查询、键和值。</li>
+      <li><strong>读入上文</strong>结合位置与内容，决定读哪些信息。把读取结果加回输入。</li>
+      <li><strong>逐位置加工</strong>再归一化，经过前馈网络，做第二次残差相加，交给下一层。</li>
+    </ol>
+    <dl class="guide-rows">
+      <div><dt>沿时间保留</dt><dd>本层的历史键和值 → 本层缓存 → 下一次生成时，新查询读取它们。</dd></div>
+      <div><dt>用完即可释放</dt><dd>查询和历史之间的匹配分数用于本次加权。分块计算时，不必把整张分数矩阵写回显存。</dd></div>
+    </dl>
+    <figcaption>传给下一层的向量、留给下一步的缓存、当前计算的临时结果，是三笔不同的存储。这里画的是串行 Pre-LN 模块，具体模型还可以改变支路的连接方式。</figcaption>
   </figure>
 
-  <h2 id="inside">先换模块内部，再松开长度的枷锁</h2>
+  <p>设想你发来一份 32K Token 的合同，问“到期会自动续约吗？请引用原文”。模型可能接收不了这份合同，也可能读完却没找到条款，还可能找得很准、只是随后每个字都生成得很慢。这三个现象指向不同的问题。</p>
 
-  <p>最早动刀的是每个 Decoder Block 内部的小零件。2023 年 LLaMA 开源后，大家发现几乎所有新模型都默契地放弃了 GPT-2 的 LayerNorm 和 GELU。<a href="chapter-07.html">第 07 章</a>会慢慢解释原因：RMSNorm 干脆省掉了 LayerNorm 里“先减均值”那一步，效果几乎不掉，却少了一趟显存读写；SwiGLU 在 FFN 里多加了一扇“门”，为了不偷偷多占参数，中间宽度巧妙地从 4 倍缩成 8/3 倍；再加上去掉多余的 bias，以及在模型更深后为防分数爆炸而引入的 QK-Norm。每个改动都很轻巧，合在一起却让大模型的训练和效果全面上了一个台阶。</p>
+  <h2 id="inside">先看要算什么：特征和位置</h2>
+  <p><strong>一层内部怎样变换向量？</strong>保持输入输出宽度相同，里面有多种写法。<a href="chapter-07.html">第 07 章</a>把 GPT-2 的 LayerNorm 和 GELU 前馈网络与 RMSNorm、SwiGLU 对照。多加一个门控投影，就要重新分配中间宽度，才能在相近的参数预算下比较。这类替换改了模型的计算，不能默认原权重直接适用。</p>
+  <p><strong>两个位置怎样知道距离？</strong>GPT-2 在最底层给每个编号加上绝对位置向量，原版只有 1,024 行。另一种做法是在各层算匹配分数时，让位置影响查询和键的相对旋转。<a href="chapter-08.html">第 08 章</a>解释 RoPE 如何把相对距离引入点积，同时保留内容的作用。</p>
+  <p>能计算第 32,768 个位置的旋转，不等于学会了在这么远的地方找条款。<a href="chapter-09.html">第 09 章</a>研究怎样调整位置尺度、用长文继续训练。把同一条款分别放在开头、中间和末尾再提问，就能区分<strong>容得下</strong>和<strong>用得上</strong>。</p>
 
-  <p>块内零件稳了，下一个绕不开的麻烦是位置。GPT-2 的绝对位置表只有 1024 行，第 1025 个词根本无处安放；更别扭的是，它其实不明白“第 5 个词和第 6 个词的关系”跟“第 500 个词和第 501 个词的关系”是一回事。<a href="chapter-08.html">第 08 章</a>讲的 RoPE (Rotary Position Embedding) 是大模型历史上最漂亮的几何主意之一：不再给每个位置发一张静态门票，而是把向量两两配对，像时钟指针一样旋转——第 <em>m</em> 个词转 <em>m</em> 下，第 <em>n</em> 个词转 <em>n</em> 下，两者做内积时，结果天然只取决于它们之间隔了多远（<em>m − n</em>）。</p>
+  <h2 id="memory">再看怎样存：长期缓存与临时矩阵</h2>
+  <p>合同已经读完，模型回答了一个“会”。要接着写依据，仍要读取历史。<a href="chapter-10.html">第 10 章</a>问每个位置究竟要留下多少数据。比如 32 个查询头原来各配一组键和值，改为共享 8 组，单头宽度、层数和精度都不变时，这部分缓存只剩四分之一。MLA 则尝试保留压缩表示，而不是直接保存展开后的每个头。</p>
+  <p>回到第一次读合同的时刻。许多位置同时查询历史，中间的分数矩阵很大。<a href="chapter-11.html">第 11 章</a>的 FlashAttention 通过分块读写和在线归一化计算同一个注意力公式。它改变执行顺序，允许复用原权重，但并不因此减少要比较的位置对数，也不替下一步压缩缓存。</p>
 
-  <p>然而，有了 RoPE 不代表就能一步登天。直接拿 128K 甚至一百万字从头训练实在太烧钱了，工业界更喜欢先在 4K 或 8K 上训出强模型，再想办法“扩窗”。可如果直接把超长文章喂进去，模型遇到从未见过的旋转角度还是会懵。<a href="chapter-09.html">第 09 章</a>讲的就是这场精巧的“扩窗术”：最早有人把所有位置整体往里压缩（Position Interpolation），很快大家想到更好的主意——就像时钟，别去挤分辨相邻词的高频“秒针”，只把管远距离的低频“时针”放慢（NTK 与 YaRN），再配一点长文继续训练。顺便我们也会泼一盆清醒的冷水：能把十万字塞进去，不代表模型真的看得见藏在正中间的那句话（Lost in the Middle）。</p>
-
-  <h2 id="memory">文章读得长了，显存却先堵死了</h2>
-
-  <p>想象一个很具体的场景：模型刚刚读完一份三万多 Token 的合同，回答了一个“会”。为了接着写出理由，回想第 06 章的 KV Cache，它确实不用重算整份合同——但它<strong>每吐出一个新字，都得把整份合同的 K 和 V 从显存里搬出来读一遍</strong>。当文章越来越长、同时发问的用户越来越多，你会看到一个很荒诞的画面：GPU 的计算核心闲着发呆，全卡在显存搬运的路上。这就是<a href="chapter-10.html">第 10 章</a>的起点。</p>
-
-  <p>既然搬得太重，那就给 KV Cache 瘦身。最直接的办法是少存几组 K 和 V：让所有 Query 头共用一组（MQA），或者分组共享（GQA）——这也是 Llama 3 和很多主流模型的标配。而 DeepSeek-V2 则换了一个更绝的思路：与其扔掉头，不如把 K 和 V 联合压缩成一个很窄的潜向量存进缓存（MLA），用的时候再靠矩阵结合律悄悄把升维矩阵吸收进权重里。为了不让 RoPE 打断这个结合律，它还专门拆出了一小段独立的位置通道。</p>
-
-  <p>最后，哪怕你一行公式都不近似，标准 Attention 在训练和读长 Prompt 时依然慢得惊人。原因还是在“搬运”二字上：GPU 芯片外面有几十 GB 很大但很慢的显存（HBM），里面只有几十 MB 极小但极快的缓存（SRAM）。标准写法傻傻地把一张巨大的 <em>N × N</em> 注意力矩阵在内外之间来回倒腾。<a href="chapter-11.html">第 11 章</a>的 FlashAttention 没有做任何近似，它只是把矩阵切成刚好能塞进 SRAM 的小块，配合一种“边看边修正”的 Online Softmax 技巧，算完直接扔掉中间矩阵，既把显存从平方级降到线性，又跑快了好几倍。</p>
-
-  <blockquote class="essay-quote">
-    <p>如果这一篇里你想先抓住最值得反复琢磨的两章，不妨多留一点时间给第 08 章（RoPE）和第 10 章（GQA/MLA）。前者决定了大模型如何“感受距离”，后者会一直陪伴我们读到第 26 章的百万上下文压缩。</p>
-  </blockquote>
-
-  <h2 id="next">图纸画好了，接下来要动真格</h2>
-
-  <p>读完这一篇，你可以对照第 11 章末尾的升级总表，清楚地看到从 GPT-2 到 LLaMA 再到 DeepSeek-V2，每一处改动到底替换了哪一段代码、有没有破坏原有权重。现代单机架构的零件到此全部齐活。接下来，在<a href="part-03.html">第 03 篇</a>里，我们要把这副设计图送进真正的预训练工厂——去算清算力、参数与数据的这笔大账，看看高质量语料是怎么炼成的，以及怎么防止训练跑着跑着突然失控。</p>
+  <h2 id="next">回到合同：能不能只改一处？</h2>
+  <details class="callout intuition">
+    <summary class="callout-title">换上 FlashAttention，能让原版 GPT-2 直接读完 32K 的合同吗？</summary>
+    <p>不能。输入端先遇到的就是位置表越界。即使换了位置方案，还要分别检验远距离读取是否可靠、读入时临时存储够不够、生成时缓存搬不搬得动。一个更快的注意力实现只回答了其中一部分。</p>
+  </details>
+  <p>读完可用<a href="chapter-11.html#s5">逐层升级表</a>检查：哪几处改了参数，哪几处改了执行方式？选定架构之后，<a href="part-03.html">第 03 篇</a>才开始分配训练它的预算。</p>
 
   <div class="essay-index">
     <h3>本篇章节</h3>

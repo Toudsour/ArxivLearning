@@ -11,66 +11,44 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 09 篇 · 篇导读（第 40–42 章）</div>
     <h1>推理加速与部署优化</h1>
-    <p class="essay-sub">训练只花一次钱，推理却要为每一次用户提问付账。模型已经足够聪明了，这一篇用三章讲透线上机房的三板斧：怎么排班管显存、怎么把权重压瘦、怎么一次吐出好几个词。</p>
+    <p class="essay-sub">从收到请求到发出最后一个 Token，时间花在排队、读入前缀和逐步生成上。沿着这条时间线，才能判断该改调度、减少数据搬运，还是减少串行等待。</p>
     <div class="meta-strip">
-      <span>阅读约 <b>5 min</b></span>
-      <span>本篇共 3 章</span>
-      <span><a href="chapter-40.html">直接去第 40 章 →</a></span>
+      <span><a href="#overview">请求时间线</a></span>
+      <span><a href="#end">估算一次提速</a></span>
+      <span><a href="chapter-40.html">进入第 40 章 →</a></span>
     </div>
   </div>
 
-  <h2 id="recap">把之前埋下的两条推理伏笔接起来</h2>
+  <h2 id="overview">同样一句“很慢”，可能是两种体验</h2>
+  <p id="recap">甲上传了很长的会议记录，只等一个房间号。乙只给一句提纲，却要写一篇长报告。甲抱怨迟迟看不到第一个字，乙抱怨开头很快、后面却写了很久。即使两人用的是同一台模型，最值得优化的地方也可能不同。</p>
 
-  <p>在前面的章节里，其实我们早就和“推理慢”打过两次照面。第 06 章讲过，生成文本分成两个截然不同的阶段：先把你的整段输入一次并行读完（Prefill），再把新词一个接一个串行往外吐（Decode）。第 10 章算 KV Cache 时又发现，Decode 阶段之所以卡顿，往往不是 GPU 算不过来，而是每吐出一个词都得把庞大的权重和 KV Cache 从显存里搬出来读一遍——<strong>算力闲着，显存带宽堵死了</strong>。</p>
-
-  <p>到了第 07、08 篇之后，这个问题变得更尖锐了：推理模型动辄先想几千上万字草稿，Agent 一轮任务要来回调用几十次工具。如果直接拿最朴素的 PyTorch 脚本上线，吞吐量低得可怜，一张昂贵的显卡连几个并发用户都伺候不了。这一篇虽然只有短短三章，却精准对应了现代线上推理优化的三道关卡——它们彼此几乎正交，常常被同时叠在一起用。</p>
-
-  <figure class="svg-fig">
-    <svg viewBox="0 0 760 206" role="img" aria-label="线上推理加速的三板斧：调度与缓存、低比特量化、投机解码与 MTP">
-      <rect x="0" y="0" width="760" height="206" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">三道彼此互补的推理关卡：排得满、搬得轻、吐得多</text>
-
-      <rect x="34" y="54" width="212" height="118" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
-      <text x="140" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">第一板斧 · 第 40 章</text>
-      <text x="140" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">排得满，别浪费</text>
-      <text x="140" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">PagedAttention 分页管显存</text>
-      <text x="140" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Continuous Batching · PD 分离</text>
-      <text x="140" y="160" text-anchor="middle" font-size="10" fill="#0f6b61">消灭碎片与空等气泡</text>
-
-      <text x="260" y="118" text-anchor="middle" font-size="16" font-weight="700" fill="#8b9694">+</text>
-
-      <rect x="274" y="54" width="212" height="118" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="380" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">第二板斧 · 第 41 章</text>
-      <text x="380" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">搬得轻，占得少</text>
-      <text x="380" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">INT8 · INT4 · MXFP4</text>
-      <text x="380" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">AWQ · GPTQ · KVQuant · QAT</text>
-      <text x="380" y="160" text-anchor="middle" font-size="10" fill="#a64624">保住离群通道，压掉 3/4 体积</text>
-
-      <text x="500" y="118" text-anchor="middle" font-size="16" font-weight="700" fill="#8b9694">+</text>
-
-      <rect x="514" y="54" width="212" height="118" rx="8" fill="#f3f4f4" stroke="#cfd5d5"/>
-      <text x="620" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">第三板斧 · 第 42 章</text>
-      <text x="620" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">一次吐好几个词</text>
-      <text x="620" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Speculative Decoding</text>
-      <text x="620" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">EAGLE-3 · 串联 MTP</text>
-      <text x="620" y="160" text-anchor="middle" font-size="10" fill="#5e6b6c">小助手先猜，大模型并行批改</text>
-
-      <text x="380" y="191" text-anchor="middle" font-size="10" fill="#6f7c7d">三个方向各自独立，工程上常常一起叠加以同时压低 TTFT、TPOT 与单次成本</text>
-    </svg>
-    <figcaption>理解了 Decode 受限于显存带宽与串行依赖，这三章的每一项技巧都会显得顺理成章。</figcaption>
+  <figure class="guide-map">
+    <span class="map-label">一次流式请求 · 先看不含外部工具等待的情形。</span>
+    <ol class="guide-flow">
+      <li><strong>到达与调度</strong>请求进入队列。引擎决定何时加入计算批次，为它安排缓存空间。</li>
+      <li><strong>读入前缀</strong>Prefill 处理已有输入，建立各层缓存。最后一行分数就能选出第一个 Token。</li>
+      <li><strong>继续生成</strong>Decode 反复读取权重和历史，追加新 Token。请求结束，释放它占用的缓存资源。</li>
+    </ol>
+    <dl class="guide-rows">
+      <div><dt>一位用户</dt><dd>从发出请求到收到第一项叫首项延迟（TTFT）。随后相邻输出之间的平均间隔用 TPOT 衡量。</dd></div>
+      <div><dt>整台服务</dt><dd>同时处理许多请求时，还要看每秒完成多少工作，也就是吞吐量。合批后总吞吐可能提高，单人等待却变长。</dd></div>
+    </dl>
+    <figcaption>假设首项等了 0.8 秒，随后平均每 0.04 秒收到一项。共输出 21 个 Token，耗时约 0.8 + 20 × 0.04 = 1.6 秒。第一项已经计入 TTFT。</figcaption>
   </figure>
 
-  <h2 id="three">从“排班表”到“瘦身术”，再到“并行批改”</h2>
+  <p>在<a href="part-01.html#trace">第一篇的例子</a>里，同一套权重处理两张便条。上线后，数千个请求也可以共用权重，各自的上下文却在不断变化。模型大小决定了部分固定开销，活跃请求的数量和长度又在此之外增加了缓存开销。</p>
 
-  <p>先看为什么 vLLM、SGLang 跑同一个模型，吞吐量能比朴素脚本快出十几倍。原生代码就像一家不懂翻台的餐厅：来了一位客人，哪怕他可能只喝一杯水，也按“最大饭量”提前替他包下一整张大圆桌；一桌四个人里三个人早就吃完了，还得干等最慢的那位一起结账。在<a href="chapter-40.html">第 40 章</a>里，你会看到推理引擎怎样把操作系统几十年的老智慧搬进 GPU：PagedAttention 像虚拟内存分页一样把 KV Cache 切成小块按需分配，几乎消灭碎片；Continuous Batching 做到有人写完立刻让位、新人随时插队，再配合 Chunked Prefill 防止一条超长输入卡死所有正在输出的人；Prefix Caching 自动复用大家共用的 System Prompt 和多轮历史；Mooncake 式的 PD 分离则把吃算力的 Prefill 和吃带宽的 Decode 拆到不同的 GPU 池里，免得互相打架。最后还会聊到 Agent 时代一百万上下文装不下显存时，怎么搭起 HBM → 主机内存 → SSD 的分层缓存与断点恢复。</p>
+  <h2 id="three">三种改法分别改变时间线上的什么？</h2>
+  <p><strong>改变谁和谁一起算。</strong>甲在读长文，乙只差下一行就能继续写。如果甲一次占用设备太久，乙的输出就会停顿。<a href="chapter-40.html">第 40 章</a>让引擎按需分配缓存页，分块读入长前缀，并在请求结束时及时让新请求加入。相同的前缀还可能复用计算结果。要检查的是等待时间、缓存占用和整机吞吐。</p>
+  <p><strong>改变每一步要搬多少数据。</strong>如果时间主要花在读权重，<a href="chapter-41.html">第 41 章</a>的低比特量化可以减少传输量。但只压缩权重，历史缓存不会自动变小。把 16 位的值换成 4 位，也要计入缩放参数、解码开销以及舍入对输出质量的影响。</p>
+  <p><strong>改变一次计算能确认多少输出。</strong>若请求少、每次只能推进一个 Token，可以先让便宜的草稿模型提出几个候选，再让目标模型并行验证。<a href="chapter-42.html">第 42 章</a>解释投机解码的接受和修正规则。草稿经常被拒绝，或验证已占满设备时，多出的计算反而可能拖慢服务。</p>
 
-  <p>排班和显存管理榨干了，接下来直接给数据本身减肥。既然 Decode 的主要时间都花在把权重和 KV Cache 从显存搬进计算单元，那如果我们把每个参数从 16 比特（BF16）压成 4 比特（INT4 或 FP4），不仅需要的 GPU 数量瞬间少掉大半，单人生成速度也能跟着成倍往上蹿。可为什么直接粗糙四舍五入模型会变傻？<a href="chapter-41.html">第 41 章</a>会揭示那个和第 21 章 FP8 训练遥相呼应的秘密：大模型里存在极少数数值特别大的离群通道。保住了那 1% 的关键通道，剩下的 99% 其实非常耐压。顺着这条线索，你会看懂 LLM.int8()、GPTQ、AWQ 的权重量化思路，看懂 KVQuant 为什么对 Key 和 Value 采用不同的量化方向，以及 2025–2026 年的实战落地——像 gpt-oss 的原生 MXFP4，还有 Kimi K2 Thinking 和 Gemma 4 在训练阶段就模拟舍入误差的 QAT（免得超长思维链里微小误差一步步越滚越大）。</p>
-
-  <p>前两板斧打完，还剩最后一道瓶颈：就算权重已经很轻了，模型每做一次昂贵的前向传播，依然只能老老实实吐出 1 个词。但别忘了，因为 Decode 是受限于搬运而不是算力，GPU 顺手算 1 个词和同时算 5 个词的时间几乎差不多！<a href="chapter-42.html">第 42 章</a>的 Speculative Decoding（投机解码）就是把这个“白给的算力额度”利用起来：先让一个便宜的小助手一口气猜出 4、5 个词，再让大模型一次前向并行批改——猜对了直接收下，猜错了就按一个精巧的修正分布重采样，而且在<strong>数学上严格保证输出分布和原来一模一样</strong>，一丁点儿质量都不掉。随后我们也会把第 14 章预训练时顺手训好的 MTP 模块请回来：它本来是为了让预训练信号更密集，到了推理时直接就能客串那个最默契的草稿小助手。</p>
-
-  <h2 id="end">经典积木全部齐活，准备站上 2026 年底</h2>
-
-  <p>第 42 章末尾会给你一张线上服务 SLA 核算表，把并发、显存、首字延迟（TTFT）和每字耗时（TPOT）串联成一份真能拿去算机器预算的账本。至此，从 GPT-2 起步，一路经过架构升级、预训练、MoE 集群、超长序列、后训练对齐、深度推理、多模态 Agent 到推理部署，现代大模型的全部经典积木都已经收集完毕。最后一篇——<a href="part-10.html">第 10 篇</a>——我们将站上 2026 年底的最前沿，看看顶尖团队正在改写哪些更底层的假设，把三大开源旗舰拆开并排对照，再学会如何用清醒的眼光阅读未来的每一份新报告。</p>
+  <h2 id="end">生成快一倍，用户就少等一半吗？</h2>
+  <details class="callout intuition">
+    <summary class="callout-title">沿用图中 21 个 Token 的例子，只把后续输出间隔减半。</summary>
+    <p>总耗时变为 <code>0.8 + 20 × 0.02 = 1.2</code> 秒，比原来少 25%。若只需要一个 Token，后续间隔甚至没有用武之地。这时应查队列和 Prefill，而不是先换草稿模型。</p>
+  </details>
+  <p>带着输入长度、输出长度和并发数去填<a href="chapter-42.html#capstone">线上服务核算表</a>。若报告只说“快了两倍”，却没有说测的是哪个阶段、哪种请求，能下什么结论？这是<a href="part-10.html">第 10 篇</a>要追问的事。</p>
 
   <div class="essay-index">
     <h3>本篇章节</h3>

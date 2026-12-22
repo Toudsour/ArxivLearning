@@ -11,80 +11,43 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 06 篇 · 篇导读（第 27–30 章）</div>
     <h1>Post-Training 与偏好对齐</h1>
-    <p class="essay-sub">花了百万美元训完的 Base Model，读过全人类的互联网，却还不知道怎么回答一句普通提问。这一篇讲的，就是教它“像一个靠谱助手一样说话”的四步演进。</p>
+    <p class="essay-sub">后训练从已有权重出发，用示范或比较结果改变模型回答问题的方式。先分清两件事：什么样的回答值得学习，以及允许修改哪些参数。</p>
     <div class="meta-strip">
-      <span>阅读约 <b>5 min</b></span>
-      <span>本篇共 4 章</span>
-      <span><a href="chapter-27.html">直接去第 27 章 →</a></span>
+      <span><a href="#overview">后训练全图</a></span>
+      <span><a href="#end">检查学到的偏好</a></span>
+      <span><a href="chapter-27.html">进入第 27 章 →</a></span>
     </div>
   </div>
 
-  <h2 id="recap">先见见刚出厂的 Base Model</h2>
+  <h2 id="overview">同一条指令，三种教法</h2>
+  <p id="recap">用户说：“会议从 201 改到了 302。只回最终房间号。”助手甲答“302”，乙答“会议原定在 201，现在改到了 302”。两份回答提到的事实都对，但只有甲满足了格式要求。怎样把这个区别教给模型？</p>
 
-  <p>经过前五篇的漫长旅程，我们从 GPT-2 一路升级、预训练、做大、拉长，终于得到了一台博览群书的 Base Model。如果你回想第 01 章就知道，它在整个预训练阶段里只练过一件事：<strong>看到一段文本，接着把它续写得像互联网上真实出现过的样子</strong>。</p>
-
-  <p>所以，当你对着一个刚出厂的 Base Model 认真问道：“法国首都是哪里？”——它心里想的不是“我该帮这位用户解答”，而是“这行字长得真像一张地理试卷”，于是它很可能非常礼貌地接着给你写：“2. 德国首都是哪里？3. 意大利首都是哪里？”。它不是不知道巴黎，它只是不知道<strong>现在轮到自己以助手的身份作答，而且答完应该停下来</strong>。全书从这一篇开始进入 Post-Training（后训练）阶段，目标不再是往脑子里塞更多百科知识，而是把已经学到的本事，以人类喜欢的方式唤醒出来。</p>
-
-  <figure class="svg-fig">
-    <svg viewBox="0 0 760 198" role="img" aria-label="从 Base Model 到对齐助手的四个阶段">
-      <defs>
-        <marker id="p6-arr" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
-          <path d="M0,0 L8,3.5 L0,7 Z" fill="#8b9694"/>
-        </marker>
-      </defs>
-      <rect x="0" y="0" width="760" height="198" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">面对同一个问题“法国首都是哪里？”，模型一步步学会怎么答</text>
-
-      <rect x="26" y="54" width="154" height="106" rx="8" fill="#f7f7f5" stroke="#d9ddd8"/>
-      <text x="103" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#5e6b6c">Base Model</text>
-      <text x="103" y="102" text-anchor="middle" font-size="10.5" fill="#162425">“2. 德国首都是</text>
-      <text x="103" y="118" text-anchor="middle" font-size="10.5" fill="#162425">哪里？……”</text>
-      <text x="103" y="145" text-anchor="middle" font-size="9.5" fill="#6f7c7d">只会顺着续写</text>
-
-      <line x1="184" y1="107" x2="205" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
-
-      <rect x="210" y="54" width="158" height="106" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
-      <text x="289" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#0f6b61">SFT（第 27 章）</text>
-      <text x="289" y="102" text-anchor="middle" font-size="10.5" fill="#162425">照着优质问答示范</text>
-      <text x="289" y="118" text-anchor="middle" font-size="10.5" fill="#162425">学会对话与停嘴</text>
-      <text x="289" y="145" text-anchor="middle" font-size="9.5" fill="#0f6b61">28 章：用 LoRA 省显存</text>
-
-      <line x1="372" y1="107" x2="393" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
-
-      <rect x="398" y="54" width="158" height="106" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="477" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">RLHF/PPO（第 29 章）</text>
-      <text x="477" y="102" text-anchor="middle" font-size="10.5" fill="#162425">先训打分器</text>
-      <text x="477" y="118" text-anchor="middle" font-size="10.5" fill="#162425">再靠强化学习分好坏</text>
-      <text x="477" y="145" text-anchor="middle" font-size="9.5" fill="#a64624">四模型太重、易钻空子</text>
-
-      <line x1="560" y1="107" x2="581" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
-
-      <rect x="586" y="54" width="148" height="106" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="660" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">DPO（第 30 章）</text>
-      <text x="660" y="102" text-anchor="middle" font-size="10.5" fill="#162425">省掉打分模型</text>
-      <text x="660" y="118" text-anchor="middle" font-size="10.5" fill="#162425">直接对比好/坏回答</text>
-      <text x="660" y="145" text-anchor="middle" font-size="9.5" fill="#a64624">再走向多轮与在线</text>
-    </svg>
-    <figcaption>这一篇的逻辑很像教小孩：先示范怎么说话，再告诉他哪种回答更讨人喜欢，最后琢磨怎么教得既省事又不跑偏。</figcaption>
+  <figure class="guide-map">
+    <span class="map-label">起点相同：基础模型接收对话前缀，给可能的下一项打分。区别在于训练信号怎样产生。</span>
+    <dl class="guide-rows">
+      <div><dt>给出示范</dt><dd>指令 + “302” → 对示范回复逐项打分 → 更新模型，让它更可能写出这样的回答。这是监督微调（SFT）。</dd></div>
+      <div><dt>比较后学打分</dt><dd>标注“甲优于乙” → 训练奖励模型 → 给当前模型新写的回答评分 → 用强化学习更新回答策略。PPO 是一种更新方法。</dd></div>
+      <div><dt>直接学比较</dt><dd>同一对偏好数据 → 比较两份回答相对于参考模型的概率变化 → 直接更新回答策略。这是标准 DPO 的路径。</dd></div>
+    </dl>
+    <figcaption>示范微调常作为起点。后两行是使用偏好数据的两条路线，不是先做 PPO 才能做 DPO。另一项选择贯穿这些路线：更新整套参数，还是只训练少量新增参数？</figcaption>
   </figure>
 
-  <h2 id="sft">先示范怎么聊天，再把微调门槛打下来</h2>
+  <p>训练完，助手仍然逐个生成 Token。变化的是给定这条指令时，哪些后续更有可能出现。部署时可以只加载训练好的回答模型，不需要让训练时的奖励模型在每轮对话中重新打分。</p>
 
-  <p>第一步出奇地朴素，叫 Supervised Fine-Tuning (SFT)。在<a href="chapter-27.html">第 27 章</a>里，我们连损失函数都没改——还是第 01 章那条 Cross-Entropy Loss——只是把喂给它的网页换成了几万条精心整理好的“用户提问 + 理想回答”。真正让它脱胎换骨的是两个小细节：一是用 Chat Template 和特殊标记（比如谁在说话、哪里结束）把多轮对话框出来；二是只对助手写的回答部分算 Loss，把用户的提问屏蔽掉，免得模型去学着模仿用户提问——同时千万别忘了把“结束符”算进 Loss，否则它说完就再也停不下来了。你还会看到一个好消息：既然知识大多在预训练就学完了，往往几万条甚至几千条“少而精”的样本就能点亮对话能力。</p>
+  <h2 id="sft">一条示范怎样进入模型？</h2>
+  <p>沿用<a href="part-01.html#overview">第一篇的训练循环</a>。这次把用户指令、助手身份标记、示范回答和结束标记排成一段文本。我们希望模型读懂问题，但主要学习怎样作答。<a href="chapter-27.html">第 27 章</a>会画出两种范围：哪些内容能被读到，哪些位置直接计入损失。问题可以作为可见的前文，同时不作为要模仿的答案。</p>
+  <p>接着看权重。若冻结一张原有矩阵，另外训练两个较窄的矩阵来表达修正量，仍可用刚才那条示范和同一个损失。<a href="chapter-28.html">第 28 章</a>的 LoRA 改的是<strong>参数更新的范围和形式</strong>；QLoRA 还会压缩冻结的基座。它们不能替你决定“302”和长句哪一个更好。</p>
 
-  <p>不过，并不是每个团队都有几百张显卡去全量微调一个 70B 模型。如果你的手里只有一两张普通显卡，想在自己的领域数据上做一次 SFT 怎么办？<a href="chapter-28.html">第 28 章</a>顺理成章地引出了 LoRA (Low-Rank Adaptation) 与 QLoRA。研究者发现，微调时权重真正发生的变化其实很“低秩”，根本不用去动那整张庞大的旧矩阵——只要把它冻住，在旁边挂两个极窄的小矩阵去学改动量就够了；等训完上线时，直接把改动加回原矩阵，连一丝一毫的推理延迟都不会增加。再叠上 QLoRA 把冻结的基座压到 4-bit，单张 48GB 显卡就能稳稳微调 65B 级别的大模型。当然，这一章也会诚实地告诉你：什么时候该用 LoRA，什么时候不该省。</p>
+  <h2 id="align">一对偏好怎样进入模型？</h2>
+  <p>假如标注员只愿意选出更好的回答，不替我们重写答案，比较记录仍能发挥作用。<a href="chapter-29.html">第 29 章</a>先用许多记录学习一个打分函数，再拿它评判新回答。好处是能给未标注的回答打分，风险是它可能把“越短越好”误当成“遵循用户要求”。</p>
+  <p><a href="chapter-30.html">第 30 章</a>绕过单独训练的打分器，直接使用成对回答。这里要盯住一个区别：甲相对于乙更占优势，未必意味着甲的绝对概率上升。若两者都下降，剩下的概率去了哪里？要知道助手现在会怎么答，仍需让它实际生成。</p>
 
-  <h2 id="align">两份回答都通顺，怎么教它分清哪份更靠谱？</h2>
-
-  <p>SFT 很好用，但它有一个天然的局限：它只能不停地说“请照我这样写”，却很难告诉模型“这两份回答语法都没错，但左边的更诚实、右边的在编造”。而且让人从零写一万份完美答案很累，让人在两份候选答案里挑“A 比 B 好”却轻松得多。</p>
-
-  <p>这就是<a href="chapter-29.html">第 29 章</a> RLHF (Reinforcement Learning from Human Feedback) 与 PPO 的故事。当年 ChatGPT 一炮而红，背后的核心正是 InstructGPT 跑通的这套三步法：先用人类二选一的比较数据训出一个打分器（Reward Model），再用强化学习算法 PPO 让语言模型尽量拿高分，同时拴上一根 KL Penalty 的橡皮筋，免得它为了讨好打分器而忘了怎么正常说话。可这套系统既昂贵又娇气——训练时显存里得同时挂着四个大模型（Actor、Critic、Reference、Reward）；更让人头疼的是 Reward Hacking：模型很快会摸清打分器的脾气，学会靠疯狂写长文、堆砌客套话来刷高分。</p>
-
-  <p>既然四个模型太折腾，能不能绕开单独的打分器？2023 年的 DPO (Direct Preference Optimization) 用几行非常优雅的数学变换给出了肯定的答案。<a href="chapter-30.html">第 30 章</a>会带你感受 Reward Model 是怎么在推导中神奇消失的——只剩两个模型，直接拿“好回答”和“坏回答”的概率差就能训练。但 DPO 也有一个非常隐蔽的反例：只要坏回答的概率掉得比好回答更快，DPO Loss 就会完美下降，哪怕好回答的绝对概率也在跟着往下掉，最后把概率全挤给了标注者从未见过的怪异回答。再加上离线静态数据会随着模型更新越走越偏，工业界很快又走向了多轮重新采样（Iterative DPO）和在线强化学习——例如 Llama 3 跑了六轮迭代，Qwen2.5 则把离线 DPO 和在线 GRPO 接成了两阶段。</p>
-
-  <h2 id="end">从“讨好人类”走向“面对客观对错”</h2>
-
-  <p>读完第 30 章末尾的演化对照表，你会发现整篇留下的最大悬念其实藏在“打分器”里：人类偏好主观、昂贵，训练出来的神经网络打分器又容易被钻空子。可假如我们换一批题目——比如数学题和编程题——答案对就是对，代码跑通单元测试就是过，根本不需要任何主观打分器呢？顺着这个念头往后翻，你就来到了 2024–2026 年最激动人心的<a href="part-07.html">第 07 篇</a>：深度推理、RLVR 与现代蒸馏。</p>
+  <h2 id="end">把指令倒过来，再看一次</h2>
+  <details class="callout intuition">
+    <summary class="callout-title">同一份通知，改问“请说明会议原定在哪，又改到了哪”。哪份回答更合适？</summary>
+    <p>现在是乙。把两条指令配在一起测，就能区分模型是在遵循要求，还是只学会了偏爱短答案。即使平均偏好分上涨，也要单独看这一组条件改变后的表现。</p>
+  </details>
+  <p>用<a href="chapter-30.html#s5">后训练对照表</a>把数据、打分方式和更新对象对齐。假如题目有可以核对的数值答案，还需要先学一个打分器吗？<a href="part-07.html">第 07 篇</a>换一种反馈来源。</p>
 
   <div class="essay-index">
     <h3>本篇章节</h3>

@@ -70,7 +70,7 @@
   const chFile = n => `chapter-${pad(n)}.html`;
   const partFile = p => `part-${pad(p)}.html`;
   const FLOW = [
-    { type: 'preface', num: 0, href: 'preface.html', label: '全书导读 · 从 GPT-2 到前沿 LLM 的完整故事' },
+    { type: 'preface', num: 0, href: 'preface.html', label: '全书导读 · 一次回答背后的模型与系统' },
   ];
   PARTS.forEach(([pn, pt]) => {
     FLOW.push({ type: 'part', num: pn, href: partFile(pn), label: `第 ${pad(pn)} 篇导读 · ${pt}` });
@@ -196,6 +196,13 @@
     // Wrap existing <article> into .book-shell with sidebar
     const article = document.querySelector('article.chapter-article');
     if (article) {
+      if (!isEssay) {
+        const backToMap = `<a href="${partFile(chMeta[1])}#overview">回看第 ${pad(chMeta[1])} 篇全图</a>`;
+        article.querySelector('.meta-strip')?.insertAdjacentHTML('beforeend', `<span>${backToMap}</span>`);
+        if (nextStop?.type === 'part' || !nextStop) {
+          article.querySelector('.summary-box')?.insertAdjacentHTML('beforeend', `<div>${backToMap}</div>`);
+        }
+      }
       const shell = document.createElement('div');
       shell.className = 'book-shell';
 
@@ -210,7 +217,7 @@
         : '<p style="color:var(--muted);padding:0.4rem">本章暂无子目录</p>';
 
       const prefaceRow = `<a href="preface.html" class="ft-preface${isPreface ? ' is-current' : ''}">` +
-        `<span class="ft-num">序</span><span>全书导读：十篇的完整故事</span></a>`;
+        `<span class="ft-num">序</span><span>全书导读：模型与系统</span></a>`;
       const fullTocHtml = prefaceRow + PARTS.map(([pn, pt]) => {
         const introRow = `<a href="${partFile(pn)}" class="ft-intro${isPart && pn === curPart ? ' is-current' : ''}">` +
           `<span class="ft-num">导</span><span>本篇导读</span></a>`;

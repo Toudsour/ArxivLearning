@@ -11,72 +11,47 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 04 篇 · 篇导读（第 17–21 章）</div>
     <h1>MoE 与超大规模训练系统</h1>
-    <p class="essay-sub">当模型总参数冲向几千亿甚至上万亿，算力、显存和网卡同时告急。这一篇先教模型学会“每次只动用一小撮大脑”，再看工程师怎么把它拆到千张 GPU 上跑得飞快。</p>
+    <p class="essay-sub">混合专家把一层中的一个前馈网络换成多个可选的前馈网络。路由器决定每个 Token 用哪几个，分布式系统决定这些计算放在哪张卡上、结果怎样送回来。</p>
     <div class="meta-strip">
-      <span>阅读约 <b>6 min</b></span>
-      <span>本篇共 5 章</span>
-      <span><a href="chapter-17.html">直接去第 17 章 →</a></span>
+      <span><a href="#overview">一个 Token 的往返</a></span>
+      <span><a href="#end">核算一次扩容</a></span>
+      <span><a href="chapter-17.html">进入第 17 章 →</a></span>
     </div>
   </div>
 
-  <h2 id="recap">当 Dense 模型撞上算力天花板</h2>
+  <h2 id="overview">拿出 Block 的第二条支路</h2>
+  <p id="recap">在<a href="part-01.html#story">原来的 Block</a> 里，注意力读完上文后，每个位置都经过同一套前馈网络。现在给这个位置八套不同的前馈网络，每套叫一个<strong>专家</strong>。每次只选两套来算，再把两个结果合成一行。前后层仍然只收发一行同样宽的向量。</p>
 
-  <p>到<a href="part-03.html">第 03 篇</a>结束时，我们已经掌握了如何给一个现代 Transformer 分配算力、清洗万亿级语料、安排多阶段退火，并在千卡上稳住训练。但一路走来，我们讨论的几乎都是 Dense 模型——意思是每进来一个 Token，无论它是一个平平无奇的逗号，还是一段晦涩的量子力学推导，模型里的<strong>每一个参数都得全员上阵算一遍</strong>。</p>
-
-  <p>这显然太奢侈了。更现实的麻烦在于，即便你把数据洗得再干净，想要继续扩容，Dense 模型的训练和推理账单也会成倍暴涨。同时，哪怕模型只有 70B 参数，算上第 05 章讲过的权重、梯度和 AdamW 优化器状态，光静态占用就要超过 1 TB，而一张旗舰 H100/H800 的显存只有 80 GB。本篇的五章，正是围绕“怎么在不爆算力的前提下把脑容量做大”和“怎么把庞大的模型塞进集群并跑出效率”展开的。</p>
-
-  <h2 id="moe">先让模型“术业有专攻”，再防止专家冷热不均</h2>
-
-  <p>如果把第 04 章里负责记知识的 FFN 比作一家公司的全科员工，Dense 模型就像每次来一个客户问题，全公司一千号人全部停下手头工作进会议室开会。Mixture-of-Experts (MoE) 换了一种常识得多的做法：在门口放一个轻量的 Router（前台分诊员），把一个大 FFN 拆成好多位独立的专家，每个 Token 进来，Router 只挑最对口的少数几位专家出手。这样一来，模型的<strong>总参数</strong>（决定脑容量和显存）可以轻松做到几千亿、几万亿，而<strong>激活参数</strong>（决定每次真正算多少）却始终保持在几十 B 的轻量水平。</p>
-
-  <p><a href="chapter-17.html">第 17 章</a>会带你沿着这条路往前走：从早期只选 1 位的 Switch Transformer、8 选 2 的 Mixtral 8×7B（顺便算清为什么它总参数是约 46.7B 而不是 56B——因为 Attention 和 Embedding 是大家共用的），到 DeepSeekMoE 把专家切得更细并留出永远激活的“共享专家”负责通用语法；一直走到 2026 年的 Kimi K3，专家已经细到 896 选 16，为了压低跨卡搬运的开销，它用 Stable LatentMoE 先把 Token 压进更窄的潜空间再送进专家。</p>
-
-  <p>可分诊制度一上线，立刻冒出第二个麻烦：马太效应。只要某个专家在训练初期碰巧稍微好用一点，Router 就会把越来越多的 Token 塞给它；它被喂得越来越强，其他专家却越来越闲，最后变成一个“卷王”累死、旁边一堆人摸鱼——这叫 Routing Collapse（路由塌缩）。更糟的是，在多卡并行时，所有卡都得干等那张最忙的卡。<a href="chapter-18.html">第 18 章</a>讲的就是这场精妙的平衡术：早年大家设容量上限直接丢掉超出的 Token，或者往总 Loss 里硬塞一个惩罚项（Auxiliary Loss）逼着 Router 均匀分配，但惩罚太重又会逼着数学词去找文学专家。DeepSeek-V3 提出了一个很讨巧的解耦办法：只给 Router 选人时加一个动态偏置（忙就减一点、闲就加一点），真正算加权输出时依然用原始分数，不污染主梯度。到了 Kimi K3 的 896 位专家，大家又用上了更精细的 Quantile Balancing。</p>
-
-  <figure class="svg-fig">
-    <svg viewBox="0 0 760 226" role="img" aria-label="第 04 篇双线结构：上半场用 MoE 控算力，下半场用并行、重叠与 FP8 撑起集群">
-      <rect x="0" y="0" width="760" height="226" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">前半篇省计算，后半篇拆到千卡并榨干硬件</text>
-
-      <!-- Left: Architecture -->
-      <rect x="34" y="52" width="290" height="146" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
-      <text x="52" y="76" font-size="11" font-weight="700" fill="#0f6b61">模型侧：大而稀疏</text>
-      <rect x="52" y="90" width="254" height="42" rx="6" fill="#ffffff" stroke="#d5e4dc"/>
-      <text x="66" y="110" font-size="12" font-weight="700" fill="#162425">第 17 章　MoE 架构演进</text>
-      <text x="66" y="125" font-size="10" fill="#5e6b6c">只激活一小撮专家，容量与算力解耦</text>
-      <rect x="52" y="142" width="254" height="42" rx="6" fill="#ffffff" stroke="#d5e4dc"/>
-      <text x="66" y="162" font-size="12" font-weight="700" fill="#162425">第 18 章　负载均衡</text>
-      <text x="66" y="177" font-size="10" fill="#5e6b6c">治好冷热不均，又不强迫专家干外行活</text>
-
-      <!-- Bridge -->
-      <text x="372" y="118" text-anchor="middle" font-size="10" fill="#8b9694">怎么装进</text>
-      <text x="372" y="132" text-anchor="middle" font-size="10" fill="#8b9694">千张卡？</text>
-      <text x="372" y="148" text-anchor="middle" font-size="14" fill="#a64624">→</text>
-
-      <!-- Right: Systems -->
-      <rect x="420" y="52" width="306" height="146" rx="8" fill="#fbf3ee" stroke="#e8cbb9"/>
-      <text x="438" y="76" font-size="11" font-weight="700" fill="#a64624">系统侧：拆开、重叠、降精度</text>
-      <rect x="438" y="88" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
-      <text x="450" y="107" font-size="11.5" fill="#162425"><tspan font-weight="700">19</tspan>　分布式并行 · 装得下（5D 并行与 ZeRO）</text>
-      <rect x="438" y="124" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
-      <text x="450" y="143" font-size="11.5" fill="#162425"><tspan font-weight="700">20</tspan>　DualPipe · 别发呆（计算藏住通信）</text>
-      <rect x="438" y="160" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
-      <text x="450" y="179" font-size="11.5" fill="#162425"><tspan font-weight="700">21</tspan>　FP8 训练 · 再省一半（细粒度缩放）</text>
-    </svg>
-    <figcaption>第 17–18 章让模型自己学会稀疏激活，第 19–21 章解决随之而来的装不下、等网卡和算太贵。</figcaption>
+  <figure class="guide-map">
+    <span class="map-label">一个示例 · 8 个等大的专家分放在 4 张卡上，每张卡 2 个。跟随一个从 A 卡出发的 Token。</span>
+    <ol class="guide-flow">
+      <li><strong>A 卡 · 选择</strong>路由器给 8 个专家打分，选中 B 卡的专家 3 和 D 卡的专家 7。</li>
+      <li><strong>B、D 卡 · 计算</strong>两张卡各收到一份输入向量。专家 3 和 7 各算一行结果，分别送回 A。</li>
+      <li><strong>A 卡 · 合并</strong>假设两项权重为 0.7 和 0.3，取两行的加权和，作为本次残差更新。</li>
+    </ol>
+    <dl class="guide-rows">
+      <div><dt>模型看见的</dt><dd>8 套参数可供选择，这个 Token 只经过其中 2 套。注意力和其他共用部件仍需计算。</dd></div>
+      <div><dt>硬件承担的</dt><dd>8 套权重要有地方存。这个 Token 的向量要发出，结果要收回。训练时相关梯度还要沿计算路径传回。</dd></div>
+    </dl>
+    <figcaption>混合专家（Mixture-of-Experts，MoE）决定算什么；专家并行决定在哪里算。MoE 也可以在一张卡上运行，稠密模型同样可以分到多张卡上。</figcaption>
   </figure>
 
-  <h2 id="sys">装得下、别发呆、再把精度砍一半</h2>
+  <h2 id="moe">从一个 Token 放大到一批</h2>
+  <p>每个专家有一百万个参数，八个专家合起来就是八百万。一个 Token 只使用其中两百万，为什么不能直接说“这个模型只需四分之一的计算”？因为这笔账只算了可选专家，漏了共享部分、路由器和收发数据的时间。</p>
+  <p><a href="chapter-17.html">第 17 章</a>比较专家的大小、每次选择的数量和固定参与的共享专家。读一份模型报告时，先把<strong>总参数</strong>与<strong>每个 Token 激活的参数</strong>分开，再问各自包括了哪些部分。</p>
+  <p>现在一次送入 100 个 Token，每个选两个专家，一共有 200 次分派。平均每个专家 25 次。若其中一位收到了 90 次，其他卡可能先算完，却得等它交回最后一批结果。<a href="chapter-18.html">第 18 章</a>讨论怎样兼顾路由质量和负载均衡。即使专家数不变，分配方式也能改变整步耗时。</p>
 
-  <p>哪怕每次只激活一小撮专家，所有专家的权重依然得老老实实躺在显存里。从<a href="chapter-19.html">第 19 章</a>开始，我们切进系统工程的视角。分布式并行听起来满屏缩写（DP、ZeRO、TP、PP、CP、EP），其实拆到底就三个动作：切数据、切模型、切状态。我们会先帮单张 GPU 算清显存账本，再用“四张卡分放一个矩阵”的简单画面，把四种常见的卡间通信方式讲明白，你就能一眼看懂像 DeepSeek-V3 这样 671B 的模型是怎么切到两千多张卡上的。</p>
+  <h2 id="sys">再把这一批放进完整训练步</h2>
+  <p>把这次往返放回<a href="part-03.html#overview">预训练循环</a>。前向时，许多卡同时发送和接收不同 Token 的向量，这种交换常用 All-to-All 实现。反向时要把梯度送到负责相应计算的卡上，更新前还要按并行方式汇总梯度。只有把这几段连起来，才能判断某张卡是在计算、在传数据，还是在等别人。</p>
+  <p><a href="chapter-19.html">第 19 章</a>画空间分工：按样本、矩阵、层、序列或专家来切，分别会留下哪些通信？<a href="chapter-20.html">第 20 章</a>画时间顺序：等这一批的数据传输时，能不能先算另一批不依赖它的工作？DualPipe 就是在这样的依赖关系下安排流水线。</p>
+  <p>最后给图里的每条线标上字节数。<a href="chapter-21.html">第 21 章</a>讨论在哪些矩阵乘法和通信中可以使用 FP8，哪里仍需更高精度。单个数从 16 位变为 8 位，并不代表优化器状态、所有通信和训练时间都减半。</p>
 
-  <p>拆完之后，MoE 又会带来一个专属于自己的痛点：不同的专家分散在不同的机器上，每个 Token 算完路由就得跨机器坐“班车”去找对应专家（All-to-All 通信）。机内 NVLink 飞快，跨机 InfiniBand 慢得多，如果不做调度，GPU 经常一半时间都在干等网卡。<a href="chapter-20.html">第 20 章</a>拆解的正是 DeepSeek-V3 让人拍案叫绝的解法：先限制每个 Token 最多发往几台机器，从源头少跑冤枉路；再把反向传播拆成“必须立刻传给上一层的输入梯度”和“可以稍后再算的权重梯度”，拿后者填满流水线里的空白气泡；最后用 DualPipe 从流水线两端同时喂入数据，把一个方向的计算和另一个方向的通信严丝合缝地重叠在一起。</p>
-
-  <p>通信藏住了，还能再省一步吗？能——把数字的比特数从 16 位再压到 8 位。<a href="chapter-21.html">第 21 章</a>讲原生 FP8 混合精度训练。8 个比特总共只能表示 256 个数，只要整块矩阵里混进一个特别大的离群异常值，其他正常的小数字就会被挤得面目全非。你会看到 DeepSeek-V3 怎样把缩放粒度细化到 <code>1×128</code> 和 <code>128×128</code> 的小格子，把异常值关在自己的小隔间里；还会看到一个藏在 GPU 硬件底层的暗坑——累加器精度不够时，得每隔 128 个元素赶紧搬回 FP32 累加一次。</p>
-
-  <h2 id="end">算得动万亿参数了，却还扛不住百万字</h2>
-
-  <p>第 21 章末尾会把这一篇的五块拼图合在一起，画出一张 DeepSeek-V3 级别的单步训练剖析图。不过，就算我们有了 MoE、DualPipe 和 FP8，还有一个隐藏在第 03 章里的老对手一直没被消灭：只要还是标准 Attention，序列长度翻 10 倍，计算量就会翻 100 倍。当用户开始把整个代码仓库塞进上下文、要求模型读懂一百万 Token 时，下一篇——<a href="part-05.html">第 05 篇</a>——就要对 Attention 动一次彻底的手术了。</p>
+  <h2 id="end">把 8 个专家扩到 16 个，什么会翻倍？</h2>
+  <details class="callout intuition">
+    <summary class="callout-title">每个专家大小不变，每个 Token 仍选两个，其他结构不变。</summary>
+    <p>可选专家的权重总量翻倍，单个 Token 经过的专家参数量不变。路由器要在更多候选中选择。跨卡流量是否增加，还要看专家放在哪里、同批 Token 怎样分布。单凭“16 选 2”推不出整步耗时。</p>
+  </details>
+  <p>用<a href="chapter-21.html#capstone">单步训练剖析图</a>把选择、通信和更新连起来。再回看 Block 的第一条支路：专家再多，也没有减少注意力需要比较的历史位置。<a href="part-05.html">第 05 篇</a>就从这里开始。</p>
 
   <div class="essay-index">
     <h3>本篇章节</h3>

@@ -11,102 +11,120 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 01 篇 · 篇导读（第 01–06 章）</div>
     <h1>从零搭起一台 GPT-2</h1>
-    <p class="essay-sub">把一句话里的“雨”换成“雪”，读到“带”字时，模型还记得这个区别吗？</p>
+    <p class="essay-sub">把 GPT 画成三段：输入层把编号变成向量，一叠 Transformer Block 结合上文改写向量，输出头给下一个 Token 的每个候选项打分。训练和续写共用这套网络。</p>
     <div class="meta-strip">
-      <span>第 01–06 章</span>
-      <span><a href="#lab">下载实验代码与运行说明 ↓</a></span>
-      <span><a href="chapter-01.html">直接去第 01 章 →</a></span>
+      <span><a href="#overview">整机图</a></span>
+      <span><a href="#trace">跟一次计算</a></span>
+      <span><a href="#lab">下载代码与运行说明</a></span>
+      <span><a href="chapter-01.html">进入第 01 章 →</a></span>
     </div>
   </div>
 
-  <h2 id="start">两张出门前的便条</h2>
+  <h2 id="overview">先画出 GPT，再打开它</h2>
+  <p id="start">在纸上写下“明早下雨，出门记得带”。如果现在调用一次 GPT，它会返回什么？<strong>一张分数表。</strong>输入里的每个位置都对应一行分数，表示读到这里，接下来可能出现什么。想接着“带”往下写，就取出最后一行。</p>
 
-  <blockquote class="essay-quote">
-    <p>明早下<strong>雨</strong>，出门记得带______<br>
-    明早下<strong>雪</strong>，出门记得带______</p>
-  </blockquote>
-
-  <p>如果把左边遮住，只留“，出门记得带”，两张便条就一模一样了。一个只看最后几个字的程序，即使读过一万遍，也没有理由给出不同的答案。</p>
-
-  <p>给它看完整的前文呢？我们做一个小实验。先写六张便条：用“今天”“明天”“今早”分别搭配两种天气。下雨的便条都以“雨伞。”结尾，下雪的都以“手套。”结尾。把上面两张以“明早”开头的便条留到最后，<strong>不拿来更新参数</strong>。</p>
-
-  <p>现实中雪天也可以带伞。这里特意规定一种写法，方便分清两个问题：模型有没有学到这批便条的规律？它对真实天气懂得多少？这组实验只能回答前一个问题。</p>
-
-  <h2 id="story">沿着一个“带”字走完六章</h2>
-
-  <p>从 0 开始编号，“带”在第 9 位。<a href="chapter-01.html">第 1 章</a>先给这一位的预测打分：答案写在下一格，“雨伞”的第一个字是“雨”。<a href="chapter-02.html">第 2 章</a>把字和位置换成向量。此时两句的“带”仍然共用一个字、一个位置，两份向量完全相同。</p>
-
-  <p>分歧从哪里来？<a href="chapter-03.html">第 3 章</a>允许第 9 位读取第 3 位的天气，同时禁止它读取第 10 位的答案。<a href="chapter-04.html">第 4 章</a>把这次读取放进可以重复堆叠的模块，最后得到一行分数，每个候选字一个。</p>
-
-  <figure class="svg-fig">
-    <svg viewBox="0 0 760 228" role="img" aria-label="一句话穿过微型 GPT-2 的完整旅程，对应第 01 到第 06 章">
-      <defs>
-        <marker id="p1-arr" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
-          <path d="M0,0 L8,3.5 L0,7 Z" fill="#0f6b61"/>
-        </marker>
-        <marker id="p1-arr-w" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
-          <path d="M0,0 L8,3.5 L0,7 Z" fill="#a64624"/>
-        </marker>
-      </defs>
-      <rect x="0" y="0" width="760" height="228" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">一条文本如何穿过 GPT-2，又如何把六个章节自然串起来</text>
-
-      <!-- Main pipeline -->
-      <rect x="26" y="64" width="110" height="72" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
-      <text x="81" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">切词变向量</text>
-      <text x="81" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">ID + Embedding</text>
-      <text x="81" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 02 章</text>
-
-      <line x1="140" y1="100" x2="164" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
-
-      <rect x="169" y="64" width="124" height="72" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
-      <text x="231" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">回头互相看</text>
-      <text x="231" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Attention + Mask</text>
-      <text x="231" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 03 章</text>
-
-      <line x1="297" y1="100" x2="321" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
-
-      <rect x="326" y="64" width="132" height="72" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
-      <text x="392" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">叠成整座网络</text>
-      <text x="392" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Residual · LN · FFN</text>
-      <text x="392" y="125" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 04 章</text>
-
-      <line x1="462" y1="100" x2="486" y2="100" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#p1-arr)"/>
-
-      <rect x="491" y="64" width="112" height="72" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="547" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">下一字的分布</text>
-      <text x="547" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Softmax</text>
-      <text x="547" y="125" text-anchor="middle" font-size="9.5" fill="#a64624">第 01 章</text>
-
-      <line x1="607" y1="100" x2="629" y2="100" stroke="#a64624" stroke-width="1.5" marker-end="url(#p1-arr-w)"/>
-
-      <rect x="634" y="64" width="102" height="72" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="685" y="90" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">选一个字</text>
-      <text x="685" y="109" text-anchor="middle" font-size="10" fill="#5e6b6c">Sampling · KV</text>
-      <text x="685" y="125" text-anchor="middle" font-size="9.5" fill="#a64624">第 06 章</text>
-
-      <!-- Feedback loop for Ch 05 -->
-      <path d="M547,140 L547,178 L231,178 L231,142" fill="none" stroke="#a64624" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#p1-arr-w)"/>
-      <rect x="292" y="164" width="194" height="28" rx="14" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="389" y="182" text-anchor="middle" font-size="10.5" font-weight="600" fill="#a64624">交叉熵 → 反向传播 → AdamW（05）</text>
-
-      <!-- Small loop hint for Ch 06 -->
-      <path d="M685,140 L685,178 L612,178" fill="none" stroke="#8b9694" stroke-width="1.2" stroke-dasharray="3 3"/>
-      <text x="668" y="196" text-anchor="middle" font-size="9.5" fill="#6f7c7d">写完接回末尾继续猜</text>
-    </svg>
-    <figcaption>同一行分数，两种用法。训练时沿虚线，用原文里出现的字算损失，更新包括输入表在内的模型参数。续写时沿实线，选出一个字，把它接到输入末尾。</figcaption>
+  <figure class="guide-map">
+    <span class="map-label">模型外 · Tokenizer 把文字切成一个个预测单位（Token），交给模型一排编号。</span>
+    <ol class="guide-flow">
+      <li><strong>输入层 · 查表</strong>每个编号查一行数，它的位置也查一行。两行相加，得到这个位置的向量。</li>
+      <li><strong>主干 · 重复多层</strong>每层先用注意力读取上文，再用前馈网络分别加工各位置的向量，交给下一层。</li>
+      <li><strong>输出头 · 打分</strong>把最后一层的向量归一化，再和词表里每个候选项的向量做点积，得到一行分数。</li>
+    </ol>
+    <dl class="guide-rows">
+      <div><dt>训练时</dt><dd>分数表 + 原文的下一项 → 算损失 → 反向传播 → 优化器修改网络权重，再读一批样本。</dd></div>
+      <div><dt>续写时</dt><dd>最后一行分数 → 选一个 Token → 追加到前文 → 再调用同一套网络，直到满足停止条件。</dd></div>
+    </dl>
+    <figcaption>绿色三格合起来就是模型的一次前向计算。下面两行是两种不同的循环：训练改变<strong>权重</strong>，续写改变<strong>前文</strong>。优化器和选词规则都不是第四个网络层。</figcaption>
   </figure>
 
-  <p><a href="chapter-05.html">第 5 章</a>有一个看似矛盾的结果：模型在“带”字后面接得越来越准，整句的验证损失却可能上升。先别急着调整学习率。把每个位置的分数拆开，就能找到是哪一个字出了问题。</p>
+  <p>GPT 是 Generative Pre-trained Transformer 的缩写。把右边刚选出的词接回左边，模型就能<strong>生成</strong>长文；先在大量已有文本上学习预测，叫<strong>预训练</strong>；中间反复出现的模块来自 <strong>Transformer</strong>。GPT-2 采用的是只读当前及更早位置的解码器结构。</p>
 
-  <p><a href="chapter-06.html">第 6 章</a>把便条遮到“带”为止，交给模型自己写。再做一次对照：每次从头读一遍，和把读过的内容缓存下来，两种算法给出的下一字分数应该有多接近？</p>
+  <h2 id="story">搭一层，再把它叠起来</h2>
+  <p>先定一个尺寸。教学模型 MiniGPT 按字切分，每个位置用 128 个数表示。输入层需要两张表：17 个字各占一行，最多 256 个位置也各占一行。每行都是 128 个数，这样才能把“带”的字向量和位置 9 的向量相加。这里从 0 开始编号。</p>
+
+  <blockquote class="essay-quote">
+    <p>明早下<strong>雨</strong>，出门记得<strong>带</strong>______<br>
+    明早下<strong>雪</strong>，出门记得<strong>带</strong>______</p>
+  </blockquote>
+
+  <p>这两个“带”查的是相同的两行。假如现在直接接输出头，两句的下一字分数就会完全一样。中间那一叠 Block 的工作，正是让第 3 位的天气有机会改变第 9 位的表示。</p>
+
+  <figure class="guide-map">
+    <span class="map-label">放大中间一格 · 一个 GPT-2 Block 接收一排向量，分两次修改，交回同样大小的一排向量。</span>
+    <dl class="guide-rows">
+      <div>
+        <dt>① 跨位置读取</dt>
+        <dd>把输入归一化后，交给因果多头注意力。第 9 位可以从第 0–9 位取信息，看不到第 10 位的答案。把读到的增量加回原输入。<br><code>u = x + Attention(LayerNorm₁(x))</code></dd>
+      </div>
+      <div>
+        <dt>② 逐位置加工</dt>
+        <dd>对刚得到的结果再做一次归一化，交给前馈网络（FFN）。各位置分别把 128 维展开到 512 维，经过非线性变换再缩回 128 维。把增量加回去。<br><code>y = u + FFN(LayerNorm₂(u))</code></dd>
+      </div>
+    </dl>
+    <figcaption>两处加号都是残差连接。归一化只作用在计算增量的支路上，叫 Pre-LN。注意力在每个 Block <strong>里面</strong>，不是全网开头只做一次。</figcaption>
+  </figure>
+
+  <p>第一层交出的 <code>y</code> 可以直接当第二层的 <code>x</code>，因为行数和宽度都没有变。如此串联四层，<strong>结构相同，各层有各自的权重</strong>。每层内部有四个注意力头并行读取，每头 32 维，拼接后回到 128 维，再做一次输出投影。四个头是并排的，四层是前后相接的。</p>
+  <p>最后接一层归一化和一个线性输出头。实验词表有 17 项，输出头就把每行的 128 个数变成 17 个分数，叫作 Logits。它与输入的字向量表共用权重：读到“雨”时查出的那一行，也用来给候选字“雨”打分。到这里，网络就搭完了，哪怕它还没学会续写。</p>
+
+  <h2 id="trace">同一张图，走三次</h2>
+  <p>先看一张便条。输入到“带”为止，共 10 个字，模型就产生 10 行分数。前九行在预测已经写在纸上的字；只有第十行正在预测空白处。切换下图的输入，留意哪些数字变化，哪些数字始终不变。</p>
+  <figure class="guide-map" id="gpt-trace">
+    <div class="widget-controls" role="group" aria-label="选择一次前向计算" hidden>
+      <button type="button" class="btn-w is-active" aria-pressed="true" data-pass="prompt">读到“带”</button>
+      <button type="button" class="btn-w" aria-pressed="false" data-pass="decode">接上“雨”后</button>
+      <button type="button" class="btn-w" aria-pressed="false" data-pass="train">训练六张便条</button>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <span class="map-label" id="trace-input">输入“明早下雨，出门记得带” · 编号形状 [1, 10]</span>
+      <ol class="guide-flow">
+        <li><strong>两张表相加</strong>每格 128 个数<span class="map-shape" id="trace-embed">[1, 10, 128]</span></li>
+        <li><strong>Block × 4</strong>每层交回相同形状<span class="map-shape" id="trace-block">[1, 10, 128]</span></li>
+        <li><strong>归一化 + 输出头</strong>每格 17 个分数<span class="map-shape" id="trace-output">[1, 10, 17]</span></li>
+      </ol>
+      <div class="map-note" id="trace-note"><strong>读入前缀：</strong>取“带”这一行的 17 个分数。若选中“雨”，下一次就要以“雨”为结尾，预测“伞”。</div>
+    </div>
+    <figcaption>方括号从左往右读：几张便条、本次送入几个位置、每个位置有几个数。图中追踪的是形状，不在浏览器里运行模型。</figcaption>
+  </figure>
+
+  <p><strong>续写时，四层并不等于四个新字。</strong>读完十个字，走过四层，才选出一个“雨”。第二次仍要走过这四层。旧位置不能看见新字，所以可以复用每层存下的键和值（KV Cache），只把新字送进去。第三次输入“伞”，选出句号，便条才写完。</p>
+  <p><strong>训练时，不等它一个个写。</strong>我们把“今天”“明天”“今早”分别配上雨和雪，写成六张 13 字的便条。每张的前 12 字是输入，后 12 字是标签。一次前向得到 6 × 12 行分数，和 72 个标签逐一比较，再做一次更新。两张以“明早”开头的便条只用于验证。</p>
+  <p>有一个容易混淆的地方：训练时，“雨伞”的“雨”已经写在第 10 位。第 9 位能不能直接读它？不能。每个 Block 里的因果掩码都挡住了这条路。<strong>训练能同时出 72 道题，是因为原文已经写好；每道题只能读到自己的前缀，才和续写时面对的问题相同。</strong></p>
+
+  <details class="callout detail">
+    <summary class="callout-title">对照 mini_gpt.py：怎样从空文件写到一台能用的 GPT？</summary>
+    <ol>
+      <li>先写 <code>encode</code> 和 <code>decode</code>，约定编号；在 <code>Config</code> 里定词表大小、最大长度、宽度、层数和头数。</li>
+      <li>写 <code>CausalSelfAttention</code>。用它和前馈网络组成 <code>Block</code>，先保证一个 Block 的输出能接回同样的输入接口。</li>
+      <li>在 <code>GPT.__init__</code> 里创建 <code>wte</code>、<code>wpe</code>、四个独立的 <code>blocks</code>、<code>ln_f</code> 和 <code>lm_head</code>，绑定共享权重。<code>GPT.forward</code> 按上图的顺序调用它们，返回分数和可选的缓存。</li>
+      <li>在模型外写两个调用者：<code>train</code> 用 <code>token_losses</code> 算损失并更新参数；<code>generate</code> 用 <code>next_token</code> 选字、更新前缀和缓存。</li>
+    </ol>
+    <p>想核对这张图，可以直接做<a href="chapter-04.html#lab">第 4 章的组装实验</a>：绕过 <code>GPT.forward</code>，逐件调用同一组模块，比较得到的每一个分数。</p>
+  </details>
+
+  <h2 id="route">六章各自解释哪一部分？</h2>
+  <p>阅读顺序和网络执行顺序不同。我们先约定怎样才算猜得好，才知道最后一层必须交出什么。随后搭网络，最后写使用它的两个循环。</p>
+  <div class="essay-index">
+    <h3>先定目标</h3>
+    <ul>
+      <li><span class="ei-num">01</span><a href="chapter-01.html">自回归与交叉熵</a><span class="ei-hint">分数表的每一行在预测什么？</span></li>
+    </ul>
+    <h3>再搭网络</h3>
+    <ul>
+      <li><span class="ei-num">02</span><a href="chapter-02.html">Tokenizer 与 Embedding</a><span class="ei-hint">把文字接到输入层。</span></li>
+      <li><span class="ei-num">03</span><a href="chapter-03.html">因果多头注意力</a><span class="ei-hint">写出 Block 内跨位置的那条支路。</span></li>
+      <li><span class="ei-num">04</span><a href="chapter-04.html">组装 Transformer Block 与 GPT</a><span class="ei-hint">补齐另一条支路，叠层并接上输出头。</span></li>
+    </ul>
+    <h3>最后使用这张分数表</h3>
+    <ul>
+      <li><span class="ei-num">05</span><a href="chapter-05.html">反向传播、AdamW 与学习率</a><span class="ei-hint">让下一次打分更符合训练数据。</span></li>
+      <li><span class="ei-num">06</span><a href="chapter-06.html">采样与 KV Cache</a><span class="ei-hint">固定权重，反复调用模型写完便条。</span></li>
+    </ul>
+  </div>
 
   <h2 id="lab">实验台：一份代码，六次观察</h2>
-
-  <p><strong>只读正文</strong>，会看简单的概率、向量和 Python 切片即可。图表可以离线操作。“深入理解”收起了较长的推导和工程细节，“研究拓展”讨论结论适用的条件。第一次阅读可以跳过这两类内容。</p>
-
-  <p><strong>动手做实验</strong>，用仓库中的 <code>book/</code> 目录，或把 <a href="mini_gpt.py" download>mini_gpt.py（模型与语料）</a> 和 <a href="test_mini_gpt.py" download>test_mini_gpt.py（三项检查）</a> 保存到同一个目录。在这个目录打开终端。建议使用 Python 3.10 或更高版本的独立环境和 PyTorch 2.6 以上版本；若尚未安装 PyTorch，先运行 <code>python -m pip install torch</code>。此后只用 CPU，不需要下载数据或预训练权重。</p>
-
+  <p>只读正文，了解简单的概率、向量和 Python 切片即可。“深入理解”收起了较长的推导和工程细节，“研究拓展”讨论结论适用的条件。第一次阅读可以跳过这两类内容。</p>
+  <p>动手做实验，用仓库中的 <code>book/</code> 目录，或把 <a href="mini_gpt.py" download>mini_gpt.py（模型与语料）</a> 和 <a href="test_mini_gpt.py" download>test_mini_gpt.py（三项检查）</a> 保存到同一个目录。在这个目录打开终端。建议使用 Python 3.10 或更高版本的独立环境和 PyTorch 2.6 以上版本；若尚未安装 PyTorch，先运行 <code>python -m pip install torch</code>。此后只用 CPU，不需要下载数据或预训练权重。</p>
   <div class="code-wrap">
     <div class="code-bar"><span>终端 · 在两个文件所在目录依次运行</span><button type="button" class="code-copy">复制</button></div>
 <pre>python -m unittest -v test_mini_gpt
@@ -116,7 +134,6 @@ python mini_gpt.py generate "明早下雪，出门记得带"</pre>
   </div>
   <p>第一条命令用随机权重检查模型结构，应看到 <code>OK</code>。第二条训练 80 步，在当前目录写入或覆盖 <code>mini_gpt.pt</code>。最后两条读取它，各续写三个字（含句号）。</p>
   <p>各章标有“PYTHON”的代码块可单独保存为同目录下的 <code>try_it.py</code>，运行 <code>python try_it.py</code>。标有“终端”的命令直接在终端执行。前四章不需要训练；第 5、6 章读取的权重由上面的训练命令生成。</p>
-
   <div class="tbl-wrap">
     <table class="book-tbl">
       <thead><tr><th>对照项</th><th>本篇的 MiniGPT</th><th>GPT-2 Small</th></tr></thead>
@@ -128,23 +145,10 @@ python mini_gpt.py generate "明早下雪，出门记得带"</pre>
       </tbody>
     </table>
   </div>
-  <p>两者都用可学习的绝对位置、因果多头注意力和 Pre-LN 残差块。实验保留这些计算，刻意缩小词表，让每个位置都能用手指出来。它不能读取 GPT-2 的权重，也不能编码训练词表以外的字。</p>
+  <p>实验保留了 GPT-2 的计算结构，刻意缩小了词表，不能加载原版 GPT-2 的权重。雨天配“雨伞”、雪天配“手套”只是训练样本的约定。实验能检验模型是否学到这种对应，不能证明它理解真实天气。</p>
 
-  <h2 id="end">怎样才算读懂了</h2>
-  <p>试着向别人解释三件事：第 9 位为何能看到天气却看不到答案？为什么这六张便条的训练损失不应降到零？如果缓存没有改变预测，它究竟省了什么，又多占了什么？最后一问会带我们进入<a href="part-02.html">第 02 篇</a>。</p>
-
-  <div class="essay-index">
-    <h3>本篇章节</h3>
-    <ul>
-      <li><span class="ei-num">01</span><a href="chapter-01.html">自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss</a></li>
-      <li><span class="ei-num">02</span><a href="chapter-02.html">Tokenizer 与 Embedding：把文字变成数字向量</a></li>
-      <li><span class="ei-num">03</span><a href="chapter-03.html">Self-Attention 与 Multi-Head：让每个 Token 学会“回头看”</a></li>
-      <li><span class="ei-num">04</span><a href="chapter-04.html">组装 Transformer Block：Residual、LayerNorm 与 FFN</a></li>
-      <li><span class="ei-num">05</span><a href="chapter-05.html">训练闭环：反向传播、AdamW 与 Learning Rate 调度</a></li>
-      <li><span class="ei-num">06</span><a href="chapter-06.html">文本生成入门：Sampling 策略与 KV Cache</a></li>
-    </ul>
-  </div>
-
+  <h2 id="end">合上书，试着重画一次</h2>
+  <p>在纸上写下“10 个编号”和“10 行、每行 17 个分数”。试着把中间的网络补齐，再画出两条回路：一条改权重，一条加新字。画完可以对照<a href="#overview">整机图</a>和<a href="chapter-06.html#assembly">篇末的重建练习</a>。<a href="part-02.html">第 02 篇</a>要在这张图上改动具体部件。</p>
   <div class="part-cta-bar">
     <a class="cta-primary" href="chapter-01.html">开始阅读第 01 章 →</a>
     <a class="cta-secondary" href="preface.html">← 回到全书导读</a>
@@ -152,5 +156,33 @@ python mini_gpt.py generate "明早下雪，出门记得带"</pre>
 </article>
 
 <script src="assets/book.js"></script>
+<script>
+(() => {
+  const passes = {
+    prompt: [1, 10, '输入“明早下雨，出门记得带”', '读入前缀', '取“带”这一行的 17 个分数。若选中“雨”，下一次就要以“雨”为结尾，预测“伞”。'],
+    decode: [1, 1, '只送入“雨”，沿用前 10 个位置的缓存', '增量续写', '只新增一行，但它能读取包括自身在内的 11 个位置。位置编号从 10 接着数，不从 0 重来。'],
+    train: [6, 12, '六张便条，各输入前 12 字', '训练一批', '每一行的目标是原文中右边一格的字。共 72 道预测题，取平均损失后更新一次权重。'],
+  };
+  const controls = document.querySelector('#gpt-trace .widget-controls');
+  const buttons = controls.querySelectorAll('button');
+  function showPass(selected) {
+    const [batch, length, input, label, explanation] = passes[selected.dataset.pass];
+    buttons.forEach(button => {
+      button.classList.toggle('is-active', button === selected);
+      button.setAttribute('aria-pressed', String(button === selected));
+    });
+    document.getElementById('trace-input').textContent = `${input} · 编号形状 [${batch}, ${length}]`;
+    const features = `[${batch}, ${length}, 128]`;
+    document.getElementById('trace-embed').textContent = features;
+    document.getElementById('trace-block').textContent = features;
+    document.getElementById('trace-output').textContent = `[${batch}, ${length}, 17]`;
+    const title = document.createElement('strong');
+    title.textContent = label + '：';
+    document.getElementById('trace-note').replaceChildren(title, explanation);
+  }
+  buttons.forEach(button => button.addEventListener('click', () => showPass(button)));
+  controls.hidden = false;
+})();
+</script>
 </body>
 </html>
