@@ -10,7 +10,7 @@
 - **为“人”而写，专业且通俗**：先讲直觉和动机，再落到公式、张量维度和深入细节点（如 `8/3 d` 推导、MLA 矩阵吸收与 Decoupled RoPE、Online Softmax 修正因子、DPO 概率同时下降反例、GRPO 长度与难度偏差、Sinkhorn-Knopp 双随机约束等）。
 - **术语规范**：行业通用英文术语**不硬翻成中文**（如 `Token`、`Embedding`、`KV Cache`、`Prefill`、`Decode`、`Causal Mask`、`Dropout`、`Logits`、`Loss Spike`、`Checkpoint`、`Attention Sink`、`Rollout` 等），缩写首次出现时给出英文全称与简称（例如 `Rotary Position Embedding (RoPE)`）。
 - **为 HTML 动态书而生**：每一章都配套具体的**动态交互组件设计**（可拖动滑块、可点击矩阵、甘特图动画、实时计算器），让抽象的矩阵乘法和训练调度“点一点就懂”。
-- **读者起点与收获**：只需基础 Python 编程和大学微积分/线性代数常识。第 1 篇带你手写一台可运行、可训练的微型 GPT-2；读完全书后，你能独立看懂 2026 年任何一篇前沿 LLM 技术报告，还原其单层计算与显存账本，并分辨真实创新与跑分水分。
+- **读者起点与收获**：从基础 Python、概率、微积分与线性代数出发。第 1 篇用同一台微型 GPT 贯穿训练与续写；后续各篇逐步练习拆读技术报告、还原单层计算、估算显存和比较评测条件。
 
 ## 全书总览（10 篇 46 章）
 
@@ -32,25 +32,25 @@
 <a id="part-01"></a>
 ### 第 01 篇　从零搭起一台 GPT-2（第 01–06 章）
 
-**[阅读第 01 篇导读 →](part-01.html)**
+**[阅读第 01 篇导读 →](part-01.html)** · [实验代码和运行说明](part-01.html#lab)
 
-> 大模型并不神秘。这一篇我们只用基础编程和微积分，从“猜下一个词”出发，一步步手写出一台能训练、能续写的微型 GPT-2，把后续所有章节共用的概念和代码骨架立起来。
+> 把“明早下雨，出门记得带……”中的“雨”改成“雪”，模型会改变续写吗？用六张便条训练，两张留作验证，沿着同一个“带”字追踪输入、打分、更新和生成。
 
 <a id="ch-01"></a>
 #### 01　自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss
 
 **[阅读第 01 章正文 →](chapter-01.html)**
 
-**核心问题**：模型怎么把“写文章”变成一道可以精确打分的数学题？
+**核心问题**：两个模型都猜错了。一个给原文里的词留了 30% 的概率，另一个只留了 1%。该给它们打一样的分吗？
 
-**章节导读**：不管是翻译、写代码还是聊天，LLM (Large Language Model) 最底层的动作其实只有一个：根据前面已经出现的内容，预测下一个最可能出现的词。这一章我们不碰神经网络，先用最简单的概率直觉推导出 Cross-Entropy Loss，搞清楚模型到底在优化什么。
+**章节导读**：把原文逐字揭开，记录每一步的目标概率。用负对数把整句的概率拆成可以相加的损失。
 
-- **01.1　Autoregressive 与条件概率**：用概率链式法则把“整句话出现的概率”拆成“每一步根据上文猜下一个 Token”的连乘；为什么取对数能把连乘变成求和并避免数值下溢。
-- **01.2　Token 是什么**：为什么既不直接按整词切分（词表爆炸），也不直接按单字母切分（序列太长）；先建立最小预测单位的直觉。
-- **01.3　Cross-Entropy Loss 与 Perplexity**：即使两个模型猜的第一名都错了，给正确答案分了 0.3 的模型也该比只分 0.01 的少扣分；手算负对数似然与 Perplexity（困惑度）。
-- **01.4　输入与标签的错位对齐**：如何把一条长度为 N+1 的文本同时切出输入 X[:N] 和目标 Y[1:]，一次前向传播并行算出所有位置的 Loss（Teacher Forcing）。
+- **01.1　Autoregressive 与条件概率**：从“雨伞”的两次预测推到概率链式法则。
+- **01.2　Token 是什么**：切分粒度怎样改变词表大小和预测步数。
+- **01.3　Cross-Entropy Loss 与 Perplexity**：手算交叉熵和困惑度，讨论比较条件。
+- **01.4　输入与标签的错位对齐**：Teacher Forcing 下，为什么错开标签还需要因果掩码。
 
-- **动态交互设计**：【打分板演示】拖动 4 个候选词的概率滑块（自动归一化），实时观察 Cross-Entropy Loss 曲线在概率趋近 0 时如何飙升，并对比“错位 1 位”的 X/Y 对齐视图。
+- **交互与[实验 01](chapter-01.html#lab)**：切换预测分布和两张便条，核对 12 个位置的标签与均匀基线。
 - **核心参考**：[GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)）
 
 <a id="ch-02"></a>
@@ -58,16 +58,16 @@
 
 **[阅读第 02 章正文 →](chapter-02.html)**
 
-**核心问题**：神经网络只认识数字，中英文、空格、Emoji 和代码是怎么被切开并编码的？
+**核心问题**：把“雨伞”改成“雨衣”，实验里的程序就读不下去了。怎样用有限的词表表示没见过的字？
 
-**章节导读**：上一章我们暂时把文本按“字”拆开。到了真实世界，你会遇到生僻字、缩进空格、代码符号和 Emoji。这一章看 GPT-2 如何用 Byte-level BPE (Byte-Pair Encoding) 彻底消灭“未知词”，再通过 Embedding 查表把离散编号变成连续向量。
+**章节导读**：比较实验的逐字编号和 GPT-2 的字节级 BPE，再把编号换成可以学习的向量。
 
-- **02.1　Byte-level BPE 的合并过程**：从 256 个 UTF-8 字节起步，反复统计并合并最高频的相邻字节对；为什么永远不会出现 UNK（未知词）。
-- **02.2　Pre-tokenization 与特殊 Token**：正则切分如何防止标点、数字乱合并；为什么很多 LLM 算不好多位数加减法；SentencePiece / Unigram 与 BPE 的核心差异。
-- **02.3　Token Embedding 查表**：Embedding 矩阵本质上是一张形状为 [vocab_size, d_model] 的大表，以及它与 One-Hot 乘法的等价性。
-- **02.4　Learned Positional Embedding**：为什么只给词向量、不加位置向量，模型就分不清“狗咬人”和“人咬狗”；GPT-2 固定长度绝对位置向量的写法与局限。
+- **02.1　Byte-level BPE 的合并过程**：训练词表看频次，编码新文本看规则优先级。
+- **02.2　Pre-tokenization 与特殊 Token**：区分预切分、文档边界和合并规则。
+- **02.3　Token Embedding 查表**：用 One-Hot 乘法解释按行索引。
+- **02.4　Learned Positional Embedding**：位置表能区分两个“雨”，为什么还不能区分两个“带”？
 
-- **动态交互设计**：【BPE 合并动画】输入任意短句（含中英文、数字、Emoji），单步点击查看字节对如何逐轮合并为 Token，并高亮展示不同词表下同一句话的 Token 数量差异。
+- **交互与[实验 02](chapter-02.html#lab)**：单步合并字节，比较逐字节、逐码点和当前 BPE 的长度；核对两张输入表。
 - **核心参考**：[GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)） · [BPE (Sennrich et al., 2015)](https://arxiv.org/abs/1508.07909) · [SentencePiece (2018)](https://arxiv.org/abs/1808.06226)
 
 <a id="ch-03"></a>
@@ -75,16 +75,16 @@
 
 **[阅读第 03 章正文 →](chapter-03.html)**
 
-**核心问题**：每个位置有了向量之后，模型怎么知道“它”指代前文的哪个词？
+**核心问题**：怎样让第 9 位的“带”读到第 3 位的天气，却读不到第 10 位的答案？
 
-**章节导读**：Embedding 阶段，每个 Token 还是孤立的，不知道周围发生了什么。Self-Attention 是整个 Transformer 的心脏：它让每个 Token 拿着自己的“问题”去和前面的 Token 匹配，按权重把有用的信息汇总回来。只要看懂这一章的矩阵形状，后面所有 Attention 变体都只是换皮。
+**章节导读**：从给前缀求平均出发，设计随内容变化的读取权重，再检查哪些位置可见。
 
-- **03.1　Q、K、V 的直觉与矩阵乘法**：把 Q (Query)、K (Key)、V (Value) 理解成一次“模糊字典查询”；三个线性投影 W_Q / W_K / W_V 各自在干什么。
-- **03.2　Scaled Dot-Product 与 Softmax**：为什么要除以 sqrt(d_k)？（防止点积方差随维度变大，把 Softmax 推入梯度消失的饱和区。）
-- **03.3　Causal Mask：严禁偷看未来**：在 Softmax 之前把上三角填成 -inf，确保第 t 个 Token 只能看 ≤t 的历史；与 BERT 双向 Attention 的直观对比。
-- **03.4　Multi-Head Attention (MHA)**：为什么拆成多个头比只用一个大头更强（不同头可以同时关注语法、指代、距离）；拆头、拼接与 W_O 输出投影的完整 Tensor 维度追踪。
+- **03.1　Q、K、V 的直觉与矩阵乘法**：把匹配条件和读取内容分开。
+- **03.2　Scaled Dot-Product 与 Softmax**：区分位置与词表两种归一化，推导缩放因子。
+- **03.3　Causal Mask**：手算一行，比较遮挡发生在 Softmax 前后的区别。
+- **03.4　Multi-Head Attention (MHA)**：追踪拆头、加权、拼接和输出投影。
 
-- **动态交互设计**：【Attention 矩阵沙盒】点击句子里的任意 Token，实时显示它与前文的 Q·K 点积、Causal Mask 遮挡、Softmax 权重热力图，以及关闭 Mask 后“偷看未来”导致的泄漏提示。
+- **交互与[实验 03](chapter-03.html#lab)**：开关掩码观察权重，改写后缀检查前缀分数。
 - **核心参考**：[Attention Is All You Need (2017)](https://arxiv.org/abs/1706.03762) · [GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)） · [BERT (2018)](https://arxiv.org/abs/1810.04805)
 
 <a id="ch-04"></a>
@@ -92,16 +92,16 @@
 
 **[阅读第 04 章正文 →](chapter-04.html)**
 
-**核心问题**：单靠 Attention 够吗？把几十层叠在一起时，为什么不会把信号越传越乱？
+**核心问题**：“带”读到了天气。怎样把这条线索加进原来的表示，再把它变成下一字的分数？
 
-**章节导读**：Attention 负责让不同位置的 Token 彼此交流，但它本身几乎没有“独立思考和记知识”的非线性变换能力。这一章我们把 Attention、Residual Connection、LayerNorm 和 FFN (Feed-Forward Network) 拼成一个完整的 Decoder Block，再把 N 层叠起来，得到真正的 GPT-2。
+**章节导读**：追踪一行 128 维的特征，经过四层 Decoder Block，得到 17 个候选字的分数。
 
-- **04.1　Residual Connection（残差连接）**：x + Sublayer(x) 如何给梯度修一条“高速公路”，让深层网络不至于在反向传播时梯度消失。
-- **04.2　Pre-LN vs Post-LN**：LayerNorm 如何把每个 Token 的向量拉回均值 0、方差 1；为什么 GPT-2 把 LayerNorm 挪到子层前面（Pre-LN），彻底改变了训练稳定性。
-- **04.3　FFN 与 GELU 激活函数**：先升维 4 倍、过 GELU、再降回 d_model；为什么很多研究把 FFN 看作模型的“键值知识库”；GELU 相比 ReLU 在小负值区的平滑优势。
-- **04.4　输出头与 Weight Tying**：末尾 Final LayerNorm 与 LM Head（投影到 vocab_size 得到 Logits）；输入 Embedding 和输出矩阵共享权重（Weight Tying）如何省参数；GPT-2 残差分支 1/sqrt(2N) 初始化细节与参数量手算。
+- **04.1　Residual Connection**：从子层输出为零的情形理解残差连接。
+- **04.2　Pre-LN vs Post-LN**：归一化的位置如何改变直通路径。
+- **04.3　FFN 与 GELU**：去掉中间的非线性会发生什么？
+- **04.4　输出头与 Weight Tying**：核对共享权重、残差初始化和参数总数。
 
-- **动态交互设计**：【Decoder Block 数据流图】点击任意模块查看张量形状 [B, T, C] 的实时变化，并切换层数/宽度动态核算真实 GPT-2 (124M / 355M / 774M / 1.5B) 各部分参数占比（排除 Weight Tying 重复计数）。
+- **交互与[实验 04](chapter-04.html#lab)**：切换 MiniGPT 和四档 GPT-2 规格，手动组装并核对前向计算。
 - **核心参考**：[GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)） · [Layer Normalization (2016)](https://arxiv.org/abs/1607.06450) · [Pre-LN vs Post-LN (2020)](https://arxiv.org/abs/2002.04745) · [GELU (2016)](https://arxiv.org/abs/1606.08415) · [Weight Tying (2016)](https://arxiv.org/abs/1608.05859)
 
 <a id="ch-05"></a>
@@ -109,16 +109,16 @@
 
 **[阅读第 05 章正文 →](chapter-05.html)**
 
-**核心问题**：搭好网络后，怎么让几亿个随机数字一点点学会说人话？
+**核心问题**：只有六张训练便条，为什么模型把它们读了 80 遍，损失还是降不到零？
 
-**章节导读**：随机初始化的 GPT-2 输出全是乱码。这一章跑通完整的训练循环：算 Loss、反向传播求梯度、用优化器更新权重。我们会把工程里最常碰到的几个“玄学”讲透——为什么用 AdamW 而不是 SGD，为什么要 Warmup，为什么还要给梯度裁剪。
+**章节导读**：从一次参数更新走到完整训练，区分训练损失、验证损失和指定位置的损失。
 
-- **05.1　从有限差分到 Backpropagation**：拨动一个权重看 Loss 怎么变，理解链式法则如何用一次反向遍历算出所有参数的梯度。
-- **05.2　Adam 与 AdamW**：一阶矩（动量）和二阶矩（自适应步长）的直觉；为什么 Adam + L2 正则不对劲，AdamW 的 Decoupled Weight Decay 改了哪一行代码；顺便算清显存里优化器状态占多少字节。
-- **05.3　Learning Rate Schedule 与 Gradient Clipping**：Linear Warmup + Cosine Decay 的常见曲线；为什么要给梯度设 Global Norm 上限（防止单批脏数据把模型炸飞）。
-- **05.4　训练、验证与 Overfitting**：区分 Training Loss 与 Validation Loss；先故意在一个 Batch 上过拟合验证代码没错，再看独立验证集上的泛化与 Checkpoint 保存。
+- **05.1　从有限差分到反向传播**：用一次微小扰动核对手算的梯度。
+- **05.2　Adam 与 AdamW**：对照两种更新式，算清历史统计量的存储成本。
+- **05.3　Learning Rate Schedule 与 Gradient Clipping**：比较预热与退火，区分梯度范数和更新步幅。
+- **05.4　训练和验证**：找出相同前缀的不同后续，推导交叉熵下界。
 
-- **动态交互设计**：【LR 曲线与梯度更新模拟器】拖动 Warmup 步数、Min LR 和 Weight Decay 观察学习率曲线变化，并在 2D Loss 地形上对比 SGD、Adam 与 AdamW 的下降轨迹。
+- **交互与[实验 05](chapter-05.html#lab)**：比较优化轨迹，核对 80 步的学习率，训练并定位验证误差。
 - **核心参考**：[GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)） · [Adam (2014)](https://arxiv.org/abs/1412.6980) · [AdamW (2017)](https://arxiv.org/abs/1711.05101)
 
 <a id="ch-06"></a>
@@ -126,19 +126,19 @@
 
 **[阅读第 06 章正文 →](chapter-06.html)**
 
-**核心问题**：模型训练好了，怎么让它一个词一个词地吐出流畅文本，还不用每步都重算一遍？
+**核心问题**：模型写出“雨”以后，为了接上“伞”，还要把整张便条读一遍吗？
 
-**章节导读**：训练时我们可以一次看完整句话并并行计算；推理时，模型只能先读完你的 Prompt，再把刚生成的词接回末尾、循环往下猜。这一章讲透两种采样控制技巧，并引出整个 LLM 推理优化的第一大主角——KV Cache。
+**章节导读**：让模型自己写完便条，再检验整句和分块计算是否给出相同分数。
 
-- **06.1　Decoding 与 Sampling 策略**：Greedy（贪心）为什么容易复读机；Temperature 如何调节 Logits 分布的尖锐度；Top-k 与 Top-p (Nucleus Sampling) 怎么砍掉长尾胡话。
-- **06.2　Prefill 与 Decode 两阶段**：读入整个 Prompt（Prefill，一次并行算完）和逐个吐出新 Token（Decode，每步串行算 1 个）在计算模式上的本质区别。
-- **06.3　KV Cache：为什么不用重算历史**：因为 Causal Mask 的存在，旧 Token 的 K 和 V 永远不会随新 Token 改变；缓存下来后如何用显存换算力。
-- **06.4　GPT-2 的零样本（Zero-shot）初现**：把翻译、摘要写成不同开头就能续写出来，为什么这一发现催生了后续的 GPT-3 路线。
+- **06.1　Decoding 与 Sampling**：贪心解码的反例，Temperature、Top-k 与 Top-p 的组合。
+- **06.2　Prefill 与 Decode**：从三个生成步骤追踪每次输入与缓存长度。
+- **06.3　KV Cache**：解释复用历史的条件，核算计算量、存储及位置偏移。
+- **06.4　GPT-2 的 Zero-shot 结果**：区分没有微调和没有提供示例。
 
-- **动态交互设计**：【Temperature / Top-p 实时分布器】拖动 T、k、p 三个滑块，观察 10 个候选词的概率柱状图如何重排、哪些词被灰掉淘汰；切换步数对比“无 Cache”与“有 KV Cache”的重复计算量。
+- **交互与[实验 06](chapter-06.html#lab)**：调节采样分布，比较缓存前后的计算量和完整 Logits。
 - **核心参考**：[GPT-2 (2019)](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)（[本地](../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf)） · [Top-p / Nucleus Sampling (2019)](https://arxiv.org/abs/1904.09751)
 
-**本篇产出**：一台约 4 层 / 4 头 / 隐藏维度 128 的微型 PyTorch GPT-2，包含 Tokenizer、训练脚本、生成脚本，以及 Causal Mask 防泄漏与 KV Cache 等价性两项单元测试。
+**本篇产出**：一台 4 层、4 头、宽度 128 的逐字 MiniGPT（828,288 个参数）。[训练和生成](mini_gpt.py)共用同一份 PyTorch 实现；[三个检查](test_mini_gpt.py)覆盖因果性、缓存等价性和位置上限。
 
 <a id="part-02"></a>
 ### 第 02 篇　现代 Transformer 架构升级（第 07–11 章）
