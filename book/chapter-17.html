@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 17 章　MoE 架构演进：让模型学会“术业有专攻” · 从 GPT-2 到前沿 LLM</title>
+<title>第 17 章　MoE 的稀疏激活与专家路由 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 17 scoped styles */
@@ -118,9 +118,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 04 篇 · 第 17 章</div>
-    <h1>MoE 架构演进：让模型学会“术业有专攻”</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么现在的旗舰模型动辄总参数上万亿，每个 Token 实际只算几十 B？</p>
-    <p class="ch-intro">在上一篇的 Scaling Laws 里，我们看到模型参数越大、见过的 Token 越多，损失就越低。但在传统的 Dense Transformer 中，参数翻倍意味着每次前向与反向传播的算力同步翻倍，很快就会撞上成本与延迟的天花板。如果把 Feed-Forward Network (FFN) 比作一家公司的员工：Dense 模型是每来一个问题，全公司一千人一起开会；而 Mixture-of-Experts (MoE) 则在前台加一个轻量 Router，每次只叫 2 到 16 位最对口的专家进会议室——脑容量暴增，单次算力却几乎纹丝不动。</p>
+    <h1>MoE 的稀疏激活与专家路由</h1>
+    <p class="lead-q"><strong>核心问题：</strong>一个总参数量达到万亿级的模型，为什么每个 Token 只需激活其中数百亿个参数？</p>
+    <p class="ch-intro">Dense Transformer 的 FFN 对每个 Token 使用同一组权重。增加 FFN 参数量通常会增加每个 Token 的计算量。混合专家模型（Mixture-of-Experts，MoE）把 FFN 划分为多个专家，由 Router 为每个 Token 选择其中一部分。这样，模型总参数量与单次计算涉及的参数量就可以分别调整。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 2、5、12 章</b></span>
@@ -131,9 +131,9 @@
 
   <!-- 17.1 -->
   <h2 id="s1"><span class="sec-tag">17.1</span>稀疏门控 MoE 的基本结构</h2>
-  <p>现代 MoE 大语言模型并不是把整座 Transformer 复制好几份，而是做一次非常精准的“局部替换”：<strong>保留共享的 Embedding、Self-Attention 与归一化层，只把每一层的 Dense FFN 替换成一组并行的独立专家 FFN（记为 <var>E</var><sub>1</sub>, …, <var>E</var><sub><var>N</var></sub>）外加一个极轻量的线性 Router（门控网络）。</strong></p>
+  <p>常见的 MoE 架构保留共享的 Embedding、Self-Attention 和归一化层，将部分或全部 Dense FFN 改为 N 个独立的专家网络 E₁, …, Eₙ 和一个轻量线性 Router（门控网络）。</p>
 
-  <p>为什么偏偏替换 FFN，而不是 Attention？因为 FFN 占据了 Dense Transformer 绝大多数参数（在采用 Grouped-Query Attention (GQA) 后甚至接近 80%），而且 FFN 是逐 Token 独立计算的（Position-wise），天然扮演着存储事实与模式映射的“知识库”；相反，Attention 负责跨 Token 信息搬运并维护 Key-Value Cache (KV Cache)，一旦稀疏化就会牵连整个上下文的依赖关系，工程收益远不如替换 FFN 干脆。</p>
+  <p>为什么常从 FFN 开始改？第一，FFN 占 Dense Transformer 的大部分参数，在部分 GQA 配置中接近 80%。第二，FFN 独立处理各位置，可以直接为每个 Token 选择专家。Attention 则要汇总多个位置的信息并维护 KV Cache，改变其访问范围还会影响上下文依赖。</p>
 
   <p>给定第 <var>t</var> 个 Token 离开 Attention 残差块后的隐藏向量 <var>x</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var></sup>，一个标准的稀疏门控 MoE 层分三步完成计算：</p>
   <div class="eq">
@@ -145,36 +145,36 @@
     <var>y</var><sub><var>t</var></sub> = <span class="hl-a">∑</span><sub><var>i</var> ∈ Top-<var>k</var>(<var>s</var><sub><var>t</var></sub>)</sub> <var>g</var><sub><var>i,t</var></sub> · <var>E</var><sub><var>i</var></sub>(<var>x</var><sub><var>t</var></sub>) , &nbsp;&nbsp;
     <var>g</var><sub><var>i,t</var></sub> = <span class="frac"><span><var>s</var><sub><var>i,t</var></sub></span><span>∑<sub><var>j</var> ∈ Top-<var>k</var></sub> <var>s</var><sub><var>j,t</var></sub></span></span>
   </div>
-  <p>把张量形状串起来看会更清晰：假设输入批量张量 <var>X</var> 的形状为 <code>[B, S, d]</code>，先展平为 <code>[T, d]</code>（<var>T</var> = <var>B</var> · <var>S</var>）。Router 权重矩阵 <var>W</var><sub><var>g</var></sub> 只有 <code>[d, N]</code>——以 <var>d</var> = 4096、<var>N</var> = 8 为例，每层仅 32,768 个参数，几乎免费。它输出 <code>[T, N]</code> 的 Logits，选出每行最大的 <var>K</var> 个索引 <code>[T, K]</code> 及归一化权重 <code>[T, K]</code>。每个 Token 只真正穿过这 <var>K</var> 个 SwiGLU 专家网络，其余 <var>N</var> − <var>K</var> 个专家完全跳过，最后按权重 <var>g</var><sub><var>i,t</var></sub> 加权求和还原为 <code>[T, d]</code>。</p>
+  <p>以张量形状说明路由过程。设输入张量 <var>X</var> 的形状为 <code>[B, S, d]</code>，先展平为 <code>[T, d]</code>（<var>T</var> = <var>B</var> · <var>S</var>）。Router 权重矩阵 <var>W</var><sub><var>g</var></sub> 的形状为 <code>[d, N]</code>。以 <var>d</var> = 4096、<var>N</var> = 8 为例，每层的 Router 有 32,768 个参数。Router 输出形状为 <code>[T, N]</code> 的 Logits，选出每行最大的 <var>K</var> 个索引 <code>[T, K]</code> 及归一化权重 <code>[T, K]</code>。每个 Token 只由选中的 <var>K</var> 个 SwiGLU 专家处理，跳过其余 <var>N</var> − <var>K</var> 个专家。最后按路由权重 <var>g</var><sub><var>i,t</var></sub> 加权求和还原为 <code>[T, d]</code>。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/smoe.png" alt="Mixtral 8x7B 稀疏门控 MoE 层示意图：Router 从 8 个专家中选中 2 个并加权求和" loading="lazy">
     <figcaption><strong>图 17.1　稀疏门控 MoE 层（Mixtral 8×7B 原图）。</strong>输入 Token 先经过 Router，从 8 个候选专家中挑选 2 个激活（实线框），其余 6 个保持休眠（虚线淡化框）；Router 同时输出 2 个 gating weights（虚线箭头），在末端 ⊕ 处对选中专家的输出做加权求和。</figcaption>
   </figure>
 
-  <p>MoE 由此把原本绑定在一起的两个指标彻底拆开：<strong>总参数量（Total Parameters）</strong>包含全部 <var>N</var> 个专家，决定了模型的知识容量上限与部署时必须常驻显存的权重体积；<strong>激活参数量（Active Parameters）</strong>只计入共享层加上被选中的 <var>K</var> 个专家，决定了处理单个 Token 所需的 Floating Point Operations (FLOPs) 与理论计算速度。</p>
+  <p>估算 MoE 成本时要区分<strong>总参数量（Total Parameters）</strong>和<strong>激活参数量（Active Parameters）</strong>。总量包含全部专家，影响权重存储需求。单个 Token 的激活量包括共享部分和选中的 K 个专家，可用于估算每个 Token 的计算量。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉与隐形陷阱：显存看总参、算力看激活——但 Decode 带宽另算</div>
-    <p>很多初学者会误以为“激活 13B 的 MoE 在任何场景下都和 Dense 13B 一样快”。在计算受限的 Prefill 阶段或 Batch Size = 1 的 Decode 阶段，这基本成立。但线上服务在 Decode 阶段通常会拼成一个大 Batch（比如同时生成 64 个用户的下一个 Token）：虽然每个 Token 只点名 2 个专家，这 64 个 Token 合起来很可能把 8 个专家<strong>全部点名一遍</strong>！此时 GPU 必须把全部专家权重从 High Bandwidth Memory (HBM) 搬进片上缓存，吞吐与延迟就会向总参数量靠拢。</p>
+    <div class="callout-title">为什么激活参数量相同，Decode 速度仍可能不同？</div>
+    <p>一个激活 13B 参数的 MoE，与一个 Dense 13B 模型的单 Token 计算量可能接近，但批量推理时两者读取的权重不同。例如，同一批次有 64 条请求，每个 Token 只选 2 个专家，全部请求合计却可能覆盖所有专家。此时需要读取的权重更多，实际吞吐和延迟还取决于专家分布与显存带宽。</p>
   </div>
 
   <!-- 17.2 -->
   <h2 id="s2"><span class="sec-tag">17.2</span>从 Switch Transformer 到 Mixtral</h2>
-  <p>稀疏路由的想法可以追溯到 Shazeer 等人（2017），但真正把它推入大模型主舞台的是 Google 的两步棋：2020 年的 <strong>GShard</strong> 首次采用 Top-2 路由把模型扩到 600B 级；2021 年的 <strong>Switch Transformer</strong> 更进一步，大胆质疑“一定要选两个专家吗？”，改为极简的 <strong>Top-1 路由</strong>。只选一个专家的好处立竿见影：跨卡分发（Dispatch）的数据量直接减半、路由计算最简、专家容量缓冲更小；配合输入 Multiplicative Jitter（乘性抖动）和辅助均衡损失，Switch Transformer 成功训练出万亿参数模型，但在开源生态中长期偏重编码器-解码器与研究验证。</p>
+  <p>Shazeer 等人（2017）研究了稀疏门控。Google 的 GShard（2020）采用 Top-2 路由，将模型扩展至 600B 规模。Switch Transformer（2021）改为 Top-1，在相同的传输条件下，每个 Token 的分发量约减半，专家容量缓冲需求也相应下降。团队结合乘性抖动（Multiplicative Jitter）和负载均衡辅助损失，在编码器与解码器架构上训练了万亿参数模型。</p>
 
-  <p>真正让业界意识到“开源稀疏模型可以在推理成本极低时打平 70B Dense”的里程碑，是 2024 年 1 月发布的 <strong>Mixtral 8×7B</strong>。它把路由重新拉回 <strong>Top-2</strong>——在每个时间步让 Router 从 8 个专家中选 2 个。为什么 Top-2 在解码器自回归大模型上如此讨喜？一方面，两个专家的权重经过归一化 <var>g</var><sub>1</sub> + <var>g</var><sub>2</sub> = 1 形成直接的相对竞争，Router 在反向传播时能获得更平滑的梯度信号；另一方面，每个 Token 可以同时组合两位专家的特征（例如“缩进语法”+“Python 关键词”），表达更细腻。</p>
+  <p>Mixtral 8×7B（2024）为每个 Token 从 8 个专家中选择 2 个。选中专家的权重满足 g₁ + g₂ = 1，Router 可以通过两者的相对贡献获得梯度。一个 Token 也可以同时组合两种不同的特征，例如代码缩进和 Python 关键词。</p>
 
-  <p>值得注意的是 Mixtral 8×7B 在数学细节上的一个小技巧：它并非先对全部 8 个 Logits 做 Softmax 再截断，而是<strong>先 Top-k 再 Softmax</strong>（<code>Softmax(TopK(x · W_g))</code>，未选中的 Logits 视为 −∞），等价于先 Softmax 再对选中项重归一化，但实现更简洁且数值更稳定。</p>
+  <p>Mixtral 的权重计算可以写成 <code>Softmax(TopK(x · W_g))</code>。只对入选的 Logits 做 Softmax，在数学上等价于先对全部 Logits 做 Softmax，再将入选部分重新归一化。</p>
 
-  <p><strong>算一笔硬账：为什么 8×7B 不是 56B，而是 46.7B？</strong>根据 Mixtral 8×7B 论文表 1 的精确配置：层数 <var>L</var> = 32，隐藏维 <var>d</var> = 4096，Attention 头数 <var>h</var> = 32（每头 <var>d</var><sub><var>h</var></sub> = 128），GQA 键值头数 <var>h</var><sub>kv</sub> = 8，词表 <var>V</var> = 32,000（Embedding 与 LM Head 不共享权重），SwiGLU 中间维 <var>d</var><sub>ff</sub> = 14,336，专家数 <var>N</var> = 8，激活 <var>K</var> = 2。逐项展开：</p>
+  <p><strong>Mixtral 8×7B 的总参数量为什么约为 46.7B？</strong>按论文表 1，该模型有 32 层，隐藏维度 4096，32 个 Query 头、8 个 KV 头，每头 128 维。词表大小为 32,000，Embedding 与 LM Head 不共享权重。每层有 8 个中间宽度为 14,336 的 SwiGLU 专家，每个 Token 激活其中 2 个。</p>
   <ul>
     <li><strong>Embedding + LM Head（共享，不复制）：</strong>2 × 32,000 × 4,096 = 262.1M ≈ <strong>0.262B</strong></li>
     <li><strong>GQA Attention × 32 层（共享，不复制）：</strong>每层包含 <var>W</var><sub><var>Q</var></sub> (4096²)、<var>W</var><sub><var>K</var></sub> 与 <var>W</var><sub><var>V</var></sub> (各 4096×1024)、<var>W</var><sub><var>O</var></sub> (4096²)，合计 41.94M；乘 32 层 ≈ <strong>1.342B</strong></li>
     <li><strong>单个 SwiGLU 专家 × 32 层：</strong>SwiGLU 有 3 个矩阵（gate / up / down），每层 3 × 4096 × 14,336 = 176.16M；乘 32 层 ≈ <strong>5.637B</strong></li>
     <li><strong>Router + RMSNorm：</strong>32 × 4096 × 8 ≈ 1.05M，RMSNorm 约 0.27M，合计仅 <strong>0.001B</strong></li>
   </ul>
-  <p>如果是单专家的 Dense Mistral 7B，总参数为 0.262 + 1.342 + 5.637 ≈ <strong>7.24B</strong>；如果粗暴乘以 8 会得到 57.9B（或按 7B 粗算得 56B），错把 Embedding 和 Attention 重复算了 8 遍。真正只复制 8 份 FFN 后：</p>
+  <p>相同配置下，单专家 Dense 模型的参数约为 0.262 + 1.342 + 5.637 ≈ 7.24B。直接乘以 8 会得到 57.9B（按 7B 粗略估算为 56B），其中重复计算了共享部分。只将 FFN 的参数乘以 8，并计入 Router 等参数，结果如下。</p>
   <div class="eq">
     Total = 0.262 + 1.342 + <span class="hl-w">8</span> × 5.637 + 0.001 ≈ <strong>46.70B</strong>（论文四舍五入记为 47B）<br>
     Active = 0.262 + 1.342 + <span class="hl-a">2</span> × 5.637 + 0.001 ≈ <strong>12.88B</strong>（论文四舍五入记为 13B）
@@ -187,26 +187,26 @@
   </figure>
 
   <div class="callout paper">
-    <div class="callout-title">论文实证：专家真的按“数学家 / 程序员 / 文学家”分工吗？</div>
-    <p>直观想象里，MoE 应该自动分化出“数学专家”和“代码专家”。但 Mixtral 8×7B 论文对 Python 代码、算术与英文文本统计后发现，<strong>专家在学科领域上的分布惊人地接近均匀，反而在表层句法结构上高度一致</strong>——尤其是在最浅层（Layer 0）与最深层（Layer 31），缩进空白、<code>self</code>、逗号、冒号等 Token 会被稳定地送往同一位专家。更偏语义的分化往往发生在中层，且需要更细粒度的专家划分才会充分浮现。</p>
+    <div class="callout-title">专家的分工与文本主题有多大关系？</div>
+    <p>Mixtral 8×7B 论文统计了 Python 代码、算术和英文文本的路由结果。不同主题的专家使用分布较为接近，但某些 Token 的路由有明显规律。例如，在第 0 层和第 31 层，缩进空格、self、逗号和冒号常被送往特定专家。分析专家分工时，应分别考察层次、词形、句法和语义。</p>
   </div>
 
   <!-- 17.3 -->
-  <h2 id="s3"><span class="sec-tag">17.3</span>DeepSeekMoE：细粒度拆分 + Shared Expert</h2>
-  <p>就在 Mixtral 发布三天后（2024 年 1 月 11 日），<strong>DeepSeekMoE</strong> 直指传统粗粒度 MoE（如 8 选 2 或 16 选 2）的两个结构性痛点：</p>
+  <h2 id="s3"><span class="sec-tag">17.3</span>DeepSeekMoE 的细粒度拆分与共享专家</h2>
+  <p>DeepSeekMoE（2024 年 1 月）分析了粗粒度 MoE 中两类可能降低参数利用率的问题。</p>
   <ul>
-    <li><strong>知识混杂（Knowledge Hybridity）：</strong>专家总数太少，导致同一个庞大的专家被迫塞进大量毫不相干的知识，内部权重互相挤占，难以真正“专精”。</li>
-    <li><strong>知识冗余（Knowledge Redundancy）：</strong>无论代码、数学还是诗歌，都需要基础语法、高频连接词和标点规律。缺乏公共通道时，所有专家都被迫各自重复背诵同一份通用常识，白白浪费宝贵的稀疏容量。</li>
+    <li><strong>知识混杂（Knowledge Hybridity）。</strong>专家数量较少时，同一个专家可能要学习许多关联较弱的模式，限制进一步分工。</li>
+    <li><strong>知识冗余（Knowledge Redundancy）。</strong>语法、高频连接词和标点等规律在不同领域中都会出现。若多个专家分别学习这些共性，部分参数就会承担重复功能。</li>
   </ul>
 
-  <p>DeepSeekMoE 用两把手术刀同时解开了这两个死结：</p>
-  <p><strong>第一刀：细粒度专家拆分（Fine-Grained Expert Segmentation）。</strong>保持总参数与激活参数完全不变！把每个专家的 FFN 中间维缩小为原来的 1/<var>m</var>，专家总数扩大为 <var>mN</var>，同时把每个 Token 激活的专家数扩大为 <var>mK</var>。算力没变、显存没变，为什么效果飙升？因为<strong>激活专家的组合空间从 C(<var>N</var>, <var>K</var>) 发生了指数级爆炸：</strong>从 Mixtral 的 C(8, 2) = <strong>28</strong> 种，跃升到 DeepSeekMoE 16B 的 C(64, 6) ≈ <strong>7.50 × 10<sup>7</sup></strong> 种、DeepSeek-V3 的 C(256, 8) ≈ <strong>4.10 × 10<sup>14</sup></strong> 种，再到 Kimi K3 的 C(896, 16) ≈ <strong>7.21 × 10<sup>33</sup></strong> 种！模型像拼乐高一样，能为每个具体 Token 精准拼出最贴合的微型知识子集。</p>
+  <p>DeepSeekMoE 分别调整了专家的粒度与共享方式。</p>
+  <p><strong>细粒度专家拆分（Fine-Grained Expert Segmentation）。</strong>将单个专家的中间维度缩小至 1/m，将专家数增加到 mN，每个 Token 激活 mK 个专家。忽略路由等额外开销，专家的总参数量和激活量基本不变，但可选组合数增加。例如，Mixtral 的 C(8, 2) = 28，DeepSeekMoE 16B 的 C(64, 6) ≈ 7.50 × 10⁷，DeepSeek-V3 的 C(256, 8) ≈ 4.10 × 10¹⁴，Kimi K3 的 C(896, 16) ≈ 7.21 × 10³³。组合数描述可选集合的数量，实际使用情况取决于训练得到的路由。</p>
 
-  <p><strong>第二刀：共享专家隔离（Shared Expert Isolation）。</strong>直接划出 <var>N</var><sub><var>s</var></sub> 个永远激活的 Shared Expert——它们不经过 Router，所有 Token 必走一遍，专门承接通用语法与高频常识；剩余 <var>N</var><sub><var>r</var></sub> 个 Routed Expert 只需激活 <var>K</var><sub><var>r</var></sub> = <var>mK</var> − <var>N</var><sub><var>s</var></sub> 个，得以彻底腾出脑容量去吸收长尾专精知识。前向公式随之演进为：</p>
+  <p><strong>共享专家隔离（Shared Expert Isolation）。</strong>选出 N<sub>s</sub> 个共享专家，让所有 Token 都经过这些专家，学习通用模式。其余 N<sub>r</sub> 个专家由 Router 选择，每个 Token 激活其中 K<sub>r</sub> = mK − N<sub>s</sub> 个，处理与输入有关的特征。</p>
   <div class="eq">
     <var>h</var><sub><var>t</var></sub> = <var>u</var><sub><var>t</var></sub> + <span class="hl-w">∑</span><sub><var>j</var>=1</sub><sup><var>N</var><sub><var>s</var></sub></sup> FFN<sub><var>j</var></sub><sup>(shared)</sup>(<var>u</var><sub><var>t</var></sub>) + <span class="hl-a">∑</span><sub><var>i</var>=1</sub><sup><var>N</var><sub><var>r</var></sub></sup> <var>g</var><sub><var>i,t</var></sub> · FFN<sub><var>i</var></sub><sup>(routed)</sup>(<var>u</var><sub><var>t</var></sub>)
   </div>
-  <p>这一范式迅速成为 2024–2026 年几乎所有主流开源旗舰 MoE 的共同蓝图。值得注意的是，<strong>Qwen1.5-MoE-A2.7B</strong> 在采用 4 共享 + 60 路由（选 4）细粒度结构的同时，还展示了 <strong>Upcycling</strong>（从已训好的 Dense 模型 Qwen-1.8B 复制并注入随机扰动来初始化 MoE）的省钱路径；而 <strong>Hunyuan-A13B</strong> 的消融实验则指出，Shared Expert 从 0 个增至 1 个会带来显著的验证损失下降，但继续堆叠超过 1 个后收益迅速递减，因此采用 1 共享 + 64 路由（选 8）的精炼配比。</p>
+  <p>不同模型采用的共享专家数量有所不同。<strong>Qwen1.5-MoE-A2.7B</strong> 设有 4 个共享专家和 60 个路由专家，每次选取 4 个路由专家。它还采用 <strong>Upcycling</strong>，从已训练的 Dense 模型 Qwen-1.8B 复制权重并加入随机扰动，用于初始化 MoE，从而降低训练成本。<strong>Hunyuan-A13B</strong> 的消融实验显示，将共享专家从 0 个增加到 1 个后，验证损失明显下降，继续增加的收益较小。该模型使用 1 个共享专家和 64 个路由专家，每次选取 8 个路由专家。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -299,22 +299,22 @@
 
   <div class="callout detail">
     <div class="callout-title">工程细节：为什么最前面 1–3 层常常保留 Dense FFN？</div>
-    <p>留意上表“Dense 首层”一列：DeepSeekMoE、DeepSeek-V2 与 Kimi K3 都把第 1 层保留为 Dense，DeepSeek-V3 甚至把前 3 层全部设为 Dense。原因是刚离开 Embedding 的底层表征还很粗糙，Token 的路由极易被高频词面垄断（正如 Mixtral 第 0 层所示），不仅负载均衡收敛最慢，而且很容易在训练初期把流量全堵在少数几个专家上；先用 1–3 层 Dense 充分混匀语义后再做稀疏路由，整个网络的收敛稳定性会好上一截。</p>
+    <p>DeepSeekMoE、DeepSeek-V2 与 Kimi K3 的第一层使用 Dense FFN，DeepSeek-V3 的前三层也保留了 Dense 结构。模型底层的表示与词形关系较强，过早路由可能使高频 Token 集中到少数专家。先通过若干 Dense 层形成上下文表示，有助于改善路由的稳定性。</p>
   </div>
 
   <!-- 17.4 -->
-  <h2 id="s4"><span class="sec-tag">17.4</span>LatentMoE：把专家搬进更窄的潜空间</h2>
-  <p>细粒度拆分不是没有代价的。当专家池一路膨胀到 <strong>Kimi K3</strong> 的 <strong>896 个路由专家、每 Token 激活 16 个</strong>（稀疏度高达 896 / 16 = 56，总参约 2.78T / 激活 104.2B，论文概述记为 2.8T / 104B）时，两堵系统高墙迎面撞来：</p>
+  <h2 id="s4"><span class="sec-tag">17.4</span>LatentMoE 的低维专家计算</h2>
+  <p>Kimi K3 拥有约 2.78T 总参数，每个 Token 激活约 104.2B 参数。模型从 896 个路由专家中选择 16 个，两者之比为 56。增加激活专家数时，需要同时估算两项系统开销。</p>
   <ol>
-    <li><strong>跨卡通信膨胀：</strong>在常规 MoE 中，每个被选中的专家都要接收完整的 <var>d</var> 维 Token 向量。激活数 <var>K</var><sub><var>r</var></sub> 从 2 涨到 16，经 All-to-All 发往不同 GPU 再收回来（Dispatch + Combine）的数据总量也跟着暴涨。</li>
-    <li><strong>专家权重访存膨胀：</strong>每个专家的矩阵规模与输入宽度 <var>d</var> 成正比，Decode 阶段 HBM 读取 16 个专家的带宽压力成倍放大。</li>
+    <li><strong>跨卡通信。</strong>若每个专家都接收完整的 d 维向量，激活数从 2 增至 16，就可能增加 All-to-All 分发和汇总（Dispatch 与 Combine）的数据量。</li>
+    <li><strong>专家权重访问。</strong>在 FFN 中间宽度固定时，单个专家的参数量与输入宽度 d 成正比。Decode 阶段访问的专家越多，需要读取的权重通常也越多。</li>
   </ol>
 
-  <p>2026 年的 <strong>LatentMoE</strong> 给出了与 Multi-Head Latent Attention (MLA) 异曲同工的思路：<strong>把主干隐藏宽度 <var>d</var> 与路由专家的工作宽度 <var>ℓ</var> 解耦。</strong>共享专家依然保留完整的 <var>d</var> 维通道；而所有路由分支的 Token 先经过一个共享的降维矩阵 <var>W</var><sup>↓</sup> ∈ ℝ<sup><var>ℓ</var>×<var>d</var></sup> 压进更窄的潜空间，再分发给 <var>K</var><sub><var>r</var></sub> 个只工作在 ℝ<sup><var>ℓ</var></sup> 中的路由专家，加权聚合后最后通过 <var>W</var><sup>↑</sup> ∈ ℝ<sup><var>d</var>×<var>ℓ</var></sup> 升回主干维度。</p>
+  <p>与第 10 章的 MLA 类似，<strong>LatentMoE</strong> 将<strong>主干隐藏宽度 <var>d</var> 与路由专家的工作宽度 <var>ℓ</var> 解耦。</strong>共享专家依然保留完整的 <var>d</var> 维通道。所有路由分支的 Token 先经过一个共享的降维矩阵 <var>W</var><sup>↓</sup> ∈ ℝ<sup><var>ℓ</var>×<var>d</var></sup> 压进更窄的潜空间，再分发给 <var>K</var><sub><var>r</var></sub> 个只工作在 ℝ<sup><var>ℓ</var></sup> 中的路由专家，加权聚合后再通过 <var>W</var><sup>↑</sup> ∈ ℝ<sup><var>d</var>×<var>ℓ</var></sup> 升回主干维度。</p>
 
-  <p>拿 Kimi K3 的真实维度算一笔账：主干 <var>d</var> = 7,168，潜空间 <var>ℓ</var> = 3,584（恰好 <strong>0.5×</strong>），每个路由专家中间维 <var>d</var><sub>ff</sub> = 3,072。降维后，每个 Token 跨卡 All-to-All 传输的向量直接减半；单个路由 SwiGLU 专家的参数量从全宽的 3 × 7168 × 3072 ≈ <strong>66.1M</strong> 降为 3 × 3584 × 3072 ≈ <strong>33.0M</strong>（同样减半！），从而在同等通信与显存带宽预算下，塞进了 896 选 16 的超高稀疏度。而共享的 <var>W</var><sup>↓</sup> 与 <var>W</var><sup>↑</sup> 两块投影矩阵合起来每层仅 2 × 7168 × 3584 ≈ 51.4M，与数百个专家的总量相比微乎其微。</p>
+  <p>在 Kimi K3 中，主干宽度 d = 7,168，潜在维度 ℓ = 3,584，路由专家的中间宽度为 3,072。因此跨卡传输的向量长度减半，每个 SwiGLU 专家的参数量从 3 × 7168 × 3072 ≈ 66.1M 降至 3 × 3584 × 3072 ≈ 33.0M。共享的降维与升维投影每层增加 2 × 7168 × 3584 ≈ 51.4M 个参数，由所有路由专家共用。</p>
 
-  <p>然而，把原生 LatentMoE 直接推到 2.8T 参数、56 倍稀疏度时，路由支路会串联起 <var>W</var><sup>↓</sup> → 门控专家 FFN（两层矩阵乘）→ <var>W</var><sup>↑</sup>，形成近乎<strong>四连矩阵相乘</strong>的病态结构，极易引发内部激活爆炸；同时近千个专家的负载均衡也会失效。Kimi K3 因此提出了 <strong>Stable LatentMoE</strong>，引入三项关键稳定机制（其中第三项 <strong>Quantile Balancing (QB)</strong> 将在下一章详述）：</p>
+  <p>路由分支还要依次经过降维投影、专家 FFN 和升维投影。多次矩阵相乘可能放大激活值，专家增多也会增加均衡负载的难度。Kimi K3 的 Stable LatentMoE 使用三项稳定机制，下面先讨论前两项，下一章再介绍 Quantile Balancing（QB）。</p>
   <ol>
     <li><strong>Normalized LatentMoE（升维前归一化）：</strong>聚合后的潜向量 <var>u</var> ∈ ℝ<sup><var>ℓ</var></sup> 会随选中专家组合不同而尺度剧烈波动，Kimi K3 在 <var>W</var><sup>↑</sup> 之前插入 Root Mean Square Normalization (RMSNorm)，把路由分支与全宽共享分支的量级稳稳锁住：
       <div class="eq">
@@ -326,7 +326,7 @@
       <div class="eq">
         SiTU-GLU(<var>x</var>) = [ <var>β</var><sub>1</sub> tanh(<span class="frac"><span><var>W</var><sub><var>g</var></sub><var>x</var></span><span><var>β</var><sub>1</sub></span></span>) ⊙ <var>σ</var>(<var>W</var><sub><var>g</var></sub><var>x</var>) ] ⊙ [ <var>β</var><sub>2</sub> tanh(<span class="frac"><span><var>W</var><sub><var>u</var></sub><var>x</var></span><span><var>β</var><sub>2</sub></span></span>) ]
       </div>
-      Kimi K3 取 <var>β</var><sub>1</sub> = 4、<var>β</var><sub>2</sub> = 25：在原点附近紧贴 SwiGLU 曲线，保留其优异表达力；而在极端大输入下被严格封顶在 |<var>f</var>(<var>x</var>)| ≤ <var>β</var><sub>1</sub><var>β</var><sub>2</sub> = <strong>100</strong>，从根源上掐灭了激活爆炸。
+      Kimi K3 取 β₁ = 4、β₂ = 25。输入接近零时，响应接近 SwiGLU。输入较大时，输出幅度受 |f(x)| ≤ β₁β₂ = 100 约束，有助于控制离群值。
     </li>
   </ol>
 
@@ -468,19 +468,19 @@
       <line x1="740" y1="82" x2="740" y2="74" stroke="#162425" stroke-width="1.2" marker-end="url(#c17-arr)"/>
       <text x="740" y="68" text-anchor="middle" font-size="10.5" fill="#162425">输出 y ∈ ℝᵈ</text>
     </svg>
-    <figcaption><strong>图 17.3　MoE 架构的四代演进。</strong>从全员激活的 Dense FFN，到粗粒度稀疏的 Mixtral，再到拆分专家并抽出共享通道的 DeepSeekMoE，最终演进为把海量路由专家装入潜空间并辅以 RMSNorm + SiTU-GLU 稳态化的 Stable LatentMoE。<a class="fig-src" href="../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/source/figures/deepseek_moe.pdf" target="_blank" rel="noopener">查看 DeepSeekMoE 论文原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 17.3　四种 FFN 的结构对比。</strong>Dense FFN 使用共享权重。Mixtral 选择部分专家，DeepSeekMoE 进一步拆分路由专家并保留共享专家。Stable LatentMoE 在低维空间计算路由分支，并用 RMSNorm 与 SiTU-GLU 控制激活尺度。<a class="fig-src" href="../LLM/DeepSeek/2024-01-11.%20DeepSeekMoE/source/figures/deepseek_moe.pdf" target="_blank" rel="noopener">查看 DeepSeekMoE 论文原图 PDF ↗</a></figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">权衡提示：潜空间不是越窄越好</div>
+    <div class="callout-title">潜在维度与信息保留的取舍</div>
     <p><var>W</var><sup>↓</sup> 是所有路由专家共用的前端瓶颈。如果为了省通信把 <var>ℓ</var> 压缩到 <var>d</var> 的 1/8 甚至更低，不同 Token 之间的细微语义差异在进入专家前就会被低秩投影抹平，细粒度路由的收益也会随之中断。因此 Kimi K3 折中选取 <var>ℓ</var> = 0.5<var>d</var> = 3584，同时保留 2 个全宽 <var>d</var> = 7168 的共享专家，保证高带宽信息通路不受挤压。</p>
   </div>
 
   <!-- Interactive Widget: #c17-demo1 -->
   <section class="widget" id="c17-demo1">
     <span class="widget-kicker">Interactive Demo · 17.1</span>
-    <h3>MoE 路由模拟器与参数账本</h3>
-    <p class="widget-desc">切换三种 MoE 架构，点击任意一个 Token 查看它激活的专家与归一化权重，并实时观察 8 个 Token 在专家池上的负载分布与真实旗舰模型的参数账本。</p>
+    <h3>MoE 路由与参数量计算器</h3>
+    <p class="widget-desc">切换三种 MoE 架构，点击任意 Token，查看激活的专家及其归一化权重。图中还显示这 8 个 Token 在各专家上的负载分布，以及对应模型的参数量。</p>
 
     <div class="widget-controls">
       <button type="button" class="btn-w is-active" data-c17-mode="mixtral" id="c17-btn-mixtral">Mixtral (8 选 2)</button>
@@ -543,15 +543,15 @@
     <p class="widget-note">提示：为了在屏幕上直观展示细粒度拆分，演示区的 DeepSeekMoE / LatentMoE 面板采用 16 个路由专家 + 2 个共享专家的缩微模型；下方参数账本则使用各模型论文的真实规模与精确组合数 C(<var>N</var><sub><var>r</var></sub>, <var>K</var><sub><var>r</var></sub>)。</p>
   </section>
 
-  <p>把专家拆得越细、塞得越多，模型的理论上限固然越高；但一个幽灵从诞生第一天起就缠着所有 MoE：<strong>如果 Router 在训练初期发现某位专家稍微好用一点，就把 90% 的 Token 全塞给它，会发生什么？</strong>下一章我们直面 MoE 训练最棘手的工程难题——负载均衡与路由塌缩。</p>
+  <p>若 Router 在训练初期把 90% 的 Token 分给同一个专家，其余专家能得到多少更新？专家数量增加后，负载差异还会影响跨卡通信和同步等待。下一章讨论负载均衡与路由塌缩。</p>
 
   <!-- Summary -->
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>MoE 的本质：</strong>保持 Embedding、Attention 与归一化共享，只把 FFN 替换为 <var>N</var> 个独立专家与轻量线性 Router，从而将<strong>总参数（显存/容量）</strong>与<strong>激活参数（单 Token FLOPs）</strong>解耦。</li>
-      <li><strong>粗粒度时代（Switch → Mixtral）：</strong>Top-1 极致简洁，Top-2 提供更平滑的梯度与组合能力；Mixtral 8×7B 总参约 46.7B（非 56B）、激活约 12.9B，且专家在首尾层更贴合表层句法而非学科主题。</li>
-      <li><strong>细粒度 + 共享（DeepSeekMoE）：</strong>把专家缩窄 1/<var>m</var> 并扩大数量与激活数，在算力不变的前提下让组合数 C(<var>N</var><sub><var>r</var></sub>, <var>K</var><sub><var>r</var></sub>) 指数爆炸，化解知识混杂；抽出常开 Shared Expert 承接通用常识，消除知识冗余。</li>
+      <li><strong>Switch 与 Mixtral</strong>分别使用 Top-1 和 Top-2 路由。Mixtral 8×7B 有约 46.7B 总参数，每个 Token 激活约 12.9B。首尾层的路由与词形和句法特征密切相关。</li>
+      <li><strong>DeepSeekMoE</strong>将专家宽度缩小至 1/m 并增加专家数量，扩大可选组合的范围。所有 Token 都经过共享专家，减少对通用模式的重复学习。</li>
       <li><strong>潜空间时代（Stable LatentMoE）：</strong>在 896 选 16 的极端稀疏下，先把 Token 投影到潜空间 <var>ℓ</var> = 0.5<var>d</var> 再路由进专家，直接将 All-to-All 通信与路由专家访存减半；并用升维前 RMSNorm、有界激活 SiTU-GLU（|<var>f</var>| ≤ 100）与 Quantile Balancing 稳住训练。</li>
     </ul>
   </section>
@@ -565,7 +565,7 @@
     </details>
     <details>
       <summary>2. DeepSeekMoE 把 16 个大专家（Top-2）按 m = 4 拆成 64 个小专家（Top-8），且总参数与激活参数不变。相比拆分前，它最大的数学收益和潜在工程代价分别是什么？</summary>
-      <div class="q-ans">数学收益是专家组合空间从 C(16, 2) = 120 暴增至 C(64, 8) ≈ 4.43 × 10<sup>9</sup>，每个 Token 能拼出更精准的特化子集。潜在工程代价有三点：（1）单个专家矩阵变窄，GPU Tensor Core 的算术强度与计算效率可能下降；（2）每个 Token 被发往 4 倍数量的专家，跨卡 All-to-All 通信与内核调度开销上升；（3）专家数量越多，负载均衡（避免冷热不均与专家死亡）越困难。</div>
+      <div class="q-ans">数学收益是专家组合空间从 C(16, 2) = 120 增至 C(64, 8) ≈ 4.43 × 10<sup>9</sup>，每个 Token 可以选择更多不同的专家组合。潜在工程代价有三点：（1）单个专家矩阵变窄，GPU Tensor Core 的算术强度与计算效率可能下降；（2）每个 Token 被发往 4 倍数量的专家，跨卡 All-to-All 通信与内核调度开销上升；（3）专家数量越多，负载均衡（减少专家过载和长期未被选中的情况）越困难。</div>
     </details>
     <details>
       <summary>3. 为什么 Kimi K3 的 Stable LatentMoE 要把 SiTU-GLU 的两条支路同时用 β tanh(x/β) 封顶，而不是只对其中一条加裁剪？</summary>
@@ -644,7 +644,7 @@
       nr: 8, kr: 2, ns: 0,
       comb: "28",
       payload: "1.00×",
-      note: "共享层（Embedding + LM Head 0.262B + 32 层 GQA Attention 1.342B + Norm/Router 0.001B）共 1.605B；单份 SwiGLU FFN 约 5.637B。8 份合计 46.70B（论文记 47B），激活 2 份合计 12.88B（论文记 13B）。若把单专家 Mistral 7B (7.24B) 粗暴 ×8 会误算成 57.9B（或 56B）。"
+      note: "共享层（Embedding + LM Head 0.262B + 32 层 GQA Attention 1.342B + Norm/Router 0.001B）共 1.605B；单份 SwiGLU FFN 约 5.637B。8 份合计 46.70B（论文记 47B），激活 2 份合计 12.88B（论文记 13B）。若把单专家 Mistral 7B (7.24B) 直接乘以 8 会误算成 57.9B（或 56B）。"
     },
     ds16: {
       name: "DeepSeekMoE 16B",

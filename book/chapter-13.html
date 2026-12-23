@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 13 章　预训练数据工程：高质量语料是怎么炼成的？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 13 章　预训练数据的筛选、去重与配比 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c13-split-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin: 0.2rem 0 0.55rem; padding-bottom: 0.3rem; border-bottom: 1px solid #d1e2da; }
@@ -48,9 +48,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 03 篇 · 第 13 章</div>
-    <h1>预训练数据工程：高质量语料是怎么炼成的？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>同样训 10 万亿 Token，为什么有的模型聪明得多？</p>
-    <p class="ch-intro">上一章我们看到，DeepSeek LLM 用 Scaling Laws 实验证明了语料质量会直接改写最优模型与数据的配比指数；而在 Transformer 架构高度趋同的今天，真正拉开源模型差距的最大变量，往往不再是某一个激活函数，而是藏在训练集群背后的数十 TB 数据。本章带你走一遍从原始互联网抓包到万亿级高质量 Token 的完整流水线，看“100 篇读 100 遍”和“1 万篇各读 1 遍”究竟差在哪里，并学会用 Bits-Per-Byte 公平比较不同词表的模型。</p>
+    <h1>预训练数据的筛选、去重与配比</h1>
+    <p class="lead-q"><strong>核心问题：</strong>同样使用 10 万亿 Token 预训练，语料质量和配比会怎样影响模型表现？</p>
+    <p class="ch-intro">上一章讨论了训练需要多少 Token。本章考察这些 Token 来自哪里。以公开网页为例，我们依次分析正文提取、质量过滤、去重和领域配比，再用 Bits-Per-Byte 比较采用不同词表的模型。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 2 章 · 第 12 章</b></span>
@@ -60,33 +60,33 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">13.1</span>网页抓取、提取与过滤（FineWeb / DCLM）</h2>
-  <p>现代 LLM 预训练语料的绝对基座是公开网页快照 <strong>Common Crawl</strong>。但原始互联网更像一座未经分拣的巨型垃圾场：里面塞满了导航栏菜单、Cookie 弹窗、SEO 垃圾站、色情赌博页面、乱码和机器批量生成的模板页。早在 <strong>GPT-3 (2020)</strong> 时代，OpenAI 从 2016–2019 年的 41 份月度 Common Crawl 快照中下载了 <strong>45 TB</strong> 压缩纯文本，经相似度过滤与去重后，最终只保留了 <strong>570 GB</strong>（约 410B Token）——淘汰率超过 98%！</p>
-  <p>到了 2024 年 <strong>FineWeb</strong>（Hugging Face）与 <strong>DataComp-LM / DCLM</strong> 两项开源数据工程里程碑之后，一套高度标准化的“漏斗式”清洗流水线逐渐成型：</p>
+  <p><strong>Common Crawl</strong>是常用的公开网页快照来源。网页中除了正文，还可能包含导航栏、广告、弹窗、乱码和重复模板。GPT-3 团队从 2016–2019 年的 41 份月度快照中取得约 45 TB 压缩文本，经过过滤与去重，最终保留约<strong>570 GB</strong>（约 410B Token）。</p>
+  <p>以 2024 年的 FineWeb（Hugging Face）与 DataComp-LM（DCLM）为例，可以将网页处理分为以下几个环节。</p>
   <ol>
-    <li><strong>URL 过滤与 HTML 正文提取</strong>：先基于黑名单剔除垃圾域名与成人/恶意站点。接下来是容易被忽视却极其关键的一步——尽量从原始 <code>WARC</code>（完整 HTML）而非预提取的 <code>WET</code> 纯文本起步，用 <code>trafilatura</code> 或 <code>Resiliparse</code> 等解析器精准剥离侧边栏、页脚与广告脚本，同时保留代码块缩进与数学公式结构（例如 <strong>GLM-4.5</strong> 会对筛出的代码相关网页重新定制解析，防止丢失格式）。</li>
+    <li><strong>URL 过滤与正文提取。</strong>先排除低质量或不合规的域名，再从包含完整 HTML 的 <code>WARC</code> 文件提取正文。与直接使用预提取文本 <code>WET</code> 相比，使用 <code>trafilatura</code> 或 <code>Resiliparse</code> 等解析器可以更灵活地去除页脚和侧栏，并保留代码缩进与公式结构。GLM-4.5 还对代码相关网页单独解析。</li>
     <li><strong>语言识别（Language Identification, LID）</strong>：用极轻量的 <code>fastText</code> 语言分类器按置信度阈值分流语种。这样既能剔除混合乱码，也能在后续 Domain Mixing 阶段精确控制多语比例。</li>
     <li><strong>启发式规则过滤（Heuristic Filtering）</strong>：借鉴 Gopher、C4 与 MassiveWeb 总结的经验规则，快速扫除明显低质文本——例如文档过短或过长、平均词长异常、标点/符号/数字占比过高、省略号或全大写泛滥、以及由爬虫重复抓取导致的“同一句话连刷十行”。</li>
-    <li><strong>模型打分过滤（Model-Based Quality Filtering）</strong>：规则只能拦住“长得像垃圾”的网页，却分不清“流畅但毫无营养的八卦贴”和“条理清晰的大学物理讲义”。因此现代流水线普遍引入质量分类器：
+    <li><strong>模型打分过滤（Model-Based Quality Filtering）</strong>。规则能识别重复和格式异常，但很难仅凭格式判断教学价值。以下项目使用了不同的质量分类器。
       <ul>
         <li><strong>GPT-3 路线</strong>：以高质量语料（WebText）为正样本、Common Crawl 为负样本训练逻辑回归分类器，并按 Pareto 分布随机采样以保留部分多样性。</li>
         <li><strong>FineWeb-Edu 路线</strong>：先用强 LLM 对几十万篇样本按“教育价值 0–5 分”打标，再把标注蒸馏进一个轻量级编码器分类器，扫遍 15T 级网页，筛出高教育密度子集，在 MMLU、ARC 等知识类 Benchmark 上带来大幅跃升。</li>
-        <li><strong>DCLM 路线</strong>：证明了用极其轻量的 <code>fastText</code> 二分类器，只要把正样本换成高质量指令与问答数据（如 OpenHermes 2.5 与高赞 ELI5），计算开销比大模型打分低几个数量级，却能产生极具竞争力的过滤语料。</li>
+        <li><strong>DCLM</strong>用高质量指令和问答数据（如 OpenHermes 2.5 与高赞 ELI5 回答）作为正样本，训练 <code>fastText</code> 二分类器。与逐页调用大模型评分相比，这种方法降低了过滤成本。</li>
       </ul>
     </li>
     <li><strong>隐私与毒性治理（PII &amp; Safety）</strong>：通过正则替换邮箱、电话、IP 地址等敏感信息，并辅以分类器过滤极端有害内容。</li>
   </ol>
 
   <div class="callout warn">
-    <div class="callout-title">工程陷阱：过滤越狠，模型就一定越好吗？</div>
-    <p>并非如此！如果把分类器阈值卡得极死，只留“像教科书一样的文本”，语料总量会骤降，还会抹掉大量长尾世界知识、口语表达与真实场景多样性。因此 2024–2025 年的主流做法是<strong>质量分桶（Quality Bucketing）</strong>而非一刀切——例如 <strong>GLM-4.5 (2025)</strong> 借鉴 Nemotron-CC，把网页按质量得分划入多个桶：彻底丢弃最低分桶，正常保留中间桶以保住长尾覆盖，并对最高分桶进行上采样（超过 <strong>3.2 个 Epoch</strong>）。</p>
+    <div class="callout-title">提高过滤阈值会带来哪些影响？</div>
+    <p>如果只保留接近教材风格的文本，可能损失口语表达和低频领域的知识。另一种做法是<strong>按质量分桶（Quality Bucketing）</strong>。例如，GLM-4.5（2025）借鉴 Nemotron-CC，丢弃最低分桶，保留中间桶以维持覆盖面，再对最高分桶上采样到超过 3.2 个 Epoch。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">13.2</span>多层级去重与数据重复的代价</h2>
-  <p>互联网天生充满复制粘贴：同一篇新闻被上百家网站转载、同一个开源协议出现在百万个 GitHub 仓库、同一个网站模板只改了商品价格就生成一万页。如果不去重，模型把同样的话翻来覆去读 100 遍，不仅浪费昂贵的 GPU 算力，还会诱发三个严重后果：</p>
+  <p>同一篇新闻可能被多家网站转载，开源协议会出现在不同仓库，同一网站的页面也可能只在商品名称上有差异。重复数据主要从三个方面影响训练和评估。</p>
   <ul>
-    <li><strong>边际收益雪崩与过拟合</strong>：同样是 10,000 篇 Token 预算，“1 万篇各读 1 遍”持续提供新鲜信息；而“100 篇读 100 遍”在大约 4 个 Epoch 之后，新学到的泛化知识便迅速衰减。重复数据还会让验证集与训练集高度相似，掩盖真实过拟合。</li>
-    <li><strong>死记硬背（Memorization）</strong>：一段文本在训练集中出现次数越多，模型越倾向于逐字背诵而非抽象理解——推理时不仅容易陷入死循环复读，还可能原样泄露受版权保护的文本或个人隐私。</li>
-    <li><strong>Benchmark Contamination（评测污染）</strong>：如果测试集题目混进了预训练语料，模型考出高分只是“提前背了答案”，而非真正变聪明。</li>
+    <li><strong>边际收益递减与过拟合。</strong>假设每篇文档等长，同样的 Token 预算可以读取 1 万篇文档各一次，也可以读取 100 篇文档各 100 次。后者在多次重复后能提供的新信息较少，部分实验在约 4 个 Epoch 后就观察到收益下降。训练集和验证集重叠还可能掩盖过拟合。</li>
+    <li><strong>逐字记忆（Memorization）。</strong>文本的重复频率越高，模型在生成时逐字复现这段内容的风险通常也越高。涉及个人信息或受版权保护的内容时，尤其需要注意。</li>
+    <li><strong>评测污染（Benchmark Contamination）。</strong>如果预训练数据包含测试题或参考答案，分数就可能高估模型在未见样本上的泛化能力。</li>
   </ul>
 
   <figure class="paper-fig">
@@ -94,10 +94,10 @@
     <figcaption><strong>图 13.1　数据污染如何扭曲评测结果。</strong>引自 GPT-3 (2020) 原论文污染分析。横轴为各 Benchmark 确认干净样本的保守下界占比，纵轴为“仅在干净子集评测”相对“全量评测”的性能变化。大多数任务变化接近 0%，但个别任务（如 Reversed Words、DROP 等）出现超过 20% 的显著波动，说明去污（Decontamination）与跨数据集去重是科学评测的前提。</figcaption>
   </figure>
 
-  <p>在数十亿篇文档规模下，两两精确比对的复杂度是 <code>O(N²)</code>，算到天荒地老也算不完。工业界因此搭建了三层递进的去重体系：</p>
-  <p><strong>第一层：Exact Dedup（精确去重）</strong>。在 URL 归一化后，或对文档/段落/行计算 SHA-256 等加密哈希（结合布隆过滤器或哈希表），以 <code>O(N)</code> 复杂度秒杀一字不差的副本（顺带消除全站重复的“Copyright 2024”页脚）。</p>
-  <p><strong>第二层：MinHash + Locality-Sensitive Hashing (LSH) 模糊去重</strong>。当两篇文章只差一个标题日期或几行广告时，Exact Dedup 会彻底失效。我们需要用 <strong>Jaccard 相似度</strong>衡量两篇文档 <var>k</var>-shingle（例如连续 5 个词的滑动窗口）集合的重叠度：<code>J(A, B) = |A ∩ B| / |A ∪ B|</code>。</p>
-  <p>MinHash 的神奇之处在于：对集合元素做一次随机哈希排列并取最小值 <code>h<sub>min</sub>(A)</code>，两篇文档取到相同最小值的概率<strong>严格等于</strong>它们的 Jaccard 相似度 <code>Pr[h<sub>min</sub>(A) = h<sub>min</sub>(B)] = J(A, B)</code>。重复 <var>m</var> 次（如 <code>m = 100</code>）就得到长度为 <var>m</var> 的紧凑“指纹向量”。接着 LSH 把指纹切成 <var>b</var> 个条带（Band），每带包含 <var>r</var> 行（<code>m = b × r</code>）。只要两篇文档在<strong>任意一个条带</strong>的 <var>r</var> 个数字完全一致，它们就会落入同一个哈希桶并成为候选重复对！碰撞概率构成一条陡峭的 S 形曲线：</p>
+  <p>对 N 篇文档逐对比较需要 O(N²) 次操作。处理数十亿篇文档时，可以根据重复程度分层筛选。</p>
+  <p><strong>第一层为精确去重（Exact Dedup）。</strong>规范化 URL 后，可以在文档、段落或行级别计算哈希值，用哈希表或布隆过滤器识别重复内容，例如每一页都出现的版权说明。在固定文档长度下，处理开销近似随文档数线性增长。</p>
+  <p><strong>第二层：MinHash + Locality-Sensitive Hashing (LSH) 模糊去重</strong>。当两篇文章只差一个标题日期或几行广告时，Exact Dedup 可能无法识别重复。我们需要用 <strong>Jaccard 相似度</strong>衡量两篇文档 <var>k</var>-shingle（例如连续 5 个词的滑动窗口）集合的重叠度：<code>J(A, B) = |A ∩ B| / |A ∪ B|</code>。</p>
+  <p>MinHash 利用以下性质。对集合元素做一次随机哈希排列并取最小值 <code>h<sub>min</sub>(A)</code>，两篇文档取到相同最小值的概率<strong>严格等于</strong>它们的 Jaccard 相似度 <code>Pr[h<sub>min</sub>(A) = h<sub>min</sub>(B)] = J(A, B)</code>。重复 <var>m</var> 次（如 <code>m = 100</code>）就得到长度为 <var>m</var> 的紧凑“指纹向量”。接着 LSH 把指纹切成 <var>b</var> 个条带（Band），每带包含 <var>r</var> 行（<code>m = b × r</code>）。只要两篇文档在<strong>任意一个条带</strong>的 <var>r</var> 个数字完全一致，它们就会落入同一个哈希桶，成为候选重复对。下式给出碰撞概率随相似度变化的 S 形曲线。</p>
 
   <div class="eq">
     <var>P</var>(<var>s</var>) = 1 − (1 − <var>s</var><sup><var>r</var></sup>)<sup><var>b</var></sup>, &nbsp;&nbsp;&nbsp; 拐点阈值 &nbsp; <var>t</var> ≈ <span class="frac"><span>1</span><span><var>b</var></span></span><sup>1/<var>r</var></sup>
@@ -105,11 +105,11 @@
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">动手算一笔账：MinHash LSH 的 S 曲线有多锋利？</div>
+    <div class="callout-title">MinHash LSH 对文档相似度有多敏感？</div>
     <p>取 <var>m</var> = 100 个哈希，拆成 <strong><var>b</var> = 20 个条带、每带 <var>r</var> = 5 行</strong>，拐点阈值 <code>t ≈ (1/20)<sup>1/5</sup> ≈ 0.549</code>。</p>
     <ul>
-      <li>若两篇文章高度相似（<code>s = 0.80</code>）：单带全中概率 <code>0.80<sup>5</sup> = 0.3277</code>，20 带全不中概率 <code>(1 − 0.3277)<sup>20</sup> ≈ 0.00035</code>，因此被精准捕获的概率高达 <strong>99.97%</strong>！</li>
-      <li>若两篇文章基本无关（<code>s = 0.20</code>）：单带全中概率仅 <code>0.20<sup>5</sup> = 0.00032</code>，至少撞中 1 带的概率只有 <strong>0.64%</strong>——超过 99% 的无关文档对压根不会被拿去比对！</li>
+      <li>若两篇文章高度相似（<code>s = 0.80</code>）：单带全中概率 <code>0.80<sup>5</sup> = 0.3277</code>，20 带全不中概率 <code>(1 − 0.3277)<sup>20</sup> ≈ 0.00035</code>，因此被精准捕获的概率高达 <strong>99.97%</strong>。</li>
+      <li>若两篇文章基本无关（<code>s = 0.20</code>）：单带全中概率仅 <code>0.20<sup>5</sup> = 0.00032</code>，至少撞中 1 带的概率只有 <strong>0.64%</strong>——超过 99% 的无关文档对压根不会被拿去比对。</li>
     </ul>
   </div>
 
@@ -156,7 +156,7 @@
       </defs>
       <line x1="196" y1="72" x2="232" y2="72" stroke="#0f6b61" stroke-width="2" marker-end="url(#c13-arr)"/>
       <rect x="238" y="50" width="98" height="44" rx="6" fill="#0f6b61"/>
-      <text x="287" y="68" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">撞桶命中！</text>
+      <text x="287" y="68" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">落入同一桶</text>
       <text x="287" y="84" font-size="9.5" text-anchor="middle" fill="#d9efe7">候选对 (A, B)</text>
 
       <rect x="238" y="106" width="98" height="36" rx="6" fill="#ffffff" stroke="#c2cac4"/>
@@ -215,14 +215,14 @@
       <text x="548" y="229" font-size="10" font-weight="700" text-anchor="middle" fill="#162425">真实 Jaccard 相似度 s</text>
       <text x="377" y="120" font-size="10" font-weight="700" text-anchor="middle" fill="#162425" transform="rotate(-90 377 120)">捕获概率 P(s)</text>
     </svg>
-    <figcaption><strong>图 13.2　MinHash LSH 如何以近似线性时间抓出近重复文档。</strong>增大 <var>r</var>、减小 <var>b</var> 会把拐点 <var>t</var> 向右推，提高去重精度（只删极像的页面），降低误杀率。</figcaption>
+    <figcaption><strong>图 13.2　MinHash LSH 筛选近重复文档。</strong>签名总长度固定时，增大 r 并减小 b 会使阈值向右移动。这样通常能减少误报，也可能漏掉相似度稍低的文档。</figcaption>
   </figure>
 
   <p><strong>第三层：Semantic Dedup（语义去重，如 SemDedup）</strong>。MinHash 依赖表面词汇重叠，遇到“自动模板生成、换了同义词和数字”的网页仍会漏网。<strong>GLM-4.5 (2025)</strong> 便在报告中明确提到：许多机器模板生成的高分网页躲过了 MinHash，团队额外引入 SemDedup，在文档 Embedding 空间聚类并删除余弦相似度过高的语义重复项。</p>
 
-  <h2 id="s3"><span class="sec-tag">13.3</span>Domain Mixing：领域配比的艺术</h2>
-  <p>把语料洗干净、去完重，是不是直接按各来源的“自然体积”混在一起训就行了？千万别！互联网里网页体量比维基百科大上百倍，按原比例采样会让高密度知识被稀释到看不见。</p>
-  <p>对比 <strong>GPT-3 (2020)</strong> 与 <strong>Llama 3 (2024)</strong> 的最终训练配比，就能直观感受到四年间“领域配方”的剧烈转向：GPT-3 的 300B Token 几乎全是自然语言文本（刻意把仅 3B 的维基百科上采样到 3.4 个 Epoch、19B 的 WebText2 上采样到 2.9 个 Epoch、12B 的 Books1 上采样到 1.9 个 Epoch，而 55B 的 Books2 只看了 0.43 个 Epoch，410B 的 Common Crawl 只看了 0.44 个 Epoch）；而 Llama 3 在约 15T 多语语料上，把<strong>数学与推理（25%）+ 代码（17%）</strong>拉高到了惊人的 <strong>42%</strong>！</p>
+  <h2 id="s3"><span class="sec-tag">13.3</span>Domain Mixing 与领域采样权重</h2>
+  <p>各来源的原始数据量与训练时的采样比例可以不同。网页的体量远大于维基百科，若完全按原始体量采样，规模较小的专业语料在训练中出现的机会就会很少。</p>
+  <p>GPT-3 的 300B 个训练 Token 以自然语言文本为主。维基百科（3B）、WebText2（19B）和 Books1（12B）分别采样了约 3.4、2.9 和 1.9 个 Epoch。体量较大的 Books2（55B）和 Common Crawl（410B）则分别约为 0.43 和 0.44 个 Epoch。Llama 3 约 15T Token 的多语训练数据中，数学与推理占 25%，代码占 17%，合计<strong>42%</strong>。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 720 170" role="img" aria-label="GPT-3 2020 与 Llama 3 2024 预训练领域配比对比">
@@ -254,45 +254,45 @@
         <text x="677.5" y="136" font-size="9.5" font-weight="700" text-anchor="middle" fill="#ffffff">多语 8%</text>
       </g>
     </svg>
-    <figcaption><strong>图 13.3　预训练领域配比的四年演进。</strong>数据分别取自 GPT-3 (2020) Table 2.2 与 Llama 3 (2024) 预训练数据配比总结。高质量代码与数学推理语料的占比从边缘跃升为半壁江山。</figcaption>
+    <figcaption><strong>图 13.3　GPT-3 和 Llama 3 的预训练数据配比。</strong>数据来自 GPT-3（2020）表 2.2 和 Llama 3（2024）的预训练数据说明。两份报告对领域的分类有所不同，比较时应注意统计口径。</figcaption>
   </figure>
 
-  <p>一个反复被业界验证的反直觉结论是：<strong>哪怕你的最终产品不做编程，多混入高质量代码也能显著提升模型的通用逻辑推理能力</strong>。原因在于代码天然是一种高密度、强因果、无歧义的形式语言——变量定义与跨百行引用迫使 Self-Attention 学会长程符号绑定；<code>if/else</code> 分支、循环与函数递归则反复训练模型的多步状态追踪与抽象分解能力。更妙的是，代码天然带有注释与文档字符串，搭起了自然语言意图与严密逻辑之间的桥梁。</p>
-  <p>当语料来源扩充到几十个细分领域时，靠人工“拍脑袋调权重”很快失灵。<strong>DoReMi (Xie et al., 2023)</strong> 提出了一种优雅的自动配比方法：先在均匀配比上训一个极小的参考模型，再用 Group Distributionally Robust Optimization (Group DRO) 训练一个同尺寸代理模型，动态调高“超额损失 <code>L<sub>proxy</sub>(d) − L<sub>ref</sub>(d)</code> 最大”的领域权重——直觉上，那些<strong>既足够难（Loss 高）、又真正可学（参考模型没学会但代理模型能追上去）</strong>的领域会自动获得更高配比，而纯随机噪声（谁都学不会）和太简单的重复文本会被自动压低。最后将学到的权重直接迁移到大模型正式训练中。</p>
+  <p>即使目标任务不包含编程，加入高质量代码也可能对通用推理有帮助。代码中的变量定义与引用提供了长距离依赖，分支和循环提供了明确的逻辑结构。注释与文档字符串还把自然语言意图和程序行为联系起来。具体收益需要通过控制数据配比的实验评估。</p>
+  <p>当语料来源达到数十个领域时，可以用小模型估算采样权重。<strong>DoReMi（Xie et al., 2023）</strong>先训练参考模型，再用 Group Distributionally Robust Optimization（Group DRO）训练同规模的代理模型。若某个领域的超额损失 <code>L<sub>proxy</sub>(d) − L<sub>ref</sub>(d)</code> 较高，就增加该领域的权重。这样可以区分仍有学习空间的数据和两个模型都难以预测的随机噪声。最后将学到的配比用于大模型训练。</p>
 
   <h2 id="s4"><span class="sec-tag">13.4</span>Tokenizer 压缩率与多语公平性</h2>
-  <p>洗好文本后，送进模型前的最后一道闸门是 Tokenizer（第 2 章已详述 Byte Pair Encoding (BPE) 算法）。早期模型（如 GPT-3 ~50K、LLaMA 1/2 32K）词表偏小且严重偏向英文，导致一段中文经常被拆成零碎的 UTF-8 字节——1 个汉字拆成 2–3 个 Token，既拉长了 Context Window 消耗，也让中文用户的训练与推理成本贵出好几倍。</p>
-  <p>2023–2024 年的新一代多语模型纷纷把词表扩张到 128K–152K 量级以提升压缩率：</p>
+  <p>第 02 章介绍了 BPE。GPT-3 的词表约为 50K，LLaMA 1/2 的词表为 32K，早期词表对英文的覆盖更充分。一个汉字有时要拆成 2–3 个 Token。表达相同内容时，Token 数量越多，占用的上下文窗口和训练、推理开销也越大。</p>
+  <p>为提高多语言文本的编码效率，一些模型将词表扩展到 128K–152K。</p>
   <ul>
     <li><strong>Qwen (2023) 与 Qwen2 / 2.5 (2024)</strong>：从 <code>tiktoken</code> 的 <code>cl100k_base</code> 出发，补充大量常用汉字与词组及多语子词（并将数字拆为单数字以利算术），最终词表扩展至 <strong>~152K</strong>；Qwen2 沿用该词表，包含 <strong>151,643 个常规 Token + 3 个控制 Token（共 151,646）</strong>，训练语料也从 Qwen 的 3T 扩容至 Qwen2 的 7T（0.5B 为 12T，MoE 为 4.5T），再到 Qwen2.5 的 18T。</li>
-    <li><strong>Llama 3 (2024)</strong>：将词表从 32K 暴涨 4 倍至 <strong>128K</strong>（100K <code>tiktoken</code> + 28K 非英语补充 Token），显著改善了多语压缩效率。</li>
+    <li><strong>Llama 3 (2024)</strong>：将词表从 32K 扩展到 <strong>128K</strong>（100K <code>tiktoken</code> + 28K 非英语补充 Token），显著改善了多语压缩效率。</li>
     <li><strong>Mistral NeMo (2024)</strong>：推出基于 <code>tiktoken</code>、在超过 100 种语言上训练的新一代分词器 <strong>Tekken</strong>，相比早期 SentencePiece 分词器，在中文、源代码及多门欧洲语言上压缩效率提升约 <strong>30%</strong>，韩语提升约 <strong>2×</strong>，阿拉伯语提升约 <strong>3×</strong>，且在约 85% 的语言上压缩率优于 Llama 3 分词器。</li>
   </ul>
   <p>当然，词表不是越大越好：假设不做 Weight Tying，Embedding 矩阵与 <code>lm_head</code> 共占 <code>2 V d<sub>model</sub></code> 参数（对小模型而言，152K 词表会吃掉相当大比例的参数与输出层 Softmax 算力；同时过多低频词还会陷入欠训练）。工程上还会把 Embedding 矩阵行数补齐为 64 或 128 的整数倍，以契合张量并行切分与 GPU 内存对齐。</p>
 
-  <h3 id="s4-bpb">为什么直接比 Perplexity 不公平？请换算成 BPB！</h3>
-  <p>当两个模型使用<strong>不同词表</strong>时，直接对比它们的每 Token Cross-Entropy Loss（<var>L</var><sub>nats</sub>）或 Perplexity（<code>PPL = exp(L<sub>nats</sub>)</code>）是<strong>完全不公平的</strong>！道理非常简单：词表越大的 Tokenizer 压缩率越高，每个 Token 塞进了更多字节的信息——猜中一个“词”天然比猜中一个“字母/字节”更难！因此好词表模型的单 Token PPL 往往<strong>看起来更高</strong>，哪怕它预测整段文字的真实能力其实更强。</p>
-  <p>要剥离词表差异，只需把整段文本的总负对数似然（换算为比特，除以 <code>ln 2</code>）除以<strong>与词表无关的原始 UTF-8 字节数</strong> <var>B</var><sub>bytes</sub>，这就是 <strong>Bits-Per-Byte (BPB)</strong>（回看第 12 章图 12.1，DeepSeek LLM 正是用 BPB 评估缩放曲线！）：</p>
+  <h3 id="s4-bpb">跨 Tokenizer 比较时为什么要使用 BPB？</h3>
+  <p>不同的 Tokenizer 可能把同一段文本切成不同数量的 Token。一个 Token 覆盖的字节越多，预测它所需的信息量也可能越大。因此，单个 Token 的平均交叉熵或 Perplexity 较高，并不一定意味着模型给整段文本分配的概率较低。</p>
+  <p>将整段文本的负对数似然从 nats 换算为 bits，再除以原文的 UTF-8 字节数，就得到<strong>Bits-Per-Byte（BPB）</strong>。</p>
 
   <div class="eq">
     <span class="hl-a">BPB</span> = <span class="frac"><span><var>T</var> × <var>L</var><sub>nats</sub></span><span><var>B</var><sub>bytes</sub> × ln 2</span></span>
-    <span class="eq-note">其中 <var>T</var> 为该段文本在对应词表下的 Token 数，<var>L</var><sub>nats</sub> 为平均每 Token 的自然对数 Cross-Entropy Loss，<var>B</var><sub>bytes</sub> 为原始文本的 UTF-8 字节长度。BPB 越低越好！</span>
+    <span class="eq-note">其中 <var>T</var> 为该段文本在对应词表下的 Token 数，<var>L</var><sub>nats</sub> 为平均每 Token 的自然对数 Cross-Entropy Loss，<var>B</var><sub>bytes</sub> 为原始文本的 UTF-8 字节长度。在同一测试集上，BPB 越低，平均每字节所需的编码位数越少。</span>
   </div>
 
   <div class="callout intuition">
-    <div class="callout-title">反直觉数值验证：PPL 差 3.3 倍，真实能力反而赢了 11%！</div>
+    <div class="callout-title">示例：PPL 和 BPB 为什么可能给出不同的排序？</div>
     <p>取一段 50 个汉字的中文文本（UTF-8 编码，<code>B<sub>bytes</sub> = 50 × 3 = 150</code> 字节，<code>ln 2 ≈ 0.6931</code>）：</p>
     <ul>
       <li><strong>模型 A（32K 词表）</strong>：切得较碎，<code>T<sub>A</sub> = 75</code> Token，平均 Loss <code>L<sub>A</sub> = 1.60 nats</code> → <code>PPL<sub>A</sub> = e<sup>1.60</sup> ≈ 4.95</code>。折算 <code>BPB<sub>A</sub> = (75 × 1.60) / (150 × 0.6931) ≈ 1.154 bits/byte</code>。</li>
-      <li><strong>模型 B（150K 词表）</strong>：压缩率翻倍，<code>T<sub>B</sub> = 38</code> Token，平均 Loss <code>L<sub>B</sub> = 2.80 nats</code> → <code>PPL<sub>B</sub> = e<sup>2.80</sup> ≈ 16.44</code>。折算 <code>BPB<sub>B</sub> = (38 × 2.80) / (150 × 0.6931) ≈ 1.023 bits/byte</code>！</li>
+      <li><strong>模型 B（150K 词表）</strong>：压缩率翻倍，<code>T<sub>B</sub> = 38</code> Token，平均 Loss <code>L<sub>B</sub> = 2.80 nats</code> → <code>PPL<sub>B</sub> = e<sup>2.80</sup> ≈ 16.44</code>。折算 <code>BPB<sub>B</sub> = (38 × 2.80) / (150 × 0.6931) ≈ 1.023 bits/byte</code>。</li>
     </ul>
-    <p>只看 Perplexity，模型 B（16.44）仿佛比模型 A（4.95）差了 3.3 倍；但换算到公平的字节维度，模型 B 每字节少花 <strong>0.131 bit（低 11.3%）</strong>，是真正的赢家！</p>
+    <p>模型 B 的 PPL 为 16.44，约为模型 A（4.95）的 3.3 倍。按同一段原文的字节数计算，模型 B 的 BPB 比模型 A 低 0.131 bit/byte，降幅约为 11.3%。</p>
   </div>
 
   <section class="widget" id="c13-demo1">
     <span class="widget-kicker">交互演示 13.1</span>
-    <h3>语料清洗漏斗与 BPB 公平换算器</h3>
-    <p class="widget-desc">上半部分点击清洗漏斗的任意阶段，查看典型样本的保留与剔除原因；下半部分切换文本并调整两个不同词表模型的 Token 数与 Loss，亲眼见证 PPL 错觉如何被 BPB 反转。</p>
+    <h3>语料筛选与 BPB 换算</h3>
+    <p class="widget-desc">选择筛选流程中的任一阶段，查看保留和剔除样本的原因。再切换测试文本，调整两个模型的 Token 数与平均损失，观察 PPL 和 BPB 的排序如何变化。</p>
     <div class="widget-stage">
       <div class="c13-split-head">
         <b>Part A · 万亿级语料清洗漏斗（从 100% 原始网页到 ~10%）</b>
@@ -324,7 +324,7 @@
 
       <div class="c13-bpb-grid">
         <div class="c13-mcard" id="c13-card-a">
-          <div class="c13-mcard-title"><span>模型 A（如 32K 词表）</span><em id="c13-win-a" hidden>BPB 胜出</em></div>
+          <div class="c13-mcard-title"><span>模型 A（如 32K 词表）</span><em id="c13-win-a" hidden>BPB 更低</em></div>
           <div class="c13-inputs">
             <label>Token 数 T<sub>A</sub><input type="number" id="c13-ta" min="1" max="100000" step="1" value="75"></label>
             <label>Loss L<sub>A</sub> (nats)<input type="number" id="c13-la" min="0.01" max="20" step="0.05" value="1.60"></label>
@@ -336,7 +336,7 @@
           </div>
         </div>
         <div class="c13-mcard" id="c13-card-b">
-          <div class="c13-mcard-title"><span>模型 B（如 150K 词表）</span><em id="c13-win-b" hidden>BPB 胜出</em></div>
+          <div class="c13-mcard-title"><span>模型 B（如 150K 词表）</span><em id="c13-win-b" hidden>BPB 更低</em></div>
           <div class="c13-inputs">
             <label>Token 数 T<sub>B</sub><input type="number" id="c13-tb" min="1" max="100000" step="1" value="38"></label>
             <label>Loss L<sub>B</sub> (nats)<input type="number" id="c13-lb" min="0.01" max="20" step="0.05" value="2.80"></label>
@@ -373,15 +373,15 @@ print("LSH s=0.20:", f"{lsh_hit_prob(0.20, 20, 5):.4%}")   # 0.6381%
 print("BPB A vs B:", round(calc_bpb(75, 1.60, 150), 3), round(calc_bpb(38, 2.80, 150), 3))</pre>
   </div>
 
-  <p>拿到了十几万亿经过精洗、去重、配比且高效分词的高质量 Token 后，接下来要回答一个同样决定成败的问题：<strong>该怎么把这些数据“喂”给模型？</strong>是像 2020 年那样把所有语料倒进一口锅里用一条学习率曲线炖到底，还是分阶段先打底、再退火、再拉长上下文并加入更密集的训练信号？下一章我们拆解现代预训练配方的演进。</p>
+  <p>筛选、去重和配比确定后，还需要安排数据的使用顺序。训练后期是否要提高代码、数学语料的比例？何时延长序列、降低学习率？下一章讨论分阶段预训练。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>清洗漏斗</strong>：原始 Common Crawl 噪声极高（GPT-3 从 45 TB 仅保留 570 GB）。现代流水线（FineWeb、DCLM）依次串联 URL 过滤、WARC 正文提取、语言识别、启发式规则与模型质量打分；相比一刀切，按质量分桶上采样（如 GLM-4.5）更能兼顾质量与长尾多样性。</li>
+      <li><strong>质量过滤</strong>结合正文提取、启发式规则与模型评分。GPT-3 从约 45 TB 压缩文本中筛选出 570 GB 语料。按质量分桶可以在提高优质样本占比的同时保留低频领域。</li>
       <li><strong>三层去重</strong>：Exact Dedup（哈希）→ MinHash LSH（利用 <code>P(s) = 1−(1−s<sup>r</sup>)<sup>b</sup></code> 近似线性抓出近重复）→ SemDedup（Embedding 空间清理模板与语义重复）。去重能避免算力浪费、抑制背诵，并防止 Benchmark Contamination。</li>
-      <li><strong>Domain Mixing</strong>：采样权重不应等于自然体积。对比 GPT-3（通用文本为主）与 Llama 3（数学推理 25% + 代码 17%），高逻辑密度语料大幅提升；DoReMi 等代理模型方法可自动寻找最优配比。</li>
-      <li><strong>Tokenizer 与 BPB</strong>：现代模型将词表扩至 128K–152K 以大幅提升中文与多语压缩率；跨词表模型绝不能直接对比 Perplexity，必须折算为与词表无关的 <code>BPB = (T × L<sub>nats</sub>) / (B<sub>bytes</sub> × ln 2)</code>。</li>
+      <li><strong>领域配比</strong>决定各来源被采样的频率。Llama 3 的数学推理和代码语料合计为 42%。DoReMi 通过小模型实验估计采样权重。</li>
+      <li><strong>Tokenizer 与 BPB</strong>较大的多语言词表可以缩短部分语种的序列。跨词表比较时，按原始字节数计算 <code>BPB = (T × L<sub>nats</sub>) / (B<sub>bytes</sub> × ln 2)</code>。</li>
     </ul>
   </section>
 
@@ -390,19 +390,19 @@ print("BPB A vs B:", round(calc_bpb(75, 1.60, 150), 3), round(calc_bpb(38, 2.80,
     <details>
       <summary>1. 在 MinHash LSH 中，假设总哈希数固定为 m = 100。把 (b=20, r=5) 改成 (b=10, r=10) 会如何影响去重的查全率（Recall）和查准率（Precision）？</summary>
       <div class="q-ans">
-        拐点阈值从 <code>(1/20)<sup>1/5</sup> ≈ 0.549</code> 右移到 <code>(1/10)<sup>1/10</sup> ≈ 0.794</code>。因为每个条带要求连续 10 个哈希全中才算撞桶，门槛大幅抬高：只有极其相似的文档才会被归为候选对，因此<strong>误杀率下降、查准率（Precision）上升</strong>；但相似度在 0.6–0.75 之间的轻微改写文档更容易漏网，<strong>查全率（Recall）下降</strong>。
+        阈值从 <code>(1/20)<sup>1/5</sup> ≈ 0.549</code> 右移到 <code>(1/10)<sup>1/10</sup> ≈ 0.794</code>。每个条带需要 10 行同时匹配，进入候选集合的条件更严格。查准率通常提高，但相似度在 0.6–0.75 的文档也更容易被漏掉，查全率可能下降。
       </div>
     </details>
     <details>
       <summary>2. 为什么说“模型 A 的中文 Perplexity 是 5，模型 B 是 15”不能推出模型 A 更好？还缺少什么信息？</summary>
       <div class="q-ans">
-        缺少两个模型各自使用的 Tokenizer <strong>压缩率</strong>（即同一批原始 UTF-8 字节分别被切成了多少个 Token）。Perplexity 是按“每个 Token”计算的分支因子；如果模型 B 词表更大、每个 Token 涵盖的字节数是模型 A 的两倍，哪怕两者真实预测同一段字节的概率完全相同，模型 B 的单 Token Loss 也会是模型 A 的两倍（即 <code>PPL<sub>B</sub> = PPL<sub>A</sub>² = 25</code>！）。必须用 BPB 归一化到相同字节数后才能公平比较。
+        缺少两个模型各自使用的 Tokenizer <strong>压缩率</strong>（即同一批原始 UTF-8 字节分别被切成了多少个 Token）。Perplexity 是按“每个 Token”计算的分支因子；如果模型 B 词表更大、每个 Token 涵盖的字节数是模型 A 的两倍，哪怕两者真实预测同一段字节的概率完全相同，模型 B 的单 Token Loss 也会是模型 A 的两倍（即 <code>PPL<sub>B</sub> = PPL<sub>A</sub>² = 25</code>。）。必须用 BPB 归一化到相同字节数后才能公平比较。
       </div>
     </details>
     <details>
       <summary>3. 在 DoReMi 等自动配比算法中，为什么要最大化“代理模型相对参考模型的超额损失”，而不是直接把权重全给 Loss 最高的领域？</summary>
       <div class="q-ans">
-        因为有些领域 Loss 极高仅仅是因为它充满随机噪声（如无意义的 UUID 字符串、乱码或高熵密钥），属于任何模型都学不会的<strong>不可约熵</strong>。直接按绝对 Loss 加权会把宝贵算力全浪费在垃圾数据上；扣除参考模型的 Loss 后，纯噪声的“超额损失”接近 0，真正获得高权重的是“参考模型还欠缺、但代理模型确实能从中大幅降低误差”的高价值可学领域。
+        高损失有时来自随机字符串等难以预测的内容。若参考模型在同一领域的损失也很高，两者的差值可能很小。超额损失更关注代理模型相对参考模型仍有改进空间的领域。
       </div>
     </details>
   </div>
@@ -603,11 +603,11 @@ print("BPB A vs B:", round(calc_bpb(75, 1.60, 150), 3), round(calc_bpb(38, 2.80,
       const loser = bWinsBpb ? '模型 A' : '模型 B';
       const pplRatio = (Math.max(pplA, pplB) / Math.min(pplA, pplB)).toFixed(2);
       const gainPct = ((Math.abs(bpbA - bpbB) / Math.max(bpbA, bpbB)) * 100).toFixed(1);
-      verdictEl.innerHTML = `<strong>⚠ PPL 错觉反转！</strong>表面上看 ${winner} 的单 Token Perplexity 比 ${loser} 高出 <strong>${pplRatio}×</strong>，但因为它每个 Token 压缩了更多字节，换算为 BPB 后 <strong>${winner} 反而低了 ${gainPct}%</strong>，真实压缩与预测能力更强！`;
+      verdictEl.innerHTML = `<strong>两项指标的排序不同。</strong>${winner} 的 PPL 是 ${loser} 的 <strong>${pplRatio} 倍</strong>，但每个 Token 覆盖更多字节，按原文字节数计算，${winner} 的 BPB 低 <strong>${gainPct}%</strong>。`;
     } else {
       const winner = bWinsBpb ? '模型 B' : '模型 A';
       const gainPct = ((Math.abs(bpbA - bpbB) / Math.max(bpbA, bpbB)) * 100).toFixed(1);
-      verdictEl.innerHTML = `<strong>结论一致：${winner} 胜出。</strong>无论看 Perplexity 还是公平的 BPB，${winner} 都更优（BPB 低 <strong>${gainPct}%</strong>）。`;
+      verdictEl.innerHTML = `<strong>两项指标排序一致。</strong>${winner} 的 Perplexity 和 BPB 都更低，BPB 低 <strong>${gainPct}%</strong>。`;
     }
   }
 

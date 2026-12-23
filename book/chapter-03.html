@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 03 章　Self-Attention 与 Multi-Head：让每个 Token 学会“回头看” · 从 GPT-2 到前沿 LLM</title>
+<title>第 03 章　Self-Attention 与 Multi-Head Attention · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 03 scoped styles */
@@ -182,9 +182,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 03 章</div>
-    <h1>Self-Attention 与 Multi-Head：让每个 Token 学会“回头看”</h1>
-    <p class="lead-q"><strong>核心问题：</strong>每个位置有了向量之后，模型怎么知道“它”指代前文的哪个词？</p>
-    <p class="ch-intro">Embedding 阶段结束后，每个 Token 还是孤立的：无论是“吃苹果”还是“买苹果手机”，词向量都一模一样。Self-Attention 是整个 Transformer 的心脏——它让每个 Token 拿着自己的“问题”去和前面的 Token 匹配，按权重把有用的上下文汇总回来。只要看懂这一章的矩阵形状，全书后面所有 Attention 变体都只是换皮。</p>
+    <h1>Self-Attention 与 Multi-Head Attention</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何利用上文，判断代词“它”可能指代哪个词？</p>
+    <p class="ch-intro">在“吃苹果”和“买苹果手机”中，相同 Token 的初始词向量相同，含义却取决于上下文。Self-Attention 用当前位置的 Query 与可见位置的 Key 计算匹配分数，再根据分数对 Value 加权求和。本章从三个 Token 的例子出发，推导缩放点积、因果掩码和多头注意力。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 02 章</b></span>
@@ -193,17 +193,17 @@
     </div>
   </div>
 
-  <p>读到这句话：<strong>“小猫 跳上 桌子，它 很 开心。”</strong>人脑不到一毫秒就能确定，<code>“它”</code> 指的是 <code>“小猫”</code> 而不是 <code>“桌子”</code>，因为桌子不会感到开心。但在 Embedding 查表之后，位置 3 的 <code>“它”</code> 只知道自己叫“它”、排在第 3 位，根本没看过前面出现过猫还是桌子。</p>
+  <p>“小猫跳上桌子，它很开心。”读者可以根据语义判断“它”多半指小猫。刚完成 Embedding 查表时，“它”的向量只包含自身和位置的信息。模型怎样把“小猫”的特征纳入这个位置的表示？</p>
 
-  <p>2017 年 Google 发表 <em>Attention Is All You Need</em>，用 <strong>Self-Attention（自注意力）</strong> 彻底取代了按时间步串行传递隐藏状态的 RNN：任意两个 Token 之间只需<strong>一步矩阵乘法</strong>就能直接对话，哪怕它们相隔几百甚至几万个词。</p>
+  <p>2017 年的论文 <em>Attention Is All You Need</em> 提出了 Transformer。通过 <strong>Self-Attention（自注意力）</strong>，一个位置可以在同一层直接利用其他可见位置的信息，距离较远的 Token 之间也无需按时间步逐一传递隐藏状态。</p>
 
-  <h2 id="s1"><span class="sec-tag">03.1</span>Q、K、V 的直觉与矩阵乘法</h2>
+  <h2 id="s1"><span class="sec-tag">03.1</span>Q、K、V 的作用与矩阵计算</h2>
 
-  <p>理解 Self-Attention 最好的比喻是<strong>“模糊字典查询” (Soft Dictionary Lookup)</strong>。普通 Python 字典是硬匹配：给出 <code>query</code>，只有完全相等的 <code>key</code> 返回对应的 <code>value</code>，其余全部忽略（非 0 即 1，无法求导）。而 Self-Attention 给句子里的<strong>每一个</strong> Token 都同时生成三个角色向量：</p>
+  <p>可以把 Self-Attention 理解为<strong>软查询（Soft Dictionary Lookup）</strong>。普通字典按键匹配一个值，这里的查询会给多个位置分配权重。每个 Token 的表示都经过三次线性投影，得到三个用途不同的向量。</p>
   <ul>
-    <li><strong>Query (<var>Q</var>，查询)：</strong>“我现在想找什么信息？”例如 <code>它</code> 发出的查询是：“前面有没有一个有生命的主语？”</li>
-    <li><strong>Key (<var>K</var>，键)：</strong>“我身上贴着什么检索标签？”例如 <code>小猫</code> 的标签是“主语 / 动物”，<code>桌子</code> 的标签是“宾语 / 无生命物体”。</li>
-    <li><strong>Value (<var>V</var>，值)：</strong>“如果你选中了我，我实际提供什么内容？”例如 <code>小猫</code> 携带的完整语义特征。</li>
+    <li><strong>Query（Q，查询）</strong>表示当前位置需要的信息。例如，计算“它”的表示时，可以查询上文中可能的指代对象。</li>
+    <li><strong>Key（K，键）</strong>提供匹配特征。“小猫”和“桌子”的 Key 与同一 Query 的匹配程度可以不同。</li>
+    <li><strong>Value（V，值）</strong>提供汇总到输出中的特征。每个位置的贡献取决于对应的注意力权重。</li>
   </ul>
 
   <p>在数学上，假设输入序列矩阵为 <var>X</var> ∈ ℝ<sup><var>T</var> × <var>d</var><sub>model</sub></sup>（先省略批量维 <var>B</var>），我们用三张<strong>可学习的线性投影矩阵</strong> <var>W</var><sub>Q</sub>, <var>W</var><sub>K</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>k</sub></sup> 与 <var>W</var><sub>V</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>v</sub></sup>（实践中几乎总是 <var>d</var><sub>k</sub> = <var>d</var><sub>v</sub>），一口气算出所有位置的 <var>Q</var>、<var>K</var>、<var>V</var>：</p>
@@ -215,7 +215,7 @@
     &nbsp;&nbsp;&nbsp;&nbsp;∈ ℝ<sup><var>T</var> × <var>d</var><sub>k</sub></sup>
   </div>
 
-  <p>为什么不能偷懒直接用 <var>X</var><var>X</var><sup>⊤</sup> 算相似度，非要拆出 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub> 三个矩阵？原因有三个：第一，<var>X</var><var>X</var><sup>⊤</sup> 是<strong>对称矩阵</strong>，意味着“A 关注 B 的程度 = B 关注 A 的程度”，但语言是不对称的（<code>它</code> 强烈依赖 <code>小猫</code>，<code>小猫</code> 却不需要关注 <code>它</code>）；第二，向量和自己的点积 <var>x</var><sub><var>i</var></sub> · <var>x</var><sub><var>i</var></sub> = ‖<var>x</var><sub><var>i</var></sub>‖<sup>2</sup> 往往最大，会迫使每个词死死盯着自己；第三，把 <var>K</var> 和 <var>V</var> 分开，让“用来匹配的索引特征”与“匹配后实际搬运的语义特征”彻底解耦。</p>
+  <p>为什么要分别学习 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub>？直接使用 <var>XX</var><sup>⊤</sup> 得到的分数矩阵是对称的，而指代关系有方向。例如，“它”需要利用“小猫”的信息。向量与自己的点积等于自身范数的平方，也容易给当前位置较高的分数。分别投影 Q 和 K 可以学习有方向的匹配关系，独立投影 V 则允许模型分别学习用于匹配和用于汇总的特征。</p>
 
   <h3>手算例子：3 个 Token 的微型 Attention（<var>d</var><sub>k</sub> = 2）</h3>
   <p>假设当前只看 3 个词 <code>[小猫, 桌子, 它]</code>，我们要计算位置 3（<code>它</code>）的输出。设投影后得到：</p>
@@ -230,11 +230,11 @@
     <li><strong>Softmax 归一化：</strong>取指数得 <code>[8.342, 0.493, 2.028]</code>，求和 <code>10.863</code>；相除得注意力权重 <strong><code>α ≈ [0.768, 0.045, 0.187]</code></strong>（76.8% 聚焦在 <code>小猫</code>，仅 4.5% 给了 <code>桌子</code>）。</li>
     <li><strong>对 <var>V</var> 加权求和：</strong><code>out_它 = 0.768×[10, 0] + 0.045×[0, 10] + 0.187×[2, 2] ≈ [8.05, 0.83]</code>。</li>
   </ol>
-  <p>看！原本空白的代词 <code>“它”</code>，在经过一次加权平均后，成功把 <code>“小猫”</code> 的特征搬进了自己的向量里（同时保留了少量自身信息）。</p>
+  <p>在这个例子中，“小猫”的权重约为 76.8%，因此输出向量更多地保留了它的特征，同时也包含“桌子”和“它”的部分信息。</p>
 
   <h2 id="s2"><span class="sec-tag">03.2</span>Scaled Dot-Product 与 Softmax</h2>
 
-  <p>把上面 4 步写成完整的矩阵公式，就是著名的 <strong>Scaled Dot-Product Attention（缩放点积注意力）</strong>：</p>
+  <p>把上述四步写成矩阵形式，就得到 <strong>Scaled Dot-Product Attention（缩放点积注意力）</strong>。</p>
 
   <div class="eq">
     Attention(<var>Q</var>, <var>K</var>, <var>V</var>) = Softmax<span class="m">(</span>
@@ -246,7 +246,7 @@
     <span class="eq-note">Softmax 沿最后一个维度（每一行）执行，保证每个 Query 对所有 Key 的注意力权重之和为 1。</span>
   </div>
 
-  <p>面试和笔试最常问的一个问题：<strong>为什么要除以 √<var>d</var><sub>k</sub>？不除行不行？直接除以 <var>d</var><sub>k</sub> 又会怎样？</strong>用两行概率论就能算得明明白白。</p>
+  <p>为什么用 <strong>√<var>d</var><sub>k</sub></strong> 缩放点积？可以先估算点积的方差，再比较不缩放和除以 <var>d</var><sub>k</sub> 时的结果。</p>
 
   <p>假设 <var>q</var> 和 <var>k</var> 的各个分量相互独立，均值为 <code>0</code>，方差为 <code>1</code>。它们的点积是 <var>d</var><sub>k</sub> 个乘积之和 <var>s</var> = ∑<sub><var>i</var>=1</sub><sup><var>d</var><sub>k</sub></sup> <var>q</var><sub><var>i</var></sub><var>k</var><sub><var>i</var></sub>：</p>
 
@@ -258,18 +258,18 @@
   </div>
 
   <ul>
-    <li><strong>如果不除：</strong>当 <var>d</var><sub>k</sub> = 64 时，点积的标准差是 <code>8</code>；当 <var>d</var><sub>k</sub> = 512 时，标准差高达 <code>22.63</code>。点积分数动辄落到 <code>+20</code> 和 <code>−20</code>。此时 <code>Softmax([20, 0, −20]) ≈ [0.999999998, 2.06×10⁻⁹, 4.25×10⁻¹⁸]</code>，几乎退化成非 0 即 1 的 One-Hot！由于 Softmax 的梯度包含因子 <var>p</var><sub><var>i</var></sub>(1 − <var>p</var><sub><var>i</var></sub>)，一旦 <var>p</var> 贴近 0 或 1，<strong>梯度几乎瞬间归零</strong>，模型被锁死在初始化时的随机关注点上彻底学不动。</li>
-    <li><strong>如果误除以 <var>d</var><sub>k</sub>：</strong>方差会被压扁成 <code>1 / d_k</code>（比如 <code>1/64</code>），所有分数挤在 0 附近，Softmax 变成近似均匀平均，丧失挑选关键信息的能力。</li>
+    <li><strong>不缩放时</strong>，<var>d</var><sub>k</sub> = 64 和 512 对应的点积标准差分别为 8 和 22.63。若分数为 <code>[20, 0, −20]</code>，Softmax 的输出约为 <code>[0.999999998, 2.06×10⁻⁹, 4.25×10⁻¹⁸]</code>。当概率接近 0 或 1 时，导数中的 <var>p</var><sub>i</sub>(1 − <var>p</var><sub>i</sub>) 接近 0，梯度较小，注意力权重难以调整。</li>
+    <li><strong>除以 <var>d</var><sub>k</sub> 时</strong>，方差降至 <code>1 / d_k</code>（例如 1/64）。分数集中在 0 附近，Softmax 权重趋于均匀，难以突出相关位置。</li>
   </ul>
 
   <div class="callout detail">
-    <div class="callout-title">前沿伏笔：为什么除以 √d_k 有时还不够？</div>
-    <p>上述推导依赖一个前提：<var>q</var> 和 <var>k</var> 的分量方差始终保持在 1 附近。但在超大规模预训练中，权重矩阵 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub> 可能随训练不断长大，导致向量范数 ‖<var>q</var>‖、‖<var>k</var>‖ 膨胀，注意力分数还是会冲进饱和区（引发 Loss Spike）。因此很多 2024–2026 的现代架构（如 Gemma 2/3、Qwen3）会在点积前对 <var>Q</var> 和 <var>K</var> 额外做一次 <strong>QK-Norm</strong>，强制锁住尺度——第 07 章我们会展开细讲。</p>
+    <div class="callout-title">何时还需要控制 Q 和 K 的尺度？</div>
+    <p>上述推导假设 q 和 k 各分量的方差接近 1。训练中，投影矩阵的变化可能使向量范数增大，导致 Softmax 饱和，增加出现 Loss Spike 的风险。第 07 章将对比 Gemma 2 的 Logit Soft-Capping 和 Gemma 3、Qwen3 在点积前使用的 QK-Norm。</p>
   </div>
 
-  <h2 id="s3"><span class="sec-tag">03.3</span>Causal Mask：严禁偷看未来</h2>
+  <h2 id="s3"><span class="sec-tag">03.3</span>Causal Mask 与未来信息泄漏</h2>
 
-  <p>回到第 01 章的 Teacher Forcing：训练时整句话 <code>[小猫, 跳上, 桌子, 它, 很, 开心]</code> 是一次性并行送进网络的。如果不加任何拦截，当模型站在位置 4（<code>“很”</code>）准备预测下一个词 <code>“开心”</code> 时，<var>Q</var><sub>很</sub> 会直接点积到 <var>K</var><sub>开心</sub> 并把 <var>V</var><sub>开心</sub> 搬进来——这相当于考试时直接偷看右侧的参考答案！训练 Loss 会在几步内掉到接近 0，可一旦部署到真实推理（未来根本还没生成），模型立刻变成废铁。</p>
+  <p>第 01 章的 Teacher Forcing 允许训练时并行输入整句 <code>[小猫, 跳上, 桌子, 它, 很, 开心]</code>。如果不限制访问范围，模型在“很”的位置预测“开心”时，就可以直接使用“开心”的 Key 和 Value。这样即使训练 Loss 很低，也无法反映生成时的预测能力，因为那时目标 Token 尚未出现。</p>
 
   <p>解决办法是在 <strong>Softmax 之前</strong>，给 <var>T</var> × <var>T</var> 的分数矩阵加上一个<strong>因果掩码 (Causal Mask)</strong> <var>M</var>：下三角（<var>j</var> ≤ <var>i</var>，过去与当前）填 <code>0</code>，上三角（<var>j</var> &gt; <var>i</var>，未来）填 <strong><code>−∞</code></strong>：</p>
 
@@ -282,13 +282,13 @@
     <var>M</var><sub><var>ij</var></sub> = { 0 若 <var>j</var> ≤ <var>i</var>； −∞ 若 <var>j</var> &gt; <var>i</var> }
   </div>
 
-  <p><strong>为什么必须填 <code>−∞</code>，而不是填 <code>0</code>？又为什么不能等 Softmax 算完再把上三角置零？</strong></p>
+  <p>为什么要在 Softmax 前把被遮挡位置的分数设为 −∞？</p>
   <ul>
-    <li>如果在 Softmax <strong>前</strong>填 <code>0</code>：因为 <code>exp(0) = 1 ≠ 0</code>，未来位置不仅没有被屏蔽，当其他位置得分是负数时，未来位置反而会抢走最大权重！只有 <code>exp(−∞) = 0</code> 才能彻底归零。</li>
-    <li>如果在 Softmax <strong>后</strong>直接置 <code>0</code>：每一行剩下的权重之和不再等于 <code>1</code>（例如只剩 <code>0.3</code>），破坏了概率守恒，也改变了输出向量的尺度。</li>
+    <li><strong>在 Softmax 前填 0</strong> 仍会产生非零权重，因为 <code>exp(0) = 1</code>。若其他分数都是负值，被遮挡位置的权重甚至会更大。使用 <code>−∞</code> 可以让对应的指数项为 0。</li>
+    <li><strong>在 Softmax 后直接置零</strong>会使剩余权重之和小于 1（例如 0.3）。若没有再次归一化，输出向量的尺度也会变化。</li>
   </ul>
 
-  <p>顺便对比一下 Transformer 家族的两条经典路线（图 3.1）：<strong>GPT-2（Decoder-only）</strong>使用下三角 Causal Mask，天生适配自回归生成，而且新 Token 加入时历史位置的 <var>K</var>/<var>V</var> 永远不会改变（这正是第 06 章 KV Cache 的前提）；而 <strong>BERT（Encoder-only，2018）</strong>没有 Causal Mask，每个词都能同时看左右两侧，用“挖空猜词” (Masked Language Modeling) 训练，擅长文本分类与检索，但无法直接逐词续写。</p>
+  <p>图 3.1 比较两种注意力范围。GPT-2 使用下三角 Causal Mask，适合自回归生成。BERT（2018）使用双向 Attention，训练时通过掩码语言建模（Masked Language Modeling）等目标学习利用左右两侧的上下文。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 700 202" role="img" aria-label="GPT-2 单向 Causal Mask 与 BERT 双向 Attention 对比">
@@ -358,14 +358,14 @@
       <rect x="574" y="142" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="595" y="159" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
       <text x="525" y="188" text-anchor="middle" font-size="10.5" fill="#526365">全矩阵可见 · 适配理解 / 检索 / 分类</text>
     </svg>
-    <figcaption><strong>图 3.1　单向 Causal Mask 与双向 Attention。</strong>每一行代表 Query（谁在看），每一列代表 Key（被看的对象）。GPT-2 必须在 Softmax 前将上三角（<code>j &gt; i</code>）填入 <code>−∞</code>，确保第 <code>t</code> 个 Token 绝不偷看未来。</figcaption>
+    <figcaption><strong>图 3.1　单向 Causal Mask 与双向 Attention。</strong>每一行代表 Query（谁在看），每一列代表 Key（被看的对象）。GPT-2 必须在 Softmax 前将上三角（<code>j &gt; i</code>）填入 <code>−∞</code>，确保第 <code>t</code> 个 Token 不会使用未来位置的信息。</figcaption>
   </figure>
 
   <!-- Interactive Widget 1 -->
   <section class="widget" id="c03-demo1">
     <span class="widget-kicker">交互演示 01 · Self-Attention 矩阵沙盒</span>
-    <h3>点击任意 Query Token，亲手验证 Q·K 点积、多头分工与 Causal Mask 泄漏</h3>
-    <p class="widget-desc">底层使用两组真实构造的 4 维向量（<var>d</var><sub>k</sub> = 4，√<var>d</var><sub>k</sub> = 2）实时计算 <code>Q·K / √d_k</code> 与 Softmax。试试：① 在 <strong>Head 1</strong> 看 <code>它</code> 如何锁定 <code>小猫</code>（75%）；② 切到 <strong>Head 2</strong> 看同一个 <code>它</code> 转而关注紧邻的 <code>桌子</code>；③ 选中 <code>很</code> 并<strong>关闭 Causal Mask</strong>，亲眼看未来泄漏！</p>
+    <h3>比较不同注意力头与 Causal Mask 的作用</h3>
+    <p class="widget-desc">演示使用两组 4 维向量（<code>d_k = 4</code>），计算缩放点积与 Softmax。选中“它”，比较 Head 1 中“小猫”的权重（约 75%）与 Head 2 中相邻位置“桌子”的权重。再选中“很”并关闭 Causal Mask，观察“开心”是否获得了非零权重。</p>
     <div class="widget-controls">
       <button type="button" class="btn-w is-active" id="c03-h0">Head 1（指代 / 语义）</button>
       <button type="button" class="btn-w" id="c03-h1">Head 2（局部 / 相邻）</button>
@@ -418,23 +418,23 @@
         <strong id="c03-st-leak">0.0%（安全）</strong>
       </div>
     </div>
-    <p class="widget-note">小实验：把 <code>缩放 ÷√d_k</code> 关掉后，分数会直接放大 2 倍，Softmax 会变得明显更尖锐（在 <code>d_k = 64</code> 时会放大 8 倍，几乎退化成 0/1 饱和态）。</p>
+    <p class="widget-note">关闭 <code>缩放 ÷√d_k</code> 后，本例的分数增至原来的 2 倍，Softmax 权重会更集中。若 <code>d_k = 64</code>，相同操作会让分数增至原来的 8 倍。</p>
   </section>
 
   <h2 id="s4"><span class="sec-tag">03.4</span>Multi-Head Attention (MHA)</h2>
 
-  <p>在刚才的沙盒里你已经直观看到了一个现象：读到 <code>“小猫 跳上 桌子，它 很 开心”</code> 时，<strong>单个头</strong>在 Softmax 后只能输出<strong>一组</strong>权重——要么用来做长距离指代（<code>它 → 小猫</code>），要么用来看相邻语法搭配（<code>它 → 桌子</code>、<code>开心 → 很</code>），很难鱼与熊掌兼得。</p>
+  <p>在刚才的例子里，每个头对同一个 Query 都给出一组权重。理解“它”时，模型可能既要利用较远的指代关系（“它”与“小猫”），也要考虑相邻位置的语法关系。使用多个头，可以并行计算多组权重。</p>
 
-  <p><strong>Multi-Head Attention (MHA，多头注意力)</strong> 的解法极其巧妙：与其用 1 个宽度为 <code>768</code> 的大头，不如把 <code>768</code> 维切成 <strong><var>H</var> = 12 个</strong>宽度各为 <code>d_k = 768 / 12 = 64</code> 的小头！每个头拥有自己独立的 <var>Q</var>、<var>K</var>、<var>V</var> 子空间，各自算出一张 <code>[T, T]</code> 的注意力图（互不干扰），最后再把 12 个 <code>64</code> 维结果拼接回 <code>768</code> 维，乘上一个输出投影矩阵 <strong><var>W</var><sub>O</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>model</sub></sup></strong>：</p>
+  <p><strong>Multi-Head Attention (MHA，多头注意力)</strong> 将投影后的 <code>768</code> 维切成 <strong><var>H</var> = 12 个</strong>宽度各为 <code>d_k = 768 / 12 = 64</code> 的注意力头。每个头拥有自己独立的 <var>Q</var>、<var>K</var>、<var>V</var> 子空间，各自算出一张 <code>[T, T]</code> 的注意力图，最后再把 12 个 <code>64</code> 维结果拼接回 <code>768</code> 维，乘上一个输出投影矩阵 <strong><var>W</var><sub>O</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>model</sub></sup></strong>：</p>
 
   <div class="eq">
     MHA(<var>X</var>) = Concat(head<sub>1</sub>, head<sub>2</sub>, …, head<sub><var>H</var></sub>) · <var>W</var><sub>O</sub>,
     &nbsp;&nbsp;&nbsp;&nbsp;
     head<sub><var>h</var></sub> = CausalAttn(<var>X</var><var>W</var><sub>Q</sub><sup>(<var>h</var>)</sup>, <var>X</var><var>W</var><sub>K</sub><sup>(<var>h</var>)</sup>, <var>X</var><var>W</var><sub>V</sub><sup>(<var>h</var>)</sup>)
-    <span class="eq-note">因为 <var>H</var> × <var>d</var><sub>k</sub> = <var>d</var><sub>model</sub>，多头与单头的总参数量（<code>4 d_model²</code>）和线性投影计算量<strong>完全相同</strong>！</span>
+    <span class="eq-note">因为 <var>H</var> × <var>d</var><sub>k</sub> = <var>d</var><sub>model</sub>，多头与单头的总参数量（<code>4 d_model²</code>）和线性投影计算量<strong>相同</strong>。</span>
   </div>
 
-  <p>注意<strong>千万别漏看最后的 <var>W</var><sub>O</sub></strong>：拼接 (Concat) 只是把 12 个头的 64 维结果像砖块一样并排摆在一起，彼此之间还没有任何信息混合。<var>W</var><sub>O</sub> 负责在通道维上做跨头线性融合，把“指代头”发现的“主语是小猫”与“修饰头”发现的“程度是很”揉进同一个 768 维向量里。图 3.2 完整追踪了 GPT-2 Small 单层 MHA 的每一步张量形状。</p>
+  <p>拼接（Concat）将 12 个头各 64 维的结果并排放在一起。<strong>输出投影矩阵 <var>W</var><sub>O</sub></strong> 再对不同头的通道进行线性组合，使指代、修饰等信息共同参与输出。图 3.2 给出了 GPT-2 Small 单层 MHA 的张量形状。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 266" role="img" aria-label="Multi-Head Attention 完整张量形状追踪图">
@@ -535,7 +535,7 @@
     <figcaption><strong>图 3.2　GPT-2 Small 的 Multi-Head Attention 张量形状追踪。</strong>把通道维 <code>768</code> 拆成 <code>12 × 64</code> 并把头数 <code>H = 12</code> 移到批处理维之后，12 个头就能像普通 batch 一样被 GPU 一次并行算完。中间产生的 <code>[B, H, T, T]</code> 矩阵是长序列的核心瓶颈。</figcaption>
   </figure>
 
-  <p>对照 GPT-2 论文表 2 的四档模型规格，一个有趣的规律是：无论模型怎么放大，OpenAI 始终把<strong>单头维度 <var>d</var><sub>k</sub> 固定在 <code>64</code></strong>，靠同时增加层数 <var>L</var> 和头数 <var>H</var> 来扩容：</p>
+  <p>GPT-2 论文表 2 列出的四种配置都将单头维度 <var>d</var><sub>k</sub> 设为 <code>64</code>。模型规模的变化主要来自层数 <var>L</var> 和头数 <var>H</var> 的增加。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -643,16 +643,16 @@ class CausalSelfAttention(nn.Module):
   </div>
 
   <div class="callout warn">
-    <div class="callout-title">工程细节：为什么 transpose 后面必须加 .contiguous()？</div>
-    <p>在 PyTorch 里，<code>transpose(1, 2)</code> 并不会真的搬运显存里的数字，只是修改了张量的 <code>stride</code>（步幅元数据），因此转置后的张量在物理内存上不再连续。紧接着调用 <code>.view(B, T, C)</code> 会直接抛出 <code>RuntimeError</code>。加上 <code>.contiguous()</code> 会按新顺序重排成连续内存（或改用 <code>.reshape(B, T, C)</code> 自动处理）。此外，现代 PyTorch 2.0+ 实战中常把第 3～4 步替换为一行 <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code>，自动调度底层 <strong>FlashAttention</strong>，避免在显存里物化巨大的 <code>[B, H, T, T]</code> 矩阵（详见第 11 章）。</p>
+    <div class="callout-title">为什么转置后常在 view 前调用 .contiguous()？</div>
+    <p>在 PyTorch 里，<code>transpose(1, 2)</code> 通常共享原始数据，只改变视图的 <code>stride</code>（步幅元数据），因此转置后的张量在物理内存上不再连续。紧接着调用 <code>.view(B, T, C)</code> 会直接抛出 <code>RuntimeError</code>。加上 <code>.contiguous()</code> 会按新顺序重排成连续内存（或改用 <code>.reshape(B, T, C)</code> 自动处理）。此外，现代 PyTorch 2.0+ 实战中常把第 3～4 步替换为一行 <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code>，在条件满足时可调度 <strong>FlashAttention</strong>，避免在显存中保存完整的 <code>[B, H, T, T]</code> 矩阵（详见第 11 章）。</p>
   </div>
 
-  <p>现在，句子里的每个 Token 终于学会了从不同视角“回头看”，把上下文搬进自己的向量里。但如果只把 12 层 Self-Attention 直接摞在一起，很快会撞上两堵墙：第一，Self-Attention 本质上只是对 <var>V</var> 做<strong>加权平均</strong>（线性混合），缺少对单个 Token 进行强非线性加工与存储事实知识的能力；第二，直接串联 12 层乃至 96 层，信号和梯度很快就会衰减或爆炸。下一章，我们把 <strong>Residual Connection、LayerNorm 和 FFN</strong> 拼进来，组装出完整的 GPT-2 Transformer Block。</p>
+  <p>Self-Attention 让每个位置汇总上下文信息。若要在多层网络中继续变换这些特征，还需要考虑逐位置的非线性计算，以及信号和梯度在层间的传递。下一章将加入 FFN、Residual Connection 与 LayerNorm，组成完整的 GPT-2 Transformer Block。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Q、K、V 模糊查询：</strong>通过三个独立投影矩阵 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub> 打破对称性，让“匹配索引”与“搬运内容”解耦；输出是所有可见 <var>V</var> 的注意力加权和。</li>
+      <li><strong>Q、K、V</strong> 分别由独立的矩阵投影得到。Q 与 K 决定匹配分数，输出则是可见位置上 V 的加权和。</li>
       <li><strong>除以 √<var>d</var><sub>k</sub> 的本质：</strong>独立零均值单位方差向量的点积方差为 <var>d</var><sub>k</sub>；除以 √<var>d</var><sub>k</sub> 将方差拉回 1，防止 Softmax 被推入梯度消失的饱和区。</li>
       <li><strong>Causal Mask：</strong>在 Softmax <strong>之前</strong>将上三角（<var>j</var> &gt; <var>i</var>）设为 <code>−∞</code>，借由 <code>exp(−∞) = 0</code> 杜绝未来信息泄漏并保持每行权重之和为 1。</li>
       <li><strong>Multi-Head Attention：</strong>把 <code>d_model</code> 拆成 <code>H</code> 个 <code>d_k = d_model / H</code> 的子空间并行计算，不同头可同时负责指代、语法、局部距离等关系；总参数量仍为 <code>4 d_model²</code>，最后由 <var>W</var><sub>O</sub> 完成跨头融合。</li>
@@ -667,11 +667,11 @@ class CausalSelfAttention(nn.Module):
     </details>
     <details>
       <summary>2. 在上面的 <code>CausalSelfAttention</code> 代码中，如果不小心把 <code>F.softmax(att, dim=-1)</code> 写成了 <code>dim=-2</code>（沿着行/Query 方向做归一化），会发生什么？</summary>
-      <div class="q-ans">会彻底破坏因果性和概率语义！<code>dim=-2</code> 会让每一<strong>列</strong>（所有 Query 看同一个 Key 的权重）相加为 1：例如第 0 个词 <code>小猫</code> 的权重会被后面未来位置的得分 <code>att[t, 0]</code> 拉低，从而间接把<strong>未来信息泄漏</strong>回位置 0；同时每个 Query 拿到的权重之和不再为 1（越靠后的位置可见列越多，和可能远大于 1）。</div>
+      <div class="q-ans">这会改变归一化的方向，并可能泄漏未来信息。<code>dim=-2</code> 会让每一<strong>列</strong>（所有 Query 看同一个 Key 的权重）相加为 1：例如第 0 个词 <code>小猫</code> 的权重会被后续位置的得分 <code>att[t, 0]</code> 拉低，从而间接把<strong>未来信息泄漏</strong>回位置 0；同时每个 Query 拿到的权重之和不再为 1（越靠后的位置可见列越多，和可能远大于 1）。</div>
     </details>
     <details>
       <summary>3. 在标准 PyTorch 实现中，假如 <code>B = 8, H = 12, T = 1024</code>，使用 FP16/BF16（每个元素 2 字节），仅一层 <code>att = q @ kᵀ</code> 矩阵需要占用多少显存？如果把上下文拉长到 <code>T = 16,384</code> 呢？</summary>
-      <div class="q-ans">当 <code>T = 1,024</code> 时：<code>8 × 12 × 1,024 × 1,024 × 2 B = 201,326,592 B ≈ 192 MiB</code>（12 层合计约 2.25 GiB）。当 <code>T = 16,384</code>（长度 × 16）时，显存暴涨 <strong>16² = 256 倍</strong>：单层就要 <code>48 GiB</code>，12 层直接飙到 <strong>576 GiB</strong>！这就是为什么不靠 FlashAttention（第 11 章）根本没法直接训练长上下文。</div>
+      <div class="q-ans">当 <code>T = 1,024</code> 时：<code>8 × 12 × 1,024 × 1,024 × 2 B = 201,326,592 B ≈ 192 MiB</code>（12 层合计约 2.25 GiB）。当 <code>T = 16,384</code>（长度 × 16）时，显存需求增至原来的 <strong>16² = 256 倍</strong>：单层需要 <code>48 GiB</code>，12 层共需 <strong>576 GiB</strong>。第 11 章将介绍 FlashAttention 如何避免保存完整的注意力矩阵。</div>
     </details>
   </div>
 
@@ -905,10 +905,10 @@ class CausalSelfAttention(nn.Module):
     if (!maskOn && queryIdx < N - 1) {
       elLeak.hidden = false;
       elLeak.classList.remove('is-info');
-      elLeak.innerHTML = '<strong>⚠ 未来信息泄漏！</strong>关闭 Causal Mask 后，当前位置 <code>“' +
+      elLeak.innerHTML = '<strong>⚠ 未来信息泄漏。</strong>关闭 Causal Mask 后，当前位置 <code>“' +
         esc(TOKENS[queryIdx]) + '” (t=' + queryIdx + ')</code> 把 <strong>' + (leakSum * 100).toFixed(1) +
         '%</strong> 的注意力分配给了尚未出现的未来 Token（' + esc(leakedNames.join('、')) +
-        '）。训练时相当于直接抄答案，推理时却根本没有这些未来词！';
+        '）。训练时使用了推理阶段尚不可见的信息。';
     } else if (!maskOn && queryIdx === N - 1) {
       elLeak.hidden = false;
       elLeak.classList.add('is-info');

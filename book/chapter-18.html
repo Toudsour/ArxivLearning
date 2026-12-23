@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 18 章　MoE 负载均衡：解决专家“冷热不均”与路由塌缩 · 从 GPT-2 到前沿 LLM</title>
+<title>第 18 章　MoE 的负载均衡与路由塌缩 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 18 scoped styles */
@@ -86,9 +86,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 04 篇 · 第 18 章</div>
-    <h1>MoE 负载均衡：解决专家“冷热不均”与路由塌缩</h1>
-    <p class="lead-q"><strong>核心问题：</strong>如果所有 Token 都挤去找同一个“卷王专家”，其他专家在旁边摸鱼怎么办？</p>
-    <p class="ch-intro">上一章我们见识了 Mixture-of-Experts (MoE) 如何把模型总参数推到 2.8 万亿而单 Token 只激活百 B。但 MoE 训练最经典的噩梦叫 <strong>Routing Collapse（路由塌缩）</strong>：只要某位专家在初始化时稍微好用那么一点点，Router 就会把更多 Token 塞给它；它见过的样本越多，梯度更新越充分，变得越强——形成“强者愈强、弱者饿死”的正反馈。最终 90% 的流量全压在一张 GPU 上，其余卡集体干等，模型也退化成一个昂贵的 Dense 小模型。如何既把流量拉平，又不逼着专家“干外行活”，是一门极其精细的平衡术。</p>
+    <h1>MoE 的负载均衡与路由塌缩</h1>
+    <p class="lead-q"><strong>核心问题：</strong>当大部分 Token 被分配给少数专家时，如何平衡负载并保留专家分工？</p>
+    <p class="ch-intro">如果少数专家在训练初期获得更多 Token，它们就有更多机会更新，Router 随后可能更频繁地选择这些专家。这种反馈可能导致路由塌缩（Routing Collapse）。本章分析如何平衡各专家的负载，同时保留 Router 根据输入选择专家的能力。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 17 章</b></span>
@@ -99,51 +99,51 @@
 
   <!-- 18.1 -->
   <h2 id="s1"><span class="sec-tag">18.1</span>Capacity Factor 与 Token Dropping</h2>
-  <p>在单机纸面推导里，每个专家收到多少 Token 似乎无所谓；但落到真实 GPU 集群上就完全不同了。在大规模训练的 Expert Parallelism (EP) 下，不同专家被放在不同的 GPU 上，每层都要通过一次 <strong>All-to-All</strong> 把 Token 洗牌发往目标卡，算完再同步汇合。GPU Tensor Core 钟爱静态、规整的矩阵形状，而且整个集群必须等<strong>最慢、最过载的那张卡（Straggler）</strong>算完才能迈入下一层——这就是严重的“木桶效应”。</p>
+  <p>在专家并行（Expert Parallelism，EP）中，专家分布在不同的 GPU 上。每层要通过 All-to-All 将 Token 发送给对应的专家，再汇总输出。规则的矩阵形状便于 GPU 执行计算，但专家接收的 Token 数量并不固定。若一张卡处理的 Token 明显更多，其他卡就可能等待它完成，形成同步延迟。</p>
 
   <p>为了在显存和计算图里预留固定大小的缓冲区，传统 MoE（如 GShard 与 Switch Transformer）给每个专家设了一个硬性容量上限，称为 <strong>Expert Capacity</strong>，由超参数 <strong>Capacity Factor (CF)</strong> 控制（通常取 1.0–1.5）：</p>
   <div class="eq">
     Capacity = ⌈ <span class="frac"><span><var>T</var> · <var>K</var></span><span><var>N</var></span></span> × CF ⌉
     <span class="eq-note">（<var>T</var> 为批内 Token 总数，<var>K</var> 为 Top-<var>k</var>，<var>N</var> 为路由专家数）</span>
   </div>
-  <p><strong>算一笔具体账：</strong>假设一个微批次有 <var>T</var> = 64 个 Token，路由到 <var>N</var> = 8 个专家，采用 Top-1（<var>K</var> = 1），理想均摊是每个专家 8 个 Token。若取 CF = 1.25，则每位专家的静态容量为 Capacity = ⌈8 × 1.25⌉ = <strong>10</strong> 个槽位。现在假设路由严重偏斜：热门专家 E<sub>0</sub> 涌入了 18 个 Token，而 3 个冷门专家 E<sub>5</sub>–E<sub>7</sub> 各只收到 2 个 Token：</p>
+  <p>假设一个微批次有 T = 64 个 Token、N = 8 个专家，采用 Top-1 路由（K = 1）。平均每个专家处理 8 个 Token。取 CF = 1.25，静态容量为 ⌈8 × 1.25⌉ = 10。现在假设专家 E₀ 收到 18 个 Token，E₅ 至 E₇ 各收到 2 个。</p>
   <ul>
-    <li><strong>过载端（Token Dropping）：</strong>E<sub>0</sub> 只能吞下前 10 个 Token，多出来的 <strong>8 个 Token（占整批 12.5%）被迫丢弃</strong>——它们完全跳过 FFN 计算，直接走 <strong>Residual</strong> 连接原封不动传往下一层（<var>h</var><sub><var>l</var>+1</sub> = <var>h</var><sub><var>l</var></sub>），造成信息损失与训练震荡。</li>
-    <li><strong>空闲端（Zero Padding 浪费）：</strong>E<sub>5</sub>–E<sub>7</sub> 虽然各只来了 2 个有效 Token，却仍然要按 10 个槽位补零做矩阵乘法，白白浪费 3 × 8 = <strong>24 个槽位</strong>的算力与 High Bandwidth Memory (HBM) 带宽。</li>
+    <li><strong>超过容量的部分。</strong>E₀ 只能处理前 10 个 Token，剩余 8 个（占整批 12.5%）跳过专家 FFN，沿残差连接传到下一层。这称为 Token Dropping。</li>
+    <li><strong>未使用的容量。</strong>E₅ 至 E₇ 各有 8 个空位。若按固定形状补零计算（Zero Padding），就会产生相当于 3 × 8 = 24 个空位的计算和访存开销。</li>
   </ul>
-  <p>把 CF 调大可以减少丢弃，却让补零开销和显存占用线性膨胀；CF 调小省了显存，却丢弃严重。此外，Token Dropping 还暗藏一个<strong>位置偏置陷阱</strong>：因为槽位是按序列顺序先到先得的，位于句子后半段的 Token 更容易撞上满员专家而被丢弃。</p>
+  <p>增大 CF 能减少丢弃，但也会增加缓冲区的显存需求和补零开销。若按序列顺序分配空位，靠后位置还更容易遇到已经达到容量上限的专家，形成位置偏差。</p>
 
-  <p>为了跳出这个两难，工程界演化出两条绕开硬丢弃的路线：</p>
+  <p>下面比较两种处理容量溢出的方法。</p>
   <ul>
-    <li><strong>Dropless / MegaBlocks（2022）：</strong>彻底抛弃固定 Capacity 缓冲区！MegaBlocks 将 MoE 层重写为<strong>块稀疏矩阵乘法（Block-Sparse General Matrix Multiply (GEMM)）</strong>，用变长稀疏块直接容纳每个专家任意数量的 Token。结果是<strong>零 Token 丢弃</strong>，也不再需要调 CF，只在块对齐（如 128 行）处存在极小补零开销。</li>
-    <li><strong>Recycle Routing（Hunyuan-Large, 2024.11）：</strong>保留固定容量上限以维持静态计算图，但把原本要丢弃的溢出 Token “回收再利用”——不再扔给 Residual，而是<strong>随机重新分配给其他未满载的专精专家</strong>，既保住了静态并行效率，又避免丢失宝贵梯度信号。</li>
+    <li><strong>Dropless / MegaBlocks（2022）</strong>通过块稀疏矩阵乘法（Block-Sparse GEMM）处理不同长度的专家输入。各专家根据实际负载分配计算块，无需设置固定 CF 或丢弃溢出的 Token。补零主要用于满足块边界（如 128 行）的对齐要求。</li>
+    <li><strong>Recycle Routing（Hunyuan-Large，2024）</strong>保留固定容量，便于使用静态计算图。若目标专家已满，则将溢出的 Token 随机分配给还有空位的专家，使这些 Token 仍能参与专家计算和参数更新。</li>
   </ul>
-  <p>此外，DeepSeek-V2 与 DeepSeek-V3 还叠加了 <strong>Device-Limited Routing（节点受限路由）</strong>：例如 DeepSeek-V3 规定每个 Token 的 8 个目标专家最多只能分布在 <strong><var>M</var> = 4 个节点</strong>上，从源头卡死跨节点通信扇出（我们将在第 19 章展开它与 EP 的配合）。</p>
+  <p>DeepSeek-V2 与 DeepSeek-V3 还采用了<strong>受限路由（Device-Limited Routing）</strong>。例如，DeepSeek-V3 将每个 Token 对应的 8 个专家限制在最多 <strong><var>M</var> = 4 个节点</strong>上，从而减少跨节点通信涉及的目标节点数。第 19 章将讨论它与专家并行（EP）的配合。</p>
 
   <div class="callout warn">
-    <div class="callout-title">线上陷阱：推理阶段的 Token Dropping 会导致“批内串味”</div>
-    <p>训练时偶尔丢掉 1% 的 Token 还能被海量数据摊平；但如果把 Token Dropping 带进线上推理的 Continuous Batching，就会发生极其诡异的<strong>跨请求耦合</strong>——用户 A 的句子和用户 B 的句子拼在同一个 Batch 里，只要用户 B 的流量刚好挤爆了某个热门专家，用户 A 同一条 Prompt 的生成结果就会突然改变！因此生产级 MoE 推理普遍采用 Dropless（或像 DeepSeek-V3 那样为热点专家部署冗余副本）。</p>
+    <div class="callout-title">推理时为什么要避免跨请求的路由干扰？</div>
+    <p>假设用户 A 与用户 B 的请求在同一批次中，且都需要访问同一专家。如果容量限制导致 A 的部分 Token 被丢弃，A 的输出就可能随 B 的输入变化。在线连续批处理通常采用 Dropless，或为负载较高的专家部署冗余副本。</p>
   </div>
 
   <!-- 18.2 -->
   <h2 id="s2"><span class="sec-tag">18.2</span>Auxiliary Loss 的代价</h2>
-  <p>光靠硬裁剪治标不治本，要防止路由塌缩，必须让 Router 主动把流量摊匀。可问题在于：每个专家分到的 Token 数是由示性函数 𝟙(<var>i</var> ∈ Top-<var>k</var>) 计数的，它几乎处处梯度为零，根本没法直接做反向传播！</p>
+  <p>限制容量只能处理已经发生的过载。要让 Router 在训练中改善分配，还需要能传递梯度的目标。每个专家接收的 Token 数由示性函数 𝟙(i ∈ Top-k) 统计，其梯度几乎处处为零，不能直接用于优化路由分数。</p>
 
-  <p>Switch Transformer 与 GShard 采用了一个巧妙的可微代理——<strong>辅助负载均衡损失（Auxiliary Load Balancing Loss）</strong>，加到 Language Modeling (LM) 主损失上一起优化（<var>ℒ</var><sub>total</sub> = <var>ℒ</var><sub>LM</sub> + <var>ℒ</var><sub>aux</sub>）：</p>
+  <p>Switch Transformer 与 GShard 采用了可微的代理目标，即<strong>辅助负载均衡损失（Auxiliary Load Balancing Loss）</strong>，加到 Language Modeling (LM) 主损失上一起优化（<var>ℒ</var><sub>total</sub> = <var>ℒ</var><sub>LM</sub> + <var>ℒ</var><sub>aux</sub>）：</p>
   <div class="eq">
     <var>ℒ</var><sub>aux</sub> = <var>α</var> · <var>N</var> · ∑<sub><var>i</var>=1</sub><sup><var>N</var></sup> <span class="hl-w"><var>f</var><sub><var>i</var></sub></span> · <span class="hl-a"><var>P</var><sub><var>i</var></sub></span> , &nbsp;&nbsp;
     <var>f</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var><var>K</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> 𝟙(<var>i</var> ∈ Top-<var>k</var>(<var>t</var>)) , &nbsp;&nbsp;
     <var>P</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <var>p</var><sub><var>i,t</var></sub>
   </div>
-  <p>其中 <var>f</var><sub><var>i</var></sub> 是实际分给专家 <var>i</var> 的 Token 占比（不可微，充当常数权重），<var>P</var><sub><var>i</var></sub> 是 Router 给专家 <var>i</var> 打出的平均概率（可微，负责回传梯度）。因为 ∑<var>f</var><sub><var>i</var></sub> = ∑<var>P</var><sub><var>i</var></sub> = 1，由柯西-施瓦茨不等式可知，当且仅当所有专家完全均匀（<var>f</var><sub><var>i</var></sub> = <var>P</var><sub><var>i</var></sub> = 1/<var>N</var>）时，<var>ℒ</var><sub>aux</sub> 取得尺度无关的最小值 <var>α</var> · <var>N</var> · <var>N</var> · (1/<var>N</var>)² = <strong><var>α</var></strong>。以 <var>N</var> = 8 为例：均匀时 <var>ℒ</var><sub>aux</sub> = 1.0<var>α</var>；如果全部塌缩到 E<sub>0</sub>（<var>f</var><sub>0</sub> = <var>P</var><sub>0</sub> = 1），损失会飙升至 <strong>8.0<var>α</var></strong>，触发 8 倍惩罚！</p>
+  <p>其中 fᵢ 表示实际分配给专家 i 的 Token 比例，在求导时视为常量。Pᵢ 是 Router 分配给该专家的平均概率，可以传递梯度。以 N = 8 为例，若 fᵢ = Pᵢ = 1/8，辅助损失为 α。若所有分配和概率都集中到 E₀（f₀ = P₀ = 1），损失为 8α。</p>
 
-  <p>顺带一提，ST-MoE（2022）还引入了一个轻量搭档 <strong>Router Z-Loss</strong>：<var>ℒ</var><sub><var>z</var></sub> = (<var>c</var><sub><var>z</var></sub> / <var>T</var>) ∑<sub><var>t</var></sub> (log ∑<sub><var>i</var></sub> exp(<var>z</var><sub><var>i,t</var></sub>))²。它不强迫专家均匀，只负责压住 Router Logits 的绝对幅值，避免 Brain Floating Point 16 (BF16) 指数运算溢出炸出 NaN。</p>
+  <p>ST-MoE（2022）还引入了 Router Z-Loss，即 ℒ<sub>z</sub> = (c<sub>z</sub> / T) ∑ₜ (log ∑ᵢ exp(zᵢ,ₜ))²。它约束归一化常数的对数，帮助控制 Router Logits 的整体尺度，减小低精度计算中的数值风险。</p>
 
-  <p>尽管 Auxiliary Loss 统治了 MoE 五年，它却带着一个与生俱来的缺陷——<strong>梯度干扰（Gradient Interference）</strong>。在反向传播中，<var>ℒ</var><sub>aux</sub> 通过 <var>P</var><sub><var>i</var></sub> 向 Router 权重 <var>W</var><sub><var>g</var></sub> 注入一股与 <var>ℒ</var><sub>LM</sub> <strong>正面拔河</strong>的梯度。一旦某位专家稍微偏热，惩罚项会无差别地压低<em>所有</em> Token 对它的打分 <var>p</var><sub><var>i,t</var></sub>——哪怕某个数学公式 Token 货真价实就该找这位数学专家，也会被强行踢去文学专家，或者它的门控权重被人为削弱。调参因此走上钢丝：<strong><var>α</var> 太小拉不住塌缩，<var>α</var> 太大又拖垮模型质量。</strong></p>
+  <p>辅助损失的梯度与语言建模目标的梯度可能指向不同方向（Gradient Interference）。如果某个专家负载过高，均衡项会降低 Router 对它的偏好，也可能影响与该专家高度匹配的 Token。系数 α 太小时，难以改善负载。过大时，又可能削弱专家分工，影响模型质量。</p>
 
   <!-- 18.3 -->
   <h2 id="s3"><span class="sec-tag">18.3</span>DeepSeek-V3 的 Auxiliary-Loss-Free 策略</h2>
-  <p>2024 年底，<strong>DeepSeek-V3</strong>（671B 总参 / 37B 激活，256 选 8）把 Auxiliary-Loss-Free Balancing 推向超大规模实战，用一记极其优雅的“解耦”化解了长达数年的梯度拔河：<strong>把“选谁进会议室（Top-k 路由决策）”和“给谁多大话语权（加权求和系数）”彻底分开！</strong></p>
+  <p>DeepSeek-V3（671B 总参数、37B 激活参数，每次从 256 个专家中选 8 个）采用 Auxiliary-Loss-Free Balancing。关键是<strong>把专家选择与输出加权分开</strong>。均衡偏置用于调整 Top-k 的排序，选中专家的输出权重仍由原始亲和度决定。</p>
 
   <p>具体做法分为四步。首先，DeepSeek-V3 不再使用 Softmax，而是用 <strong>Sigmoid</strong> 计算每个 Token <var>u</var><sub><var>t</var></sub> 对第 <var>i</var> 个路由专家质心 <var>e</var><sub><var>i</var></sub> 的原始亲和度；接着，只在进行 Top-<var>k</var> 筛选时加上一个专家专属的动态偏置 <var>b</var><sub><var>i</var></sub>，而<strong>真正乘到专家输出上的权重 <var>g</var><sub><var>i,t</var></sub> 依然只用原始亲和度 <var>s</var><sub><var>i,t</var></sub></strong>：</p>
   <div class="eq">
@@ -157,7 +157,7 @@
   <div class="eq">
     <var>b</var><sub><var>i</var></sub> ← <var>b</var><sub><var>i</var></sub> − <var>γ</var> · sign(load<sub><var>i</var></sub> − avg_load)
   </div>
-  <p>在 DeepSeek-V3 的 14.8T 预训练中，偏置更新速度 <strong><var>γ</var> 在前 14.3T Token 设为 <code>0.001</code>，在最后 500B Token 降为 <code>0.0</code></strong>（冻结偏置，让最终路由完全稳定下来）。为什么这个简单的改动如此有效？因为加权系数 <var>g</var><sub><var>i,t</var></sub> 里不含 <var>b</var><sub><var>i</var></sub>，Router 的梯度 ∂<var>ℒ</var><sub>LM</sub>/∂<var>e</var><sub><var>i</var></sub> 受到<strong>零额外干扰</strong>；同时，那些对热门专家有压倒性亲和度（<var>s</var> 领先很多）的核心 Token 依然稳坐原位，<strong>只有处于边缘、原本就在两个专家间犹豫不决的 Token</strong> 会被微小的 <var>b</var><sub><var>i</var></sub> 轻轻推去稍冷一点的专家！</p>
+  <p>DeepSeek-V3 在 14.8T Token 的预训练中，前 14.3T Token 使用 γ = 0.001，最后 500B Token 将 γ 设为 0，冻结偏置。偏置不直接进入加权系数 gᵢ,ₜ，也不会作为均衡损失向 Router 增加梯度。原始分数差距较大时，较小的偏置一般不会改变选择。处于 Top-k 边界附近的 Token 更可能改变路由。</p>
 
   <p>不过，动态偏置 <var>b</var><sub><var>i</var></sub> 监控的是<strong>全局批次级（Batch-wise）</strong>负载。为防止<em>某一条单独序列</em>内部出现极端塌缩（比如一整篇纯代码文档全部撞进同一个专家），DeepSeek-V3 保留了一项极弱的<strong>互补序列级均衡损失（Complementary Sequence-Wise Balance Loss）</strong>：</p>
   <div class="eq">
@@ -165,7 +165,7 @@
     <var>f</var><sub><var>i</var></sub> = <span class="frac"><span><var>N</var><sub><var>r</var></sub></span><span><var>K</var><sub><var>r</var></sub><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> 𝟙(<var>i</var> ∈ Top-<var>k</var>) , &nbsp;&nbsp;
     <var>P</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <span class="frac"><span><var>s</var><sub><var>i,t</var></sub></span><span>∑<sub><var>j</var></sub> <var>s</var><sub><var>j,t</var></sub></span></span>
   </div>
-  <p>系数 <strong><var>α</var> 仅设为 <code>0.0001</code></strong>——比传统辅助损失小上一两个数量级，只当保险丝，绝不抢方向盘。</p>
+  <p>序列级均衡项的系数 α 为 0.0001，用来限制单条序列中的负载集中程度。</p>
 
   <!-- Inline SVG: Aux Loss vs Aux-Loss-Free -->
   <figure class="svg-fig">
@@ -225,10 +225,10 @@
       <text x="206" y="138" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61">∇ℒ_LM</text>
 
       <rect x="148" y="176" width="66" height="19" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1"/>
-      <text x="181" y="189" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">梯度冲突!</text>
+      <text x="181" y="189" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">梯度可能冲突</text>
 
       <rect x="28" y="256" width="364" height="24" rx="4" fill="#f8ede6"/>
-      <text x="210" y="272" text-anchor="middle" font-size="10" fill="#a64624">α 太小 → 路由塌缩；α 太大 → 误伤正常 Token 路由与权重</text>
+      <text x="210" y="272" text-anchor="middle" font-size="10" fill="#a64624">α 较小时均衡作用弱，较大时可能影响路由选择</text>
 
       <!-- Right Panel: Aux-Loss-Free -->
       <rect x="430" y="10" width="400" height="282" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
@@ -276,15 +276,15 @@
       <rect x="448" y="256" width="364" height="24" rx="4" fill="#ffffff" stroke="#c5dbd1"/>
       <text x="630" y="272" text-anchor="middle" font-size="10" fill="#0a4f47">仅翻转边缘 Token；Router 梯度纯净（辅以 α=0.0001 序列级保险丝）</text>
     </svg>
-    <figcaption><strong>图 18.1　Auxiliary Loss 与 DeepSeek-V3 Auxiliary-Loss-Free 路由机制对比。</strong>左侧的辅助损失把负载均衡梯度直接注入 <var>W</var><sub><var>g</var></sub>，与语言模型损失冲突；右侧把动态偏置 <var>b</var><sub><var>i</var></sub> 严格隔离在 Top-<var>k</var> 筛选与步末无梯度控制器内，门控权重与梯度完全保持纯净。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/relative_expert_load_multi.pdf" target="_blank" rel="noopener">查看 DeepSeek-V3 论文原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 18.1　辅助损失与动态偏置的作用位置。</strong>左图中的均衡损失直接参与 Router 的梯度计算。右图中的偏置只用于 Top-k 筛选，在每步结束后按负载更新，输出加权仍使用原始分数。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/relative_expert_load_multi.pdf" target="_blank" rel="noopener">查看 DeepSeek-V3 论文原图 PDF ↗</a></figcaption>
   </figure>
 
   <div class="callout paper">
-    <div class="callout-title">论文实证：批次级均衡反而释放了“专家特化”</div>
-    <p>DeepSeek-V3 在 Pile 测试集的三个不同领域上对比了 Aux-Loss-Free 与纯 Aux-Loss 模型（见上方原图 PDF）：在同样保持全局负载均衡的前提下，<strong>Aux-Loss-Free 模型呈现出更鲜明的跨领域专家特化</strong>——数学文档可以放心多调用数学专家，代码文档多调用代码专家，只要整个大 Batch 合起来大致均衡即可。而在推理阶段遇到突发领域漂移时，系统再通过部署冗余专家副本兜底。</p>
+    <div class="callout-title">批次级均衡与专家分工</div>
+    <p>DeepSeek-V3 在 Pile 的三个领域上比较了两种均衡方法。在全局负载相近时，使用动态偏置的模型在不同领域表现出更明显的专家选择差异。批次级均衡允许数学和代码文档分别使用不同的专家组合。推理时若请求类型突然集中，还可以增加高负载专家的副本。</p>
   </div>
 
-  <p>下面是用不到 30 行 PyTorch 写出的 DeepSeek-V3 无辅助损失路由核心逻辑——留意 <code>torch.no_grad()</code> 以及 <code>gather</code> 取回的是原始未加偏置的 <code>scores</code>：</p>
+  <p>下面用 PyTorch 实现动态偏置路由。注意 <code>torch.no_grad()</code> 限定了偏置更新的范围，输出权重则通过 <code>gather</code> 从原始亲和度中取出。</p>
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
 <pre>import torch
@@ -323,8 +323,8 @@ class AuxLossFreeRouter(nn.Module):
   <!-- Interactive Widget: #c18-demo1 -->
   <section class="widget" id="c18-demo1">
     <span class="widget-kicker">Interactive Demo · 18.1</span>
-    <h3>热点制造机 &amp; V3 动态偏置平衡器</h3>
-    <p class="widget-desc">模拟 64 个 Token 路由到 8 个专家（Top-1，理想均值 8）。拖动“流量偏斜度”制造 1 个热门专家（E<sub>0</sub>）和 3 个冷门专家（E<sub>5</sub>–E<sub>7</sub>），观察红色溢出（Dropped）比例；再点击“单步更新”或“运行 20 步”，对比 V3 动态偏置与传统 Aux Loss 在负载均衡与亲和度保留之间的权衡。</p>
+    <h3>比较动态偏置与辅助损失的路由效果</h3>
+    <p class="widget-desc">将 64 个 Token 分给 8 个专家（Top-1），平均负载为 8。调整流量偏斜度，让 E₀ 的输入增多、E₅–E₇ 的输入减少。查看溢出比例，再点击“单步更新”或“运行 20 步”，比较两种策略下的负载与亲和度。</p>
 
     <div class="c18-btn-row">
       <button type="button" class="btn-w is-active" id="c18-mode-v3">V3 动态偏置 (Aux-Loss-Free)</button>
@@ -367,26 +367,26 @@ class AuxLossFreeRouter(nn.Module):
     </div>
 
     <div class="widget-stats" id="c18-stats"></div>
-    <p class="widget-note">说明：为方便肉眼观察 20 步内的收敛，演示中的 V3 步长默认取 <var>γ</var> = 0.02（DeepSeek-V3 真实训练取 0.001）。试着把 <var>γ</var> 拉大到 0.080，你会立刻看到固定步长在均值附近来回震荡——这正是下一节 Kimi K3 引入 Quantile Balancing 的直接动机。</p>
+    <p class="widget-note">演示将 γ 设为 0.02，以便在 20 步内观察变化。DeepSeek-V3 训练时使用 0.001。将 γ 调到 0.080，观察负载在均值附近的振荡。下一节介绍另一种确定更新量的方法。</p>
   </section>
 
   <!-- 18.4 -->
   <h2 id="s4"><span class="sec-tag">18.4</span>Kimi K3 的 Quantile Balancing 与专家学习率</h2>
-  <p>在 256 个专家时，DeepSeek-V3 的固定步长规则 <code>b_j ← b_j − γ · sign(load_j − avg)</code> 游刃有余；但当 <strong>Kimi K3</strong>（2026.07）把路由专家池一口气扩到 <strong>896 个</strong>（Top-16）时，固定步长的短板立刻暴露：<strong>一位只多收 1 个 Token 的专家，和一位爆仓多收 200 个 Token 的专家，收到的竟然是完全相同的步长 −<var>γ</var>！</strong><var>γ</var> 设小了，冷门专家迟迟救不活；<var>γ</var> 设大了，负载又会在目标值上下剧烈震荡。</p>
+  <p>DeepSeek-V3 按 <code>b_j ← b_j − γ · sign(load_j − avg)</code> 更新偏置。一个专家只比目标多收到 1 个 Token，另一个多收到 200 个，两者的偏置都减少 γ。Kimi K3 采用 896 个路由专家和 Top-16。此时若 γ 太小，负载恢复较慢，若 γ 太大，负载又可能在目标值附近振荡。</p>
 
-  <p>Kimi K3 为此提出了 <strong>Quantile Balancing (QB，分位数均衡)</strong>：与其每步蒙眼迈一小步，不如直接从当步的路由分数分位数里<strong>一步算出精准的理想偏置</strong>。设当前批有 <var>m</var> 个 Token、<var>n</var> 个路由专家、激活 Top-<var>k</var>，每个专家的目标负载为 <var>q</var> = <var>mk</var>/<var>n</var>：</p>
+  <p>Kimi K3 采用<strong>Quantile Balancing（QB，分位数均衡）</strong>，根据当前批次的路由分数分布估算下一步的目标偏置。若 m 个 Token 分配到 n 个专家，每个 Token 选择 k 个专家，则每个专家的目标负载为 q = mk/n。</p>
   <ol>
-    <li><strong>改做 Top-(<var>k</var>+1) 顺手取门槛：</strong>在带偏置分数 <var>s</var><sub><var>i</var></sub> + <var>b</var><sup>(<var>t</var>)</sup> 上取前 <var>k</var>+1 项。前 <var>k</var> 项正常分发；第 <strong><var>k</var>+1</strong> 项记为 <var>α</var><sub><var>i</var></sub><sup>(<var>t</var>)</sup>，它恰好是任何专家想挤进 Token <var>i</var> 前 <var>k</var> 名必须跨过的<strong>入场门槛（Cutoff）</strong>。</li>
+    <li><strong>确定入选阈值。</strong>对带偏置的分数 sᵢ + b⁽ᵗ⁾ 取 Top-(k+1)。前 k 项用于分发，第 k+1 项 αᵢ⁽ᵗ⁾ 作为 Token i 的参考阈值（Cutoff）。</li>
     <li><strong>用分位数直接定偏置：</strong>固定门槛 <var>α</var><sub><var>i</var></sub><sup>(<var>t</var>)</sup> 后，我们希望专家 <var>j</var> 在新偏置下刚好跨过 <var>q</var> 个 Token 的门槛，即 ∑<sub><var>i</var></sub> 𝟙[<var>s</var><sub><var>i,j</var></sub> + <var>b</var>̂<sub><var>j</var></sub><sup>(<var>t</var>+1)</sup> &gt; <var>α</var><sub><var>i</var></sub><sup>(<var>t</var>)</sup>] = <var>q</var>。因为 <var>q</var>/<var>m</var> = <var>k</var>/<var>n</var>，这等价于取余量（Margin）<var>s</var><sub>:,<var>j</var></sub> − <var>α</var><sup>(<var>t</var>)</sup> 的 <strong>(1 − <var>k</var>/<var>n</var>)-分位数</strong>，再做零均值居中（不改变 Top-<var>k</var> 排序）：
       <div class="eq">
         <var>b</var>̂<sub><var>j</var></sub><sup>(<var>t</var>+1)</sup> ← −quantile<sub>1 − <var>k</var>/<var>n</var></sub>(<var>s</var><sub>:,<var>j</var></sub> − <var>α</var><sup>(<var>t</var>)</sup>) , &nbsp;&nbsp;
         <var>b</var><sup>(<var>t</var>+1)</sup> ← <var>b</var>̂<sup>(<var>t</var>+1)</sup> − mean(<var>b</var>̂<sup>(<var>t</var>+1)</sup>) · <strong>1</strong>
       </div>
     </li>
-    <li><strong>直方图近似与因果性：</strong>为了保证因果性，新偏置只在<em>下一步</em>生效（绝不用本批统计出的偏置去路由本批），推理时冻结。而在千卡集群上，全局 Batch 包含数百万个余量，全部汇总求精确分位数通信量过大；Kimi K3 改为在每张卡上把余量投进<strong>直方图（Histogram）</strong>，仅用一次 <strong>All-Reduce</strong> 把可加的桶计数相加即可还原全局分位数，每个专家只需传输几百个桶的计数。</li>
+    <li><strong>直方图近似与因果性。</strong>新偏置从下一步起生效，避免用当前批次的统计量决定本批次的路由。推理时偏置保持不变。在千卡集群中，一个全局 Batch 可能产生数百万个余量。为降低计算全局分位数的通信开销，Kimi K3 在每张卡上用<strong>直方图（Histogram）</strong>统计余量分布，再通过一次 <strong>All-Reduce</strong> 汇总各桶计数，据此估算全局分位数。每个专家只需传输几百个桶的计数。</li>
   </ol>
 
-  <p><strong>最后一块拼图：专家专属学习率（Hunyuan-Large, 2024.11）。</strong>即便我们把所有路由专家的负载拉得分毫不差，带共享专家的 MoE 内部依然存在一种<em>结构性不均衡</em>！以 Hunyuan-Large（389B / 52B，<strong>1 个共享专家 + 16 个专精专家，Top-1</strong>）为例：每一步更新，共享专家都吃满整个批次 <var>B</var> 的 Token，而每位专精专家平均只能吃到 <strong><var>B</var> / 16</strong> 的 Token——它们的有效批大小整整相差 16 倍！</p>
+  <p><strong>专家学习率与有效批大小。</strong>即使路由专家负载均衡，共享专家与路由专家接收的数据量仍有差异。以 Hunyuan-Large（389B/52B，1 个共享专家、16 个路由专家，Top-1）为例，共享专家处理整个批次的 B 个 Token，每个路由专家平均只处理 B/16 个。两者的有效批大小相差 16 倍。</p>
 
   <p>根据 AdamW 的最优学习率-批大小关系 <var>ε</var><sub>opt</sub>(<var>B</var>) = 2<var>ε</var><sub>max</sub> / (√(<var>ℬ</var><sub>noise</sub>/<var>B</var>) + √(<var>B</var>/<var>ℬ</var><sub>noise</sub>))，不同有效批大小应当匹配不同的学习率。Hunyuan-Large 给共享专家分配满额最优学习率 <var>ε</var><sub>opt</sub>(<var>B</var>)，而将专精专家的学习率按该比例<strong>下调至共享专家的约 <code>0.31</code> 倍</strong>，避免数据稀疏的专精专家因步子迈得太大而过拟合或震荡。</p>
 
@@ -448,16 +448,16 @@ class AuxLossFreeRouter(nn.Module):
     </table>
   </div>
 
-  <p>至此，我们已经能让单个 MoE 层的近千位专家既各司其职、又吃得均匀、还不互相拖后腿。但别忘了，Kimi K3 的总参数高达 2.78 万亿——哪怕一张 80GB 显卡也装不下其中的零头。下一章，我们把镜头拉向整座算力集群，拆解 5D 分布式并行如何把万亿参数切分到成千上万张 GPU 上，以及 MoE 专属的 Expert Parallelism 与 All-to-All 通信。</p>
+  <p>负载均衡决定每个专家要处理多少 Token。要训练总参数约 2.78T 的 Kimi K3，还需要在设备之间分配专家、共享权重和优化器状态。下一章介绍五种并行维度，并分析专家并行（EP）产生的通信。</p>
 
   <!-- Summary -->
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>Capacity Factor 与丢弃：</strong>静态缓冲 Capacity = ⌈(<var>TK</var>/<var>N</var>) × CF⌉ 会同时带来过载端的 Token Dropping 与空闲端的补零浪费；MegaBlocks 用块稀疏 GEMM 实现 Dropless，Hunyuan-Large 则用 Recycle Routing 回收溢出 Token。</li>
-      <li><strong>Auxiliary Loss 的代价：</strong><var>ℒ</var><sub>aux</sub> = <var>αN</var>∑<var>f</var><sub><var>i</var></sub><var>P</var><sub><var>i</var></sub> 把负载均衡变成可微目标，但会向 Router 注入与语言模型目标冲突的梯度，迫使工程师在“塌缩”与“掉点”间走钢丝。</li>
+      <li><strong>辅助均衡损失</strong>用平均路由概率提供梯度。系数 α 决定均衡目标与语言模型目标的相对权重。</li>
       <li><strong>DeepSeek-V3 Aux-Loss-Free：</strong>采用 Sigmoid 亲和度，仅在 Top-<var>k</var> 筛选时加上动态偏置 <var>b</var><sub><var>i</var></sub>，加权系数仍用原始 <var>s</var><sub><var>i,t</var></sub>；步末用 <code>b_i ← b_i − γ·sign(load_i − avg)</code> 更新（<var>γ</var> = 0.001 → 0），辅以 <var>α</var> = 0.0001 的序列级损失防极端塌缩，实现零梯度干扰与更强专家特化。</li>
-      <li><strong>超大规模演进：</strong>面对 896 专家，Kimi K3 用 <strong>Quantile Balancing</strong> 基于 Top-(<var>k</var>+1) 门槛与分布式直方图分位数一步校准 <var>b</var><sub><var>j</var></sub>，摆脱固定步长震荡；Hunyuan-Large 则针对共享与专精专家的有效批大小差异，为专精专家分配约 0.31× 的专属学习率。</li>
+      <li><strong>分位数与学习率。</strong>Kimi K3 利用 Top-(k+1) 阈值和分布式直方图估算各专家偏置。Hunyuan-Large 根据有效批大小差异，将路由专家的学习率设为共享专家的约 0.31 倍。</li>
     </ul>
   </section>
 
@@ -470,7 +470,7 @@ class AuxLossFreeRouter(nn.Module):
     </details>
     <details>
       <summary>2. DeepSeek-V3 中，为什么动态偏置 b_i 必须只加在 Top-k 筛选里，而不能同时加进最终的归一化权重 g_{i,t} 中？</summary>
-      <div class="q-ans">如果把 <var>b</var><sub><var>i</var></sub> 一并加进 <var>g</var><sub><var>i,t</var></sub>，会发生两个副作用：（1）热门专家因为 <var>b</var><sub><var>i</var></sub> 为负，即使是被它真正擅长的 Token 选中，其输出话语权也会被强行压低，而原本较弱的冷门专家反而因正偏置被放大，直接扭曲前向表征；（2）由于权重被扭曲，回传到 Router 的梯度 ∂<var>ℒ</var><sub>LM</sub>/∂<var>e</var><sub><var>i</var></sub> 同样会被迫去补偿 <var>b</var><sub><var>i</var></sub>，重新引入类似 Auxiliary Loss 的梯度干扰。把它隔离在 Top-<var>k</var> 筛选中，才能只翻转边缘 Token 而保持权重纯净。</div>
+      <div class="q-ans">将 bᵢ 同时用于输出加权，会使专家的贡献受到负载影响。例如，即使某个 Token 与一个高负载专家高度匹配，该专家的负偏置仍会降低输出权重，并改变回传到 Router 的梯度。只在 Top-k 筛选中加入偏置，可以调节专家选择，同时保留入选专家原有的相对亲和度。</div>
     </details>
     <details>
       <summary>3. Kimi K3 的 Quantile Balancing 为什么要求“本批算出的新偏置 b^(t+1) 只能在下一步生效”，而不能立刻拿来重新路由当前这批 Token？</summary>

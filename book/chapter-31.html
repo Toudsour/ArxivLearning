@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 31 章　CoT 与 Test-Time Compute：用推理时间换准确率 · 从 GPT-2 到前沿 LLM</title>
+<title>第 31 章　CoT 与 Test-Time Compute · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c31-grid { display: grid; gap: 0.7rem; }
@@ -68,9 +68,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 07 篇 · 第 31 章</div>
-    <h1>CoT 与 Test-Time Compute：用推理时间换准确率</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么把同一道数学题让模型“多写几步草稿”，哪怕一个权重都不改，准确率也会暴涨？</p>
-    <p class="ch-intro">前六篇里，我们一直在沿着“训练期 Scaling”狂飙：把模型做大、把数据喂饱、再做 SFT 与偏好对齐。但从 2024 年底开始，大模型开辟了第二条增长轴——<strong>Test-Time Compute</strong>（推理时计算）。在进入下一章的 RLVR 之前，本章先在不更新任何参数的前提下，拆解如何靠“多想一会儿”和“多试几次”把同一副权重榨出更高的智力。</p>
+    <h1>CoT 与 Test-Time Compute</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在模型权重不变的情况下，增加中间推理步骤或候选答案数量，何时能提高准确率？</p>
+    <p class="ch-intro">推理时，即使权重保持不变，模型也可以通过生成中间步骤、采样多个候选或检查已有解答来提高准确率。这些方法都需要额外计算。本章比较怎样在一条较长的推理路径与多条并行候选之间分配预算。</p>
     <div class="meta-strip">
       <span>阅读约 <b>18 min</b></span>
       <span>前置：<b>第 6 章 · 第 29 章</b></span>
@@ -79,29 +79,29 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">31.1</span>CoT：用 Token 长度换计算深度</h2>
-  <p>把一个标准的 <var>L</var> 层 Transformer 放到考场上，要求它直接吐出 <code>347 × 68 =</code> 的最终数字。对人类来说，我们会在草稿纸上拆分、进位、累加；但对这个模型来说，从读入 <code>=</code> 到输出第一位数字，信号最多只能穿过 <strong><var>L</var> 层固定的 Transformer Block</strong>。每一层的运算量与串行深度都是死数——无论题目是 <code>2 + 2</code> 还是 <code>347 × 68</code>，甚至一道国际奥数题，它被迫用完全相同的“心算深度”在一次前向传播里拍板。</p>
-  <p>从计算复杂性来看，固定层数、常精度（或对数精度）的 Transformer 单步前向属于并行电路类 <code>TC<sup>0</sup></code>，连判断任意长度的括号是否匹配、计算多步状态转移这类强串行问题都无法在单步内通用完成。<strong>Chain-of-Thought (CoT)</strong> 彻底打破了这道天花板：模型每输出一个中间 Token，下一步自回归预测都会把这个 Token 重新拼回输入序列，再通过 Self-Attention 读写前面写下的全部草稿。</p>
-  <p>换句话说，<strong>生成的文本本身就是模型的外接草稿纸</strong>。如果模型写下 <var>T</var> 个推理 Token 才给出答案，它的有效串行计算深度就从 <var>L</var> 跃升到了 <strong><var>O</var>(<var>T</var> · <var>L</var>)</strong>。理论上，只要允许 CoT 长度随问题规模多项式增长，Transformer 就能模拟任意图灵机步骤，把原本做不到的串行算法“铺平”到时间轴上。</p>
+  <h2 id="s1"><span class="sec-tag">31.1</span>CoT 如何增加串行计算深度？</h2>
+  <p>考虑一个有 L 层的 Transformer。若要求模型直接给出 347 × 68 的答案，从读到等号到输出第一位数字，信号只经过 L 层计算。无论问题是 2 + 2 还是三位数乘法，这一步的网络深度都相同。</p>
+  <p>从计算复杂性的角度，在固定层数和特定精度假设下，单次前向计算可以用 TC⁰ 类电路描述，可用的串行计算深度有限。思维链（Chain-of-Thought，CoT）把中间结果写入序列，后续步骤可以通过 Self-Attention 利用这些结果。</p>
+  <p>若生成 T 个中间 Token，每次生成都执行一次前向计算，串行计算深度就从 L 扩展到 O(T · L)。在相应的理论假设下，允许中间序列长度随问题规模多项式增长，可以让模型逐步模拟更长的串行计算。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉对照：草稿纸里的 KV Cache 账单</div>
-    <p>CoT 不是免费的午餐。以一个 32 层、单 Token <code>Decode</code> 计算量约为 <var>2N</var> FLOPs 的 7B 稠密模型为例：直接输出 <code>23596</code>（约 3 个 Token）只需 <code>42 GFLOPs</code>；而展开成 120 个 Token 的竖式草稿（拆成 <code>347 × 60 = 20820</code>、<code>347 × 8 = 2776</code>、<code>20820 + 2776 = 23596</code>）需要约 <code>1.68 TFLOPs</code>——<strong>算力膨胀 40 倍</strong>，同时 <code>KV Cache</code> 额外多存 120 个位置。更关键的是，它还把单步低概率的复杂映射，拆成了 120 步模型在预训练中见过无数次的高概率简单映射。</p>
+    <div class="callout-title">中间步骤的计算和缓存成本</div>
+    <p>以 32 层、7B 参数的 Dense 模型为例，按每个 Token 约 2N FLOPs 估算，直接生成 23596（假设为 3 个 Token）约需 42 GFLOPs。若先算 347 × 60 = 20820 和 347 × 8 = 2776，再相加得到 23596，假设完整解法需要 120 个 Token，则约需 1.68 TFLOPs，约为前者的 40 倍，KV Cache 也要保存更多位置。增加计算的收益取决于分解后各步是否更容易完成。</p>
   </div>
 
-  <p>在早期 Prompting 时代，激发 CoT 主要有两种写法，它们甚至不需要动模型权重：</p>
+  <p>以下两种提示方式都可以在不更新权重的条件下引导模型生成中间步骤。</p>
   <ul>
-    <li><strong>Few-shot CoT</strong>（Wei et al., 2022）：在上下文里给出 4–8 道带完整推导步骤的示范题，利用 In-Context Learning (ICL) 引导模型照猫画虎。在 GSM8K 等多步算术题上，当 Base Model 规模跨过百亿级别后，准确率会出现陡峭跃升。</li>
+    <li><strong>Few-shot CoT</strong>（Wei et al., 2022）：在上下文里给出 4–8 道带完整推导步骤的示范题，利用 In-Context Learning (ICL) 引导模型照猫画虎。在 GSM8K 等多步算术题上，当 Base Model 规模增至数百亿参数后，部分实验观察到准确率明显提高。</li>
     <li><strong>Zero-shot CoT</strong>（Kojima et al., 2022）：不给任何例题，只在问题末尾加上一句 <code>Let's think step by step.</code>，强制把模型拉进“逐步展开”的文本分布，再用第二轮提示提取最终答案。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">工程暗坑：CoT 并不总是“忠实”的</div>
-    <p>看到模型写出逻辑通顺的草稿，很容易误以为它真是按那段文字推出来的。实证研究表明，模型有时会先受隐式偏置（例如选项位置、Prompt 暗示）锁定答案，再在 CoT 里事后“编造”一套看似合理的推导。因此，CoT 既要看表面流畅度，更要结合后续的 Verifier 或可验证规则来校验。</p>
+    <div class="callout-title">如何判断推理过程是否可靠？</div>
+    <p>表达连贯的推导未必准确反映得出答案的过程。例如，选项位置或 Prompt 中的暗示可能先影响模型的选择，随后生成的解释再为这一选择提供理由。因此，评估 CoT 时还要借助 Verifier、执行结果或可验证规则核对关键步骤。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">31.2</span>Self-Consistency（多数投票）与相关错误</h2>
-  <p>单条 CoT 就像一个只考一次的考生：哪怕整体实力不错，只要中间某一行把 <code>8 × 7</code> 错算成 <code>54</code>，整道题就会满盘皆输。Wang et al. (2022) 提出的 <strong>Self-Consistency</strong> 给出了一个极其朴素的补救方案——把 Greedy Decoding 换成带温度的采样（比如 <code>Temperature = 0.6</code>、<code>Top-p = 0.95</code>），对同一道题并行采样 <var>N</var> 条推理路径 <code>r<sub>1</sub>, …, r<sub>N</sub></code>，剥离各自的最终答案后做<strong>多数投票（Majority Vote）</strong>：</p>
+  <p>一条解答中只要出现一次算术错误，例如将 8 × 7 算成 54，后续步骤就可能得到错误结果。Wang 等人（2022）提出的<strong>Self-Consistency</strong>用带温度的采样生成多条解答，提取并归并等价答案，再选择得票最多的答案。</p>
 
   <div class="eq">
     <var>a</var><sup>*</sup> = argmax<sub><var>a</var></sub> ∑<sub><var>i</var>=1</sub><sup><var>N</var></sup> <strong>1</strong>[ extract(<var>r</var><sub><var>i</var></sub>) = <var>a</var> ]
@@ -115,10 +115,10 @@
     <span class="eq-note">当 <var>n</var> − <var>c</var> &lt; <var>k</var> 时分子为 0，pass@k = 1；若各次采样独立且单次正确率为 <var>p</var>，期望 pass@k = 1 − (1 − <var>p</var>)<sup>k</sup>。</span>
   </div>
 
-  <p><strong>为什么多数投票在开放数学题上常常神奇有效？</strong>因为“正确的路条条通罗马，出错的方式千奇百怪”。我们算一笔具体的数字账：</p>
+  <p>多数投票的效果取决于错误答案的分布。下面两种情形中，单次答对的概率都为 40%。</p>
   <ol>
-    <li><strong>独立随机错误（理想情况）：</strong>设模型单次答对概率 <var>p</var> = 0.40（看起来还不到一半！），其余 0.60 均匀分散在 6 个不同的算错结果上，每个错解各占 0.10。只要采样次数 <var>N</var> 够大，0.40 远超任意单个错解的 0.10，依据大数定律，<code>cons@N</code> 会一路飙升并收敛到 <strong>100%</strong>！</li>
-    <li><strong>高度相关错误（致命反例）：</strong>现在假设模型存在一个系统性误区——比如忘了分母不能为零，或把“排列”当成“组合”。单次答对概率同样是 <var>p</var> = 0.40，但 0.60 的错误里有 0.50 全部扎堆在同一个陷阱错解 <code>a<sub>trap</sub></code> 上，只有 0.10 散落。此时 <code>a<sub>trap</sub></code> 的得票期望（0.50）反超了正解（0.40）！采样 100 次甚至 1,000 次，多数投票不仅救不了模型，反而会把错误答案投得越来越稳，<code>cons@N</code> 会<strong>坍缩到 0%</strong>。</li>
+    <li><strong>错误分散。</strong>假设各次采样独立，其余 60% 的概率平均分给 6 个错误答案，每个占 10%。正确答案的概率虽然低于一半，却高于任一错误答案。根据大数定律，当采样次数 N 足够大时，正确答案获得最多票的概率趋近 100%。</li>
+    <li><strong>错误集中。</strong>假设模型常把排列当成组合，导致同一个错误答案的概率达到 50%，其他错误合计占 10%。此时，该错误答案的期望票数高于正确答案。在上述采样假设下，增加 N 会使多数投票选中这个错误答案的概率趋近 100%，而 <code>cons@N</code> 趋近 0%。</li>
   </ol>
 
   <figure class="paper-fig">
@@ -126,18 +126,18 @@
     <figcaption><strong>图 31-1　OpenAI o1 System Card 中的 AIME 2024（cons@64）对比。</strong>即使给非推理模型 GPT-4o 同样配齐 64 次多数投票，它的 AIME 2024 得分也只有 <code>10.0%</code>；而经过推理时计算扩展的 o1（Post-Mitigation）达到 <code>85.0%</code>，专攻 STEM 的轻量模型 o1-mini 甚至达到 <code>86.7%</code>，远超 USAMO 晋级线（红色虚线）。这直观说明：单纯靠平行投票无法弥补单条推理链的深度不足与系统性盲区。<a class="fig-src" href="../LLM/GPT/2024-12-21.%20OpenAI%20o1/README.md" target="_blank" rel="noopener">本地底本 README ↗</a></figcaption>
   </figure>
 
-  <p>此外，Self-Consistency 还有一个天然前提：<strong>答案必须可等价归并</strong>。整数、选择题选项可以轻松计票；但面对“写一段修复并发竞争的 Python 代码”或“撰写一篇技术方案”，几乎没有任何两次采样逐字相同，投票机制便瞬间失灵。这时，我们就需要一位能给每条候选解答打分的裁判——<strong>Verifier</strong>。</p>
+  <p>多数投票还要求答案可以按等价关系归并。整数和选择题选项通常可以直接比较，但修复同一个并发问题可能有多种正确的 Python 实现。此时可以引入验证器（Verifier），按候选的行为或质量进行排序。</p>
 
   <h2 id="s3"><span class="sec-tag">31.3</span>PRM vs ORM 与 Verifier 重排</h2>
-  <p>当 Majority Vote 遇到相关错误陷阱或开放式代码题时，核心思路是引入一个外部打分器（通常是另一个微调过的 LLM，也叫 Reward Model），从 <var>N</var> 条候选中挑出最靠谱的那一条，即 <strong>Best-of-N (BoN)</strong>。对于代码题，最强的 Verifier 就是编译器与单元测试（OpenAI o1 System Card 在部分编程面试评测里甚至直接用 <code>pass@128</code>：只要 128 条里有 1 条跑通题面自带的单元测试就提交）。对于没有现成执行器的数学推理，研究者把神经 Verifier 分为两类（Lightman et al., 2023）：</p>
+  <p>代码候选可以通过编译和单元测试验证。以 OpenAI o1 System Card 中的部分编程评测为例，pass@128 衡量 128 次采样中是否至少有一次通过测试。若任务没有现成的执行器，可以训练模型为候选解答评分。Lightman 等人（2023）比较了两类验证器。</p>
   <ul>
-    <li><strong>Outcome Reward Model (ORM)：</strong>只看完整解法和最终结果，输出一个标量分数 <var>s</var><sub>ORM</sub>(<var>r</var>) ∈ [0, 1]。训练标注便宜，只要比对最终答案对错即可自动贴标签；但缺陷是无法区分“碰巧蒙对的瞎写”与“严谨推导”，且在长链中很难定位究竟哪一步开始跑偏。</li>
-    <li><strong>Process Reward Model (PRM)：</strong>把解答按换行或逻辑切分成 <var>M</var> 个步骤 <code>s<sub>1</sub>, …, s<sub>M</sub></code>，为<strong>每一步</strong>预测正确概率 <var>p</var><sub><var>m</var></sub>。整条路径的得分通常取所有步骤的连乘 <code>∏ p<sub>m</sub></code> 或最小值 <code>min<sub>m</sub> p<sub>m</sub></code>（木桶效应：只要一步错，整条链就废）。在 PRM800K 的人工细粒度标注下，Lightman et al. 发现 PRM 在 MATH 数据集上显著击败了 ORM 与 Majority Vote。</li>
+    <li><strong>结果奖励模型（ORM）</strong>根据完整解答给出一个分数 s<sub>ORM</sub>(r) ∈ [0, 1]。有标准答案时可以自动标注，但只检查结果难以区分正确推导和偶然答对，也难以定位第一个错误步骤。</li>
+    <li><strong>Process Reward Model (PRM)：</strong>把解答按换行或逻辑切分成 <var>M</var> 个步骤 <code>s<sub>1</sub>, …, s<sub>M</sub></code>，为<strong>每一步</strong>预测正确概率 <var>p</var><sub><var>m</var></sub>。整条路径的得分通常取所有步骤的连乘 <code>∏ p<sub>m</sub></code> 或最小值 <code>min<sub>m</sub> p<sub>m</sub></code>（木桶效应：只要一步错，整条链就废）。在 PRM800K 的人工细粒度标注下，Lightman et al. 发现 PRM 在 MATH 数据集上优于 ORM 与 Majority Vote。</li>
   </ul>
 
   <div class="callout detail">
     <div class="callout-title">工程细节：Weighted Majority Vote 与 PRM 的标注瓶颈</div>
-    <p>把 Majority Vote 和 PRM 结合起来，常常比单用任何一个更强——即<strong>加权多数投票（Weighted Majority Vote）</strong>：给每个候选答案累加对应路径的 Verifier 分数 <code>argmax<sub>a</sub> ∑ s(r<sub>i</sub>) · 1[ans(r<sub>i</sub>) = a]</code>。这样既压制了高分孤例的偶然误判，又削弱了大量低质量陷阱错解的票数优势。不过 PRM 的痛点也很现实：人工给每一步打标极其昂贵；后续研究常改用蒙特卡洛 Rollout（从第 <var>m</var> 步继续随机补全多次，用最终答对率当该步软标签）来自动合成过程标签。</p>
+    <p><strong>加权投票（Weighted Majority Vote）</strong>把同一答案对应的多条路径的验证分数相加，再选择总分最高的答案，即 argmax<sub>a</sub> ∑ s(rᵢ) · 1[ans(rᵢ) = a]。它同时利用候选出现频率和验证器的评价。人工标注每一步的成本较高，也可以从第 m 步开始多次采样补全，用最终答对率估计该步的过程标签。</p>
   </div>
 
   <p>有了 PRM 之后，我们甚至不必等整条答案写完再做选择，可以在生成中途用 <strong>Step-level Beam Search</strong> 剪掉低分分支、集中算力拓展高分分支。下表总结了四种经典推理期搜索策略的开销与适用边界：</p>
@@ -156,8 +156,8 @@
         <tr>
           <td><strong>Majority Vote</strong></td>
           <td>否（仅需等价归并）</td>
-          <td>生成 <var>N</var> 条完整路径，并行度极高</td>
-          <td>零额外模型；遇到系统性相关错误会锁死错解，且不适用于开放代码/写作</td>
+          <td>生成 N 条完整路径，可并行采样</td>
+          <td>无需额外模型，受系统性错误影响，要求答案可归并</td>
         </tr>
         <tr>
           <td><strong>Best-of-N (ORM)</strong></td>
@@ -175,7 +175,7 @@
           <td><strong>Step Beam Search</strong></td>
           <td>是（PRM）</td>
           <td>每步保留 <var>B</var> 个束宽，各扩展 <var>k</var> 个候选</td>
-          <td>能及早剪枝、共享 <code>Prefix Caching</code>；但强依赖每步同步与 PRM 校准，实现最重</td>
+          <td>可以提前剪枝并复用前缀缓存，需逐步同步与校准 PRM</td>
         </tr>
       </tbody>
     </table>
@@ -245,7 +245,7 @@
       <rect x="470" y="103" width="110" height="14" fill="#0f6b61" opacity="0.65" rx="3"/>
       <rect x="470" y="122" width="110" height="14" fill="#0f6b61" opacity="0.45" rx="3"/>
       <text x="588" y="95" font-size="10" fill="#2b3c3e" font-family="ui-monospace,monospace">N 条并行解码</text>
-      <text x="588" y="114" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">低延迟 · 吃高吞吐</text>
+      <text x="588" y="114" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">适合批量并行</text>
       <text x="588" y="133" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">彼此不共享纠错信息</text>
 
       <!-- Sequential -->
@@ -268,20 +268,20 @@
     <figcaption><strong>图 31-2　聚合机制对比与 Test-Time Compute 的两条正交轴线。</strong>左图比较了多数投票、ORM 与 PRM 如何从候选推理链中筛选结果；右图展示了并行扩展（靠宽度和 Verifier 提升覆盖）与串行扩展（靠连续修订与回溯突破深度限制）的根本差异。</figcaption>
   </figure>
 
-  <h2 id="s4"><span class="sec-tag">31.4</span>Test-Time Scaling Laws：预算怎么花最划算？</h2>
-  <p>现在你手里只有一笔固定的推理算力（比如总共生成 8,192 个 Token）。你是该让模型写 1 条 8K 的深度长推导，还是并发抽 16 条 512 Token 的短解答来投票？或者更进一步：与其花 4 倍算力给 14B 小模型做 Test-Time Search，不如直接换一个单次前向的 70B 大模型？</p>
-  <p>Snell et al. (2024) 在 <em>Scaling LLM Test-Time Compute Optimally</em> 中给出了一个非常清晰、且至今仍在指导系统设计的结论：<strong>并不存在“放之四海而皆准”的最优分配，最优策略严格取决于题目难度与模型自身能力！</strong></p>
+  <h2 id="s4"><span class="sec-tag">31.4</span>如何分配推理计算预算？</h2>
+  <p>假设输出预算为 8,192 个 Token。是生成一条 8,192 Token 的推导，还是并行生成 16 条各 512 Token 的候选？如果进一步按 FLOPs 比较，还可以考虑让 14B 模型多次搜索，或改用 70B 模型单次生成。</p>
+  <p>Snell 等人（2024）在 <em>Scaling LLM Test-Time Compute Optimally</em> 中发现，合理的分配方式与问题难度和模型本身的能力有关。</p>
   <ul>
-    <li><strong>简单题（模型基本已会）：</strong>第一遍就能大概率写对，盲目做并行 Best-of-N 浪费极大，甚至可能被噪声 PRM 选歪；<strong>串行小幅修订（Sequential Revision）</strong>往往最省钱，甚至可以提前停止。</li>
-    <li><strong>中等题（偶尔卡壳或算错）：</strong><code>pass@1</code> 偏低但 <code>pass@8</code> 很高，模型“其实会做，只是手滑”。此时<strong>并行采样 + PRM/Verifier 重排</strong>效率最高，远比死磕一条路划算。</li>
-    <li><strong>困难题（缺乏关键洞察）：</strong>如果单条短链根本走不到破题点（<code>pass@16 ≈ 0</code>），纯并行 Best-of-N 再多倍也只是原地打转。此时必须分配足够的<strong>串行深度</strong>让模型反复探索和回溯；如果小模型即便给足深度也完全碰不到正解，那在 FLOPs 账本上就应该老老实实<strong>换成更大的 Base Model</strong>。</li>
+    <li><strong>较简单的问题</strong>单次答对率已经很高。多次采样的收益可能有限，验证器偶尔还会选错。可以先尝试少量修订或提前结束。</li>
+    <li><strong>中等难度的问题</strong>可能有较低的 pass@1 和较高的 pass@8。此时并行采样有机会覆盖正确解法，再由 PRM 或其他验证器排序。</li>
+    <li><strong>较难的问题</strong>若短路径的 pass@16 接近 0，重复短采样的收益也可能很低。可以增加单条路径的深度，尝试中间检查和修订。若仍难以得到正确候选，再比较更大基础模型的效果与成本。</li>
   </ul>
-  <p>在实际部署中，Snell et al. 指出，采用按难度自适应分配（compute-optimal）的策略，在同等性能下可以比盲目 Best-of-N 节省约 4 倍以上的推理算力；在简单到中等难度区间，小模型配足 Test-Time Compute 甚至能打败参数量高出 14 倍、但只做单次生成的预训练大模型。2025 年的前沿推理系统已经开始把两条轴线拧在一起——例如 OpenAI o1 主打通过 RL 学出的超长串行思维链，而 2025 年 8 月发布的 <strong>Gemini 2.5 Deep Think</strong>（Sparse MoE，支持 1M Context Window 与最高 192K 输出）则明确结合了 <strong>parallel thinking</strong> 与 RL，在一次推理里同时检验多条假设再综合收束。</p>
+  <p>在 Snell 等人的部分实验中，按难度分配预算达到相近表现时，所需推理算力可降至固定 Best-of-N 策略的约四分之一。在较简单及中等难度的任务上，小模型增加推理计算后也可能优于参数量为其 14 倍、只生成一次的模型。实际系统可以结合这两个方向。例如，OpenAI o1 利用强化学习训练较长的串行推理，Gemini 2.5 Deep Think 则结合并行探索和强化学习比较多种候选假设。</p>
 
   <section class="widget" id="c31-demo1">
     <span class="widget-kicker">交互实验 · 31.1</span>
-    <h3>推理预算分配器：固定 Token 预算下的并行 vs 串行博弈</h3>
-    <p class="widget-desc">固定总输出预算 <var>B</var>，切换题目难度并拖动<strong>相关错误系数 <var>ρ</var></strong>。观察当 <var>ρ</var> 升高时，16 次 Majority Vote 如何在难题上反而跌破单次 <code>pass@1</code>，把同一个错误答案投得更稳。</p>
+    <h3>固定 Token 预算下的并行采样与串行修订</h3>
+    <p class="widget-desc">保持总输出预算 B 不变，选择题目难度并调整相关错误系数 ρ。观察单个错误答案的得票率何时超过正确答案，以及 Maj@16 何时低于单次 pass@1。</p>
     <div class="widget-controls">
       <div class="c31-ctrl-block">
         <span>总 Token 预算 <var>B</var></span>
@@ -313,37 +313,37 @@
       <div class="stat-card"><small>最高最终准确率</small><strong id="c31-st-acc">—</strong></div>
       <div class="stat-card" id="c31-st-trap-card"><small>Maj@16 陷阱错解得票期望</small><strong id="c31-st-trap">—</strong></div>
     </div>
-    <p class="widget-note">注：本演示为教学示意模型。单条正确率 <code>p(L)</code> 随单链长度 <code>L = B/N</code> 对数饱和（难题需要更长草稿才能突破截断）；当采样出错时，比例 <code>0.12 + 0.82ρ</code> 落入同一陷阱错解，其余分散到 6 个独立错解，Majority Vote 胜率按精确多项式遍历计算，Verifier (BoN) 另考虑随 <var>ρ</var> 略有下降的判别精度。</p>
+    <p class="widget-note">本演示采用简化模型。单条回答正确率 <code>p(L)</code> 随推理长度 <code>L = B/N</code> 按对数趋势逐渐趋于饱和，较难的问题通常需要更长的推理过程。假设错误样本中有 <code>0.12 + 0.82ρ</code> 的比例给出同一个错误答案，其余分散到 6 个独立的错误答案。演示枚举多项分布的各种结果，计算 Majority Vote 的胜率。Verifier（BoN）的判别准确率则设为随 <var>ρ</var> 略微下降。</p>
   </section>
 
   <div class="callout paper">
-    <div class="callout-title">承上启下：Prompt 与外部裁判的天花板</div>
-    <p>这一章我们全程没有改动过一个参数。但它立刻暴露了两个硬伤：第一，普通模型不会在串行长链里<strong>自发</strong>验算、承认错误并回头重来——你用 Prompt 催它“再仔细想想”，它常常只是把错话换个说法再写一遍；第二，外部 PRM 训练成本高昂，还可能被大模型钻空子。有没有办法跳过人工写草稿和 PRM，让模型自己在海量试错中直接学会这套“深度思考 + 自我纠错”的本能？这就是下一章 <strong>RLVR 与 GRPO</strong> 要掀起的革命。</p>
+    <div class="callout-title">提示与外部验证的局限</div>
+    <p>本章的策略保持模型权重不变。要求模型重新检查，有时只能得到同一错误的另一种表述。外部 PRM 需要标注和训练，也可能出现评分偏差。下一章讨论能否利用数学答案、单元测试等可验证结果，直接训练模型改善推理与修正行为。</p>
   </div>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>CoT 的本质是外接草稿纸：</strong>它把固定深度 <var>L</var> 的单步前向扩展为 <var>O</var>(<var>T</var>·<var>L</var>) 的串行计算，用生成 Token 数与 <code>KV Cache</code> 换取推理深度。</li>
-      <li><strong>Self-Consistency 怕的不是错得多，而是错得一样：</strong>在独立分散错误下，即使 <code>pass@1 &lt; 50%</code>，多数投票也能逼近 100%；但若单个系统性陷阱错解的概率超过正解，增大 <var>N</var> 只会把错解锁死。</li>
-      <li><strong>ORM 看结果，PRM 看过程：</strong>ORM 易标注但难抓“错步蒙对”；PRM 逐步打分更适合 Best-of-N 与 Beam Search 剪枝，但过程标注代价高。</li>
-      <li><strong>Test-Time Scaling 必须按难度配比：</strong>简单题宜省算力或轻量串行修订，中等题适合并行采样 + Verifier 重排，难题必须保证足够的串行深度或直接升级更大的 Base Model。</li>
+      <li><strong>CoT</strong>把中间结果写入序列，让后续计算能使用已有结果。生成 T 个中间 Token 时，串行计算深度约为 O(T · L)，计算量和缓存需求也增加。</li>
+      <li><strong>Self-Consistency</strong>按候选答案的出现次数投票。当错误较分散时，单次正确率低于 50% 仍可能受益。若一个错误答案比正确答案更常见，增加采样次数可能降低准确率。</li>
+      <li><strong>ORM 与 PRM</strong>分别评价完整解答和中间步骤。过程奖励可用于提前剪枝，但标注与校准的成本更高。</li>
+      <li><strong>推理预算</strong>应结合题目难度、候选覆盖率和验证器质量，选择提前停止、串行修订、并行采样或更大的模型。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 某道开放数学题，模型单次答对概率是 35%，但有 45% 的概率掉进同一个符号错误得出错解 B，其余 20% 均匀分散在 10 个不同错解上。如果无限增大 Self-Consistency 的采样数 N，准确率会趋近于多少？如何打破这个僵局？</summary>
-      <div class="q-ans">会趋近于 <strong>0%</strong>，因为错解 B 的期望得票率（45%）严格高于正解（35%），大数定律会让 B 几乎必然胜出。打破僵局的方法包括：① 引入外部 Verifier（PRM/ORM 或代码执行器）做 Best-of-N / 加权多数投票；② 混合不同 Prompt 角度或不同模型（降低错误相关性 <var>ρ</var>）；③ 切换到支持自我反思验算的串行长推理模型。</div>
+      <summary>1. 对一道数学题，模型单次答对的概率为 35%，有 45% 的概率因同一个符号错误得到答案 B，其余 20% 均匀分布在 10 个不同的错误答案上。若独立采样，随着 Self-Consistency 的采样数 N 趋于无穷，多数投票的准确率趋近于多少？怎样改善结果？</summary>
+      <div class="q-ans">准确率趋近于 <strong>0%</strong>。根据大数定律，答案 B 的得票率趋近于 45%，高于正确答案的 35%，因此 B 几乎必然获得最多票数。可以引入外部 Verifier（PRM、ORM 或代码执行器）进行 Best-of-N 选择或加权投票，也可以混合不同的 Prompt 或模型，降低错误相关性 <var>ρ</var>。另一种方法是让模型在更长的串行推理中检查计算步骤。</div>
     </details>
     <details>
       <summary>2. 在同一套 16 次采样结果里，能不能出现 <code>pass@16 = 95%</code> 但 <code>cons@16 = 30%</code>？这向算法工程师传递了什么信号？</summary>
-      <div class="q-ans">完全可能。这说明模型<strong>具备解出该题的潜在知识与推理能力</strong>，但它的正确路径概率太低，或者存在一个很强的干扰错解压过了正解。此时继续盲目加大预训练未必最划算，更立竿见影的方向是：训练一个更准的 Verifier 来重排（短期），或通过下一章的 RLVR 把原本藏在 <code>pass@16</code> 里的好路径推到 <code>pass@1</code>（长期）。</div>
+      <div class="q-ans">可能。在一组测试题上，pass@16 较高说明多数题在 16 条候选中至少有一条正确答案。cons@16 较低说明得票最多的答案经常出错。可以检查错误是否集中在同一种解法，评估验证器重排，或通过 RLVR 提高正确解法的生成概率。</div>
     </details>
     <details>
       <summary>3. 相比 1 次 8,192 Token 的串行推理，16 次 512 Token 的并行采样生成了完全相同的 Token 总数，为什么线上系统的端到端延迟（Latency）通常差了一个数量级？</summary>
-      <div class="q-ans">16 条 512 Token 路径可以在 GPU 上组成一个 Batch 并行解码，只需走 <strong>512 步</strong>串行 <code>Decode</code>，而且每步的 <code>KV Cache</code> 长度最多只有 512，同时提高了权重读取的 Arithmetic Intensity；而 1 条 8,192 Token 的串行推理必须老老实实走完 <strong>8,192 步</strong>（步数是 16 倍），且随着序列变长，每步 <code>Self-Attention</code> 读出的 <code>KV Cache</code> 体积还在不断增大。</div>
+      <div class="q-ans">16 条 512 Token 路径可以在 GPU 上组成一个 Batch 并行解码，只需走 <strong>512 步</strong>串行 <code>Decode</code>，而且每步的 <code>KV Cache</code> 长度最多只有 512，同时提高了权重读取的 Arithmetic Intensity；而 1 条 8,192 Token 的串行推理需要依次完成 <strong>8,192 步</strong>（步数是 16 倍），且随着序列变长，每步 <code>Self-Attention</code> 读出的 <code>KV Cache</code> 体积还在不断增大。</div>
     </details>
   </div>
 
@@ -458,7 +458,7 @@
       const cls = 'c31-strat' + (isBest ? ' is-best' : '') + (isTrap ? ' is-trap' : '');
       const badge = isBest
         ? '<span class="c31-badge best">当前最优</span>'
-        : (isTrap ? '<span class="c31-badge trap">错解锁死</span>' : '');
+        : (isTrap ? '<span class="c31-badge trap">错误答案占优</span>' : '');
       return `
         <div class="${cls}">
           <div class="c31-head">
@@ -483,11 +483,11 @@
     if (maj16.pTrap > maj16.p1 && maj16.eff < maj16.p1) {
       trapCard.classList.add('warn');
       alertBox.hidden = false;
-      alertBox.textContent = `⚠ 相关错误警报：在 Maj@16 下，单个陷阱错解的期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）！多数投票不仅没有提分，反而把准确率压低到 ${fmtPct(maj16.eff)}（低于单次 ${fmtPct(maj16.p1)}）。`;
+      alertBox.textContent = `在 Maj@16 下，单个错误答案的期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）。多数投票的准确率为 ${fmtPct(maj16.eff)}（低于单次 ${fmtPct(maj16.p1)}）。`;
     } else if (maj16.pTrap > maj16.p1) {
       trapCard.classList.add('warn');
       alertBox.hidden = false;
-      alertBox.textContent = `⚠ 陷阱预警：在 Maj@16 下，单个陷阱错解期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）。继续增大 ρ 或 N，多数投票将加速锁死该错误答案！`;
+      alertBox.textContent = `在 Maj@16 下，单个错误答案的期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）。若这种分布保持不变，增加采样次数可能使投票更倾向于该错误答案。`;
     } else {
       trapCard.classList.remove('warn');
       alertBox.hidden = true;

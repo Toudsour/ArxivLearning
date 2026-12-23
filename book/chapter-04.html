@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 04 章　组装 Transformer Block：Residual、LayerNorm 与 FFN · 从 GPT-2 到前沿 LLM</title>
+<title>第 04 章　Transformer Block 的组成与计算顺序 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c04-split {
@@ -84,9 +84,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 04 章</div>
-    <h1>组装 Transformer Block：Residual、LayerNorm 与 FFN</h1>
-    <p class="lead-q"><strong>核心问题：</strong>单靠 Self-Attention 够吗？把几十层网络叠在一起时，为什么信号与梯度不会越传越乱？</p>
-    <p class="ch-intro">上一章的 Multi-Head Attention (MHA) 让不同位置的 Token 学会了彼此交换信息，但它本质上只是对历史 <code>V</code> 向量的加权平均，缺少逐位置的非线性“消化”与知识存储能力。这一章我们把 Residual Connection、LayerNorm 和 Feed-Forward Network (FFN) 拼成一个完整的 Decoder Block，再把 <var>L</var> 层叠起来、接上输出头，得到一台货真价实的 GPT-2。</p>
+    <h1>Transformer Block 的组成与计算顺序</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Attention、FFN、残差连接与归一化如何配合，使信息和梯度能在多层网络中传递？</p>
+    <p class="ch-intro">第 03 章的 Multi-Head Attention（MHA）让每个位置都能汇总上文信息。接下来，模型还需要逐位置变换这些特征，并在多层网络中稳定传递信号和梯度。本章把 MHA、前馈网络（FFN）、残差连接和 LayerNorm 组合成 Decoder Block，最后接上输出头，计算 GPT-2 的参数量。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 02–03 章</b></span>
@@ -95,16 +95,16 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">04.1</span>Residual Connection：给梯度修一条高速公路</h2>
-  <p>先设想一个残酷的实验：把 12 个甚至 48 个神经网络层直接首尾相连，写成 <code>x<sub>l+1</sub> = F<sub>l</sub>(x<sub>l</sub>)</code>。正向传播时，输入信号每经过一层就被矩阵乘法和非线性扭曲一次；反向传播时，根据链式法则，损失函数 <var>ℒ</var> 对第一层输入的梯度等于所有层局部雅可比矩阵的连乘：</p>
+  <h2 id="s1"><span class="sec-tag">04.1</span>Residual Connection 与梯度传递</h2>
+  <p>假设将 12 个甚至 48 个神经网络层直接首尾相连，写成 <code>x<sub>l+1</sub> = F<sub>l</sub>(x<sub>l</sub>)</code>。正向传播时，输入信号每经过一层就被矩阵乘法和非线性扭曲一次；反向传播时，根据链式法则，损失函数 <var>ℒ</var> 对第一层输入的梯度等于所有层局部雅可比矩阵的连乘：</p>
   <div class="eq">
     <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub>0</sub></span></span>
     = <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub><var>L</var></sub></span></span>
     · ∏<sub><var>l</var>=0</sub><sup><var>L</var>−1</sup>
     <span class="frac"><span>∂<var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)</span><span>∂<var>x</var><sub><var>l</var></sub></span></span>
-    <span class="eq-note">只要每层平均缩放因子是 0.8，连乘 48 层后只剩 0.8<sup>48</sup> ≈ 2.2 × 10<sup>−5</sup>；若是 1.2，则暴涨到 6,319。</span>
+    <span class="eq-note">以标量为例，若每层的缩放因子都为 0.8，连乘 48 层后只剩 0.8<sup>48</sup> ≈ 2.2 × 10<sup>−5</sup>；若是 1.2，则增至约 6,319。</span>
   </div>
-  <p>2015 年 ResNet 给出的解法简单得惊人：不要让每一层直接“重写”整个表示，而是让它学习一个<strong>增量（Residual，残差）</strong>，叠加回原始输入上。把这个递推式一路展开，就能看到深度网络的真正秘密：</p>
+  <p>ResNet（2015）让每层学习相对输入的变化量，即残差（Residual），再将变化量与输入相加。将这个递推式展开，可以看到输入在前向传播和反向传播中都保留了一条直接路径。</p>
   <div class="eq">
     <var>x</var><sub><var>l</var>+1</sub> = <var>x</var><sub><var>l</var></sub> + <var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)
     &nbsp;&nbsp;⇒&nbsp;&nbsp;
@@ -116,17 +116,17 @@
     · <span class="hl-a">( <var>I</var></span> + ∑<sub><var>l</var>=0</sub><sup><var>L</var>−1</sup> <span class="frac"><span>∂<var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)</span><span>∂<var>x</var><sub><var>l</var></sub></span></span> <span class="hl-a">)</span>
     <span class="eq-note">多出来的单位矩阵 <var>I</var> 就是一条无损直通车道：哪怕所有子层的梯度暂时都很小，误差信号依然能原封不动地直达最底层 Embedding。</span>
   </div>
-  <p>在现代 Transformer 的可解释性视角里，大家更喜欢把这条贯通全网的加法主干称为 <strong>Residual Stream（残差流）</strong>。你可以把它想象成一条多车道的高速总线（或一张共享草稿纸），每个 Token 在第 <var>t</var> 个位置拥有一条专属的 <var>C</var> 维向量车道。MHA 和 FFN 就像是依次挂在总线两侧的工作站：它们先从总线上“读出”当前状态，算出一份小修正，再通过 <code>+</code> 号“写回”总线。</p>
+  <p>在 Transformer 中，跨层传递并持续累加子层输出的表示称为<strong>残差流（Residual Stream）</strong>。每个 Token 在位置 <var>t</var> 对应一个 <var>C</var> 维向量。MHA 和 FFN 分别读取当前表示，计算需要补充的特征，再将结果加回残差流。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉 · 为什么残差流也需要控制增量大小？</div>
-    <p>Residual Connection 解决了梯度消失，却悄悄埋下了一个反向隐患：<strong>前向方差会随深度线性累加</strong>。假设初始 Embedding 和每个子层输出彼此近似独立、方差都是 1，那么经过 <var>L</var> 个 Block（共 2<var>L</var> 个子层：Attention 和 FFN 各一个）后，残差流的方差会膨胀到 1 + 2<var>L</var>，标准差变成 √(1 + 2<var>L</var>)。对于 48 层的 GPT-2 XL，信号幅度会无端放大近 10 倍。我们在本节末尾（04.4）会看到 GPT-2 是如何用 <code>1/√(2L)</code> 初始化精准化解这一问题的。</p>
+    <div class="callout-title">为什么要控制残差分支的增量？</div>
+    <p>残差连接有助于传递梯度，但也要考虑前向传播中方差的变化。在一些简化假设下，<strong>前向方差会随深度线性累加</strong>。假设初始 Embedding 和每个子层输出彼此近似独立、方差都是 1，那么经过 <var>L</var> 个 Block（共 2<var>L</var> 个子层：Attention 和 FFN 各一个）后，残差流的方差增至 1 + 2<var>L</var>，标准差变成 √(1 + 2<var>L</var>)。对于 48 层的 GPT-2 XL，在这个例子中，标准差约为初始值的 10 倍。第 04.4 节会介绍 GPT-2 如何用 <code>1/√(2L)</code> 缩放输出投影的初始化标准差。</p>
   </div>
 
-  <p>还有一个工程前提必须记住：加法 <code>x + F(x)</code> 要求输入和输出拥有<strong>完全相同的张量形状</strong> <code>[B, T, C]</code>。所以整个 Transformer 主干里，无论内部把维度拆成多少个头、还是把 FFN 扩宽多少倍，跨出子层边界时都会严格投影回宽度 <var>C</var>（即 <code>d_model</code> 或 <code>n_embd</code>）。</p>
+  <p>实现时要注意，加法 <code>x + F(x)</code> 要求输入和输出拥有<strong>完全相同的张量形状</strong> <code>[B, T, C]</code>。所以整个 Transformer 主干里，无论内部把维度拆成多少个头、还是把 FFN 扩宽多少倍，跨出子层边界时都会严格投影回宽度 <var>C</var>（即 <code>d_model</code> 或 <code>n_embd</code>）。</p>
 
-  <h2 id="s2"><span class="sec-tag">04.2</span>Pre-LN vs Post-LN：LayerNorm 挪一步，稳定一大截</h2>
-  <p>即使有了 Residual Connection，如果某几个子层的权重突然变大，激活值的尺度仍会在层间漂移，导致后续 Softmax 和矩阵乘法梯度剧烈震荡。Transformer 引入 <strong>Layer Normalization (LayerNorm)</strong> 来稳住每个 Token 向量的数值分布。</p>
+  <h2 id="s2"><span class="sec-tag">04.2</span>Pre-LN 与 Post-LN 的归一化位置</h2>
+  <p>即使使用残差连接，不同子层的激活值仍可能有不同的尺度，影响后续的注意力分数与梯度。Transformer 使用 Layer Normalization（LayerNorm）调整每个 Token 的特征分布。</p>
   <p>给定批次中单个位置的一个 Token 向量 <code>x ∈ ℝ<sup>C</sup></code>，LayerNorm <strong>只沿着特征维 <var>C</var></strong> 计算均值与方差，将其标准化为均值 0、方差 1，再乘上可学习的缩放向量 <code>γ ∈ ℝ<sup>C</sup></code>（初始化为 1）并加上偏移向量 <code>β ∈ ℝ<sup>C</sup></code>（初始化为 0）：</p>
   <div class="eq">
     <var>μ</var> = <span class="frac"><span>1</span><span><var>C</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>C</var></sup> <var>x</var><sub><var>i</var></sub>, &nbsp;&nbsp;
@@ -134,11 +134,11 @@
     LayerNorm(<var>x</var>) = <var>γ</var> ⊙ <span class="frac"><span><var>x</var> − <var>μ</var></span><span>√(<var>σ</var><sup>2</sup> + <var>ε</var>)</span></span> + <var>β</var>
     <span class="eq-note">其中 <var>ε</var> 通常取 10<sup>−5</sup>，防止方差为 0 时出现除零。单个 LayerNorm 仅含 2<var>C</var> 个可学习参数（<var>γ</var> 与 <var>β</var>）。</span>
   </div>
-  <p>为什么语言模型用 LayerNorm 而不用计算机视觉常见的 BatchNorm？因为 BatchNorm 需要跨样本（沿 <var>B</var> 维）统计均值和方差：在文本里，不同句子的长度参差不齐，语言模型梯度噪声极大且单卡 Micro-batch 往往很小，更重要的是推理 Decode 阶段每次只送入 1 个 Token——如果依赖 Batch 统计量，训练与推理行为就会割裂。而 LayerNorm 对每个 Token 完全独立，既不泄露同批其他样本的信息，也绝不会偷看未来 Token。</p>
+  <p>BatchNorm 需要跨样本估计均值和方差。语言模型的输入长度常常不同，单卡 Micro-batch 也可能较小，统计量容易受批次组成影响。LayerNorm 只沿单个 Token 的特征维度计算，不依赖其他样本或未来位置。</p>
   <p><strong>手算一次 LayerNorm：</strong>假设 <code>C = 4</code>，某个 Token 向量是 <code>x = [2.0, 4.0, 4.0, 6.0]</code>，初始 <code>γ = [1, 1, 1, 1]</code>、<code>β = [0, 0, 0, 0]</code>（忽略极小的 <code>ε = 10<sup>−5</sup></code>）。先算均值 <code>μ = (2+4+4+6)/4 = 4.0</code>；再算方差 <code>σ² = ((−2)² + 0² + 0² + 2²)/4 = 2.0</code>，标准差 <code>σ = √2 ≈ 1.414</code>；归一化后得到 <code>y ≈ [−1.414, 0.000, 0.000, +1.414]</code>。无论原向量整体平移还是放大 100 倍，输出都被拉回同一尺度，而 <code>γ</code> 和 <code>β</code> 允许网络在需要时再恢复表达自由度。</p>
 
-  <h3 id="s2-1">把 LayerNorm 放哪儿？</h3>
-  <p>2017 年原始 Transformer 采用 <strong>Post-LN</strong>（先相加再归一化），而 2019 年 GPT-2 借鉴了 Pre-Activation ResNet，做了一个看似微小、实则改变整个 LLM 历史的改动——把 LayerNorm 移到每个子层的输入端，称为 <strong>Pre-LN</strong>：</p>
+  <h3 id="s2-1">归一化放在残差相加之前还是之后？</h3>
+  <p>原始 Transformer（2017）在残差相加后进行归一化，称为<strong>Post-LN</strong>。GPT-2（2019）借鉴 Pre-Activation ResNet 的思路，把归一化移到每个子层的输入端，称为<strong>Pre-LN</strong>。</p>
   <div class="eq">
     Post-LN（2017）：<var>x</var>′ = LN(<var>x</var> + Sublayer(<var>x</var>))
     &nbsp;&nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;&nbsp;
@@ -190,7 +190,7 @@
       <line x1="185" y1="72" x2="185" y2="60" stroke="#a64624" stroke-width="1.8"/>
       <!-- Annotation -->
       <rect x="260" y="70" width="88" height="36" rx="4" fill="#ffffff" stroke="#e1b8a6"/>
-      <text x="304" y="85" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="-apple-system, sans-serif">拦在主干上！</text>
+      <text x="304" y="85" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="-apple-system, sans-serif">经过归一化</text>
       <text x="304" y="99" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">每层缩放梯度</text>
       <text x="185" y="291" text-anchor="middle" font-size="10.5" fill="#7c3015" font-family="-apple-system, sans-serif">强依赖 Warmup，深层极易梯度失衡</text>
 
@@ -230,28 +230,28 @@
       <text x="578" y="80" text-anchor="middle" font-size="10" fill="#0a4f47" font-family="-apple-system, sans-serif">末尾需额外加 Final LN</text>
       <text x="555" y="291" text-anchor="middle" font-size="10.5" fill="#0a4f47" font-family="-apple-system, sans-serif">梯度跨层平稳，百层模型也能稳定收敛</text>
     </svg>
-    <figcaption><strong>图 4-1：Post-LN 与 Pre-LN 的残差通路对比。</strong>Post-LN 把 LayerNorm 卡在加法之后的“主干收费站”上，反向传播每过一层都要除以该层激活的标准差；Pre-LN 把 LayerNorm 挪到支路入口，让绿色主干彻底保持“纯加法直通”。<a class="fig-src" href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">查看 GPT-2 原文 PDF ↗</a></figcaption>
+    <figcaption><strong>图 4-1　Post-LN 与 Pre-LN 的残差路径。</strong>Post-LN 的梯度依次经过各层归一化操作。Pre-LN 在分支入口进行归一化，图中的绿色路径只经过加法节点。<a class="fig-src" href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">查看 GPT-2 原文 PDF ↗</a></figcaption>
   </figure>
 
-  <p>Xiong 等人（2020）从理论上证明了这两者的本质差距：在初始化阶段，Post-LN 靠近输出端的梯度显著大于靠近输入端的梯度，若不做极小学习率的 Warmup，深层 Post-LN 几乎立刻发散；而 Pre-LN 让各层梯度尺度保持一致且与总深度几乎无关，训练稳定性大幅跃升。唯一需要补上的“收尾”是：因为 Pre-LN 最后一个 Block 的输出是未经归一化的累加法结果，GPT-2 必须在第 <var>L</var> 层之后额外追加一层 <strong>Final LayerNorm（<code>ln_f</code>）</strong>，再送入输出头。</p>
+  <p>Xiong 等人（2020）的分析表明，初始化时 Post-LN 靠近输出端的梯度可能较大，因此对初始学习率和 Warmup 较敏感。Pre-LN 的层间梯度尺度通常更接近，便于稳定训练。由于最后一个 Block 输出的是累加后的残差流，GPT-2 在输出头之前还会应用一次<strong>Final LayerNorm（<code>ln_f</code>）</strong>。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文注记 · Pre-LN 并非毫无代价</div>
-    <p>后来人们发现，Pre-LN 在极深网络里也有一个小缺点：随着层数加深，残差流本身的范数 ‖<var>x</var><sub><var>l</var></sub>‖ 越来越大，导致深层新写入的子层增量占比变小，偶尔出现“深层表示退化”。这也是为什么第 02 篇（第 07 章）会在 Pre-LN 基础上继续引入 RMSNorm、QK-Norm，乃至第 10 篇（第 43 章）进一步重构残差深度通路的原因。</p>
+    <div class="callout-title">深层 Pre-LN 中的残差增量</div>
+    <p>在 Pre-LN 网络中，随着层数增加，残差流本身的范数 ‖<var>x</var><sub><var>l</var></sub>‖ 越来越大，导致深层新写入的子层增量占比变小，偶尔出现“深层表示退化”。第 07 章讨论 RMSNorm、QK-Norm 等归一化方法，第 43 章进一步分析如何调整层间的残差连接。</p>
   </div>
 
-  <h2 id="s3"><span class="sec-tag">04.3</span>FFN 与 GELU 激活函数：模型的“键值知识库”</h2>
-  <p>经过 MHA 之后，每个 Token 已经从前文收集齐了所需的上下文线索。接下来，它进入 Block 的第二个子层——<strong>Feed-Forward Network (FFN)</strong>（在 GPT-2 源码里叫 <code>MLP</code>）。它是一个两层全连接网络，对序列里的<strong>每一个位置独立执行完全相同的变换</strong>，Token 之间此时零交流：</p>
+  <h2 id="s3"><span class="sec-tag">04.3</span>FFN 与 GELU 激活函数</h2>
+  <p>MHA 汇总不同位置的信息后，Feed-Forward Network（FFN，在 GPT-2 源码中称为 MLP）对各位置分别做非线性变换。所有位置共享同一组全连接层参数，这一步不混合不同位置的特征。</p>
   <div class="eq">
     FFN(<var>x</var>) = GELU(<var>x</var><var>W</var><sub>1</sub> + <var>b</var><sub>1</sub>)<var>W</var><sub>2</sub> + <var>b</var><sub>2</sub>
     <span class="eq-note">形状变化：[B, T, C] → 升维到 [B, T, 4C] → 逐元素 GELU → 降维回 [B, T, C]。其中 W<sub>1</sub> ∈ ℝ<sup>C×4C</sup>，W<sub>2</sub> ∈ ℝ<sup>4C×C</sup>。</span>
   </div>
-  <p>注意一个经常让初学者意外的事实：虽然 Transformer 以 Attention 闻名，但在参数量上 <strong>FFN 才是绝对主力</strong>！每个 Block 里，MHA 的权重与偏置合计 <code>4C² + 4C</code>，而 FFN 合计 <code>8C² + 5C</code>——FFN 独占了单个 Block 约 <strong>2/3</strong> 的参数与绝大多数计算量。</p>
-  <p>既然 FFN 不做跨词交流，它把这么多参数花在了哪里？Geva 等人（2021）给出了一个极其直观的解释：<strong>把 FFN 看成一座键值记忆库（Key-Value Memory）</strong>。把 <code>W<sub>1</sub></code> 的每一列看作一个“模式键（Key）”<code>k<sub>j</sub></code>，把 <code>W<sub>2</sub></code> 的每一行看作对应的“知识值（Value）”<code>v<sub>j</sub></code>：</p>
+  <p>GPT-2 的每个 Block 中，MHA 的权重与偏置共计 <code>4C² + 4C</code> 个参数，FFN 共计 <code>8C² + 5C</code> 个参数。因此 FFN 约占单个 Block 参数量的<strong>三分之二</strong>。</p>
+  <p>如何理解这些参数的作用？Geva 等人（2021）提出，可以把 FFN 看作<strong>键值记忆库（Key-Value Memory）</strong>。把 <code>W<sub>1</sub></code> 的每一列看作一个“模式键（Key）”<code>k<sub>j</sub></code>，把 <code>W<sub>2</sub></code> 的每一行看作对应的“知识值（Value）”<code>v<sub>j</sub></code>：</p>
   <div class="eq">
     FFN(<var>x</var>) = ∑<sub><var>j</var>=1</sub><sup>4<var>C</var></sup> GELU(<var>x</var> · <var>k</var><sub><var>j</var></sub> + <var>b</var><sub>1,<var>j</var></sub>) · <var>v</var><sub><var>j</var></sub> + <var>b</var><sub>2</sub>
   </div>
-  <p>当残差流里出现“The Eiffel Tower is located in”这样的语义特征时，<code>x · k<sub>j</sub></code> 会激活专门负责“法国地标”的少数几个神经元，随后对应的 <code>v<sub>j</sub></code> 就把指向“Paris”的方向向量叠加进残差流。某种意义上，<strong>Attention 负责“把线索搬到一起”，FFN 负责“查表、推理并写出结论”</strong>。</p>
+  <p>以“The Eiffel Tower is located in”为例。在这种解释下，输入与某些模式键的匹配分数 <code>x · k<sub>j</sub></code> 较高，对应的值向量 <code>v<sub>j</sub></code> 就可能增加后续预测“Paris”的概率。这个例子说明了<strong>上下文汇总与逐位置特征变换</strong>如何配合。</p>
 
   <h3 id="s3-1">为什么用 GELU 而不是 ReLU？</h3>
   <p>2017 年原始 Transformer 使用的是 <code>ReLU(x) = max(0, x)</code>，GPT-2（沿用 GPT-1）则换成了 Hendrycks 与 Gimpel（2016）提出的 <strong>Gaussian Error Linear Unit (GELU)</strong>：</p>
@@ -259,7 +259,7 @@
     GELU(<var>x</var>) = <var>x</var> · Φ(<var>x</var>) ≈ 0.5<var>x</var> · (1 + tanh[√(<span class="frac"><span>2</span><span><var>π</var></span></span>)(<var>x</var> + 0.044715<var>x</var><sup>3</sup>)])
     <span class="eq-note">Φ(<var>x</var>) 是标准正态分布的累积分布函数。右式是 GPT-2 / 早期 PyTorch 为加速计算采用的 <code>tanh</code> 近似，与精确值误差小于 10<sup>−4</sup>。</span>
   </div>
-  <p>ReLU 像一刀切的硬开关：只要输入 <code>x &lt; 0</code>，输出和梯度瞬间清零；一旦某个神经元长期落入负半区，就再也收不到梯度（所谓 “Dead ReLU”）。而且 ReLU 在 <code>x = 0</code> 处有一个尖锐的不可导折点。GELU 则按输入落在标准正态分布左尾的概率平滑地“打折”：你可以把它理解成一种<strong>确定性的、按数值大小自适应的 Dropout</strong>——正数越大越完整保留（<code>GELU(2) ≈ 1.955</code>），负数越深越接近 0（<code>GELU(−2) ≈ −0.046</code>），但在 <code>(−2, 0)</code> 这段微弱负值区保留了一条平滑的小凹谷（最低点在 <code>x ≈ −0.75</code>，值约 <code>−0.170</code>），在 <code>x = 0</code> 处光滑可导且导数恰好为 <code>0.5</code>，让梯度在零点附近过渡得柔和得多。</p>
+  <p>ReLU 在 <code>x &lt; 0</code> 时的输出和导数都为 0。若一个神经元的输入长期为负，参数就难以通过这条路径更新（Dead ReLU）。ReLU 在零点也不可导。GELU 用标准正态分布的累积分布函数对输入进行平滑缩放。例如 <code>GELU(2) ≈ 1.955</code>，<code>GELU(−2) ≈ −0.046</code>。它在 <code>x ≈ −0.75</code> 附近取得约 <code>−0.170</code> 的最小值，在 <code>x = 0</code> 处的导数为 <code>0.5</code>。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 724 268" width="724" height="268" role="img" aria-label="GELU 与 ReLU 函数值及导数曲线对比">
@@ -329,29 +329,29 @@
       <text x="488" y="220" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">小负区仍有微弱梯度</text>
       <text x="362" y="260" text-anchor="middle" font-size="10.5" fill="#526365" font-family="-apple-system, sans-serif">横轴为输入 x ∈ [−3, 3]；ReLU 导数在 x = 0 处发生 0 → 1 阶跃，GELU 处处光滑可导</text>
     </svg>
-    <figcaption><strong>图 4-2：GELU 与 ReLU 及其导数对比。</strong>ReLU 在负半轴彻底截断，而 GELU 在 <code>x ∈ (−2, 0)</code> 允许少量非零负激活（极小值约 −0.17）与平滑梯度回流，显著缓解了深层 FFN 神经元“死亡”问题。</figcaption>
+    <figcaption><strong>图 4-2　GELU、ReLU 及其导数。</strong>ReLU 在负半轴的输出为零。GELU 在零点附近保留较小的负激活，导数随输入连续变化。</figcaption>
   </figure>
 
   <h2 id="s4"><span class="sec-tag">04.4</span>输出头、Weight Tying 与 GPT-2 参数手算</h2>
-  <p>把 <var>L</var> 个完全相同的 Pre-LN Decoder Block 串联后，数据流经最后两站就能输出下一个词的预测：</p>
+  <p>堆叠 <var>L</var> 个 Pre-LN Decoder Block 后，还需要两步计算才能得到词表中每个 Token 的预测分数。</p>
   <ol>
     <li><strong>Final LayerNorm（<code>ln_f</code>）：</strong>把经过 2<var>L</var> 次残差累加的向量 <code>[B, T, C]</code> 重新拉回零均值、单位方差尺度。</li>
     <li><strong>Language Model Head（<code>lm_head</code>）：</strong>一个<strong>不带 bias</strong> 的线性层，权重形状 <code>[V, C]</code>，把 <code>[B, T, C]</code> 投影为 <code>[B, T, V]</code> 的原始 Logits（<code>V = 50,257</code>）。第 <var>t</var> 个位置的 Logits 向量 <code>z<sub>t</sub> ∈ ℝ<sup>V</sup></code> 就是在“预测第 <var>t</var>+1 个 Token”时给词表里每个词打出的分数。</li>
   </ol>
 
   <h3 id="s4-1">Weight Tying：输入与输出共享一张词表</h3>
-  <p>细心的读者会发现：最底层的 Token Embedding 表 <code>wte.weight</code> 形状是 <code>[V, C]</code>（把 Token ID 映射成语义向量），最顶层的 <code>lm_head.weight</code> 形状也是 <code>[V, C]</code>（把语义向量和每个词的向量做点积，算出 Logits）。Press 与 Wolf（2017）指出，这两张表本质上在表达同一套语义几何空间——语义相近的两个词，在输入端向量接近，在输出端被同时预测的概率也接近。</p>
-  <p>于是 GPT-2 采用 <strong>Weight Tying（权重绑定）</strong>，让 <code>lm_head.weight</code> 直接指向 <code>wte.weight</code> 的同一块内存。这不仅把 GPT-2 124M 的总参数量从 163.0M 砍掉了整整 <strong>38.6M（节省 23.7%）</strong>，还让每个词在每一步训练中同时收到来自输入端和输出端的双倍梯度信号。需要注意的是，<strong>Weight Tying 的前提是 <code>lm_head</code> 不加偏置</strong>，并且在后续极大模型（如 LLaMA-3、DeepSeek-V3）里，因为词表占比已降到 5% 以下，许多团队为了表达自由度又会重新解除绑定。</p>
+  <p>输入端的 <code>wte.weight</code> 和输出端的 <code>lm_head.weight</code> 形状同为 <code>[V, C]</code>。前者为每个 Token 提供向量，后者用每行向量与隐藏状态计算匹配分数。Press 与 Wolf（2017）讨论了让这两个用途共享同一组参数的做法。</p>
+  <p>GPT-2 采用<strong>Weight Tying（权重绑定）</strong>，让 <code>lm_head.weight</code> 和 <code>wte.weight</code> 指向同一块内存。以 124M 版本为例，与使用独立权重时的 163.0M 相比，共享权重节省了<strong>38.6M 个参数（约 23.7%）</strong>。训练时，来自输入端和输出端的梯度会累加到共享矩阵。GPT-2 的输出层不设偏置。Llama 3、DeepSeek-V3 等模型则使用独立的输入和输出权重，使两者可以分别学习。</p>
 
   <h3 id="s4-2">残差分支的 <code>1/√(2L)</code> 初始化</h3>
-  <p>回到 04.1 埋下的伏笔：GPT-2 默认用均值为 0、标准差为 <code>0.02</code> 的高斯分布初始化线性层权重与 Embedding（LayerNorm 的 <code>γ=1, β=0</code>，所有 bias 初始化为 <code>0</code>）。但对于每个 Block 中<strong>直接把结果加回残差流的两个投影层</strong>——<code>attn.c_proj</code> 和 <code>mlp.c_proj</code>——GPT-2 论文将其初始化标准差额外乘以 <code>1/√N</code>，其中 <code>N = 2L</code> 是全网残差支路的总数：</p>
+  <p>回到第 04.1 节的方差问题。GPT-2 默认用均值为 0、标准差为 <code>0.02</code> 的高斯分布初始化线性层权重与 Embedding（LayerNorm 的 <code>γ=1, β=0</code>，所有 bias 初始化为 <code>0</code>）。但对于每个 Block 中<strong>直接把结果加回残差流的两个投影层</strong>——<code>attn.c_proj</code> 和 <code>mlp.c_proj</code>——GPT-2 论文将其初始化标准差额外乘以 <code>1/√N</code>，其中 <code>N = 2L</code> 是全网残差支路的总数：</p>
   <div class="eq">
     <var>σ</var><sub>res</sub> = <span class="frac"><span>0.02</span><span>√(2<var>L</var>)</span></span>
     <span class="eq-note">GPT-2 124M（<var>L</var>=12）：0.02 / √24 ≈ 0.00408；GPT-2 XL（<var>L</var>=48）：0.02 / √96 ≈ 0.00204。</span>
   </div>
-  <p>这样一来，2<var>L</var> 个残差分支的方差各缩小为原来的 <code>1/(2L)</code>，全部累加到残差流上时，总方差增量恰好稳定在 <code>2L × (1/2L) = O(1)</code>，彻底消除深度带来的信号爆炸。</p>
+  <p>在各分支输出近似独立的假设下，缩放后每个分支的方差约为原来的 1/(2L)。累加 2L 个分支后，总方差增量约为 2L × 1/(2L) = O(1)，有助于控制信号尺度。</p>
 
-  <h3 id="s4-3">把 GPT-2 124M 算到个位数</h3>
+  <h3 id="s4-3">逐项计算 GPT-2 Small 的参数量</h3>
   <p>以 GPT-2 Small（<code>V = 50,257, T = 1,024, L = 12, C = 768, H = 12, d<sub>k</sub> = 64</code>）为例，开启 Weight Tying 并计入所有 Linear 与 LayerNorm 的 bias：</p>
   <ul>
     <li><strong>Token Embedding (<code>wte</code>)：</strong><code>50,257 × 768 = 38,597,376</code></li>
@@ -429,7 +429,7 @@
       </tbody>
     </table>
   </div>
-  <p>四档模型共同保持着 <code>d<sub>k</sub> = C / H = 64</code>。随着模型变大，Embedding 只按 <code>O(C)</code> 线性增长，而 Block 参数按 <code>O(LC²)</code> 飞速增长，所以 124M 里 Embedding 占了近三分之一，到 1.5B 时就萎缩到 5.3%。</p>
+  <p>四档模型共同保持着 <code>d<sub>k</sub> = C / H = 64</code>。随着模型变大，Embedding 只按 <code>O(C)</code> 线性增长，而 Block 参数按 <code>O(LC²)</code> 增长，所以 124M 里 Embedding 占了近三分之一，到 1.5B 时就萎缩到 5.3%。</p>
 
   <div class="callout detail">
     <div class="callout-title">工程细节 · 为什么 GPT-2 论文 Table 2 写的是 117M / 345M / 762M / 1542M？</div>
@@ -582,8 +582,8 @@
     <p class="widget-note">提示：点击左侧图中的 <code>LayerNorm</code>、<code>Causal MHA</code>、<code>+</code>、<code>FFN</code> 等节点可逐一追踪形状与公式；关闭 Weight Tying 后，独立 <code>LM Head</code> 会立即增加 <code>V × C</code> 个参数。</p>
   </section>
 
-  <h3 id="s4-4">完整的 PyTorch <code>Block</code> 与 <code>GPT</code> 骨架</h3>
-  <p>把上面所有零件写进 PyTorch，核心代码竟然不到 70 行（其中 <code>CausalSelfAttention</code> 沿用第 03 章实现，并在其 <code>c_proj</code> 上同样标记 <code>is_residual_proj = True</code>）：</p>
+  <h3 id="s4-4">用 PyTorch 实现 Decoder Block 和 GPT-2</h3>
+  <p>下面沿用第 03 章的 <code>CausalSelfAttention</code> 实现，并将其 <code>c_proj</code> 标记为 <code>is_residual_proj = True</code>，以应用残差分支的初始化规则。</p>
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
 <pre>import math
@@ -655,13 +655,13 @@ class GPT(nn.Module):
 
   <p>还需要留意一个容易忽略的工程细节：在 GPT-2 的 <code>Block</code> 里，<strong>Dropout</strong> 实际出现在三个位置——Embedding 相加之后（<code>drop</code>）、Attention 权重 <code>Softmax</code> 之后（第 03 章的 <code>attn_dropout</code>），以及每个子层写回残差流之前（<code>resid_dropout</code>）。而在硬件实现上，将原本分开的 <code>W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub></code> 合并成单个 <code>c_attn: Linear(C, 3C)</code> 矩阵，并不会减少任何一次乘加运算，却能把三次独立的 GPU 核函数启动与三次读取输入 <code>x</code> 的显存开销压缩成一次，是兼顾可读性与吞吐的标准做法。此外，注意 <code>LayerNorm</code> 的可学习参数虽然总共只占 <code>0.02%–0.03%</code>（GPT-2 124M 仅 38,400 个），却因为需要沿 <var>C</var> 维两次归约（求均值与方差）并反复读写整块激活张量，在 GPU 实际运行时间里往往占去可观比例——这正是下一篇引入 <strong>RMSNorm</strong> 的直接动机。</p>
 
-  <p>现在，一台完整的 GPT-2 已经静静躺在显存里——不过它肚子里全是 <code>N(0, 0.02)</code> 的随机噪声，此刻吐出的只会是毫无意义的乱码。下一章（第 05 章），我们接通 Cross-Entropy Loss、反向传播、AdamW 与 Learning Rate 调度，让这 1.24 亿个数字真正动起来。</p>
+  <p>至此，GPT-2 的前向计算和参数初始化已经完成。模型仍需要通过训练学习文本中的规律。下一章从 Cross-Entropy Loss 出发，说明如何用反向传播计算梯度，再用 AdamW 和学习率调度更新参数。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Residual Stream 是深层网络的生命线：</strong><code>x + F(x)</code> 在反向传播中引入单位矩阵 <var>I</var>，让梯度能够跨过几十层直达底层，同时要求所有子层维持统一的 <code>[B, T, C]</code> 边界形状。</li>
-      <li><strong>Pre-LN 彻底释放了深度稳定性：</strong>把 LayerNorm 从主干移到支路入口，使残差主干保持纯粹加法；代价是必须在全部 Block 之后补上一层 Final LayerNorm（<code>ln_f</code>）。</li>
+      <li><strong>残差连接</strong>在反向传播中引入单位矩阵 I，为梯度提供直接路径。参与残差相加的张量形状均为 <code>[B, T, C]</code>。</li>
+      <li><strong>Pre-LN</strong>在子层输入端使用 LayerNorm，使残差流沿加法路径传递。GPT-2 在全部 Block 之后还使用一层 Final LayerNorm（<code>ln_f</code>）。</li>
       <li><strong>FFN 占 Block 约 2/3 参数：</strong>通过 <code>C → 4C → C</code> 升维与 GELU 平滑激活，以逐 Token 的键值记忆库方式完成非线性推理与知识存储。</li>
       <li><strong>两个关键小细节：</strong>Weight Tying 让 <code>wte</code> 与无偏置 <code>lm_head</code> 共享权重，为 GPT-2 124M 省下 38.6M 参数；残差输出投影 <code>c_proj</code> 的 <code>1/√(2L)</code> 缩放防止残差流方差随深度膨胀。</li>
       <li><strong>精确参数公式：</strong><code>P = (V + T)C + L(12C² + 13C) + 2C</code>（Tied）；模型越大，Embedding 占比越小，FFN 与 Attention 占比越逼近 95%+。</li>
@@ -672,11 +672,11 @@ class GPT(nn.Module):
   <div class="quiz">
     <details>
       <summary>1. 如果把 GPT-2 124M 里的所有 LayerNorm 都删掉，只保留 Residual Connection，训练还会稳定吗？</summary>
-      <div class="q-ans">不会。Residual Connection 只保证梯度的加法通路存在，并不约束激活向量的幅度。随着训练推进，不同层和不同 Token 的向量模长会迅速分化，进而导致 Attention 点积 <code>Q·K⊤</code> 落入 Softmax 饱和区、FFN 激活爆炸。LayerNorm 在每个子层入口把输入拉回零均值、单位方差，才让子层权重和学习率处于可控的数值范围内。</div>
+      <div class="q-ans">仅靠残差连接难以保证训练稳定。随着参数更新，不同层和不同 Token 的向量范数可能相差很大，导致 Attention 的 Softmax 饱和或 FFN 激活值过大。LayerNorm 可以减小子层输入尺度的波动。</div>
     </details>
     <details>
       <summary>2. 为什么 GPT-2 的 FFN 升维倍数是 4×，而不是 1×？如果改成 1×，参数量和能力会怎样？</summary>
-      <div class="q-ans">4× 是原始 Transformer 确立的经验甜点：在键值记忆库视角下，中间维度 <code>4C</code> 决定了每层可存储的“键值对槽位”数量（GPT-2 124M 每层 3,072 个，XL 每层 6,400 个）。若改成 1×，FFN 单层参数会从 <code>8C² + 5C</code> 骤降到 <code>2C² + 2C</code>（缩小 4 倍），模型的非线性和事实记忆容量会明显吃紧。在第 07 章你会看到，现代 SwiGLU 因为多了一个门控矩阵，会把倍数调成 <code>8/3 ≈ 2.67×</code> 以维持与 4× GELU 相同的总参数量。</div>
+      <div class="q-ans">4× 是原始 Transformer 采用的经验设置。在键值记忆库视角下，中间维度 <code>4C</code> 决定了每层可存储的“键值对槽位”数量（GPT-2 124M 每层 3,072 个，XL 每层 6,400 个）。若改成 1×，FFN 单层参数会从 <code>8C² + 5C</code> 降至 <code>2C² + 2C</code>（缩小 4 倍），模型的非线性和事实记忆容量可能受限。在第 07 章你会看到，现代 SwiGLU 因为多了一个门控矩阵，会把倍数调成 <code>8/3 ≈ 2.67×</code> 以维持与 4× GELU 相同的总参数量。</div>
     </details>
     <details>
       <summary>3. 用上面公式快速心算：如果把 GPT-2 124M 的层数翻倍（L: 12 → 24，C=768 不变），总参数会正好翻倍吗？</summary>

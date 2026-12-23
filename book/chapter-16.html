@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 16 章　超越 AdamW：矩阵级优化器 Muon 与 MuonClip · 从 GPT-2 到前沿 LLM</title>
+<title>第 16 章　矩阵级优化器 Muon 与 MuonClip · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c16-btn-row { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.6rem; }
@@ -94,9 +94,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 03 篇 · 第 16 章</div>
-    <h1>超越 AdamW：矩阵级优化器 Muon 与 MuonClip</h1>
-    <p class="lead-q"><strong>核心问题：</strong>统治深度学习十年的 AdamW，为什么在 2025–2026 开始被 Muon 挑战？</p>
-    <p class="ch-intro">从 GPT-2 到 DeepSeek-V3，Transformer 的几乎每一个角落都被反复魔改，唯有优化器十年如一日地挂着 AdamW。原因很简单：AdamW 足够稳、几乎不挑任务。但它有一个与生俱来的盲区——它把一个权重矩阵拆成几百万个互不相干的数字，各自算各自的步长，完全忘了“它本质上是一个线性变换矩阵”。这一章我们拆解 2025–2026 年在 Moonlight、Kimi K2、DeepSeek-V4 与 Kimi K3 中走向舞台中央的矩阵级优化器 <strong>Muon</strong> 与 <strong>MuonClip</strong>，并在文末收束第 03 篇的固定算力预训练实战模板。</p>
+    <h1>矩阵级优化器 Muon 与 MuonClip</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Muon 如何利用梯度矩阵的结构更新权重？它与 AdamW 在计算和稳定性上有何差异？</p>
+    <p class="ch-intro">AdamW 为权重矩阵中的每个元素分别调整步长。如果把矩阵看作整体的线性变换，能否根据不同方向上的更新幅度来调整它？本章从奇异值分解出发，介绍 Muon、Newton-Schulz 迭代和 MuonClip，并结合 Moonlight、Kimi K2、DeepSeek-V4 和 Kimi K3 的训练配置分析实现成本。</p>
     <div class="meta-strip">
       <span>阅读约 <b>24 min</b></span>
       <span>前置：<b>第 05 章、第 10 章、第 15 章</b></span>
@@ -106,22 +106,22 @@
   </div>
 
   <!-- 16.1 -->
-  <h2 id="s1"><span class="sec-tag">16.1</span>AdamW 的盲区与 Muon 的直觉</h2>
+  <h2 id="s1"><span class="sec-tag">16.1</span>AdamW 的逐元素更新与 Muon 的矩阵更新</h2>
 
-  <p>回顾第 5 章的 AdamW：对权重矩阵 <var>W</var> ∈ ℝ<sup><var>n</var>×<var>m</var></sup> 中的每一个元素 <var>W<sub>ij</sub></var>，它维护一阶动量 <var>m<sub>ij</sub></var> 与二阶动量 <var>v<sub>ij</sub></var>，更新步长正比于 <var>m<sub>ij</sub></var> / (√<var>v<sub>ij</sub></var> + <var>ε</var>)。如果你把整个矩阵 <code>flatten()</code> 成一条长向量，甚至把元素顺序随机打乱，AdamW 算出来的每一步更新<strong>一模一样</strong>。</p>
+  <p>回顾第 5 章的 AdamW：对权重矩阵 <var>W</var> ∈ ℝ<sup><var>n</var>×<var>m</var></sup> 中的每一个元素 <var>W<sub>ij</sub></var>，它维护一阶动量 <var>m<sub>ij</sub></var> 与二阶动量 <var>v<sub>ij</sub></var>，更新步长正比于 <var>m<sub>ij</sub></var> / (√<var>v<sub>ij</sub></var> + <var>ε</var>)。如果把整个矩阵 <code>flatten()</code> 成一条长向量，并对参数、梯度和状态使用相同的置换，AdamW 的更新也会按这一置换重排。</p>
 
-  <p>这恰恰暴露了 AdamW 的几何盲区：它只做<strong>坐标轴对齐的对角缩放</strong>，看不到行与列之间的耦合关系。然而在真实神经网络里，一个隐藏层的梯度动量矩阵 <var>M<sub>t</sub></var> 往往极度各向异性——对它做 Singular Value Decomposition (SVD)，<var>M<sub>t</sub></var> = <var>U</var> <var>Σ</var> <var>V</var><sup>⊤</sup>，你会发现<strong>少数几个主奇异值大得惊人，而绝大部分尾部的奇异值小几十甚至几百倍</strong>（例如 1.0, 0.45, 0.18, 0.06, 0.015, 0.004）。即便经过 AdamW 逐元素归一化，更新矩阵的奇异值谱依然高度偏斜（有效秩偏低）：高频常见模式霸占了几乎全部更新能量，大量细微、罕见却决定推理上限的方向学得慢如蜗牛。</p>
+  <p>AdamW 的逐元素缩放没有直接约束矩阵在不同输入方向上的作用。将隐藏层的动量矩阵做奇异值分解（Singular Value Decomposition，SVD），记为 Mₜ = U Σ V<sup>⊤</sup>。若奇异值为 <code>[1.0, 0.45, 0.18, 0.06, 0.015, 0.004]</code>，最大值是最小值的 250 倍。即使逐元素归一化，更新仍可能集中在少数方向上，表现为较低的有效秩。</p>
 
-  <p><strong>Muon (MomentUm Orthogonalized by Newton-schulz)</strong>（Jordan et al., 2024）的想法直击要害：与其把每个元素都归一化成 ±1（那是 SignSGD / AdamW 的思路），不如直接把动量矩阵的<strong>每一个奇异值</strong>都归一化成 <strong>1</strong>——也就是把 <var>M<sub>t</sub></var> 替换成离它最近的半正交矩阵（称为矩阵符号函数 Matrix Sign）：</p>
+  <p>Muon（MomentUm Orthogonalized by Newton-Schulz，Jordan et al., 2024）直接处理动量矩阵。它的目标是保留左右奇异向量，并将非零奇异值归一化为 1。对满秩矩阵，这对应于求最接近它的半正交矩阵，下面记作 msign(M)。</p>
 
   <div class="eq">
     <var>M<sub>t</sub></var> = <var>U</var> <var>Σ</var> <var>V</var><sup>⊤</sup>
     &nbsp;&nbsp;<span class="hl-a">⟶</span>&nbsp;&nbsp;
     msign(<var>M<sub>t</sub></var>) = arg min<sub><var>O</var><sup>⊤</sup><var>O</var>=<var>I</var></sub> ‖<var>O</var> − <var>M<sub>t</sub></var>‖<sub>F</sub> = <span class="hl-a"><var>U</var> <var>V</var><sup>⊤</sup></span>
-    <span class="eq-note">当 n ≠ m 时，msign(M) 有 min(n, m) 个奇异值全为 1（其余为 0）。它等价于在谱范数约束 ‖ΔW‖₂ ≤ 1 下的最速下降方向！</span>
+    <span class="eq-note">当 M 满秩时，msign(M) 有 min(n, m) 个奇异值为 1。取相反方向即可得到谱范数约束 ‖ΔW‖₂ ≤ 1 下的一个最速下降方向。</span>
   </div>
 
-  <p>从最速下降的对偶视角看，三种经典优化器的差别一目了然：SGD 是 Frobenius / ℓ<sub>2</sub> 球里的最速下降；SignSGD（以及近似的 Adam）是逐元素 ℓ<sub>∞</sub> 超立方体里的最速下降；而 Muon 是<strong>矩阵谱范数（Spectral Norm, ‖Δ<var>W</var>‖<sub>2</sub> ≤ 1）</strong>球里的最速下降——恰好对应“不让任意输入方向被这一步更新过度放大”，与第 15 章的 μP 特征学习原则天然契合。更妙的是，Muon 不需要存储二阶矩 <var>v<sub>t</sub></var>，只存一份一阶动量 <var>M<sub>t</sub></var>，<strong>直接省掉了 2D 权重接近一半的优化器显存</strong>！</p>
+  <p>从不同范数约束下的最速下降来看，SGD 对应 Frobenius 范数，SignSGD 对应逐元素 ℓ∞ 范数，Muon 对应矩阵谱范数。谱范数限制了更新对任意单位输入向量的最大影响，这与第 15 章控制特征更新尺度的目标有关。Muon 只保存一阶动量 Mₜ，省去二阶矩 vₜ。在状态精度相同时，这部分二维权重所需的优化器状态显存约为 AdamW 的一半。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 238" role="img" aria-label="AdamW 逐元素对角缩放与 Muon 矩阵级正交化对比示意图">
@@ -130,7 +130,7 @@
       <g transform="translate(18,16)">
         <rect x="0" y="0" width="350" height="206" rx="7" fill="#f8ede6" stroke="#e1b8a6"/>
         <text x="16" y="24" font-size="12.5" font-weight="700" fill="#a64624">AdamW：逐元素对角缩放（坐标轴对齐）</text>
-        <text x="16" y="42" font-size="10.2" fill="#526365">把 W 拍扁成 n·m 个孤立标量；忽略行列耦合</text>
+        <text x="16" y="42" font-size="10.2" fill="#526365">按 n·m 个标量独立更新，忽略行列耦合</text>
         <!-- Skewed ellipse representing low effective rank update -->
         <g transform="translate(112,126)">
           <line x1="-82" y1="0" x2="82" y2="0" stroke="#c2cac4" stroke-width="1"/>
@@ -185,38 +185,38 @@
         </g>
       </g>
     </svg>
-    <figcaption><strong>图 16-1　AdamW 与 Muon 的几何本质对比。</strong>在左图中，梯度椭圆被旋转在斜向主轴上，AdamW 的轴对齐缩放无法消除奇异值悬殊；在右图中，Muon 用 Newton-Schulz 迭代近似求 <var>U V</var><sup>⊤</sup>，把所有非零奇异值同时推向 ~1，在保持主方向的同时把被淹没的弱方向放大拉平。</figcaption>
+    <figcaption><strong>图 16-1　AdamW 与 Muon 的更新方式。</strong>左图展示按元素调整步长后的奇异值分布。右图用 Newton-Schulz 迭代近似计算 U V<sup>⊤</sup>，使较小奇异值与较大奇异值之间的差距缩小。</figcaption>
   </figure>
 
-  <p>在 Moonshot AI 2025 年发布的 <strong>Moonlight</strong>（16B MoE）大规模实验中，同算力、同模型、同 Token 下 Muon 的样本效率显著优于 AdamW（达到相同验证 Loss 仅需更少 FLOPs/Token），并且训练出的权重矩阵确实拥有更高的奇异值熵（即更高的有效秩）。</p>
+  <p>在 Moonlight（16B MoE，2025）的对照实验中，Moonshot AI 报告使用 Muon 达到相同验证损失所需的训练计算量较低，训练后的权重矩阵也表现出更高的奇异值熵和有效秩。</p>
 
   <!-- 16.2 -->
-  <h2 id="s2"><span class="sec-tag">16.2</span>Newton-Schulz 迭代：不用 SVD 也能正交化</h2>
+  <h2 id="s2"><span class="sec-tag">16.2</span>用 Newton-Schulz 迭代近似正交化</h2>
 
-  <p>听起来很美好，但立刻会撞上一堵计算墙：对一个 <code>7168 × 28672</code> 的权重矩阵每步做精确 SVD 实在太慢了！SVD 依赖串行的二对角化与 QR 迭代，在 GPU Tensor Core 上几乎跑不出算力。</p>
+  <p>若对一个 7168 × 28672 的矩阵每步都执行精确 SVD，双对角化和后续迭代的开销会很高。Muon 改用一系列矩阵乘法，便于使用 GPU Tensor Core。</p>
 
-  <p>Muon 破局的魔法在于一条极简的线性代数恒等式：对于任意<strong>奇多项式</strong>（只含 <var>X</var>, <var>X</var><sup>3</sup>, <var>X</var><sup>5</sup>, … 项）<var>f</var>(<var>X</var>) = <var>a X</var> + <var>b</var> (<var>X X</var><sup>⊤</sup>) <var>X</var> + <var>c</var> (<var>X X</var><sup>⊤</sup>)<sup>2</sup> <var>X</var>，把 <var>X</var> = <var>U Σ V</var><sup>⊤</sup> 代进去，利用 <var>V</var><sup>⊤</sup><var>V</var> = <var>I</var> 和 <var>U</var><sup>⊤</sup><var>U</var> = <var>I</var>，左右奇异向量自动抵消提取出来：</p>
+  <p>这一计算利用了矩阵多项式的性质。对于任意<strong>奇多项式</strong>（只含 <var>X</var>, <var>X</var><sup>3</sup>, <var>X</var><sup>5</sup>, … 项）<var>f</var>(<var>X</var>) = <var>a X</var> + <var>b</var> (<var>X X</var><sup>⊤</sup>) <var>X</var> + <var>c</var> (<var>X X</var><sup>⊤</sup>)<sup>2</sup> <var>X</var>，把 <var>X</var> = <var>U Σ V</var><sup>⊤</sup> 代进去，利用 <var>V</var><sup>⊤</sup><var>V</var> = <var>I</var> 和 <var>U</var><sup>⊤</sup><var>U</var> = <var>I</var>，左右奇异向量自动抵消提取出来：</p>
 
   <div class="eq">
     <var>X</var><sub>0</sub> = <span class="frac"><span><var>M</var></span><span>‖<var>M</var>‖<sub>F</sub> + <var>ε</var></span></span>, &nbsp;&nbsp;&nbsp;
     <var>X<sub>k</sub></var> = <var>f</var>(<var>X</var><sub><var>k</var>−1</sub>) = <var>U</var> · <span class="hl-a"><var>f</var>(<var>Σ</var><sub><var>k</var>−1</sub>)</span> · <var>V</var><sup>⊤</sup>
-    <span class="eq-note">其中 f(σ) = aσ + bσ³ + cσ⁵ 独立作用在每一个奇异值 σᵢ 上！我们全程只算纯矩阵乘法（BF16 GEMM），一次 SVD 都不必做。</span>
+    <span class="eq-note">多项式 f(σ) = aσ + bσ³ + cσ⁵ 分别作用于每个奇异值。实现时只需矩阵乘法与线性组合，无需显式计算 SVD。</span>
   </div>
 
   <p>第一步先除以 Frobenius 范数 ‖<var>M</var>‖<sub>F</sub> = √(∑ <var>σ<sub>i</sub></var><sup>2</sup>)，保证最大奇异值 <var>σ</var><sub>max</sub> ≤ 1，从而落在多项式的收敛区间内。同时，如果 <var>M</var> 是高瘦矩阵（<var>n</var> &gt; <var>m</var>），先转置成矮胖矩阵再迭代，让内部方阵 <var>A</var> = <var>X X</var><sup>⊤</sup> 始终保持较小的 min(<var>n</var>, <var>m</var>) × min(<var>n</var>, <var>m</var>) 尺寸，最后再转置回来。</p>
 
-  <p>接下来是系数 (<var>a</var>, <var>b</var>, <var>c</var>) 的巧思。教科书里的经典三次 Newton-Schulz 公式是 <var>f</var>(<var>σ</var>) = 1.5<var>σ</var> − 0.5<var>σ</var><sup>3</sup>，它确实能精确收敛到 1，但在原点处斜率只有 1.5——对 <var>σ</var> = 0.01 这样的小奇异值，迭代 5 步后才爬到 0.076，实在太慢！Keller Jordan（并在 Moonlight / Kimi K2 体系中沿用）做了一个极具工程魄力的取舍：<strong>干脆放弃精确收敛到 1.0</strong>，只要 5 步内把奇异值迅速拉进 [0.68, 1.18] 的“大致平坦带”就足够好了！他们搜出了一组五次多项式系数：</p>
+  <p>经典三次 Newton-Schulz 迭代使用 f(σ) = 1.5σ − 0.5σ³，原点处斜率为 1.5。若初值为 0.01，迭代 5 步后只有约 0.076。Keller Jordan 采用五次多项式，在固定的迭代预算下更快地增大小奇异值，允许结果在 1 附近波动。Moonlight 和 Kimi K2 也采用了下面这组系数。</p>
 
   <div class="eq">
     (<var>a</var>, <var>b</var>, <var>c</var>) = <span class="hl-w">(3.4445, &nbsp;−4.7750, &nbsp;2.0315)</span>
-    <span class="eq-note">原点斜率高达 3.4445！虽然 f(1.0) = 0.7010 ≠ 1（会在 ~1 附近小幅震荡），但仅 5 步就能在 BF16 下把微小奇异值猛拉上来。</span>
+    <span class="eq-note">原点斜率为 3.4445，有利于较快增大小奇异值。由于 f(1) = 0.7010，迭代结果可能在 1 附近振荡。</span>
   </div>
 
-  <p>后来研究又沿着这条思路继续精进：<strong>The Polar Express</strong> (2025) 改用每步不同的 Remez 最优多项式系数进一步提速；而 <strong>DeepSeek-V4</strong> (2026) 则在论文中给出了极其优雅的 <strong>Hybrid Newton-Schulz（10 步混合迭代）</strong>——前 <strong>8 步</strong>沿用 <code>(3.4445, −4.7750, 2.0315)</code> 猛拉弱奇异值，最后 <strong>2 步</strong>切换成经典平稳五次系数 <strong><code>(2, −1.5, 0.5)</code></strong>（满足 <var>g</var>(1) = 1 且 <var>g</var>′(1) = 0），瞬间把震荡的奇异值精准钉死在 <code>1.000</code>！你可以在下方交互模拟器里亲眼看到这一幕。</p>
+  <p>The Polar Express（2025）在不同迭代步使用不同的 Remez 多项式系数。DeepSeek-V4（2026）采用 10 步混合迭代。前 8 步使用 (3.4445, −4.7750, 2.0315)，后 2 步使用 (2, −1.5, 0.5)。后一组系数满足 g(1) = 1 且 g′(1) = 0，可以减小奇异值在 1 附近的波动。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉 · 为什么 5 步后在 [0.68, 1.18] 震荡反而无伤大雅？</div>
-    <p>Muon 并不是在做需要 10<sup>−12</sup> 精度的数值线性代数求解器，而是在算<strong>带噪声的随机梯度更新方向</strong>。只要不同方向之间的差距从“250 倍悬殊”压缩到“不到 2 倍”，弱方向就已经被充分激活了；而且这套多项式在 BF16 舍入误差下依然表现极稳，不会像经典求逆迭代那样因病态矩阵崩溃（这正是 DeepSeek-V4 敢把 MoE 梯度与 NS 矩阵乘全部跑在 BF16 的底气）。</p>
+    <div class="callout-title">五步迭代的近似误差会怎样影响更新？</div>
+    <p>优化器使用的是带有采样噪声的梯度。近似正交化的主要目的，是减小各奇异方向更新幅度的差距。在下面的示例中，5 步后的奇异值大致落在 [0.68, 1.18] 内。实际所需步数取决于初始谱、计算精度和训练稳定性。</p>
   </div>
 
   <div class="code-wrap">
@@ -240,13 +240,13 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
   </div>
 
   <h3>手算验证：数值变化与算力开销</h3>
-  <p>拿一组病态奇异值 <code>[1.0, 0.45, 0.18, 0.06, 0.015, 0.004]</code>（条件数 <var>κ</var> = 1.0 / 0.004 = <strong>250</strong>）来算：先算 Frobenius 范数 ‖<var>M</var>‖<sub>F</sub> ≈ <strong>1.1130</strong>，归一化后 <var>σ</var><sub>0</sub> ≈ <code>[0.8985, 0.4043, 0.1617, 0.0539, 0.0135, 0.0036]</code>。代入五次多项式 <var>f</var>(<var>σ</var>) = 3.4445<var>σ</var> − 4.7750<var>σ</var><sup>3</sup> + 2.0315<var>σ</var><sup>5</sup>，一个 <code>0.1</code> 的弱奇异值单步就跳到 <code>0.3397</code>（放大 3.4 倍），而 <code>1.0</code> 被压回 <code>0.7010</code>。迭代 <strong>5 步</strong>后，条件数从 <strong>250 暴跌到 1.73</strong>！如果接着按 DeepSeek-V4 的 8+2 方案跑完第 9、10 步，条件数进一步收敛到 <strong>1.039 → 1.0005</strong>。</p>
+  <p>取一组奇异值 <code>[1.0, 0.45, 0.18, 0.06, 0.015, 0.004]</code>（条件数 <var>κ</var> = 1.0 / 0.004 = <strong>250</strong>）来算：先算 Frobenius 范数 ‖<var>M</var>‖<sub>F</sub> ≈ <strong>1.1130</strong>，归一化后 <var>σ</var><sub>0</sub> ≈ <code>[0.8985, 0.4043, 0.1617, 0.0539, 0.0135, 0.0036]</code>。代入五次多项式 <var>f</var>(<var>σ</var>) = 3.4445<var>σ</var> − 4.7750<var>σ</var><sup>3</sup> + 2.0315<var>σ</var><sup>5</sup>，一个 <code>0.1</code> 的弱奇异值一步后增至 <code>0.3397</code>（放大 3.4 倍），而 <code>1.0</code> 被压回 <code>0.7010</code>。迭代 <strong>5 步</strong>后，条件数从 <strong>250 降至 1.73</strong>。如果接着按 DeepSeek-V4 的 8+2 方案跑完第 9、10 步，条件数进一步收敛到 <strong>1.039 → 1.0005</strong>。</p>
 
-  <p>那这 5 步矩阵乘会不会很耗算力？我们来算一笔精确账：对一个 <var>d</var> × <var>d</var> 线性层，每步 Newton-Schulz 做 3 次矩阵乘（<code>X@X.T</code>、<code>A@A</code>、<code>B@X</code>），共 6<var>d</var><sup>3</sup> FLOPs，5 步合计 <strong>30<var>d</var><sup>3</sup></strong>；而同一层在全局 Batch 大小为 <var>B</var> 个 Token 时，前反向计算量是 <strong>6<var>B d</var><sup>2</sup></strong> FLOPs。两者一除：</p>
+  <p>以一个 <var>d</var> × <var>d</var> 的线性层为例，每步 Newton-Schulz 迭代包含 3 次矩阵乘法（<code>X@X.T</code>、<code>A@A</code>、<code>B@X</code>），约需 6<var>d</var><sup>3</sup> FLOPs。5 步合计约 <strong>30<var>d</var><sup>3</sup></strong> FLOPs。若全局 Batch 含 <var>B</var> 个 Token，该层前向与反向传播的计算量合计约为 <strong>6<var>B d</var><sup>2</sup></strong> FLOPs。用两者的比值即可估算迭代带来的额外开销。</p>
 
   <div class="eq">
     <span class="frac"><span>FLOPs<sub>NS-5</sub></span><span>FLOPs<sub>fwd+bwd</sub></span></span> = <span class="frac"><span>30 <var>d</var><sup>3</sup></span><span>6 <var>B d</var><sup>2</sup></span></span> = <span class="hl-a"><span class="frac"><span>5 <var>d</var></span><span><var>B</var></span></span></span>
-    <span class="eq-note">代入 Kimi K2：d = 7,168，B = 67M Token → Dense 层开销仅 0.053%！即便 MoE 单个专家仅分到 1.4M Token（7168×2048），开销也约 0.56%，几乎免费。</span>
+    <span class="eq-note">按 Kimi K2 的配置估算，d = 7,168、B = 67M Token 时，Dense 层额外计算量约占 0.053%。若单个专家处理 1.4M Token（7168×2048），这一比例约为 0.56%。</span>
   </div>
 
   <section class="widget" id="c16-demo1">
@@ -292,26 +292,26 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
       <div class="stat-card"><small>σ_max / σ_min</small><strong id="c16-st-mm">—</strong></div>
       <div class="stat-card"><small>有效秩 exp(H)（满分 6.0）</small><strong id="c16-st-erank">—</strong></div>
     </div>
-    <p class="widget-note" id="c16-ns-note">注意在“Keller/Kimi 五次”下，k=5 时各奇异值并非死板等于 1.0，而是在 0.68–1.18 之间小幅交替震荡——切换到“DeepSeek-V4 混合 (8+2)”并拉到 k=10，观察最后两步 (2, −1.5, 0.5) 如何把震荡瞬间抹平！</p>
+    <p class="widget-note" id="c16-ns-note">选择“Keller/Kimi 五次”，查看 k = 5 时奇异值在 0.68–1.18 间的分布。再选择“DeepSeek-V4 混合 (8+2)”，将 k 调至 10，比较最后两步对条件数的影响。</p>
   </section>
 
   <!-- 16.3 -->
-  <h2 id="s3"><span class="sec-tag">16.3</span>MuonClip / QK-Clip：驯服大模型里的 Logit 爆炸</h2>
+  <h2 id="s3"><span class="sec-tag">16.3</span>MuonClip 与 QK-Clip 如何限制注意力分数？</h2>
 
-  <p>把 Muon 从 16B 的 Moonlight 推向 <strong>1.04T 总参数 / 32.6B 激活参数</strong>的 <strong>Kimi K2</strong>（61 层、384 选 8 + 1 共享专家、64 头 Multi-Head Latent Attention (MLA)、15.5T Token）时，团队撞上了一头意料之外的怪兽：<strong>Attention Logit 爆炸</strong>。</p>
+  <p>从 Moonlight（16B）扩展到 Kimi K2（1.04T 总参数、32.6B 激活参数）时，团队需要处理 Attention Logits 过大的问题。Kimi K2 有 61 层、64 个 MLA 头，每个 Token 从 384 个路由专家中选择 8 个，另有 1 个共享专家，训练数据量为 15.5T Token。</p>
 
-  <p>在先导的中等规模实验（9B 激活 / 53B 总参数 MoE）里，直接跑原生 Muon，最大 Attention Logit（<var>S</var><sub>max</sub>）在约 1.6 万步内就一路冲破 <strong>1,200</strong>，随时准备触发 Loss Spike 甚至崩溃。为什么 Muon 比 AdamW 更容易引爆 Attention Logits？Kimi K2 附录 B 给出了非常漂亮的直觉解释：</p>
+  <p>在 53B 总参数、9B 激活参数的 MoE 先导实验中，使用原始 Muon 时最大注意力分数 S<sub>max</sub> 在约 1.6 万步内超过 1,200，增加了训练不稳定的风险。Kimi K2 附录 B 从投影矩阵的谱范数分析了这一现象。</p>
 
   <div class="eq">
     |<var>q<sub>i</sub></var> · <var>k<sub>j</sub></var>| ≤ ‖<var>x<sub>i</sub></var>‖ ‖<var>x<sub>j</sub></var>‖ · <span class="hl-w">‖<var>W<sub>q</sub></var>‖<sub>2</sub> ‖<var>W<sub>k</sub></var>‖<sub>2</sub></span>
-    <span class="eq-note">RMSNorm 已经管住了 ‖x‖，所以罪魁祸首是 W_q 与 W_k 的谱范数乘积！</span>
+    <span class="eq-note">RMSNorm 控制输入向量的尺度后，还需要关注 W_q 与 W_k 的谱范数乘积。</span>
   </div>
 
-  <p>因为 Muon 的每一步更新 <code>msign(M_t)</code> 都是<strong>满有效秩</strong>的（所有奇异值相等），而权重本身的有效秩也比 AdamW 更高，所以更新矩阵的某个奇异向量对 <var>ū<sub>j</sub> v̄<sub>j</sub></var><sup>⊤</sup> 与旧权重的奇异向量对 <var>u<sub>i</sub> v<sub>i</sub></var><sup>⊤</sup> <strong>恰好对齐叠加的概率大幅上升</strong>，把谱范数越推越大；而 Attention 点积 <var>W<sub>q</sub> W<sub>k</sub></var><sup>⊤</sup> 是一个双线性形式，相当于把这种增长<strong>平方放大</strong>！</p>
+  <p>一种可能的解释是，Muon 更新覆盖较多奇异方向，其中一些方向可能与原权重的主奇异方向一致，累积后使谱范数增大。注意力分数同时依赖 W<sub>q</sub> 和 W<sub>k</sub>。若两者的范数均按相同比例增长，点积上界就会按该比例的平方增长。</p>
 
-  <p>更棘手的是，常用的两种现成方案都不好使：<strong>Logit Soft-Cap</strong>（如 Gemma 2 的 <code>tanh</code>）只是在算完点积后套个盖子，盖子下面的 <var>W<sub>q</sub> W<sub>k</sub></var><sup>⊤</sup> 依然在疯长；<strong>QK-Norm</strong>（第 7 章）又无法直接套在 Kimi K2 的标准 MLA 上，因为 MLA 推理时会把 Key 权重吸收进潜向量，并不把完整的 Key 矩阵显式物化出来（顺带一提，Kimi K2 为了降低 128k 长上下文推理 FLOPs，还把头数从 DeepSeek-V3 的 128 减半到 64——翻倍头数在等 Token 下仅降 0.5%–1.2% 验证 Loss，却让 128k 推理 FLOPs 暴增 83%，见文末图注 PDF 链接）。</p>
+  <p>第 07 章介绍的两种方案各有局限。Logit Soft-Capping 在点积之后限制分数，不能直接限制投影权重的增长。QK-Norm 需要访问投影后的向量，而 Kimi K2 的 MLA 在推理时使用矩阵吸收，通常不显式构造完整的 Key。</p>
 
-  <p>于是 Kimi K2 提出了干净利落的 <strong>QK-Clip</strong>（与 Muon、Weight Decay、RMS 匹配合称 <strong>MuonClip</strong>）。在每步常规 Muon 权重更新<strong>之后</strong>，直接读取前向已经顺手算出的每个注意力头 <var>h</var> 的最大 Logit <var>S</var><sub>max</sub><sup><var>h</var></sup> = (1/√<var>d</var>) max<sub><var>i,j</var></sub> (<var>Q<sub>i</sub><sup>h</sup> K<sub>j</sub><sup>h</sup></var><sup>⊤</sup>)。设目标阈值 <var>τ</var>（Kimi K2 取 <strong><var>τ</var> = 100</strong>），计算该头的缩放系数 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>)（记作 <var>γ<sub>h</sub></var> 以区别于学习率 <var>η</var>）。只在 <var>S</var><sub>max</sub><sup><var>h</var></sup> &gt; <var>τ</var> 时按头（Per-Head）温和缩放权重：</p>
+  <p>Kimi K2 因此采用 <strong>QK-Clip</strong>（与 Muon、Weight Decay、RMS 匹配合称 <strong>MuonClip</strong>）。在每步常规 Muon 权重更新<strong>之后</strong>，直接读取前向计算得到的每个注意力头 <var>h</var> 的最大 Logit <var>S</var><sub>max</sub><sup><var>h</var></sup> = (1/√<var>d</var>) max<sub><var>i,j</var></sub> (<var>Q<sub>i</sub><sup>h</sup> K<sub>j</sub><sup>h</sup></var><sup>⊤</sup>)。设目标阈值 <var>τ</var>（Kimi K2 取 <strong><var>τ</var> = 100</strong>），计算该头的缩放系数 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>)（记作 <var>γ<sub>h</sub></var> 以区别于学习率 <var>η</var>）。只在 <var>S</var><sub>max</sub><sup><var>h</var></sup> &gt; <var>τ</var> 时按头（Per-Head）缩放权重：</p>
 
   <div class="eq">
     标准 MHA：&nbsp; <var>W<sub>q</sub><sup>h</sup></var> ← <var>γ<sub>h</sub></var><sup><var>α</var></sup> <var>W<sub>q</sub><sup>h</sup></var>, &nbsp;&nbsp; <var>W<sub>k</sub><sup>h</sup></var> ← <var>γ<sub>h</sub></var><sup>1−<var>α</var></sup> <var>W<sub>k</sub><sup>h</sup></var> &nbsp;&nbsp;(默认 <var>α</var> = 0.5，各乘 √<var>γ<sub>h</sub></var>)
@@ -321,10 +321,10 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     <var>W<sub>kc</sub><sup>h</sup></var> ← <span class="hl-a">√<var>γ<sub>h</sub></var></span> · <var>W<sub>kc</sub><sup>h</sup></var>, &nbsp;
     <var>W<sub>qr</sub><sup>h</sup></var> ← <span class="hl-w"><var>γ<sub>h</sub></var></span> · <var>W<sub>qr</sub><sup>h</sup></var>, &nbsp;
     <var>k<sup>R</sup></var> <strong>保持不变 (×1)</strong>
-    <span class="eq-note">为什么 MLA 要非对称缩放？因为第 10 章讲过，MLA 的旋转键 k<sup>R</sup> 是所有头共享的！若去缩放 k<sup>R</sup>，一个“发烧”的头会把其他 63 个正常头一起误伤。把全部 γ<sub>h</sub> 都压在头专属的 W<sub>qr</sub><sup>h</sup> 上，既保护了共享 k<sup>R</sup>，又保证 q<sup>C</sup>·k<sup>C</sup> 与 q<sup>R</sup>·k<sup>R</sup> 两项点积同时精准缩小 γ<sub>h</sub> 倍！</span>
+    <span class="eq-note">MLA 的位置键 kᴿ 由 64 个头共享，调整它会同时改变其余 63 个头的分数。因此，位置分支将 γₕ 全部作用于该头独立的 W<sub>qr</sub><sup>h</sup>。这样，内容点积和位置点积都乘以 γₕ，其他头保持不变。</span>
   </div>
 
-  <p>QK-Clip 最迷人的性质是<strong>最小干预与自动退场（Self-Deactivation）</strong>：它不修改当前步的前反向计算图，也不对所有头一刀切。在 Kimi K2 完整的 15.5T Token（全局 Batch 67M，约 23.1 万步）训练中，前 <strong>70,000 步</strong>内仅有 <strong>12.7%</strong> 的注意力头至少触发过一次 QK-Clip；过了约 70,000 步（约总步数的 30%）后，所有头的 <var>S</var><sub>max</sub><sup><var>h</var></sup> 自然回落到 <strong>30–35</strong> 左右，QK-Clip 彻底自动静默——整条未经平滑的 15.5T Loss 曲线<strong>全程零 Loss Spike</strong>！小规模消融（0.5B 激活 / 3B 总参数 MoE，即便用很激进的 <var>τ</var> = 30）也证实，加与不加 QK-Clip 的验证 Loss 曲线几乎完全重合。</p>
+  <p>QK-Clip 在参数更新后按头检查阈值，不改变当前步的前向与反向计算图。Kimi K2 训练了 15.5T Token，全局 Batch 约 67M Token，共约 23.1 万步。论文报告，前 7 万步约有 12.7% 的头至少触发过一次裁剪。此后最大分数降至约 30–35，低于阈值，裁剪不再触发。报告中的训练曲线未出现 Loss Spike。在 3B 总参数、0.5B 激活参数的消融实验中，即使将 τ 设为 30，两组验证损失也很接近。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 225" role="img" aria-label="原生 Muon 与 MuonClip (Kimi K2, τ=100) 的 Max Attention Logits 演变对比">
@@ -346,7 +346,7 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
         <!-- Curve mirroring muon-MN-max-logits.pdf -->
         <path d="M 44 161 L 85 157 L 130 153 L 175 147 L 220 138 L 260 116 L 290 88 L 315 54 L 328 28" fill="none" stroke="#a64624" stroke-width="2.4"/>
         <circle cx="328" cy="28" r="3.2" fill="#a64624"/>
-        <text x="276" y="46" text-anchor="end" font-size="9.5" font-weight="700" fill="#a64624">冲破 1,200！</text>
+        <text x="276" y="46" text-anchor="end" font-size="9.5" font-weight="700" fill="#a64624">超过 1,200</text>
         <text x="44" y="175" font-size="8.8" fill="#526365">0</text>
         <text x="132" y="175" text-anchor="middle" font-size="8.8" fill="#526365">5k</text>
         <text x="220" y="175" text-anchor="middle" font-size="8.8" fill="#526365">10k</text>
@@ -375,7 +375,7 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
         <text x="84" y="153" text-anchor="middle" font-size="8.5" fill="#0a4f47">12.7% 头触发</text>
         <!-- Curve mirroring muon-K2-max-logits.pdf -->
         <path d="M 44 161 L 52 96 L 56 34 L 122 35 L 130 58 L 140 108 L 148 119 L 175 117 L 220 121 L 280 120 L 330 121" fill="none" stroke="#0f6b61" stroke-width="2.4"/>
-        <text x="242" y="109" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0a4f47">自动退场，稳定在 ~32</text>
+        <text x="242" y="109" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0a4f47">无需裁剪，稳定在约 32</text>
         <text x="44" y="175" font-size="8.8" fill="#526365">0</text>
         <text x="104" y="175" text-anchor="middle" font-size="8.8" fill="#526365">50k</text>
         <text x="164" y="175" text-anchor="middle" font-size="8.8" fill="#526365">100k</text>
@@ -384,7 +384,7 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
         <text x="188" y="189" text-anchor="middle" font-size="9" fill="#526365">Training Steps（15.5T Token）</text>
       </g>
     </svg>
-    <figcaption><strong>图 16-2　原生 Muon vs MuonClip 的最大 Attention Logits 演变（按 Kimi K2 原图趋势重绘）。</strong>左图：53B/9B MoE 使用原生 Muon 时，<var>S</var><sub>max</sub> 迅速突破 1,200；右图：Kimi K2（1.04T/32.6B）启用 MuonClip (<var>τ</var> = 100) 后，前 ~70k 步被稳稳压在 100 平顶上，随后自然回落至 ~32 且彻底退场。来源：Kimi K2 (2025)。
+    <figcaption><strong>图 16-2　最大 Attention Logit 随训练步数的变化。</strong>按 Kimi K2（2025）报告的趋势重绘。左图为 53B/9B MoE 使用原始 Muon 的先导实验。右图为 Kimi K2 使用 MuonClip（τ = 100）的记录，约 7 万步后最大分数降至 32 附近。两图的模型规模不同。
       <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-MN-max-logits.pdf" target="_blank" rel="noopener">原生 Muon PDF ↗</a>
       <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-K2-max-logits.pdf" target="_blank" rel="noopener">K2 Max Logits PDF ↗</a>
       <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-qkclip_vs_noclip.pdf" target="_blank" rel="noopener">QK-Clip 消融 PDF ↗</a>
@@ -395,11 +395,11 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
   <section class="widget" id="c16-demo2">
     <div class="widget-kicker">交互演示 · 16.2</div>
     <h3>QK-Clip / MuonClip 阈值与非对称缩放模拟器</h3>
-    <p class="widget-desc">假设某层有 8 个注意力头。拖动阈值 <var>τ</var>（50–200，Kimi K2 默认 100），切换 <strong>MLA 非对称缩放</strong> 与 <strong>标准 MHA</strong>，查看只有超标头被按 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>) 精准裁剪，其余健康头与 MLA 共享 <var>k<sup>R</sup></var> 均丝毫不动。</p>
+    <p class="widget-desc">假设某层有 8 个注意力头。调整阈值 <var>τ</var>（50–200，Kimi K2 默认为 100），对比 <strong>MLA 非对称缩放</strong>与<strong>标准 MHA</strong>。只有超过阈值的头会按 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>) 缩放，其余头和 MLA 共享的 <var>k<sup>R</sup></var> 保持不变。</p>
     <div class="c16-btn-row" id="c16-qk-scen">
       <button type="button" class="btn-w is-active" data-s="early">训练早期尖峰（少数头超标）</button>
-      <button type="button" class="btn-w" data-s="severe">极端爆炸（多头失控）</button>
-      <button type="button" class="btn-w" data-s="stable">中后期稳定期（自动退场）</button>
+      <button type="button" class="btn-w" data-s="severe">多个头超过阈值</button>
+      <button type="button" class="btn-w" data-s="stable">中后期（无需裁剪）</button>
     </div>
     <div class="widget-controls">
       <label>
@@ -425,13 +425,13 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
       <div class="stat-card"><small>裁剪前最大 Logit</small><strong id="c16-st-smax">—</strong></div>
       <div class="stat-card"><small id="c16-st-fourth-lbl">MLA 共享 kᴿ 缩放</small><strong id="c16-st-fourth-val">1.000×（不动）</strong></div>
     </div>
-    <p class="widget-note" id="c16-qk-note">把阈值拖到 100 时，仅超标的头会触发权重缩放；切换到“中后期稳定期”，所有头的 S_max 都低于 100，γ_h 全部等于 1.000，QK-Clip 零干预退场。</p>
+    <p class="widget-note" id="c16-qk-note">阈值设为 100 时，观察哪些头需要缩放。切换到“中后期稳定期”，各头的最大分数均低于 100，缩放系数 γₕ 都为 1。</p>
   </section>
 
   <!-- 16.4 -->
   <h2 id="s4"><span class="sec-tag">16.4</span>工程细节：形状缩放、Per-Head Muon 与切换</h2>
 
-  <p>把一个论文里的 10 行公式真正搬进万亿参数预训练集群，还必须补齐四块关键的工程拼图。</p>
+  <p>在大规模训练中，除了迭代本身，还需要确定更新量的尺度、按头分块方式、跨卡矩阵布局，以及后训练阶段是否沿用同一优化器。</p>
 
   <h3>1. 矩阵形状缩放（RMS 匹配）与 Weight Decay</h3>
   <p>刚算完的半正交矩阵 <var>O</var>′ = <var>U V</var><sup>⊤</sup> ∈ ℝ<sup><var>n</var>×<var>m</var></sup> 有 min(<var>n</var>, <var>m</var>) 个奇异值等于 1，因此其 Frobenius 范数平方 ‖<var>O</var>′‖<sub>F</sub><sup>2</sup> = min(<var>n</var>, <var>m</var>)。整张矩阵共有 <var>n · m</var> 个元素，所以它每个元素的 Root Mean Square (RMS) 是：</p>
@@ -443,34 +443,34 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     <span class="eq-note">乘以 √max(n, m) 先把不同长宽比矩阵的 RMS 统一拉回 1.0；再乘以 0.2（Moonlight / Kimi K2；DeepSeek-V4 取 γ = 0.18）去对齐 AdamW 更新的经验 RMS（~0.2）。</span>
   </div>
 
-  <p>这一步缩放的工程价值极大：它让你<strong>直接复用原本为 AdamW 调好的学习率和 Decoupled Weight Decay</strong>，无需从零重搜！（例如 Kimi K2 在 15.5T 训练中直接采用 WSD 调度、峰值学习率 <code>2e-4</code> 衰减至 <code>2e-5</code>、Weight Decay <code>0.1</code>。）同时注意，<strong>并不是所有参数都该用 Muon</strong>：Embedding 是稀疏查表、LM Head 输出分布高度偏斜、RMSNorm 权重与偏置/门控是一维标量或向量，它们都没有 2D 稠密线性算子的几何结构，因此 Kimi K2 与 DeepSeek-V4 都把这些模块留在 <strong>AdamW</strong>，只对隐藏层的 2D 权重矩阵用 Muon。</p>
+  <p>将更新量的 RMS 调整到相近尺度后，可以从已有的 AdamW 学习率和权重衰减设置开始试验。Kimi K2 在 15.5T Token 训练中采用 WSD，峰值学习率为 2e−4，最终降至 2e−5，Weight Decay 为 0.1。Kimi K2 和 DeepSeek-V4 主要对隐藏层的二维权重使用 Muon，Embedding、LM Head、归一化权重、偏置和标量门控等仍使用 AdamW。</p>
 
   <h3>2. Kimi K3 的 Per-Head Muon</h3>
-  <p>Kimi K2 对整张拼接在一起的 <var>W<sub>q</sub>, W<sub>k</sub>, W<sub>v</sub></var> 投影矩阵做正交化。到了 2026 年的 <strong>Kimi K3</strong>（2.8T 总参数 / 104B 激活参数、原生多模态、1M 上下文），团队发现整矩阵正交化把所有注意力头捆成了单一耦合块：<strong>动量幅度大的“大嗓门”头会主导整个更新方向，而梯度较小的头得不到充分归一化</strong>。</p>
+  <p>Kimi K2 对拼接后的 Q、K、V 投影矩阵做正交化，这使各头的更新相互关联。Kimi K3（约 2.8T 总参数、104B 激活参数，原生多模态，1M 上下文）进一步调整了正交化的粒度。</p>
 
-  <p>因此 Kimi K3 引入了 <strong>Per-Head Muon</strong>（并继续搭配 Kimi K2 的 QK-Clip）：把 <var>Q, K, V</var> 的动量矩阵按 Head 维度切开，<strong>对每个头的独立子块分别做 Newton-Schulz 正交化</strong>。这不仅让不同注意力头的更新尺度更均衡、超大规模训练更稳，还顺带大幅减少了 Newton-Schulz 计算量——因为 <var>A</var> = <var>X X</var><sup>⊤</sup> 的边长从总维度 <var>d</var> 骤降到了单头维度 <var>d<sub>h</sub></var>！（例如 <var>d</var> = 4096 拆成 32 个 <var>d<sub>h</sub></var> = 128 的头，单步 NS 计算量从约 4.12×10<sup>11</sup> 降至 8.72×10<sup>9</sup> FLOPs，直降约 47 倍。）</p>
+  <p>Kimi K3 的<strong>Per-Head Muon</strong>沿头维度拆分 Q、K、V 的动量矩阵，分别对各头执行 Newton-Schulz 迭代，并继续使用 QK-Clip。按头计算可以独立调整各头的更新，同时减小中间方阵 A = XX<sup>⊤</sup> 的边长。例如，将 4096 维划分为 32 个 128 维的头，在本例的估算下，计算量由约 4.12×10<sup>11</sup> 降至 8.72×10<sup>9</sup> FLOPs，约为原来的 1/47。</p>
 
   <h3>3. DeepSeek-V4 与 Kimi K3 的分布式工程</h3>
-  <p>Muon 还有一个天然与分布式训练“打架”的地方：传统 ZeRO 优化器把一张权重矩阵任意切片分散到不同 GPU 上，这对逐元素的 AdamW 毫无问题；但 Newton-Schulz 需要<strong>一整张完整的逻辑矩阵</strong>！两大 2026 旗舰模型给出了各自的教科书解法：</p>
+  <p>ZeRO 可以把参数切分到不同 GPU 上。AdamW 按元素更新，能够独立处理各分片。Newton-Schulz 迭代则需要访问待正交化的完整逻辑矩阵。下面比较两种组织分片和通信的做法。</p>
   <ul>
-    <li><strong>DeepSeek-V4（Flash 284B/13B，Pro 1.6T/49B）：</strong>采用 Nesterov 动量（<code>μ = 0.95</code>）、Weight Decay <code>0.1</code>、RMS 系数 <code>0.18</code> 与 <strong>8+2 混合 Newton-Schulz</strong>；且因其新型注意力架构可直接对 Q 和 KV 施加 RMSNorm，<strong>不再需要 QK-Clip</strong>。在分布式上，它用<strong>背包算法</strong>把完整的 Dense 矩阵打包分配到 ZeRO 各 Rank（Padding 显存开销 &lt; 10%），把所有 MoE 专家的 gate/up/down 矩阵分别展平对齐分配、绝不切碎任何独立专家矩阵，并把同形状矩阵合并做 <strong>Batched Newton-Schulz</strong>；更巧妙的是，由于 NS 在 BF16 下很稳，它把 MoE 梯度随机舍入成 BF16 后用 <strong>All-to-All + 本地 FP32 求和</strong>代替传统 Ring Reduce-Scatter，通信量减半且避免低精度累加误差。</li>
+    <li><strong>DeepSeek-V4（Flash 284B/13B，Pro 1.6T/49B）：</strong>采用 Nesterov 动量（<code>μ = 0.95</code>）、Weight Decay <code>0.1</code>、RMS 系数 <code>0.18</code> 与 <strong>8+2 混合 Newton-Schulz</strong>；且因其新型注意力架构可直接对 Q 和 KV 施加 RMSNorm，<strong>不再需要 QK-Clip</strong>。在分布式上，它用<strong>背包算法</strong>把完整的 Dense 矩阵打包分配到 ZeRO 各 Rank（Padding 显存开销 &lt; 10%），把所有 MoE 专家的 gate/up/down 矩阵分别展平对齐分配、保留各专家矩阵的完整性，并把同形状矩阵合并做 <strong>Batched Newton-Schulz</strong>；此外，团队把 MoE 梯度随机舍入成 BF16 后用 <strong>All-to-All + 本地 FP32 求和</strong>代替传统 Ring Reduce-Scatter，通信量减半且避免低精度累加误差。</li>
     <li><strong>Kimi K3：</strong>放弃了 Moonlight 时期把整块参数缓冲区全量 All-Gather 到每张卡的朴素做法（显存与通信双瓶颈），改用 <strong>P2P-based Muon 正交化</strong>——每张卡只向对应的 Owner Rank 点对点拉取自己负责的那几张矩阵的分片，并按 Model-Chunk 与计算流水重叠。</li>
   </ul>
 
   <h3>4. 预训练与后训练之间能切换优化器吗？</h3>
-  <p>一个非常现实的问题：如果我们拿了一个用 Muon 预训练好的 Base Model，做 SFT 或 RL 时能不能切回大家熟悉的 AdamW？反之呢？</p>
-  <p>Moonlight 与 Kimi K2 的实证结论非常明确：<strong>“Muon 预训练的 Checkpoint 用 Muon 做微调效果最好”</strong>——Kimi K2 在 SFT 和 RL 阶段均坚持使用 Muon，并推荐开源社区微调 K2 时也优先选 Muon。直觉上，Muon 训出来的权重具有更高的奇异值熵（满秩几何结构），而 AdamW 偏好低有效秩更新；跨优化器切换不仅丢失了历史动量与二阶矩状态（需要重新 Warmup 适配），还会改变权重谱的演化轨迹。随着 2026 年针对 Adam-to-Muon 切换机制的系统研究推进，一个稳妥的实践原则是：<strong>尽量保持预训练与后训练优化器一致；若必须从 AdamW 切到 Muon，务必配合 RMS 匹配（~0.2）、保留 1D/Embedding 在 AdamW，并加一段短学习率 Warmup。</strong></p>
+  <p>用 Muon 预训练的 Base Model 在 SFT 或 RL 阶段能否改用 AdamW？从 AdamW 切换到 Muon 又需要注意什么？</p>
+  <p>Moonlight 和 Kimi K2 的实验支持在微调时优先沿用预训练优化器。Kimi K2 在 SFT 和 RL 阶段均继续使用 Muon。更换优化器会改变更新矩阵的奇异值分布，已有的动量与二阶矩状态也未必能直接迁移。若从 AdamW 切换到 Muon，可以先进行 RMS 匹配（系数约 0.2），保留一维参数和 Embedding 的 AdamW 更新，并安排较短的学习率预热。</p>
 
   <div class="callout detail">
-    <div class="callout-title">一眼速览 · 三大 2025–2026 旗舰模型的 Muon 配方对比</div>
+    <div class="callout-title">Kimi K2、DeepSeek-V4 与 Kimi K3 的 Muon 配置</div>
     <p><strong>Kimi K2 (1.04T/32.6B)：</strong>标准 5 步五次 NS，RMS 系数 <code>0.2</code>，WSD（<code>2e-4 → 2e-5</code>），<code>wd = 0.1</code>，配 Per-Head <strong>QK-Clip (<code>τ = 100</code>)</strong> 与 MLA 非对称缩放；SFT/RL 均延续 Muon。<br>
     <strong>DeepSeek-V4 (Flash 284B/13B, Pro 1.6T/49B)：</strong>Nesterov <code>μ = 0.95</code>，<strong>8+2 混合 NS</strong>，RMS 系数 <code>0.18</code>，<code>wd = 0.1</code>，因 Q/KV 直接加 RMSNorm 而<strong>省去 QK-Clip</strong>；Embedding / LM Head / mHC 偏置门控 / RMSNorm 留给 AdamW (<code>ε = 1e-20</code>)。<br>
     <strong>Kimi K3 (2.8T/104B)：</strong><strong>Per-Head Muon</strong>（按头切分 Q/K/V 正交化）+ Kimi K2 的 QK-Clip，Cosine 调度（1% Warmup），<code>wd = 0.1</code>，P2P 分布式正交化通信。</p>
   </div>
 
   <div class="callout warn">
-    <div class="callout-title">避坑提示 · 哪些场景不该盲目上 Muon？</div>
-    <p>一是<strong>非 2D 算子</strong>（Embedding、LM Head、RMSNorm、偏置与标量门控）必须留在 AdamW；二是<strong>极小 Batch Size 微调</strong>——当全局 Token 数 <var>B</var> 只有几千（例如 <var>d</var> = 4096, <var>B</var> = 8192）时，开销比 5<var>d</var>/<var>B</var> 会高达 2.5 倍，此时 Newton-Schulz 的算力反超前反向计算，需要适当增大梯度累积步数或切换回 AdamW。</p>
+    <div class="callout-title">哪些情况下应先评估 Muon 的额外开销？</div>
+    <p>对 Embedding、LM Head、RMSNorm、偏置与标量门控，本章的配置仍使用 AdamW。小批量微调还应估算正交化成本。例如 d = 4096、B = 8192 时，开销比 5d/B = 2.5，Newton-Schulz 的计算量可能超过前向和反向传播之和。可以比较增加梯度累积步数和继续使用 AdamW 两种方案。</p>
   </div>
 
   <!-- Part 3 Closing Deliverable Template -->
@@ -513,14 +513,14 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     </div>
   </section>
 
-  <p>到这一步，我们已经掌握了训练一个现代大模型所需的完整算法配方。但你会发现，刚刚提到的 Kimi K2、DeepSeek-V4 和 Kimi K3 无一例外都是 <strong>Mixture-of-Experts (MoE)</strong>——动辄数万亿总参数，每个 Token 却只激活几百亿。从下一篇（第 17 章）开始，我们进入 <strong>第 04 篇：MoE 与超大规模训练系统</strong>，看看这些万亿巨兽是如何拆分成百上千个专家，并塞进成千上万张 GPU 高效运转起来的。</p>
+  <p>本篇讨论了预训练的预算、语料、目标、稳定性与优化器。Kimi K2、DeepSeek-V4 和 Kimi K3 还采用了混合专家（MoE）架构。下一篇从第 17 章开始，分析每个 Token 如何选择部分专家参与计算，以及如何在多张 GPU 上分配这些专家。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Muon 的矩阵几何直觉：</strong>AdamW 仅做逐元素对角缩放，更新矩阵有效秩低；Muon 通过近似矩阵符号函数 msign(<var>M<sub>t</sub></var>) = <var>U V</var><sup>⊤</sup> 把所有非零奇异值拉平到 ~1，等价于谱范数最速下降，既显著提升样本效率，又因省去二阶矩 <var>v<sub>t</sub></var> 而接近减半优化器状态显存。</li>
-      <li><strong>Newton-Schulz 让正交化近乎免费：</strong>先除以 ‖<var>M</var>‖<sub>F</sub> 并必要时转置，再用奇多项式 <var>f</var>(<var>X</var>) = <var>aX</var> + <var>b</var>(<var>XX</var><sup>⊤</sup>)<var>X</var> + <var>c</var>(<var>XX</var><sup>⊤</sup>)<sup>2</sup><var>X</var> 纯靠 BF16 矩阵乘逼近。标准 5 步五次系数 <code>(3.4445, −4.7750, 2.0315)</code> 凭高初始斜率把奇异值迅速拉进 [0.68, 1.18]；DeepSeek-V4 在 8 步后追加 2 步 <code>(2, −1.5, 0.5)</code> 精准收敛到 1.0。大 Batch 下总 FLOPs 开销不足 1%。</li>
-      <li><strong>MuonClip / QK-Clip 驯服 Logit 爆炸：</strong>Muon 满秩更新更容易与权重奇异向量对齐，推高 ‖<var>W<sub>q</sub></var>‖‖<var>W<sub>k</sub></var>‖。Kimi K2 在更新后按头检查 <var>S</var><sub>max</sub><sup><var>h</var></sup> &gt; <var>τ</var>（<code>τ = 100</code>），记 <var>γ<sub>h</sub></var> = <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>：MLA 中 <var>W<sub>qc</sub>, W<sub>kc</sub></var> 乘 √<var>γ<sub>h</sub></var>，<var>W<sub>qr</sub></var> 乘 <var>γ<sub>h</sub></var>，<strong>共享 <var>k<sup>R</sup></var> 保持不变</strong>；训练 ~70k 步后自动退场，15.5T 全程零 Loss Spike。</li>
+      <li><strong>Muon</strong>通过近似计算 msign(Mₜ) = UV<sup>⊤</sup> 减小不同奇异方向的更新幅度差异。对使用 Muon 的矩阵，只需存储一阶动量。</li>
+      <li><strong>Newton-Schulz 的计算成本随批量变化：</strong>先除以 ‖<var>M</var>‖<sub>F</sub> 并必要时转置，再用奇多项式 <var>f</var>(<var>X</var>) = <var>aX</var> + <var>b</var>(<var>XX</var><sup>⊤</sup>)<var>X</var> + <var>c</var>(<var>XX</var><sup>⊤</sup>)<sup>2</sup><var>X</var> 纯靠 BF16 矩阵乘逼近。标准 5 步五次系数 <code>(3.4445, −4.7750, 2.0315)</code> 凭高初始斜率把奇异值迅速拉进 [0.68, 1.18]；DeepSeek-V4 在 8 步后追加 2 步 <code>(2, −1.5, 0.5)</code> 精准收敛到 1.0。大 Batch 下总 FLOPs 开销不足 1%。</li>
+      <li><strong>QK-Clip</strong>在更新后按头检查最大注意力分数，只缩放超过阈值的头。Kimi K2 的 MLA 保持共享位置键不变。</li>
       <li><strong>前沿工程落地细节：</strong>乘以 <code>0.2 · √max(n, m)</code>（DeepSeek-V4 用 <code>0.18</code>）匹配 AdamW RMS 以直接复用学习率与 Weight Decay；Embedding/LM Head/1D 参数留给 AdamW；Kimi K3 提出按头正交化的 Per-Head Muon 与 P2P 通信；DeepSeek-V4 用背包分桶 + Batched NS + BF16 All-to-All 解决 ZeRO 切片冲突；后训练建议沿用与预训练一致的优化器。</li>
     </ul>
   </section>
@@ -530,19 +530,19 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     <details>
       <summary>1. 为什么 Newton-Schulz 迭代前必须把动量矩阵除以 Frobenius 范数 ‖M‖<sub>F</sub>，而不是直接除以元素最大值 max|M<sub>ij</sub>|？</summary>
       <div class="q-ans">
-        Newton-Schulz 多项式要求<strong>最大奇异值 <var>σ</var><sub>max</sub> ≤ 1</strong>，否则高次项 <var>σ</var><sup>5</sup> 会指数发散。根据线性代数不等式，<var>σ</var><sub>max</sub> ≤ √(∑ <var>σ<sub>i</sub></var><sup>2</sup>) = ‖<var>M</var>‖<sub>F</sub>，除以 ‖<var>M</var>‖<sub>F</sub> 是廉价且绝对安全的上界；而如果除以 max|<var>M<sub>ij</sub></var>|，例如一个 100×100 的全 1 矩阵，max|<var>M<sub>ij</sub></var>| = 1，但它的最大奇异值高达 <strong>100</strong>，迭代第一步就会直接爆炸成 <code>Inf</code>！
+        Frobenius 范数是最大奇异值的上界。用它归一化非零矩阵，可保证 σ<sub>max</sub> ≤ 1。按元素最大绝对值缩放则没有这个保证。例如 100×100 的全 1 矩阵，最大元素为 1，最大奇异值却是 100，直接代入五次多项式会使数值迅速增大。
       </div>
     </details>
     <details>
       <summary>2. 在 Kimi K2 的 MLA 中，假设第 3 号头触发了 QK-Clip 且 γ₃ = 0.25，如果工程师不小心把 W<sub>qr</sub>³ 和共享的 k<sup>R</sup> 各乘以 √0.25 = 0.5，会发生什么？</summary>
       <div class="q-ans">
-        第 3 号头自己的旋转点积确实缩小成了 0.5 × 0.5 = 0.25 倍，但因为 <var>k<sup>R</sup></var> 是全部 64 个头<strong>共享</strong>的，其余 63 个完全健康的头（原本 <var>γ<sub>h</sub></var> = 1）的旋转位置点积 <var>q<sup>R</sup> · k<sup>R</sup></var> 也会被强行腰斩一半！如果同时有 3 个头触发且依次去乘 <var>k<sup>R</sup></var>，共享键更会被连乘打残。正确做法是 <var>k<sup>R</sup></var> 纹丝不动，把全部 <code>0.25</code> 都乘在头专属的 <var>W<sub>qr</sub></var><sup>3</sup> 上。
+        第 3 个头的旋转点积会变为原来的 0.25 倍，但共享 kᴿ 的其余 63 个头也会受影响，位置分数变为原来的一半。应保持 kᴿ 不变，只将第 3 个头的位置 Query 投影乘以 0.25。
       </div>
     </details>
     <details>
       <summary>3. 为什么 Kimi K2 必须靠 QK-Clip 压住 Attention Logits，而同样使用 Muon 且规模更大的 DeepSeek-V4-Pro（1.6T）却可以省去 QK-Clip？</summary>
       <div class="q-ans">
-        根本区别在于注意力架构是否允许直接施加 <strong>QK-Norm (RMSNorm)</strong>。Kimi K2 采用标准 MLA，为了推理时吸收 Key 投影矩阵，不把完整 Key 物化出来，难以直接套用 QK-Norm，因此只能退而求其次在优化器更新后通过 QK-Clip 缩放 <var>W<sub>q</sub>, W<sub>k</sub></var>；而 DeepSeek-V4 的注意力架构支持直接对 Query 和 KV 条目做 RMSNorm，从前向计算直接锁死了点积上界，自然就不再需要 QK-Clip。
+        Kimi K2 的标准 MLA 通过矩阵吸收避免显式展开完整的 Key，难以在投影后直接应用 QK-Norm，因此采用更新后的 QK-Clip。DeepSeek-V4 的注意力结构支持对 Query 和 KV 条目直接应用 RMSNorm，可以在前向计算中控制尺度。
       </div>
     </details>
   </div>
@@ -735,13 +735,13 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     if (curMethod === 'quintic') {
       nsNote.textContent = curK === 5
         ? 'k=5 是标准 Muon 默认步数：虽然没有精确收敛到 1.0，但条件数已从 ' + c0.toFixed(0) + ' 压到 ' + ck.toFixed(2) + '，有效秩升至 ' + er.toFixed(2) + ' / 6。'
-        : '五次系数 (3.4445, −4.7750, 2.0315) 在原点斜率极大，牺牲 f(1)=1 的精确性换取极速抬升小奇异值。';
+        : '五次系数 (3.4445, −4.7750, 2.0315) 在原点处的斜率为 3.4445，可更快增大小奇异值，但 f(1) 不再等于 1。';
     } else if (curMethod === 'hybrid') {
       nsNote.textContent = curK >= 9
-        ? `DeepSeek-V4 第 ${curK} 步：已切换至平稳五次 (2, −1.5, 0.5)（满足 g(1)=1, g′(1)=0），条件数精准收拢到 ${ck.toFixed(4)}！`
-        : 'DeepSeek-V4 混合方案：第 1–8 步高速拉升，拖到 k=9、10 即可看到最后两步把震荡瞬间钉死在 1.000。';
+        ? `DeepSeek-V4 第 ${curK} 步：已切换至平稳五次 (2, −1.5, 0.5)（满足 g(1)=1, g′(1)=0），条件数为 ${ck.toFixed(4)}。`
+        : 'DeepSeek-V4 混合方案：前 8 步提高较小的奇异值，最后两步使各奇异值进一步接近 1。';
     } else if (curMethod === 'cubic') {
-      nsNote.textContent = '经典三次多项式 1.5σ − 0.5σ³ 原点斜率只有 1.5，对极小奇异值 σ₆ 几乎束手无策——对比 k=5 时就能体会为何 Keller Jordan 要魔改系数。';
+      nsNote.textContent = '经典三次多项式 1.5σ − 0.5σ³ 在原点处的斜率为 1.5。将 k 设为 5，比较它和五次多项式对最小奇异值的影响。';
     } else {
       nsNote.textContent = '示意图：AdamW 只在标准坐标轴上逐元素除以 √v_t，无法旋转去耦合，更新矩阵的奇异值依然高度偏斜（有效秩远低于 Muon）。';
     }
@@ -881,7 +881,7 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e
     }
 
     if (trig === 0) {
-      qkNote.textContent = `全部 ${rows.length} 个头的 S_max^h 均 ≤ ${qkTau}，γ_h 全部为 1.000——QK-Clip 自动静默退场，零干预！`;
+      qkNote.textContent = `全部 ${rows.length} 个头的 S_max^h 均 ≤ ${qkTau}，γ_h 全部为 1.000，本步无需裁剪。`;
     } else if (qkArch === 'mla') {
       qkNote.textContent = `有 ${trig} 个头触发裁剪（红色虚线为 τ = ${qkTau}）。注意 MLA 共享 kᴿ 保持 1.000× 不动，W_qr 承担完整的 γ_h 缩放，因此 W_qc·W_kc 与 W_qr·kᴿ 均精确缩放 γ_h 倍。`;
     } else {

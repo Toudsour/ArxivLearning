@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 06 章　文本生成入门：Sampling 策略与 KV Cache · 从 GPT-2 到前沿 LLM</title>
+<title>第 06 章　文本生成中的 Sampling 策略与 KV Cache · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c06-prompt-box {
@@ -126,9 +126,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 06 章 · 本篇收束</div>
-    <h1>文本生成入门：Sampling 策略与 KV Cache</h1>
-    <p class="lead-q"><strong>核心问题：</strong>模型训练好了，怎么让它一个词一个词地吐出流畅文本，还不用每步都把前文重算一遍？</p>
-    <p class="ch-intro">训练时，我们手里握着整篇标准答案，可以靠 Causal Mask 一次性并行算出所有位置的 Cross-Entropy Loss；推理时却截然相反——模型必须先读完你的 Prompt，猜出第 1 个新词，再把它拼回末尾去猜第 2 个词。这一章我们拆解如何用 Sampling 策略控制生成质量，剖析 Prefill 与 Decode 截然不同的硬件性格，并请出整个 LLM 推理优化的第一大主角——KV Cache。</p>
+    <h1>文本生成中的 Sampling 策略与 KV Cache</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何逐步选择下一个 Token，并复用已经计算过的历史信息？</p>
+    <p class="ch-intro">训练时，目标序列是已知的，模型可以并行计算各位置的损失。生成时，模型需要先处理 Prompt，再把每次选出的 Token 追加到序列末尾。本章比较几种采样策略，分析 Prefill 和 Decode 的计算特点，并说明 KV Cache 如何减少重复计算。</p>
     <div class="meta-strip">
       <span>阅读约 <b>24 min</b></span>
       <span>前置：<b>第 03–05 章</b></span>
@@ -137,31 +137,31 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">06.1</span>Decoding 与 Sampling 策略：在“复读机”和“说胡话”之间走钢丝</h2>
-  <p>给定前缀序列 <code>x<sub>1:t</sub></code>，把整个序列喂进训练好的 GPT-2，我们会拿到形状 <code>[1, t, V]</code> 的 Logits。推理只关心<strong>最后一个位置</strong>的向量 <code>z = logits[0, −1, :] ∈ ℝ<sup>V</sup></code>，它代表模型对第 <code>t + 1</code> 个 Token 的打分。经过 Softmax 后，我们得到词表上 50,257 个候选词的概率分布 <code>p</code>。接下来该怎么从 <code>p</code> 里挑出下一个词，就是 <strong>Decoding（解码）</strong>策略的核心。</p>
-  <p>最直觉的办法是 <strong>Greedy Decoding（贪心解码）</strong>：每一步永远无脑选概率最大的那个词 <code>x<sub>t+1</sub> = argmax<sub>i</sub> p<sub>i</sub></code>。它确定、可复现，适合阅读理解或翻译等有标准答案的任务；但只要让它自由续写一段散文，很快就会掉进臭名昭著的<strong>“复读机陷阱”</strong>——反复吐出 <em>“I don't know. I don't know. I don't know…”</em>。Holtzman 等人（2019）在《The Curious Case of Neural Text Degeneration》中指出，这是因为语言模型赋予高概率的往往是极度平淡、自我强化的重复句式，而人类真实写作恰恰在每个词上保持着适度起伏的“惊喜感（熵）”。</p>
-  <p>那改用<strong>纯随机采样（直接按 <code>p</code> 抽样）</strong>呢？问题立刻倒向另一端：GPT-2 的词表高达 50,257 个词。哪怕最后 50,000 个毫不相干的冷门词（比如在 <em>“The scientist discovered a new”</em> 后面接 <em>“banana”</em>）每个概率只有 <code>10<sup>−5</sup></code>，它们加起来的总概率依然高达 <strong>0.5</strong>！只要在续写 200 个词的途中不幸踩中一次这个“长尾”，整段话就可能瞬间脱轨胡言乱语。</p>
+  <h2 id="s1"><span class="sec-tag">06.1</span>解码与采样策略</h2>
+  <p>给定前缀序列 <code>x<sub>1:t</sub></code>，将整个序列输入训练好的 GPT-2，我们会拿到形状 <code>[1, t, V]</code> 的 Logits。推理只关心<strong>最后一个位置</strong>的向量 <code>z = logits[0, −1, :] ∈ ℝ<sup>V</sup></code>，它代表模型对第 <code>t + 1</code> 个 Token 的打分。经过 Softmax 后，我们得到词表上 50,257 个候选词的概率分布 <code>p</code>。接下来该怎么从 <code>p</code> 里挑出下一个词，就是 <strong>Decoding（解码）</strong>策略的核心。</p>
+  <p><strong>Greedy Decoding（贪心解码）</strong>每一步都选概率最大的 Token，即 x<sub>t+1</sub> = argmax<sub>i</sub> p<sub>i</sub>。它的结果容易复现，但用于开放式续写时，有时会重复生成“I don’t know.”等短句。Holtzman 等人（2019）在 <em>The Curious Case of Neural Text Degeneration</em> 中分析了高概率序列与重复生成之间的关系。</p>
+  <p>直接按完整分布 p 采样则会引入长尾候选。例如，在“The scientist discovered a new”后接“banana”通常不符合语境。单个低概率 Token 影响很小，但若有 50,000 个候选各占 <code>10<sup>−5</sup></code> 的概率，它们合计就占<strong>0.5</strong>。生成较长文本时，需要考虑抽中这些候选的影响。</p>
 
-  <h3 id="s1-1">三大旋钮：Temperature、Top-k 与 Top-p (Nucleus Sampling)</h3>
-  <p>为了在死板重复与长尾胡话之间精确拿捏，工程界确立了三个互补的采样旋钮：</p>
+  <h3 id="s1-1">Temperature、Top-k 与 Top-p（Nucleus Sampling）</h3>
+  <p>常见做法是先改变概率分布的集中程度，再筛选可供采样的候选。</p>
   <ul>
     <li><strong>Temperature（温度 <code>T &gt; 0</code>）：</strong>在做 Softmax 之前，先把每个 Logit 除以 <code>T</code>：
       <div class="eq">
         <var>p</var><sub><var>i</var></sub> = <span class="frac"><span>exp(<var>z</var><sub><var>i</var></sub> / <var>T</var>)</span><span>∑<sub><var>j</var>=1</sub><sup><var>V</var></sup> exp(<var>z</var><sub><var>j</var></sub> / <var>T</var>)</span></span>
         <span class="eq-note"><code>T → 0⁺</code> 逼近 Greedy；<code>T = 1</code> 保持原分布；<code>T &gt; 1</code> 抹平差距、提高随机性与熵。</span>
       </div>
-      <strong>手算一组 3 词 Logits <code>[4.0, 3.0, 1.0]</code>：</strong>当 <code>T = 1.0</code> 时，Softmax 概率为 <code>[70.5%, 25.9%, 3.5%]</code>（熵 <code>1.030 bits</code>）；降到 <code>T = 0.5</code>，相当于把 Logits 拉开成 <code>[8.0, 6.0, 2.0]</code>，概率骤然尖锐为 <code>[87.9%, 11.9%, 0.2%]</code>（熵 <code>0.548 bits</code>）；升到 <code>T = 2.0</code>，Logits 压缩成 <code>[2.0, 1.5, 0.5]</code>，概率摊平为 <code>[54.7%, 33.1%, 12.2%]</code>（熵 <code>1.375 bits</code>）。注意：代码里遇到 <code>T = 0</code> 必须单独走 <code>argmax</code> 分支，避免除以零。
+      <strong>以 3 个候选词的 Logits <code>[4.0, 3.0, 1.0]</code> 为例。</strong>当 <code>T = 1.0</code> 时，Softmax 概率为 <code>[70.5%, 25.9%, 3.5%]</code>（熵 <code>1.030 bits</code>）。温度降到 <code>T = 0.5</code>，缩放后的 Logits 为 <code>[8.0, 6.0, 2.0]</code>，概率更集中，变为 <code>[87.9%, 11.9%, 0.2%]</code>（熵 <code>0.548 bits</code>）。温度升到 <code>T = 2.0</code>，缩放后的 Logits 为 <code>[2.0, 1.5, 0.5]</code>，概率更均匀，变为 <code>[54.7%, 33.1%, 12.2%]</code>（熵 <code>1.375 bits</code>）。实现时，对 <code>T = 0</code> 的情形应直接使用 <code>argmax</code>，避免除以零。
     </li>
-    <li><strong>Top-k Sampling（Fan et al., 2018）：</strong>只保留概率最高的 <code>k</code> 个候选词，其余全部置为 <code>−∞</code>（概率清零）并重新归一化。GPT-2 论文在展示开放式续写样例时用的就是 <code>k = 40</code>，在 CNN/DailyMail 摘要任务上则用 <code>k = 2</code> 来轻微打破复读机。但固定 <code>k</code> 有一个硬伤——<strong>无法随语境置信度自适应</strong>：面对 <em>“The capital of France is”</em> 这种几乎唯一答案的尖锐分布，<code>k = 40</code> 会强行塞进 39 个荒谬候选；面对 <em>“Today I decided to”</em> 这种平坦分布，<code>k = 40</code> 又可能误杀几百个完全合理的动词。</li>
-    <li><strong>Top-p / Nucleus Sampling（Holtzman et al., 2019）：</strong>不再固定候选“个数”，而是固定候选的<strong>累计概率质量阈值 <code>p ∈ (0, 1]</code></strong>（常用 <code>0.9</code> 或 <code>0.95</code>）。把词按概率从高到低排序，取<strong>累计概率刚达到或超过 <code>p</code> 的最小前缀集合</strong>，丢弃其余长尾并重新归一化（实现时务必保证<strong>至少保留第 1 个词</strong>，以防 <code>p₁ &gt; p</code> 时候选池变空）。于是回答“法国首都”时候选池自动缩成 <code>{Paris}</code> 1 个词，而写故事开头时自动放宽到上百个词！</li>
+    <li><strong>Top-k Sampling（Fan et al., 2018）</strong>保留概率最高的 k 个候选，将其余 Logits 设为 −∞，再归一化。GPT-2 论文的开放式续写样例使用 k = 40，在 CNN/DailyMail 摘要任务上则使用 k = 2。固定的候选数难以适应不同语境。例如，“The capital of France is”后只有少数候选合理，而“Today I decided to”后可以接许多不同的动词。</li>
+    <li><strong>Top-p / Nucleus Sampling（Holtzman et al., 2019）</strong>将候选按概率降序排列，保留累计概率达到阈值 <code>p ∈ (0, 1]</code> 的最小前缀，再重新归一化。常用阈值包括 0.9 和 0.95。即使排名第一的候选已经超过阈值，也应保留它。这样，“法国首都”一例可能只留下 Paris，续写故事时则可能保留上百个候选。</li>
   </ul>
-  <p>在实际推理 API 中，三者往往串联生效，标准顺序是：<strong>先除以 <code>T</code> 缩放并算 Softmax → 应用 Top-k 截断 → 应用 Top-p 截断（至少留 1 个）→ 对剩余概率重新归一化 → 从多项分布抽样</strong>。需要补充的是，Top-k 与 Top-p 的先后顺序在边界处会略有差异：若把 Top-p 放在 Top-k 之后并直接沿用原 Softmax 概率（如下方演示），它严格按原始概率核截断；若先对 Top-k 局部重新归一化再截断 Top-p，则保留数量会稍微多一点。</p>
+  <p>本章演示先按温度缩放 Logits 并计算 Softmax，再依次应用 Top-k 和 Top-p，最后归一化并采样。这里的 Top-p 使用原始 Softmax 概率。若先对 Top-k 保留的概率重新归一化，再计算累计概率，得到的候选集合可能不同。</p>
 
   <!-- Widget #c06-demo1: Temperature / Top-k / Top-p Visualizer -->
   <section class="widget" id="c06-demo1">
     <span class="widget-kicker">交互演示 · 06A</span>
-    <h3>Temperature / Top-k / Top-p 实时分布器</h3>
-    <p class="widget-desc">给定 10 个固定原始 Logits 的候选词（含一个离谱长尾词 <code>banana</code>），拖动 <code>T</code>、<code>k</code>、<code>p</code> 滑块观察分布如何变形、哪些词被淘汰灰掉，并点击<strong>采样一次</strong>体验真实随机抽样。浅灰底条为 <code>Softmax(z/T)</code>，深色实条为截断后重新归一化的最终采样概率。</p>
+    <h3>比较 Temperature、Top-k 和 Top-p 对概率分布的影响</h3>
+    <p class="widget-desc">在 10 个固定候选中调整 T、k 和 p，观察哪些 Token 被保留，以及低概率候选 banana 的采样概率如何变化。浅灰色表示 Softmax(z/T)，深色表示截断并重新归一化后的分布。</p>
     <div class="widget-controls">
       <button type="button" class="btn-w" data-c06-preset="greedy">近似 Greedy</button>
       <button type="button" class="btn-w is-active" data-c06-preset="bal">平衡 (T=1.0, p=0.9)</button>
@@ -194,15 +194,15 @@
       <div class="stat-card"><small>保留候选数</small><strong id="c06-st-kept">—</strong></div>
       <div class="stat-card"><small>保留原始概率质量</small><strong id="c06-st-mass">—</strong></div>
       <div class="stat-card"><small>分布熵（截断前 → 后）</small><strong id="c06-st-ent">—</strong></div>
-      <div class="stat-card warn" id="c06-st-tail-card"><small>banana 踩雷概率</small><strong id="c06-st-tail">—</strong></div>
+      <div class="stat-card warn" id="c06-st-tail-card"><small>banana 的采样概率</small><strong id="c06-st-tail">—</strong></div>
     </div>
   </section>
 
-  <h2 id="s2"><span class="sec-tag">06.2</span>Prefill 与 Decode 两阶段：两种截然不同的硬件性格</h2>
-  <p>当你向大模型发出一句 512 字的问题并等待它回复 256 字时，GPU 内部其实经历了两个性格完全相反的阶段：</p>
+  <h2 id="s2"><span class="sec-tag">06.2</span>Prefill 与 Decode 的计算特点</h2>
+  <p>假设一个请求包含 512 个输入 Token，需要生成 256 个 Token。GPU 执行的计算可以分为两个阶段。</p>
   <ol>
-    <li><strong>Prefill（处理 Prompt 阶段）：</strong>一次性把全部 <code>P</code> 个输入 Token <code>[B, P]</code> 送进网络，借助 Causal Mask 并行计算所有位置的隐藏状态，吐出<strong>第 1 个生成词</strong>。此时每个线性层执行的都是<strong>矩阵 × 矩阵乘法（GEMM）</strong>：<code>[B·P, C] × [C, D]</code>。它直接决定了用户体验到的 <strong>TTFT (Time To First Token，首字延迟)</strong>。</li>
-    <li><strong>Decode（逐 Token 生成阶段）：</strong>此后每一步只能把刚刚生成的 <strong>1 个</strong> Token <code>[B, 1]</code> 喂回模型，串行循环吐出第 2、3、…、<code>S</code> 个词。此时每个线性层退化成<strong>向量 × 矩阵乘法（GEMV）</strong>：<code>[B, C] × [C, D]</code>。它决定了文字像打字机一样蹦出来的速度，即 <strong>TPOT (Time Per Output Token，单字延迟)</strong>。</li>
+    <li><strong>Prefill</strong>并行处理形状为 <code>[B, P]</code> 的输入。Causal Mask 限制各位置的可见范围，模型计算历史 K 和 V，并用末尾位置的 Logits 采样第一个新 Token。这一阶段的耗时直接影响首个 Token 延迟（Time To First Token，TTFT）。</li>
+    <li><strong>Decode</strong>每条请求每步输入一个新 Token，批次的输入形状为 <code>[B, 1]</code>。模型复用历史缓存，预测下一个 Token。循环中的单步耗时影响后续每个输出 Token 的生成时间（Time Per Output Token，TPOT）。</li>
   </ol>
 
   <figure class="svg-fig">
@@ -235,11 +235,11 @@
       <line x1="185" y1="166" x2="185" y2="186" stroke="#0f6b61" stroke-width="2" marker-end="url(#c06-at)"/>
       <rect x="72" y="190" width="226" height="32" rx="5" fill="#0f6b61"/>
       <text x="185" y="205" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="-apple-system, sans-serif">算力受限（Compute-bound）</text>
-      <text x="185" y="217" text-anchor="middle" font-size="9" fill="#d9ebe4" font-family="ui-monospace, monospace">强度 ≈ B·P FLOPs/B · 吐出第 1 词</text>
+      <text x="185" y="217" text-anchor="middle" font-size="9" fill="#d9ebe4" font-family="ui-monospace, monospace">强度 ≈ B·P FLOPs/B · 首个 Token</text>
 
       <!-- Right: Decode -->
       <rect x="382" y="12" width="346" height="224" rx="8" fill="#f8ede6" fill-opacity="0.46" stroke="#e1b8a6" stroke-width="1.2"/>
-      <text x="555" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#a64624" font-family="-apple-system, 'PingFang SC', sans-serif">阶段 2：Decode（循环吐新词）</text>
+      <text x="555" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#a64624" font-family="-apple-system, 'PingFang SC', sans-serif">阶段 2 · Decode 逐步生成</text>
       <text x="555" y="54" text-anchor="middle" font-size="10.5" fill="#526365" font-family="ui-monospace, monospace">输入 [1, 1] · 决定 TPOT</text>
       <!-- Single new tile + KV cache -->
       <rect x="414" y="72" width="142" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61" stroke-dasharray="4,2"/>
@@ -250,7 +250,7 @@
       <text x="620" y="114" font-size="9.5" fill="#a64624" font-family="-apple-system, sans-serif">仅 1 词</text>
       <rect x="446" y="126" width="218" height="40" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.6"/>
       <text x="555" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">GEMV: [1, C] × [C, C]</text>
-      <text x="555" y="159" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">搬完整个权重矩阵，只算 1 行！</text>
+      <text x="555" y="159" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">单条请求每步处理 1 行</text>
       <line x1="555" y1="166" x2="555" y2="186" stroke="#a64624" stroke-width="2" marker-end="url(#c06-aw)"/>
       <rect x="442" y="190" width="226" height="32" rx="5" fill="#a64624"/>
       <text x="555" y="205" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="-apple-system, sans-serif">带宽受限（Memory-bound）</text>
@@ -259,26 +259,26 @@
       <path d="M 664 146 L 696 146 L 696 85 L 642 85" fill="none" stroke="#a64624" stroke-width="1.6" stroke-dasharray="3,2" marker-end="url(#c06-aw)"/>
       <text x="706" y="118" font-size="9" fill="#a64624" font-family="-apple-system, sans-serif" transform="rotate(90 706 118)">重复</text>
     </svg>
-    <figcaption><strong>图 6-1：Prefill 与 Decode 的本质差异。</strong>Prefill 把权重从 HBM 搬进片上 SRAM 一次就能喂饱几百个 Token，GPU 算力拉满；Decode 每吐一个词都要把全部权重重新搬运一遍，绝大部分时间 GPU 核心都在干等显存带宽。</figcaption>
+    <figcaption><strong>图 6-1　Prefill 和 Decode 的权重复用。</strong>Prefill 中，多个输入位置共享一次权重读取。小批量 Decode 中，每步能复用权重的位置较少，性能更容易受显存带宽限制。</figcaption>
   </figure>
 
-  <p>用一行 <strong>Arithmetic Intensity（算术强度，每从 HBM 读取 1 字节能做多少次浮点运算）</strong>就能量化这种反差：考虑一个 FP16/BF16 的方阵权重 <code>W ∈ ℝ<sup>C×C</sup></code>，体积为 <code>2C²</code> 字节；与形状 <code>[B·T, C]</code> 的激活相乘需要约 <code>2·B·T·C²</code> 次 FLOPs，两者一除，算术强度约等于 <strong><code>B·T</code> FLOPs/Byte</strong>！对于单条请求 <code>B = 1</code>，Prefill（<code>T = 512</code>）强度高达 <code>512</code>，能把现代 GPU（Roofline 拐点通常在 150–300）喂得饱饱的；而 Decode（<code>T = 1</code>）强度暴跌到可怜的 <code>1</code>——这也就是为什么推理引擎必须通过增大并发 Batch <code>B</code>（第 40 章 Continuous Batching）以及量化压缩权重体积（第 41 章）来拉高 Decode 速度。</p>
+  <p>用<strong>算术强度（Arithmetic Intensity）</strong>估算线性层每读写 1 字节数据能完成多少次浮点运算。FP16/BF16 权重 <code>W ∈ ℝ<sup>C×C</sup></code> 占 <code>2C²</code> 字节，与形状为 <code>[B·T, C]</code> 的激活相乘约需 <code>2·B·T·C²</code> FLOPs。只计权重读取时，算术强度约为 <code>B·T</code> FLOPs/byte。单条请求在 Prefill（T = 512）和 Decode（T = 1）时的估算值分别为 512 和 1。对脊点为 150–300 FLOPs/byte 的 GPU，后者更容易受带宽限制。第 40、41 章将分别介绍连续批处理和权重量化。</p>
 
   <h2 id="s3"><span class="sec-tag">06.3</span>KV Cache：为什么不用重算历史？</h2>
-  <p>在写最朴素的生成循环时，很多人会这样做：第 1 步把 <code>[x₁, x₂, x₃, x₄]</code> 喂进 <code>model()</code> 拿到 <code>x₅</code>；第 2 步把 <code>[x₁, x₂, x₃, x₄, x₅]</code> <strong>整条</strong>再喂进 <code>model()</code> 拿到 <code>x₆</code>……</p>
-  <p>仔细想想，第 2 步里我们做了多少冤枉功？因为 <strong>Causal Mask</strong> 的铁律，历史 Token <code>x₁, x₂, x₃, x₄</code> <strong>永远不允许偷看新来的 <code>x₅</code></strong>！因此，无论后面追加了多少新词，前四个 Token 在每一层的隐藏状态 <code>h₁, h₂, h₃, h₄</code> 以及由它们投影出的 <strong><code>K</code> 和 <code>V</code> 向量都纹丝不动、一比特都不会变</strong>。我们在第 2 步真正需要的，只是为最新那 1 个 Token <code>x₅</code> 算出它的 <code>q₅, k₅, v₅</code>，然后把 <code>(k₅, v₅)</code> 拼接到历史缓存末尾，执行：</p>
+  <p>假设输入为 <code>[x₁, x₂, x₃, x₄]</code>。第一步得到 x₅，第二步若将 <code>[x₁, x₂, x₃, x₄, x₅]</code> 整体输入模型来生成 x₆，就会重复计算前四个位置。</p>
+  <p>由于 Causal Mask 限制了可见范围，追加 x₅ 不会改变前四个位置的输入和隐藏状态。在推理设置不变时，各层历史 K 和 V 可以直接复用。第二步只需为 x₅ 计算 q₅、k₅、v₅，将新得到的 K 和 V 追加到缓存，再用 q₅ 与全部可见的 Key 计算注意力。</p>
   <div class="eq">
     <var>K</var><sub>cache</sub> ← Concat([<var>K</var><sub>cache</sub>, <var>k</var><sub><var>t</var></sub>]), &nbsp;&nbsp;
     <var>V</var><sub>cache</sub> ← Concat([<var>V</var><sub>cache</sub>, <var>v</var><sub><var>t</var></sub>]), &nbsp;&nbsp;
     <var>o</var><sub><var>t</var></sub> = Softmax(<span class="frac"><span><var>q</var><sub><var>t</var></sub> <var>K</var><sub>cache</sub><sup>⊤</sup></span><span>√<var>d</var><sub><var>k</var></sub></span></span>) <var>V</var><sub>cache</sub>
-    <span class="eq-note">顺便回答经典面试题：<strong>为什么不缓存 Q？</strong>因为历史 Token 的 <code>q₁…q<sub>t−1</sub></code> 在生成完它们自己之后就彻底退役了，第 <code>t</code> 步只用到 <code>q<sub>t</sub></code> 去查询所有历史 Key。</span>
+    <span class="eq-note">为什么无需缓存 Q？生成到位置 t 时，只有当前的 q<sub>t</sub> 用于查询可见位置的 Key。后续计算不再使用前面各步的 Query。</span>
   </div>
-  <p>这套“把历史 <code>K</code>、<code>V</code> 留在显存里复用的缓存”就是 <strong>KV Cache</strong>。算一笔精确的计算账：设 Prompt 长度为 <code>P</code>，共生成 <code>S</code> 个新词（第 <code>0</code> 步 Prefill 输入 <code>P</code> 个词并吐出第 1 个新词；第 <code>s = 1 … S−1</code> 步 Decode 吐出剩余 <code>S−1</code> 个词）：</p>
+  <p>这种保存历史 K、V 并在后续步骤复用的机制称为<strong>KV Cache</strong>。设 Prompt 长度为 P，需要生成 S 个 Token。第 0 步 Prefill 处理 P 个输入并生成第一个新 Token，之后的 S−1 步 Decode 各生成一个 Token。下面分别计算两种实现的投影次数和点积对数。</p>
   <ul>
-    <li><strong>无 KV Cache：</strong>每步重算全序列 <code>P + s</code> 个 Token。总 Token 投影次数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s) = S·P + S(S−1)/2</code>；总因果 Attention 点积对数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s)(P + s + 1)/2</code>，复杂度高达 <strong><code>O(T³)</code></strong>（设总长 <code>T = P + S</code>）！</li>
-    <li><strong>有 KV Cache：</strong>Prefill 算 <code>P</code> 个词，之后每步只算 <code>1</code> 个新词。总 Token 投影次数降为 <code>P + S − 1</code>（降为 <strong><code>O(T)</code></strong>）；总因果 Attention 点积对数为 <code>P(P+1)/2 + ∑<sub>s=1</sub><sup>S−1</sup> (P + s) = (P + S − 1)(P + S)/2</code>（降为 <strong><code>O(T²)</code></strong>——整条序列里的每一对 <code>(q, k)</code> <strong>从头到尾恰好只算一次</strong>，零浪费！）。</li>
+    <li><strong>无 KV Cache：</strong>每步重算全序列 <code>P + s</code> 个 Token。总 Token 投影次数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s) = S·P + S(S−1)/2</code>；总因果 Attention 点积对数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s)(P + s + 1)/2</code>，复杂度为 <strong><code>O(T³)</code></strong>（设总长 <code>T = P + S</code>）。</li>
+    <li><strong>有 KV Cache：</strong>Prefill 算 <code>P</code> 个词，之后每步只算 <code>1</code> 个新词。总 Token 投影次数降为 <code>P + S − 1</code>（降为 <strong><code>O(T)</code></strong>）；总因果 Attention 点积对数为 <code>P(P+1)/2 + ∑<sub>s=1</sub><sup>S−1</sup> (P + s) = (P + S − 1)(P + S)/2</code>（降为 <strong><code>O(T²)</code></strong>，即每一对可见的 <code>(q, k)</code> <strong>只需计算一次</strong>）。</li>
   </ul>
-  <p>以 <code>P = 128, S = 64</code> 为例，KV Cache 把 Token 投影量从 <code>10,208</code> 骤降到 <code>191</code>（节省 <strong>53.4×</strong>），把 Attention 点积对数从 <code>830,112</code> 砍到 <code>18,336</code>（节省 <strong>45.3×</strong>）；若拉长到 <code>P = 512, S = 256</code>，加速比更是飙升到 <strong>213.4×</strong> 与 <strong>180.4×</strong>！</p>
+  <p>以 <code>P = 128, S = 64</code> 为例，使用缓存后，Token 投影次数由 10,208 降至 191，Attention 点积对数由 830,112 降至 18,336。无缓存时的工作量分别为有缓存时的 53.4 倍和 45.3 倍。若 <code>P = 512, S = 256</code>，比值约为 213.4 和 180.4。这些比值描述计算次数，实际加速还取决于访存和算子实现。</p>
 
   <!-- Widget #c06-demo2: KV Cache vs No-Cache Comparator -->
   <section class="widget" id="c06-demo2">
@@ -317,23 +317,23 @@
     </div>
   </section>
 
-  <h3 id="s3-1">显存账与两个最容易踩的 Bug</h3>
-  <p>KV Cache 是典型的<strong>用显存换算力</strong>。按标准 MHA（<code>H · d<sub>k</sub> = C</code>）核算，KV Cache 占用的字节数是：</p>
+  <h3 id="s3-1">KV Cache 的显存占用与实现细节</h3>
+  <p>缓存历史 K 和 V 可以减少计算，但也增加了显存需求。对于标准 MHA，若 H · d<sub>k</sub> = C，可以按下式计算 KV Cache 的字节数。</p>
   <div class="eq">
     Bytes<sub>KV</sub> = 2<sub>(K 与 V)</sub> × <var>L</var> × <var>B</var> × <var>T</var> × <var>C</var> × bytes_per_elem
     <span class="eq-note">FP16 / BF16 取 2 字节。GPT-2 124M（L=12, C=768, T=1024, B=1）：<code>2×12×1×1024×768×2 = 36.0 MiB</code>；GPT-2 1.5B（L=48, C=1600）：<code>300.0 MiB</code>。</span>
   </div>
-  <p>在 <code>T = 1,024</code> 的 GPT-2 时代，36 MiB 或 300 MiB 看起来微不足道；但如果把同样的 48 层、<code>C = 1,600</code> 模型直接拉长到现代 <strong>128K（131,072）</strong> 上下文并并发 <strong><code>B = 16</code></strong> 条请求，单单 KV Cache 就会暴涨到 <strong>600.0 GiB</strong>——比模型权重本身大上百倍！这就是为什么第 02 篇第 10 章必须发明 MQA / GQA / MLA 来猛砍 KV Cache 体积，第 40 章必须用 PagedAttention 解决显存碎片。</p>
+  <p>当 T = 1,024 时，上述配置分别需要 36 MiB 和 300 MiB 缓存。若将 48 层、C = 1,600 的模型扩展到 128K（131,072）上下文，同时处理 16 条请求，KV Cache 就需要<strong>600.0 GiB</strong>。第 10 章介绍 MQA、GQA 与 MLA 如何减少缓存量，第 40 章则讨论 PagedAttention 如何减少显存碎片。</p>
 
   <div class="callout warn">
-    <div class="callout-title">易错点 · 手写 KV Cache 必踩的两个坑</div>
-    <p><strong>坑 1：忘了给位置编码加偏移！</strong>在 Decode 阶段你传入 <code>idx</code> 形状是 <code>[B, 1]</code>。如果 <code>forward</code> 里还写 <code>pos = torch.arange(0, T)</code>，每个新词都会被当成位置 0！必须改成 <code>pos = torch.arange(past_len, past_len + T, device=idx.device)</code>，其中 <code>past_len = past_kv[0].size(2)</code>。同时注意：当 <code>past_len + T &gt; 1024</code> 时，GPT-2 固定长度的 <code>wpe</code> 会直接越界报错。</p>
-    <p><strong>坑 2：Decode 阶段乱套方阵 Causal Mask！</strong>Prefill 时 Query 长度等于 Key 长度（<code>P × P</code>），需要上三角 <code>−∞</code> 掩码；而 Decode 时 <code>T<sub>q</sub> = 1</code>、<code>T<sub>k</sub> = past_len + 1</code>，这唯一的新 Query 位于序列最末尾，可以合法关注<strong>全部</strong> <code>T<sub>k</sub></code> 个 Key（不存在未来 Token）。如果误套 <code>mask[:1, :T_k]</code>，新词会被屏蔽到只剩第 0 个词，彻底失忆！</p>
+    <div class="callout-title">位置偏移与掩码形状</div>
+    <p><strong>1. 位置编号要加上缓存长度。</strong>在 Decode 阶段你传入 <code>idx</code> 形状是 <code>[B, 1]</code>。如果 <code>forward</code> 里还写 <code>pos = torch.arange(0, T)</code>，每个新 Token 的位置都会被设为 0。应改为 <code>pos = torch.arange(past_len, past_len + T, device=idx.device)</code>，其中 <code>past_len = past_kv[0].size(2)</code>。当 <code>past_len + T &gt; 1024</code> 时，GPT-2 固定长度的 <code>wpe</code> 会直接越界报错。</p>
+    <p><strong>2. 掩码要与 Query 的实际位置对应。</strong>Prefill 时 Query 长度等于 Key 长度（<code>P × P</code>），需要上三角 <code>−∞</code> 掩码；而 Decode 时 <code>T<sub>q</sub> = 1</code>、<code>T<sub>k</sub> = past_len + 1</code>，这唯一的新 Query 位于序列最末尾，可以合法关注<strong>全部</strong> <code>T<sub>k</sub></code> 个 Key（不存在未来 Token）。如果误套 <code>mask[:1, :T_k]</code>，新位置就只能访问第 0 个 Token。</p>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">06.4</span>GPT-2 的 Zero-shot 初现：从专用模型到通用接口</h2>
-  <p>当你把 1.5B 参数的 GPT-2 在 <strong>WebText</strong>（来自 Reddit 高赞外链、去重清洗后略超 800 万篇文档、约 <strong>40 GB</strong> 纯文本，特意剔除了维基百科以防评测泄漏）上训完，再用上面这套简单的续写循环跑起来时，OpenAI 观察到了一个震撼整个 NLP 界的现象：<strong>根本不用给每个任务改模型结构、也不用准备一条标注微调数据，只要换个自然语言开头，同一个“猜下一个词”的模型就能直接做多种任务！</strong></p>
-  <p>GPT-2 论文将其形式化为 <code>p(output | input, task)</code>——把任务说明本身也塞进同一个文本上下文里：</p>
+  <h2 id="s4"><span class="sec-tag">06.4</span>GPT-2 的 Zero-shot 任务表现</h2>
+  <p>GPT-2 使用的 WebText 包含约 40 GB 文本，来自 Reddit 上获得较多赞同的外部链接。清洗去重后保留了 800 多万篇文档，并排除维基百科以减少评测数据重叠。OpenAI 在 1.5B 模型上观察到，通过调整自然语言前缀，同一模型能够在没有任务专用微调的情况下完成多种任务。</p>
+  <p>GPT-2 论文将这一过程写为 <code>p(output | input, task)</code>，把输入和任务要求共同作为生成条件。</p>
   <div class="tbl-wrap">
     <table class="book-tbl">
       <thead>
@@ -348,7 +348,7 @@
         <tr>
           <td><strong>语言建模（8 项）</strong></td>
           <td>直接续写算 Perplexity</td>
-          <td><strong>7 / 8 刷新 SOTA</strong>（LAMBADA PPL 99.8 → 8.63）</td>
+          <td>8 项中 7 项优于当时基线（LAMBADA PPL 99.8 → 8.63）</td>
           <td>WikiText-2 18.34、WikiText-103 17.48</td>
         </tr>
         <tr>
@@ -367,7 +367,7 @@
           <td><strong>WMT-14 翻译</strong></td>
           <td><code>en = fr</code> 示例对（Greedy）</td>
           <td>Fr→En <strong>11.5 BLEU</strong> / En→Fr 5 BLEU</td>
-          <td>WebText 刻意过滤非英语，仅含约 <strong>10 MB</strong> 法语！</td>
+          <td>WebText 以英文为主，法语约 10 MB</td>
         </tr>
         <tr>
           <td><strong>Natural Questions</strong></td>
@@ -378,13 +378,13 @@
       </tbody>
     </table>
   </div>
-  <p>最让人屏息的还不是这些绝对分数本身，而是 GPT-2 论文中画出的一条规律：从 124M、355M、774M 一路放大到 1.5B，<strong>所有 Zero-shot 任务的指标都随参数量的对数稳步上升，且 1.5B 在 40 GB WebText 上到最后依然没有过拟合（still underfits）</strong>。一个原本用来压缩网页文本的通用目标，竟在规模跨过门槛后自然涌现出了阅读理解、摘要与翻译的雏形——它直接点燃了 GPT-3（175B）与整个大语言模型 Scaling 时代。</p>
+  <p>GPT-2 论文比较了 124M、355M、774M 和 1.5B 四种规模。在多项 Zero-shot 任务上，表现随模型规模增大而改善。论文还指出，1.5B 模型在 WebText 上仍有欠拟合迹象。这为后续 GPT-3（175B）和 Scaling Laws 的研究提供了实验依据。</p>
 
   <!-- Part 1 Capstone -->
   <section class="c06-capstone" id="capstone">
-    <h3>第 01 篇收束：微型 GPT-2 骨架与两项必做单元测试</h3>
-    <p>走到这里，你已经亲手打通了 GPT-2 的全部六块核心积木：自回归目标与 Cross-Entropy（Ch 01）、BPE Tokenizer 与 Embedding（Ch 02）、Causal MHA（Ch 03）、Pre-LN Decoder Block 与 Weight Tying（Ch 04）、Backprop / AdamW / Cosine LR（Ch 05），以及 Sampling 与 KV Cache（Ch 06）。</p>
-    <p>建议立刻用一台 <strong>4 层 / 4 头 / 隐藏维度 128</strong>（<code>d<sub>k</sub> = 32, block_size = 256</code>）的微型 GPT-2 在笔记本电脑上跑通全流程：若配紧凑词表 <code>V = 4,096</code>，总参数仅 <strong>1,350,400（1.35M）</strong>；若沿用 GPT-2 词表 <code>V = 50,257</code>，总参数为 <strong>7,259,008（7.26M）</strong>。在开始训练之前，务必通过下面<strong>两项黄金单元测试</strong>：</p>
+    <h3>第 01 篇小结与两项单元测试</h3>
+    <p>前六章从自回归目标和 Cross-Entropy Loss 出发，依次实现了 BPE 与 Embedding、因果多头注意力、Pre-LN Decoder Block、参数更新和带 KV Cache 的文本生成。</p>
+    <p>可以用一个 <strong>4 层 / 4 头 / 隐藏维度 128</strong>（<code>d<sub>k</sub> = 32, block_size = 256</code>）的微型 GPT-2 在本地验证实现。若配紧凑词表 <code>V = 4,096</code>，总参数仅 <strong>1,350,400（1.35M）</strong>；若沿用 GPT-2 词表 <code>V = 50,257</code>，总参数为 <strong>7,259,008（7.26M）</strong>。训练前可以用以下<strong>两项单元测试</strong>检查因果性和缓存结果。</p>
     <div class="code-wrap">
       <div class="code-bar"><span>PYTHON · TWO MUST-PASS UNIT TESTS</span><button type="button" class="code-copy">复制</button></div>
 <pre>import torch
@@ -419,32 +419,32 @@ def test_kv_cache_equivalence(model):
     max_diff = (logits_full[:, P-1:, :] - logits_cached).abs().max().item()
     assert max_diff &lt; 1e-4, f"KV Cache 数值不等价！max_diff={max_diff:.3e}"</pre>
     </div>
-    <p><strong>通往第 02 篇（现代 Transformer 架构升级）：</strong>GPT-2 是一台完美的教学引擎，但它诞生于 2019 年。当人们把模型放大到百亿、上下文拉长到数十万 Token 时，它的四个短板立刻暴露：LayerNorm 与 GELU 不够快也不够强（第 07 章换装 <strong>RMSNorm + SwiGLU + QK-Norm</strong>）、固定长度 <code>wpe</code> 卡死了上下文外推（第 08–09 章换装 <strong>RoPE</strong>）、MHA 的 KV Cache 显存爆炸（第 10 章升级 <strong>MQA / GQA / MLA</strong>）、朴素 <code>O(T²)</code> Attention 显存读写过重（第 11 章引入 <strong>FlashAttention</strong>）。让我们打开引擎盖，开始逐个换件！</p>
+    <p><strong>第 02 篇将讨论规模扩展。</strong>模型变大、序列变长后，归一化与 FFN 影响训练效率和稳定性，固定位置表限制输入长度，KV Cache 与 Attention 中间结果也会占用更多显存。第 07–11 章将分别介绍 RMSNorm、SwiGLU、QK-Norm、RoPE、MQA、GQA、MLA 和 FlashAttention。</p>
   </section>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Sampling 决定文本质感：</strong>Greedy 易陷复读机，纯采样易踩长尾胡话。Temperature 控制分布尖锐度，Top-k 截断固定数量，Top-p (Nucleus Sampling) 按累计概率质量自适应截断，至少保留 1 个候选词。</li>
-      <li><strong>Prefill vs Decode 是两种负载：</strong>Prefill 做大矩阵 GEMM、算力受限、决定 TTFT；Decode 做向量矩阵 GEMV、显存带宽受限（<code>B=1</code> 时算术强度仅 ~1 FLOP/Byte）、决定 TPOT。</li>
+      <li><strong>采样策略</strong>影响重复率和输出多样性。Temperature 调整概率分布的集中程度，Top-k 限制候选数量，Top-p 根据累计概率选择候选。</li>
+      <li><strong>Prefill</strong>可以并行处理输入，影响 TTFT。<strong>Decode</strong>逐步生成，影响 TPOT。单条请求的线性层在 Decode 时算术强度约为 1 FLOP/byte，容易受显存带宽限制。</li>
       <li><strong>KV Cache 用显存换算力：</strong>因 Causal Mask 保证历史 <code>K/V</code> 永不变动，缓存它们把总 Token 投影从 <code>O(T²)</code> 降至 <code>O(T)</code>、Attention 点积从 <code>O(T³)</code> 降至 <code>O(T²)</code>（每对恰好算一次）；实现时切记加位置偏移并关闭 Decode 步的方阵掩码。</li>
-      <li><strong>Zero-shot 泛化开启大模型时代：</strong>GPT-2 1.5B 仅靠 <code>p(output | input, task)</code> 提示就能在 7/8 语言建模基准刷新 SOTA，并在阅读理解、摘要与翻译上展现零样本雏形。</li>
+      <li><strong>Zero-shot</strong>通过输入前缀表达任务要求。GPT-2 1.5B 在论文评估的 8 项语言建模基准中有 7 项超过当时的结果，也展示了阅读理解、摘要和翻译能力。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 如果把 Temperature 设成 <code>T = 100</code>，无论模型原本的 Logits 是什么，输出分布会变成什么样？</summary>
-      <div class="q-ans">所有 <code>z<sub>i</sub> / 100</code> 都会被压缩到非常接近 0，<code>exp(z<sub>i</sub> / 100) ≈ 1</code>，因此 Softmax 输出几乎退化为整个词表上的<strong>均匀分布</strong>（每个词概率约 <code>1 / 50,257</code>），熵逼近最大值 <code>log₂(50,257) ≈ 15.62 bits</code>，模型会完全失去语境记忆，输出彻底随机的乱码词。</div>
+      <summary>1. 当 Logits 的差值远小于 100 时，将 Temperature 设为 100 会怎样影响分布？</summary>
+      <div class="q-ans">各个 Logit 除以 100 后的差异很小，对应的指数值也很接近。若在完整词表上采样，概率趋近 <code>1 / 50,257</code>，熵趋近 <code>log₂(50,257) ≈ 15.62 bits</code>。此时采样结果受上下文的影响较弱。</div>
     </details>
     <details>
       <summary>2. 开启 KV Cache 后，为什么在 Decode 阶段把 <code>batch_size</code> 从 1 提高到 8，单字延迟 TPOT 通常几乎不会慢 8 倍？</summary>
-      <div class="q-ans">因为 <code>B = 1</code> 时 Decode 处于严重的显存带宽受限区（算术强度 ~1 FLOP/Byte）：GPU 绝大多数时间花在把几十 GB 权重从 HBM 搬进片上 SRAM 上，算力核心几乎闲置。把 <code>B</code> 提高到 8 后，搬运权重的总时间几乎不变，只是每搬一次权重顺手算完 8 条请求（算术强度升至 ~8），直到 <code>B</code> 增长到触及硬件 Roofline 拐点或被 KV Cache 显存/带宽填满，TPOT 才会明显上升。</div>
+      <div class="q-ans">若线性层主要受权重读取限制，将 B 从 1 增至 8 可以让 8 条请求复用同一份权重，算术强度从约 1 增至约 8 FLOPs/byte。单步耗时可能只小幅增加，总吞吐量却明显提高。并发继续增加后，还要考虑算力上限和各请求独立的 KV Cache 读取量。</div>
     </details>
     <details>
       <summary>3. 在 <code>test_kv_cache_equivalence</code> 里，为什么要把 <code>model</code> 切成 <code>eval()</code> 模式再做比对？</summary>
-      <div class="q-ans">因为训练模式下 <code>Dropout</code> 会按随机掩码把部分激活置零；一次性前向和分步 KV Cache 前向生成的随机数序列完全不同，就算 KV Cache 逻辑 100% 正确，两次输出的 Logits 也会因为不同的 Dropout 掩码而相差甚远。因此所有等价性与防泄漏单测都必须先调用 <code>model.eval()</code>（并最好配合 <code>torch.no_grad()</code>）。</div>
+      <div class="q-ans">训练模式下，<code>Dropout</code> 会按随机掩码将部分激活置零。一次性前向计算与使用 KV Cache 的分步计算可能生成不同的掩码。即使缓存逻辑正确，两次计算得到的 Logits 也可能不同。测试两种计算方式是否等价、是否存在信息泄漏时，应先调用 <code>model.eval()</code> 关闭 Dropout。若无需计算梯度，还可配合 <code>torch.no_grad()</code> 使用。</div>
     </details>
   </div>
 

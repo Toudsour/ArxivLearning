@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 12 章　Scaling Laws：算力、参数与数据怎么分配最划算？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 12 章　Scaling Laws 与预训练算力分配 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c12-presets { display: flex; flex-wrap: wrap; gap: 0.38rem; margin-bottom: 0.8rem; }
@@ -32,9 +32,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 03 篇 · 第 12 章</div>
-    <h1>Scaling Laws：算力、参数与数据怎么分配最划算？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么 GPT-3 是 175B 训 300B Token，而现在的 8B 模型却要训 15T 以上？</p>
-    <p class="ch-intro">前两篇我们已经搭好了一台现代 Transformer 引擎：RMSNorm、SwiGLU、RoPE、GQA 与 FlashAttention 各就各位。现在进入真金白银的预训练篇——假如你手握一笔固定预算的 GPU 算力，该造一个庞大却吃不饱的模型，还是造一个精干却吃得极撑的模型？在双对数坐标下，大语言模型的 Cross-Entropy Loss 随规模呈平滑的幂律下降，正是这种罕见的可预测性，把“玄学炼丹”变成了可计算的工程经济学。</p>
+    <h1>Scaling Laws 与预训练算力分配</h1>
+    <p class="lead-q"><strong>核心问题：</strong>GPT-3 用约 300B Token 训练了 175B 参数。为什么一些 8B 模型的训练数据量却超过 15T Token？</p>
+    <p class="ch-intro">训练一个更大的模型和让较小的模型学习更多 Token，都需要算力。两者怎样分配才能降低验证集损失？本章从 Dense Transformer 的计算量出发，比较 Kaplan 与 Chinchilla 的估算方法，再把数据质量和上线后的推理需求纳入分析。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 4–5 章</b></span>
@@ -44,8 +44,8 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">12.1</span>Kaplan Scaling Laws 与 GPT-3</h2>
-  <p>要讨论算力如何分配，第一步是把“训练一次模型要花多少计算量”写成一条简洁的账本公式。在 Dense Transformer 中，绝大部分 Floating-Point Operations (FLOPs) 消耗在矩阵乘法 <code>Y = X W</code> 上（即 <code>Q/K/V/O</code> 投影与 FFN 线性层）。</p>
-  <p>直觉上很容易算清：对于包含 <var>P</var> 个权重的矩阵，每处理 1 个 Token，前向传播需要做 <var>P</var> 次乘加（1 次乘法 + 1 次加法 = 2 FLOPs），消耗 <code>2P</code> FLOPs；反向传播要同时计算两份梯度——对输入的梯度 <code>∂L/∂X = (∂L/∂Y) W<sup>⊤</sup></code> 消耗 <code>2P</code> FLOPs，对权重的梯度 <code>∂L/∂W = X<sup>⊤</sup> (∂L/∂Y)</code> 再消耗 <code>2P</code> FLOPs。三者相加，每个参数处理每个 Token 恰好需要 <code>2 + 2 + 2 = 6</code> FLOPs。若模型参数量为 <var>N</var>，总共训练 <var>D</var> 个 Token，便得到 LLM 领域最著名的估算式：</p>
+  <p>先估算预训练所需的浮点运算量。在 Dense Transformer 中，绝大部分 Floating-Point Operations (FLOPs) 消耗在矩阵乘法 <code>Y = X W</code> 上（即 <code>Q/K/V/O</code> 投影与 FFN 线性层）。</p>
+  <p>对于包含 <var>P</var> 个权重的矩阵，每处理 1 个 Token，前向传播需要做 <var>P</var> 次乘加（1 次乘法 + 1 次加法 = 2 FLOPs），消耗 <code>2P</code> FLOPs；反向传播要同时计算两份梯度——对输入的梯度 <code>∂L/∂X = (∂L/∂Y) W<sup>⊤</sup></code> 消耗 <code>2P</code> FLOPs，对权重的梯度 <code>∂L/∂W = X<sup>⊤</sup> (∂L/∂Y)</code> 再消耗 <code>2P</code> FLOPs。三者相加，每个参数处理每个 Token 恰好需要 <code>2 + 2 + 2 = 6</code> FLOPs。若模型参数量为 <var>N</var>，总共训练 <var>D</var> 个 Token，可以用下式估算总计算量。</p>
 
   <div class="eq">
     <var>C</var> ≈ <span class="hl-a">6</span> · <var>N</var> · <var>D</var>
@@ -62,16 +62,16 @@
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">动手算一笔账：GPT-3 175B 的算力与 Attention 占比</div>
+    <div class="callout-title">GPT-3 175B 的训练计算量与 Attention 占比</div>
     <p>GPT-3 175B 共有 <var>n</var><sub>layer</sub> = 96，<var>d</var><sub>model</sub> = 12,288，序列长度 <var>l</var><sub>seq</sub> = 2,048，训练数据 <var>D</var> = 300B Token。</p>
     <ul>
       <li>按简化公式：<code>C ≈ 6 × 175 × 10<sup>9</sup> × 300 × 10<sup>9</sup> = 3.15 × 10<sup>23</sup> FLOPs</code>。换算成论文常用的 <code>PetaFLOP/s-day</code>（<code>10<sup>15</sup> × 86,400 = 8.64 × 10<sup>19</sup> FLOPs</code>），约合 <strong>3,646 PetaFLOP/s-days</strong>（与论文报告的 ~3,640 吻合）。</li>
-      <li>按精确公式拆解每 Token FLOPs：线性层 <code>72 × 96 × 12,288<sup>2</sup> ≈ 1.044 × 10<sup>12</sup></code>，Attention 项 <code>12 × 96 × 12,288 × 2,048 ≈ 2.90 × 10<sup>10</sup></code>，仅占 <strong>2.7%</strong>。可见在 2K 短上下文、超大宽度下 <code>6ND</code> 相当准确；但当序列拉长到 128K 时，Attention 项会飙升至 <code>1.81 × 10<sup>12</sup></code>，反超全部线性层！</li>
+      <li>按精确公式拆解每 Token FLOPs：线性层 <code>72 × 96 × 12,288<sup>2</sup> ≈ 1.044 × 10<sup>12</sup></code>，Attention 项 <code>12 × 96 × 12,288 × 2,048 ≈ 2.90 × 10<sup>10</sup></code>，仅占 <strong>2.7%</strong>。可见在 2K 短上下文、超大宽度下 <code>6ND</code> 可以近似估算训练成本。当序列扩展到 128K 时，Attention 项会增至 <code>1.81 × 10<sup>12</sup></code>，超过线性层的合计值。</li>
     </ul>
   </div>
 
-  <p>2020 年初，OpenAI 的 Kaplan 等人发表了奠基性的 Scaling Laws 研究：在数据与算力不受限时，验证集 Loss 分别与 <var>N</var>、<var>D</var>、<var>C</var> 满足平滑的幂律关系。基于他们的拟合，当训练算力预算 <var>C</var> 增加时，最优参数量与数据量应按 <code>N<sub>opt</sub> ∝ C<sup>0.73</sup></code>、<code>D<sub>opt</sub> ∝ C<sup>0.27</sup></code> 扩张——也就是说，算力每翻 10 倍，参数量应扩大约 5.4 倍，而数据量只需扩大约 1.9 倍！</p>
-  <p>紧随其后的 <strong>GPT-3 (2020)</strong> 忠实执行了“猛堆参数”的哲学：OpenAI 一口气训练了从 125M 到 175B 的 8 个模型，但<strong>全部固定训练 300B Token</strong>（Batch Size 随规模从 0.5M 增至 3.2M Token，学习率则反向缩小）。下表汇总了论文 Table 2.1 的 8 组经典配置及对应的 <code>D/N</code> 比例：</p>
+  <p>Kaplan 等人（2020）研究了模型规模、数据量与训练计算量的关系。在其他因素没有成为主要限制时，验证集 Loss 分别与 <var>N</var>、<var>D</var>、<var>C</var> 满足平滑的幂律关系。基于他们的拟合，当训练算力预算 <var>C</var> 增加时，最优参数量与数据量应按 <code>N<sub>opt</sub> ∝ C<sup>0.73</sup></code>、<code>D<sub>opt</sub> ∝ C<sup>0.27</sup></code> 增长。例如，计算预算增至原来的 10 倍时，拟合结果对应的参数量和数据量分别约为原来的 5.4 倍和 1.9 倍。</p>
+  <p>GPT-3（2020）的实验覆盖了从 125M 到 175B 的 8 个模型，每个模型都使用 300B Token 训练。因此，模型越大，每个参数对应的训练 Token 越少。下表列出原论文表 2.1 的配置和相应的 D/N 比值。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -101,27 +101,27 @@
   </div>
   <p style="font-size:0.8rem;color:var(--muted);margin-top:-0.8rem;">*注：GPT-3 原论文 Table 2.1 中 13B 的 <code>d_model</code> 印作 5140（而 <code>40 × 128 = 5120</code>，系原表笔误，此处忠实保留原表数值并作说明）。</p>
 
-  <p>事后复盘，Kaplan 之所以得出“重参数、轻数据”的 <code>0.73 / 0.27</code> 结论，主要有两个实验偏差：第一，它对不同长度的训练曲线使用了<strong>同一条固定步数的 Cosine 学习率衰减</strong>，导致训练步数较短的实验在学习率尚未完全退火时就被截断，系统性地低估了小模型多吃数据的潜力；第二，它只统计非 Embedding 参数 <var>N</var><sub>1</sub>，在极小模型上改变了斜率。结果直接把 GPT-3 175B 推到了 <code>1.71 : 1</code> 的极端位置——每个参数平均连 2 个 Token 都没见过，属于严重的“大马拉小车”式欠训练。</p>
+  <p>理解 <code>0.73 / 0.27</code> 这组指数时，需要注意两项实验设置。不同长度的实验共用固定步数的余弦学习率调度，短实验可能在衰减结束前停止。参数统计还排除了 Embedding，这对小模型的影响更大。GPT-3 175B 的 D/N 约为 <code>1.71∶1</code>，低于后续 Chinchilla 研究提出的参考比例。</p>
 
   <h2 id="s2"><span class="sec-tag">12.2</span>Chinchilla Compute-Optimal 定律</h2>
   <p>2022 年，DeepMind 的 Hoffmann 等人在 <strong>Chinchilla</strong> 论文中修正了学习率衰减窗口——为每一次不同 Token 预算的实验匹配各自完整的 Cosine 衰减，并训练了超过 400 个模型（70M 到 16B，5B 到 500B Token）。他们将最终验证集 Loss 拆解为直观的三项之和：</p>
 
   <div class="eq">
     <var>L</var>(<var>N</var>, <var>D</var>) = <var>E</var> + <span class="frac"><span><var>A</var></span><span><var>N</var><sup>α</sup></span></span> + <span class="frac"><span><var>B</var></span><span><var>D</var><sup>β</sup></span></span>
-    <span class="eq-note"><var>E</var> 是自然语言本身的不可约熵（哪怕完美模型也无法猜中随机信息）；<var>A</var>/<var>N</var><sup>α</sup> 是模型容量有限带来的近似误差；<var>B</var>/<var>D</var><sup>β</sup> 是样本有限带来的估计误差。</span>
+    <span class="eq-note"><var>E</var> 表示自然语言的不可约熵，即使模型能准确描述数据分布，随机性仍然存在。<var>A</var>/<var>N</var><sup>α</sup> 表示模型容量有限带来的近似误差，<var>B</var>/<var>D</var><sup>β</sup> 表示样本有限带来的估计误差。</span>
   </div>
 
-  <p>当训练算力 <var>C</var> = 6<var>N</var><var>D</var> 固定时，将 <var>D</var> = <var>C</var>/(6<var>N</var>) 代入上式并对 <var>N</var> 求导令其为零，可以解出最划算的分配指数：</p>
+  <p>当训练算力 <var>C</var> = 6<var>N</var><var>D</var> 固定时，将 <var>D</var> = <var>C</var>/(6<var>N</var>) 代入上式并对 <var>N</var> 求导令其为零，可以解出使拟合损失最小的分配指数：</p>
 
   <div class="eq">
     <var>N</var><sub>opt</sub> ∝ <var>C</var><sup><var>a</var></sup>, &nbsp; <var>D</var><sub>opt</sub> ∝ <var>C</var><sup><var>b</var></sup>, &nbsp;&nbsp; 其中 &nbsp; <var>a</var> = <span class="frac"><span>β</span><span>α + β</span></span>, &nbsp; <var>b</var> = <span class="frac"><span>α</span><span>α + β</span></span>
   </div>
 
-  <p>Chinchilla 在 MassiveText 上拟合出 <code>α ≈ 0.34, β ≈ 0.28</code>（综合三种估计方法后得出 <code>a ≈ 0.49, b ≈ 0.51</code>，近似相等！）。这意味着只要算力允许，<strong>参数量 <var>N</var> 与数据量 <var>D</var> 应当几乎同步等比放大</strong>——算力翻 4 倍，参数翻 2 倍、数据也翻 2 倍，而不是把钱全砸在参数上。由此诞生了著名的 <strong>20 Tokens / Param</strong> 经验法则。DeepMind 随即用与自家 280B Gopher（仅训 300B Token）相同的算力，训出了参数小 4 倍、数据多 4.7 倍的 <strong>Chinchilla 70B（1.4T Token）</strong>，并在几乎所有下游 Benchmark 上全面击败了 Gopher 与 GPT-3 175B。</p>
+  <p>Chinchilla 在 MassiveText 上拟合得到 <code>α ≈ 0.34, β ≈ 0.28</code>。综合三种估计方法，作者给出的缩放指数约为 <code>a ≈ 0.49, b ≈ 0.51</code>。换言之，算力预算增至原来的 4 倍时，参数量与数据量各增至约 2 倍。常用的<strong>每个参数约 20 个训练 Token</strong>来自这些实验。Chinchilla 70B 使用 1.4T Token，与 Gopher（280B、300B Token）的训练预算相近，并在多项下游评测中超过 Gopher 和 GPT-3 175B。</p>
 
   <h3 id="s2-pred">可预测缩放与数据质量的影响</h3>
-  <p>Chinchilla 之后，Scaling Laws 从学术发现升级为千亿美元集群的“起飞前模拟舱”。2023 年 <strong>GPT-4</strong> 技术报告披露，OpenAI 在仅消耗最终算力 <strong>1/1,000 至 1/10,000</strong> 的一系列小模型上拟合幂律 <code>L(C) = a C<sup>b</sup> + c</code>，在正式训练刚起步时就提前精准预测了 GPT-4 在内部代码库上的最终 Loss。</p>
-  <p>2024 年 <strong>DeepSeek LLM</strong> 进一步揭示了一个极关键的修正：<strong>数据质量会直接改写 <code>a / b</code> 分配比例</strong>。采用精确算力口径 <code>C = MD</code> 与 IsoFLOP 曲线拟合后，他们在三份质量递增的数据集上得到了截然不同的最优指数：</p>
+  <p>小规模实验也可以用于估算大规模训练的最终损失。2023 年 <strong>GPT-4</strong> 技术报告披露，OpenAI 在仅消耗最终算力 <strong>1/1,000 至 1/10,000</strong> 的一系列小模型上拟合幂律 <code>L(C) = a C<sup>b</sup> + c</code>，据此预测了 GPT-4 在内部代码库上的最终 Loss。</p>
+  <p>DeepSeek LLM（2024）进一步考察了数据质量的影响。研究者用 <code>C = MD</code> 估算计算量，对三个质量不同的数据集分别拟合等算力（IsoFLOP）曲线，得到以下分配指数。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -143,11 +143,11 @@
     </table>
   </div>
 
-  <p>直觉很清晰：噪声越少、信息密度越高的语料，单个 Token 携带的“营养”越足，越值得把新增算力倾斜给更大的模型容量；反之，如果语料水分很大，就得靠更多 Token 去摊薄噪声。这甚至反过来为评估数据质量提供了一把间接标尺（我们将在第 13 章深入数据清洗流水线）。</p>
+  <p>在这三组实验中，语料质量越高，拟合结果越倾向于把新增算力分配给更大的模型。对噪声较多的数据集，增加 Token 数量的相对收益更高。这也为第 13 章讨论的数据质量评估提供了一个间接指标。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/source/figures/flops_bpb.png" alt="DeepSeek LLM 验证集 Bits-per-Byte 随训练 FLOPs C=MD 的缩放曲线" loading="lazy">
-    <figcaption><strong>图 12.1　跨千倍算力的 Loss 预测。</strong>DeepSeek LLM (2024) 使用 <code>C = MD</code>（而非简化 <code>6ND</code>）与跨词表公平的 Bits-per-Byte 指标，仅靠 10<sup>17</sup>–10<sup>20.5</sup> FLOPs 的小模型（灰点）拟合出的幂律虚线，便精准命中了算力高出约 1,000 倍的 7B MHA（2T Token）与 67B GQA（2T Token）两颗蓝星。</figcaption>
+    <figcaption><strong>图 12.1　根据小规模实验预测 Loss。</strong>DeepSeek LLM（2024）采用 <code>C = MD</code> 和便于跨词表比较的 Bits-per-Byte 指标。虚线由 10<sup>17</sup>–10<sup>20.5</sup> FLOPs 的实验（灰点）拟合得到。蓝星是 7B MHA 与 67B GQA 各训练 2T Token 的实测值，可用于检验外推误差。</figcaption>
   </figure>
 
   <section class="widget" id="c12-demo1">
@@ -193,37 +193,37 @@
     <div class="widget-stats">
       <div class="stat-card"><small>总训练算力 C = 6ND</small><strong id="c12-c-out">3.15 × 10²³</strong></div>
       <div class="stat-card" id="c12-ratio-card"><small>Tokens / Param (D / N)</small><strong id="c12-r-out">1.7 : 1</strong></div>
-      <div class="stat-card" id="c12-status-card"><small>相对 Chinchilla (20:1)</small><div id="c12-status-out"><span class="c12-badge under">严重欠训练</span></div></div>
+      <div class="stat-card" id="c12-status-card"><small>相对 Chinchilla (20:1)</small><div id="c12-status-out"><span class="c12-badge under">低于参考比例</span></div></div>
       <div class="stat-card"><small>预估 H100 BF16 GPU-天</small><strong id="c12-gpu-out">9,216</strong></div>
     </div>
     <div class="c12-opt-row" id="c12-opt-out">
       <span>当前配置：<code>GPT-3 175B</code></span>
       <span>若保持同等算力 <var>C</var>，Chinchilla 最优配比约为：<code>N = 51.2 B</code>，<code>D = 1.02 T</code></span>
     </div>
-    <p class="widget-note"><strong>口径说明：</strong>本试算器<strong>仅适用于 Dense 模型</strong>；对于 Mixture-of-Experts (MoE) 模型（如 DeepSeek-V3 总参 671B / 激活 37B），算力公式应改用激活参数量 <code>C ≈ 6 N<sub>active</sub> D</code>（详见第 17 章）。H100 SXM BF16 稀疏外稠密峰值按 989 TFLOPS、Model FLOPs Utilization (MFU) 按 40% 估算（约 3.42 × 10<sup>19</sup> FLOPs / GPU-天）。</p>
+    <p class="widget-note"><strong>口径说明：</strong>本试算器<strong>仅适用于 Dense 模型</strong>；对于 Mixture-of-Experts (MoE) 模型（如 DeepSeek-V3 总参 671B / 激活 37B），算力公式应改用激活参数量 <code>C ≈ 6 N<sub>active</sub> D</code>（详见第 17 章）。H100 SXM BF16 稠密峰值按 989 TFLOPS、Model FLOPs Utilization (MFU) 按 40% 估算（约 3.42 × 10<sup>19</sup> FLOPs / GPU-天）。</p>
   </section>
 
   <div class="callout warn">
-    <div class="callout-title">常见误区：千万别拿总参数量去算 MoE 的 6ND！</div>
-    <p>如果有人拿 DeepSeek-V3 的 671B 总参数乘以 14.8T Token，会算出约 <code>5.96 × 10<sup>25</sup> FLOPs</code>，以为它花了数百万张 H100-天——这就差了一个数量级。MoE 每个 Token 只激活一小部分专家（DeepSeek-V3 仅 <code>N<sub>active</sub> = 37B</code>），真正参与前向与反向矩阵乘的是 <code>6 × 37B × 14.8T ≈ 3.29 × 10<sup>24</sup> FLOPs</code>（实际在 FP8 下仅耗时 2.664M H800 GPU 小时）。因此，用 <code>D / N<sub>active</sub></code>（而非 <code>D / N<sub>total</sub></code>）衡量 MoE 的训练算力，才不会误判。</p>
+    <div class="callout-title">如何估算 MoE 的训练计算量？</div>
+    <p>如果将 DeepSeek-V3 的 671B 总参数代入 6ND，训练 14.8T Token 的估算值约为 <code>5.96 × 10<sup>25</sup> FLOPs</code>。实际上，每个 Token 只激活约 37B 参数。用激活参数量近似估算，得到 <code>6 × 37B × 14.8T ≈ 3.29 × 10<sup>24</sup> FLOPs</code>。论文报告的预训练开销为 2.664M H800 GPU 小时。比较 MoE 的数据与计算配比时，需要注明分母使用激活参数量还是总参数量。</p>
   </div>
 
   <h2 id="s3"><span class="sec-tag">12.3</span>Inference-Optimal 与 Over-training</h2>
-  <p>既然 Chinchilla 已经证明 <code>20 : 1</code> 是算力最优解，那为什么 2023–2025 年的开源旗舰反而纷纷“违背”它？看看真实数字：<strong>LLaMA (2023)</strong> 把 6.7B 模型训了 1T Token（约 149:1）；<strong>Llama 3 (2024)</strong> 在约 15T 多语 Token 上预训练，8B 模型的 <code>D/N</code> 高达 <strong>~1,875 : 1</strong>（旗舰 405B 训了 15.6T，约 38.5:1）；<strong>Qwen2 (2024)</strong> 甚至把 0.5B 模型训到了 12T Token（高达 <strong>24,000 : 1</strong>！），<strong>Qwen2.5 (2024)</strong> 全系则推进到 18T Token（7B 超过 2,500:1，72B 为 250:1）。</p>
-  <p>答案藏在<strong>全生命周期成本</strong>里。Chinchilla 只最小化了“单次训练成本”<code>6 N D<sub>train</sub></code>，却假设模型训完就被锁进保险柜，一辈子只做 0 次推理。而现实中，一个开源权重或线上 API 要被全球调用几十亿次，累计处理的推理 Token 数 <var>D</var><sub>infer</sub> 远超 <var>D</var><sub>train</sub>！由于推理只有前向传播（约 <code>2 N</code> FLOPs/Token），总算力开销是：</p>
+  <p>如果把每个参数约 20 个 Token 作为训练预算的参考值，为什么许多模型会选择更高的比例？Llama 3 8B 使用约 15T Token，D/N 约为 1,875∶1。405B 版本使用 15.6T Token，约为 38.5∶1。Qwen2 0.5B 的 12T Token 对应约 24,000∶1。按 Qwen2.5 的 18T Token 估算，7B 的比例超过 2,500∶1，72B 约为 250∶1。</p>
+  <p>Chinchilla 关注给定训练预算下的模型表现。对于需要长期提供服务的模型，还应估算部署后的总推理量。若每个训练 Token 约需 6N FLOPs、每个推理 Token 约需 2N FLOPs，就可以写出训练与推理的总计算量。</p>
 
   <div class="eq">
     <var>C</var><sub>total</sub> ≈ 6 · <var>N</var> · <var>D</var><sub>train</sub> + 2 · <var>N</var> · <var>D</var><sub>infer</sub> = 2 · <var>N</var> · ( 3<var>D</var><sub>train</sub> + <var>D</var><sub>infer</sub> )
   </div>
 
-  <p>只要上线后的总推理量 <code>D<sub>infer</sub> ≫ 3 D<sub>train</sub></code>，训练成本在总账里就退居次要位置。此时更聪明的做法是切换到 <strong>Inference-Optimal（推理最优）</strong>视角：<strong>宁可在训练期多花一次钱进行 Over-training，也要把最终部署的参数量 <var>N</var> 压到尽可能小</strong>——不仅每 Token 推理 FLOPs 与显存占用同步骤降，小模型甚至能塞进单张消费级 GPU 或手机端，省下昂贵的跨卡通信与 KV Cache 带宽。</p>
+  <p>当 <code>D<sub>infer</sub> ≫ 3D<sub>train</sub></code> 时，推理成本在总成本中占主导。此时可以采用<strong>Inference-Optimal</strong>的视角，在满足质量要求的前提下，增加较小模型的训练数据量（Over-training），降低每次推理的计算量。</p>
 
   <div class="callout intuition">
     <div class="callout-title">直观对比：Chinchilla 70B vs Llama 3 8B</div>
-    <p>在上面的试算器里依次点击这两个按钮：Chinchilla 70B（1.4T）的训练算力约为 <code>5.88 × 10<sup>23</sup> FLOPs</code>，Llama 3 8B（15T）约为 <code>7.20 × 10<sup>23</sup> FLOPs</code>——两者的训练花费几乎在同一个量级（后者只贵约 22%）。但一旦上线服务，8B 模型的参数量比 70B <strong>小了 8.75 倍</strong>！每生成 1 个 Token，读取权重的显存带宽和计算量都缩小近 9 倍，这正是 LLaMA 论文开宗明义的核心动机：“给定目标性能，我们想要的不是训得最快的模型，而是推得最便宜的模型。”</p>
+    <p>用上面的试算器比较 Chinchilla 70B（1.4T）与 Llama 3 8B（15T）。它们的训练计算量分别约为 <code>5.88 × 10<sup>23</sup></code> 和 <code>7.20 × 10<sup>23</sup></code> FLOPs，后者高约 22%。但前者的参数量是后者的 8.75 倍。在相同精度下，8B 模型读取的权重更少，每个 Token 的线性层计算量也更小。是否值得增加训练成本，取决于目标质量和预计请求量。</p>
   </div>
 
-  <p>当然，Over-training 并非毫无代价：一方面，随着 <code>D/N</code> 突破数千，Loss 曲线进入幂律的平缓尾部，每多训 1T Token 的边际收益递减；另一方面，业界在极端 Over-training 下也观察到模型权重信息饱和度升高，对低比特量化（PTQ）的敏感度增加（我们将在第 41 章量化部分再回到这一现象）。</p>
+  <p>Over-training 也有成本。当 <code>D/N</code> 达到数千时，Loss 曲线趋于平缓，每增加 1T Token 带来的收益逐渐减小。部分实验还发现，在极高的训练量下，模型权重携带的信息趋于饱和，模型对低比特训练后量化（PTQ）更敏感。第 41 章将讨论这一现象。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · 算力与全生命周期成本估算</span><button type="button" class="code-copy">复制</button></div>
@@ -246,19 +246,19 @@ print("70B total:", f"{lifecycle_flops(70e9, 1.4e12, 100e12):.2e}")  # 1.46e+25
 print("8B  total:", f"{lifecycle_flops(8e9, 15.0e12, 100e12):.2e}")  # 2.32e+24 (省 ~6.3x!)</pre>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">12.4</span>规模带来的涌现：ICL 与 Induction Heads</h2>
-  <p>如果放大规模仅仅让 Loss 从 2.0 降到 1.7，它或许只是又一次平滑的曲线优化。GPT-3 真正震撼整个学术界的发现是 <strong>In-Context Learning (ICL，上下文学习)</strong>：<strong>完全不更新一行权重、不做任何反向传播</strong>，仅仅在 Prompt 里给它 0 条任务说明（Zero-shot）、1 条示例（One-shot）或几十条示例（Few-shot），模型就能在单次前向传播中“现学现卖”完成全新任务。</p>
-  <p>如下图所示，在“剔除单词中随机插入的符号”这一合成任务上，1.3B 模型无论塞多少示例都几乎贴地飞行；13B 模型开始缓慢爬坡；而 175B 模型不仅起点更高，更重要的是它的<strong>上下文学习曲线斜率骤然变陡</strong>——塞入短短几十条示例，准确率就能跃升至 60% 以上，且在 Few-shot 充足时甚至不再依赖自然语言提示词。</p>
+  <h2 id="s4"><span class="sec-tag">12.4</span>模型规模、上下文学习与 Induction Heads</h2>
+  <p>GPT-3 的实验还考察了<strong>上下文学习（In-Context Learning，ICL）</strong>。保持模型参数不变，只在 Prompt 中给出任务说明，或附加一个、多个输入输出示例，分别对应 Zero-shot、One-shot 和 Few-shot 设置。比较这些条件下的表现，可以判断模型能否从上下文中推断任务规则。</p>
+  <p>在去除单词中随机插入符号的合成任务上，增加示例对 1.3B 模型的影响较小。13B 模型的准确率逐渐提高，175B 模型的提升更明显，加入几十个示例后准确率超过 60%。在示例充分时，即使没有自然语言说明，它也能利用输入输出之间的规律。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/GPT/2020-05-28.%20GPT-3/source/graphs/img/in_context_learning.png" alt="GPT-3 在不同参数规模下的 In-Context Learning 曲线" loading="lazy">
-    <figcaption><strong>图 12.2　规模越大，从上下文中“现学现卖”的效率越高。</strong>引自 GPT-3 (2020) 原论文 Fig. 1.2（任务：剔除单词中随机插入的符号，横轴为上下文示例数 <var>K</var>）。175B 模型的 ICL 曲线斜率远陡于 13B 与 1.3B，表明大规模模型更擅长利用上下文模式动态适配新任务。</figcaption>
+    <figcaption><strong>图 12.2　不同规模的 GPT-3 如何利用上下文示例。</strong>原论文图 1.2 的横轴为示例数 K，纵轴为剔除随机符号的准确率。在这项任务中，175B 模型的曲线比 13B 和 1.3B 更陡。</figcaption>
   </figure>
 
-  <p>不改梯度，Transformer 内部究竟靠什么实现“临场复制与类比”？2022 年 Anthropic 的 Olsson 等人通过机制可解释性研究，发现了名为 <strong>Induction Heads（归纳头）</strong>的经典双层电路。只要模型至少有两层 Attention，它们就能通过 Residual Stream 协同完成“看到 <code>[A][B] ... [A]</code>，就预测下一个是 <code>[B]</code>”的通用模式匹配：</p>
+  <p>保持参数不变时，模型怎样利用前文的重复模式？Induction Heads 提供了一种可分析的机制。两层 Attention 通过残差流配合，使模型在看到 <code>[A][B] ... [A]</code> 时提高对下一个 <code>[B]</code> 的预测概率。</p>
   <ol>
-    <li><strong>第 1 层 · Previous-Token Head（前驱头）</strong>：站在位置 2 的 <code>Potter</code>，把注意力固定投向前一个 Token（位置 1 的 <code>Harry</code>），并把“我的前一个是 <code>Harry</code>”这一标签写入位置 2 的 Residual Stream。</li>
-    <li><strong>第 2 层 · Induction Head（复制头）</strong>：当序列末尾再次出现 <code>Harry</code>（位置 6）时，它发出的 Query 不再找 <code>Harry</code> 本身，而是去匹配“谁的 Key 标着‘前一个是 <code>Harry</code>’”（即 K-Composition）。它精准锁定位置 2，再顺手把位置 2 自身的 Value（<code>Potter</code>）搬运到位置 6 的输出 Logits 中！</li>
+    <li><strong>第一层的 Previous-Token Head</strong>在位置 2（Potter）关注前一个位置 1（Harry），将前驱 Token 的信息写入位置 2 的残差流。</li>
+    <li><strong>第二层的 Induction Head</strong>在位置 6 再次遇到 Harry。此时，位置 2 的 Key 包含前驱 Harry 的信息（K-Composition），可以与当前 Query 匹配。对应的 Value 提供 Potter 的特征，提高后续预测 Potter 的概率。</li>
   </ol>
 
   <figure class="svg-fig">
@@ -352,19 +352,19 @@ print("8B  total:", f"{lifecycle_flops(8e9, 15.0e12, 100e12):.2e}")  # 2.32e+24 
     <figcaption><strong>图 12.3　Induction Heads 双层协作机制。</strong>基于 Olsson et al. (2022) 绘制。第 1 层前驱头把位置 1 的 <code>Harry</code> 信息写入位置 2（<code>Potter</code>）的残差流；第 2 层归纳头在位置 6 再次遇到 <code>Harry</code> 时，通过 K-Composition 检索“前驱为 <code>Harry</code>”的 Key，直接复制其对应 Token <code>Potter</code>。</figcaption>
   </figure>
 
-  <p>更有趣的是，Olsson 等人观察到在训练中段会出现一次短暂的<strong>“相变（Phase Change）”</strong>：Loss 曲线微微出现一个平滑的凹陷（bump），就在这一刻，Induction Heads 集中涌现，模型的 ICL 分数随之陡增。这提醒我们，对“涌现能力”要保持双重眼光：在宏观评测上，把平滑下降的 Token 概率换算成“全对才给 1 分”的 Exact Match 指标，往往会人为放大出看似陡峭的跃迁；但在微观电路层面，像 Induction Heads 这样跨层组合出的结构性电路，确实会在达到特定深度与算力阈值时突然接通。</p>
+  <p>Olsson 等人观察到，部分模型在训练中段形成 Induction Heads 的时期，Loss 曲线出现局部变化，ICL 分数也随之提高。分析这类“涌现”时，需要区分指标和模型机制。Exact Match 只给完全匹配的答案计分，可能让连续的概率变化表现为分数突变。跨层注意力结构的形成则需要结合模型内部的观测来判断。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文延伸：从 Scaling Laws 走向数据工程</div>
-    <p>一旦算力分配法则与可预测缩放被摸透，各家实验室很快撞上了下一堵墙：<strong>高质量数据不够喂了</strong>。DeepSeek LLM 已经用实验证明，数据质量直接决定 <code>a / b</code> 指数与最终 Loss 截距；当 Llama 3 和 Qwen2.5 需要 15T–18T Token 来驱动 Over-training 时，怎样从充满噪声、广告与重复页面的原始互联网中提炼出如此庞大的高质量语料？下一章我们将走进万亿级预训练数据流水线。</p>
+    <div class="callout-title">数据质量与训练预算</div>
+    <p>估算出训练所需的 Token 数后，还要确定语料来源。以 Llama 3 和 Qwen2.5 的 15T–18T Token 为例，怎样从包含广告、重复页面和噪声的网页中筛选出可用数据？下一章介绍预训练数据的处理流程。</p>
   </div>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>算力账本</strong>：Dense Transformer 训练约消耗 <code>C ≈ 6ND</code> FLOPs（前向 <code>2ND</code> + 反向输入/权重梯度各 <code>2ND</code>）；更精细的 DeepSeek LLM 口径 <code>C = MD</code> 剔除了 Embedding 开销并补上了 Attention 的 <code>12 n<sub>layer</sub> d<sub>model</sub> l<sub>seq</sub></code> 项；MoE 模型则必须使用激活参数量 <code>6 N<sub>active</sub> D</code>。</li>
-      <li><strong>从 Kaplan 到 Chinchilla</strong>：Kaplan (2020) 因固定衰减窗口得出偏向参数的 <code>0.73 / 0.27</code>，导致 GPT-3 175B（300B Token，<code>1.71:1</code>）严重欠训练；Chinchilla (2022) 修正为约 <code>1 : 1</code> 同步缩放，经验法则约 <strong>20 Tokens / Param</strong>。</li>
-      <li><strong>数据质量改写斜率</strong>：GPT-4 验证了跨千至万倍算力的 Loss 预测；DeepSeek LLM 证明语料质量越高，新增算力越应倾向模型容量（<code>a</code> 从 0.450 升至 0.578）。</li>
+      <li><strong>训练计算量。</strong>Dense Transformer 的训练计算量可估为 <code>C ≈ 6ND</code> FLOPs，前向传播约占 <code>2ND</code>，计算输入梯度和权重梯度各占 <code>2ND</code>。DeepSeek LLM 的估算式 <code>C = MD</code> 排除 Embedding 开销，并计入 Attention 的 <code>12 n<sub>layer</sub> d<sub>model</sub> l<sub>seq</sub></code> 项。估算 MoE 的计算量时，使用激活参数量，得到 <code>6 N<sub>active</sub> D</code>。</li>
+      <li><strong>Kaplan 与 Chinchilla</strong>的实验设置不同，给出的参数量和数据量缩放指数分别约为 0.73 / 0.27 和 0.49 / 0.51。Chinchilla 的参考比例约为每个参数 20 个 Token。</li>
+      <li><strong>数据质量与外推。</strong>GPT-4 报告了跨算力规模的损失预测。DeepSeek LLM 在质量不同的语料上得到不同的分配指数，参数一侧的指数 a 从 0.450 增至 0.578。</li>
       <li><strong>Inference-Optimal</strong>：考虑全生命周期成本 <code>2N(3D<sub>train</sub> + D<sub>infer</sub>)</code> 后，高频部署的模型宁可在训练期重度 Over-training（如 Llama 3 8B 训 15T，<code>~1,875:1</code>），换取推理期近数量级的延迟与显存优势。</li>
       <li><strong>ICL 与 Induction Heads</strong>：大规模模型无需更新权重即可通过 Few-shot 示例适配新任务，两层 Attention 协同形成的 Induction Heads（前驱头 + 复制头）为此提供了最直观的微观电路解释。</li>
     </ul>
@@ -379,7 +379,7 @@ print("8B  total:", f"{lifecycle_flops(8e9, 15.0e12, 100e12):.2e}")  # 2.32e+24 
       </div>
     </details>
     <details>
-      <summary>2. 假设你有一笔恰好等于 <code>C = 7.2 × 10²³</code> FLOPs 的训练预算。按 Chinchilla 20:1 法则，你会训多大尺寸的模型、喂多少 Token？为什么 Meta 宁可用这笔预算去训 Llama 3 8B（15T）？</summary>
+      <summary>2. 假设你有一笔恰好等于 <code>C = 7.2 × 10²³</code> FLOPs 的训练预算。按 Chinchilla 20:1 法则，应选择多少参数和训练 Token？为什么相同预算也可以用于训练 Llama 3 8B（15T）？</summary>
       <div class="q-ans">
         由 <code>6 · N · (20N) = 120 N² = 7.2 × 10²³</code>，得 <code>N² = 6 × 10²¹</code>，即 <code>N ≈ 77.5B</code>，<code>D = 20N ≈ 1.55T</code> Token。这个 77.5B 模型在单次训练结束时的 Loss 会低于同算力的 8B@15T；但 Meta 面向的是海量开源部署与高频线上推理：77.5B 无法塞进单张 80GB GPU（BF16 权重即 155GB），而 8B 权重仅 16GB，每 Token 推理算力与带宽节省近 10 倍，全生命周期总成本低得多。
       </div>
@@ -601,14 +601,14 @@ print("8B  total:", f"{lifecycle_flops(8e9, 15.0e12, 100e12):.2e}")  # 2.32e+24 
 
     let badgeHtml, isWarn = false;
     if (ratio < 10) {
-      badgeHtml = '<span class="c12-badge under">严重欠训练</span>';
+      badgeHtml = '<span class="c12-badge under">低于参考比例</span>';
       isWarn = true;
     } else if (ratio <= 40) {
       badgeHtml = '<span class="c12-badge opt">接近 Compute-Optimal</span>';
     } else if (ratio <= 500) {
-      badgeHtml = '<span class="c12-badge over">Over-trained 推理友好</span>';
+      badgeHtml = '<span class="c12-badge over">高于参考比例</span>';
     } else {
-      badgeHtml = '<span class="c12-badge deep">深度 Over-trained 推理友好</span>';
+      badgeHtml = '<span class="c12-badge deep">高于参考比例较多</span>';
     }
     sOut.innerHTML = badgeHtml;
     sCard.classList.toggle('warn', isWarn);

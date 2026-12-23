@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 09 章　拉长 Context Window：如何让模型读懂超长文档？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 09 章　Context Window 的扩展与评估 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c09-row {
@@ -71,9 +71,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 02 篇 · 第 09 章</div>
-    <h1>拉长 Context Window：如何让模型读懂超长文档？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>明明训练时只看过 4K 长度，为什么用很少的算力就能扩到 128K 甚至 1M？</p>
-    <p class="ch-intro">由于标准 Self-Attention 的计算量随序列长度呈平方级 <em>O</em>(<em>T</em>²) 增长，直接用 128K 甚至 1M 的超长序列从头预训练十几万亿 Token，算力开销高得难以承受。工业界的标准解法是<strong>“先短后长”</strong>：先在 4K/8K 下训出扎实的基础能力，再通过改写 RoPE 频率加少量长文继续训练完成“扩窗”。但更微妙的陷阱在于——能把十万字塞进窗口，绝不等于模型真的用得上中间那句话。</p>
+    <h1>Context Window 的扩展与评估</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在 4K 或 8K 序列上预训练的模型，如何扩展到 128K 甚至 1M？怎样判断它能有效利用多长的上下文？</p>
+    <p class="ch-intro">对一条长度为 <em>T</em> 的序列，标准 Self-Attention 的计算量为 <em>O</em>(<em>T</em>²)。如果从预训练开始就把十几万亿 Token 都组织成 128K 甚至 1M 的长序列，计算成本会很高。常见做法是<strong>先用短序列预训练，再用长序列继续训练</strong>，同时调整 RoPE 的频率。本章还会讨论如何检验扩展效果，例如把关键证据从文档开头移到中间，观察问答准确率是否变化。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 08 章</b></span>
@@ -82,63 +82,65 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">09.1</span>Position Interpolation (PI)：整体压缩位置</h2>
-  <p>上一章我们查明了 RoPE 原生外推崩溃的病根：当推理长度 <var>L</var> 超过预训练长度 <var>L</var><sub>0</sub> 时，原本在训练期间只转过一小段弧角的低频通道，突然被迫闯入从未见过的分布外角度区间。既然“往外挤（外推）”会踩雷，2023 年 Chen 等人提出了一个直截了当的对策——<strong>Position Interpolation (PI，位置内插)</strong>：与其让位置索引越界，不如把整段新序列 0…<var>L</var> <strong>按比例线性压缩</strong>回熟悉的 0…<var>L</var><sub>0</sub> 区间！</p>
+  <h2 id="s1"><span class="sec-tag">09.1</span>用 Position Interpolation (PI) 线性缩放位置</h2>
+  <p>上一章提到，当推理长度 <var>L</var> 超过预训练长度 <var>L</var><sub>0</sub> 时，低频通道的旋转角度可能超出训练时的范围。Chen 等人 (2023) 提出的<strong>位置内插（Position Interpolation，PI）</strong>将新序列的位置索引<strong>按比例线性缩放</strong>，把 0 到 <var>L</var> 的位置映射到 0 到 <var>L</var><sub>0</sub> 的区间内。</p>
 
-  <p>设目标扩展倍数为 <var>s</var> = <var>L</var> / <var>L</var><sub>0</sub>（例如从 4K 扩到 32K 时 <var>s</var> = 8）。PI 把每个位置 <var>m</var> 替换为 <var>m</var> / <var>s</var>——由于 RoPE 只看乘积 <var>m</var> · <var>θ<sub>i</sub></var>，这等价于把<strong>所有维度对的频率统一除以 <var>s</var></strong>（所有波长统一拉长 <var>s</var> 倍）：</p>
+  <p>设扩展倍数为 <var>s</var> = <var>L</var> / <var>L</var><sub>0</sub>。例如，从 4K 扩展到 32K 时，<var>s</var> = 8。PI 将位置 <var>m</var> 替换成 <var>m</var> / <var>s</var>。由于 RoPE 的旋转角度是 <var>m</var> · <var>θ<sub>i</sub></var>，这一操作等价于<strong>把各通道的频率都除以 <var>s</var></strong>，使波长变为原来的 <var>s</var> 倍。</p>
 
   <div class="eq">
     <var>m</var> ′ = <span class="frac"><span><var>m</var></span><span><var>s</var></span></span>
     &nbsp; ⟺ &nbsp;
     <var>θ</var> ′<sub><var>i</var></sub> = <span class="frac"><span><var>θ<sub>i</sub></var></span><span><var>s</var></span></span>, &nbsp;&nbsp;
     <var>λ</var> ′<sub><var>i</var></sub> = <span class="hl-w"><var>s</var> · <var>λ<sub>i</sub></var></span>
-    <span class="eq-note">无论 i 处于高频还是低频，PI 都一视同仁地把指针转速放慢 s 倍。</span>
+    <span class="eq-note">PI 对高频和低频通道使用相同的缩放比例。</span>
   </div>
 
-  <p><strong>为什么“内插”远比“外推”容易适应？</strong>经过压缩后，任意两个 Token 之间的最大相对旋转角 (<var>m</var> − <var>n</var>) <var>θ<sub>i</sub></var> / <var>s</var> 永远不会超出预训练见过的 [0, <var>L</var><sub>0</sub> <var>θ<sub>i</sub></var>] 范围，就像把一把尺子上的刻度画得更密，但永远不跨出尺子的两端。Chen 等人从理论上证明了内插引发的 Attention 分数扰动上界远小于直接外推，并在 LLaMA 上仅用约 <strong>1,000 步</strong>微调就把窗口从 2K 稳定扩到了 32K。</p>
+  <p><strong>为什么模型更容易适应内插后的位置？</strong>在因果 Attention 中，缩放后的相对旋转角 (<var>m</var> − <var>n</var>) <var>θ<sub>i</sub></var> / <var>s</var> 仍在预训练对应的区间 [0, <var>L</var><sub>0</sub> <var>θ<sub>i</sub></var>] 内。Chen 等人的理论分析表明，内插时 Attention 分数的扰动上界比直接外推时小。在 LLaMA 实验中，作者用约 <strong>1,000 步</strong>微调将窗口从 2K 扩展到 32K。</p>
 
-  <p><strong>但 PI 有一个致命的“误伤”：</strong>它把根本不需要保护的<strong>高频秒针</strong>也一起压扁了！回忆第 8 章，最快的维度 <code>i = 0</code> 原本 <code>λ₀ ≈ 6.28</code>，在 <code>L₀ = 4096</code> 里早就转过 <strong>650 多圈</strong>，根本不存在“没见过的角度”。PI 把它强行放慢 8 倍（甚至 32 倍）后，相邻两个 Token 的夹角从 <code>57.3°</code> 骤缩到 <code>7.2°</code>（<code>s = 32</code> 时只剩 <code>1.8°</code>）——原本泾渭分明的局部语序瞬间挤成一团，导致模型在<strong>不微调的零样本场景下</strong>质量骤降，即使微调后高频分辨精度也会受损。</p>
+  <p><strong>统一缩放会降低局部分辨率。</strong>以最高频通道 <code>i = 0</code> 为例，原始波长 <code>λ₀ ≈ 6.28</code>，在 <code>L₀ = 4096</code> 的窗口内已旋转 <strong>650 多圈</strong>。相邻 Token 的相位差原本约为 <code>57.3°</code>。扩展 8 倍后，相位差降至 <code>7.2°</code>，当 <code>s = 32</code> 时进一步降至 <code>1.8°</code>。模型更难区分相邻位置，尤其是在<strong>未经微调</strong>时。即使经过微调，局部语序的分辨能力也可能受到影响。</p>
 
   <h2 id="s2"><span class="sec-tag">09.2</span>ABF、NTK-Aware 与 YaRN</h2>
-  <p>顺着刚才的诊断，一个更好的原则呼之欲出：<strong>“别去压高频秒针，只拉慢低频时针！”</strong> 借用神经正切核（Neural Tangent Kernel, NTK）理论的直觉——神经网络很难从缺少高频变化的输入中分辨细微的局部差异。围绕这一思想，2023 年迅速演化出三种影响深远的方法。</p>
+  <p>能否<strong>尽量保留高频通道的分辨率，同时延长低频通道的波长</strong>？从神经正切核（Neural Tangent Kernel，NTK）的角度看，输入缺少高频变化时，网络较难区分局部细节。下面比较三种按频率调整位置编码的方法。</p>
 
   <h3 id="s2-ntk">1. NTK-Aware 插值与 ABF（调整 RoPE Base）</h3>
-  <p>社区研究者 bloc97 (2023) 提出的 <strong>NTK-Aware 插值</strong>巧妙地把缩放倍率塞进了 RoPE 的底数 <var>b</var> 里：</p>
+  <p>bloc97 (2023) 提出的 <strong>NTK-Aware 插值</strong>通过调整 RoPE 的底数 <var>b</var>，为不同通道设置不同的缩放比例。</p>
 
   <div class="eq">
     <var>b</var> ′ = <var>b</var> · <span class="hl-a"><var>s</var><sup><var>d</var> / (<var>d</var> − 2)</sup></span>, &nbsp;&nbsp;
     <var>θ</var> ′<sub><var>i</var></sub> = (<var>b</var> ′)<sup>−2<var>i</var> / <var>d</var></sup>
-    <span class="eq-note">检验两端：i = 0 时 θ'₀ = (b')⁰ = 1（高频完全不动）；i = d/2 − 1 时 θ' = b<sup>−(d−2)/d</sup> / s = θ / s（最低频与 PI 完全一致）。</span>
+    <span class="eq-note">当 i = 0 时，θ'₀ = (b')⁰ = 1，最高频保持不变。当 i = d/2 − 1 时，θ' = b<sup>−(d−2)/d</sup> / s = θ / s，最低频的缩放比例与 PI 相同。</span>
   </div>
 
-  <p>只需改一行代码换掉底数 <var>b</var>，NTK-Aware 就能在不做任何微调的情况下实现相当体面的 2×–4× 外推。<strong>Qwen (2023)</strong> 就在推理阶段采用了 NTK-Aware 插值及其按分块动态调节 <var>s</var> 的变体 <strong>Dynamic NTK</strong>。而在<strong>继续预训练</strong>场景下，Xiong 等人 (2023) 进一步把它简化为 <strong>Adjusted / Adaptive Base Frequency (ABF)</strong>：不再死守 <code>s<sup>d/(d−2)</sup></code> 的耦合公式，而是直接把 RoPE <code>base</code> 调大到一个充裕的常数（例如 <code>10,000 → 500,000</code> 或 <code>1,000,000</code>），再喂入长文继续训练。</p>
+  <p>调整底数 <var>b</var> 后，一些模型无需微调即可将窗口扩展到原来的 2–4 倍。<strong>Qwen (2023)</strong> 在推理阶段采用了 NTK-Aware 插值及其变体 <strong>Dynamic NTK</strong>，后者按分块动态调整 <var>s</var>。</p>
+
+  <p>在<strong>继续预训练</strong>时，Xiong 等人 (2023) 使用 <strong>Adjusted Base Frequency (ABF)</strong>。这种方法直接选取较大的 RoPE <code>base</code>，例如从 <code>10,000</code> 调到 <code>500,000</code> 或 <code>1,000,000</code>，再用长文继续训练。底数的调整幅度可以独立于 <code>s<sup>d/(d−2)</sup></code> 选择。</p>
 
   <h3 id="s2-yarn">2. YaRN（NTK-by-parts + Attention 温度缩放）</h3>
-  <p>NTK-Aware 虽然保住了两端，但有个小毛病：中间偏低频的维度被拉伸得<strong>略微不够</strong>（波长比 PI 短），仍然残留轻微外推；同时，它忽略了序列变长后 Softmax 熵稀释的问题。<strong>YaRN (Yet another RoPE extensioN, Peng et al., 2023)</strong> 用两记组合拳彻底补齐了短板：</p>
+  <p>NTK-Aware 对中低频通道的波长调整幅度小于 PI，因此部分通道仍需外推。此外，序列变长后，候选 Key 增多，注意力权重可能更加分散。<strong>YaRN (Yet another RoPE extensioN, Peng et al., 2023)</strong> 分别用分段插值和温度缩放处理这两个问题。</p>
 
-  <p><strong>第一拳：分频分段插值（NTK-by-parts）。</strong>对每个维度对 <var>i</var>，先算出它在原始训练窗口 <var>L</var><sub>0</sub> 里<strong>转过多少整圈</strong>：<var>r</var>(<var>i</var>) = <var>L</var><sub>0</sub> / <var>λ<sub>i</sub></var>。然后用两个阈值（Llama 系列经典默认值 <code>β<sub>fast</sub> = 32</code>、<code>β<sub>slow</sub> = 1</code>）把所有维度切成三段，构造平滑斜坡权重 <var>γ</var>(<var>r</var>) ∈ [0, 1]：</p>
+  <p><strong>分段插值（NTK-by-parts）。</strong>先计算第 <var>i</var> 对分量在原始训练窗口 <var>L</var><sub>0</sub> 内的<strong>旋转圈数</strong> <var>r</var>(<var>i</var>) = <var>L</var><sub>0</sub> / <var>λ<sub>i</sub></var>。用两个阈值将各通道分为高频区、过渡区和低频区，并据此计算混合权重 <var>γ</var>(<var>r</var>) ∈ [0, 1]。下面采用常用设置 <code>β<sub>fast</sub> = 32</code> 和 <code>β<sub>slow</sub> = 1</code>。</p>
 
   <div class="eq">
     <var>γ</var>(<var>r</var>) = clip<span style="font-size:1.05em">(</span><span class="frac"><span><var>r</var> − <var>β</var><sub>slow</sub></span><span><var>β</var><sub>fast</sub> − <var>β</var><sub>slow</sub></span></span>, 0, 1<span style="font-size:1.05em">)</span>, &nbsp;&nbsp;
     <var>θ</var> ′<sub><var>i</var></sub> = (1 − <var>γ</var>) · <span class="frac"><span><var>θ<sub>i</sub></var></span><span><var>s</var></span></span> + <var>γ</var> · <var>θ<sub>i</sub></var>
-    <span class="eq-note">r &gt; 32（高频，已转超 32 圈）→ γ = 1，原样保留；r &lt; 1（低频，连 1 圈都没转完）→ γ = 0，完全做 PI 内插；中间线性过渡。</span>
+    <span class="eq-note">当 r &gt; 32 时，γ = 1，保留原频率。当 r &lt; 1 时，γ = 0，采用 PI 的频率。两者之间按 r 线性插值。</span>
   </div>
 
-  <p><strong>第二拳：Attention 温度缩放（Attention Scaling）。</strong>即使频率完美对齐，当上下文从 4K 暴涨到 128K，Softmax 分母里的候选 Key 暴增 32 倍，注意力权重会被摊平（熵升高），导致模型对关键证据“心不在焉”。YaRN 在 Softmax 之前引入一个随扩展倍数 <var>s</var> 缓慢增大的锐化因子（温度参数 <var>t</var>）：</p>
+  <p><strong>Attention 温度缩放（Attention Scaling）。</strong>当上下文从 4K 扩展到 128K 时，序列末尾可见的 Key 数量增至原来的 32 倍。若分数分布相近，关键位置分得的权重可能降低，注意力分布的熵随之增大。为使权重更集中，YaRN 在 Softmax 前将 Logits 乘以 1/<var>t</var>，其中 <var>t</var> 是随扩展倍数 <var>s</var> 调整的温度参数。</p>
 
   <div class="eq">
     Attention(<var>q</var>, <var>k</var>, <var>v</var>) = Softmax<span style="font-size:1.1em">(</span><span class="frac"><span><var>q</var><sup>⊤</sup> <var>k</var></span><span><span class="hl-a"><var>t</var></span> √<var>d</var><sub>head</sub></span></span><span style="font-size:1.1em">)</span> <var>v</var>, &nbsp;&nbsp;
     其中 &nbsp; <span class="hl-a">√(1 / <var>t</var>) = 0.1 ln(<var>s</var>) + 1</span>
-    <span class="eq-note">工程巧思：无需修改 FlashAttention 内核！只需在计算点积前把 Q 和 K（或直接把 cos/sin 旋转表）各自乘以常数 √(1/t) 即可。</span>
+    <span class="eq-note">计算点积前，可分别将 Q 和 K 乘以 √(1/t)，也可以预先缩放 RoPE 的 cos/sin 表。两种做法都可以复用 FlashAttention 内核。</span>
   </div>
 
-  <p><strong>手算例子（<code>L₀ = 4096, d<sub>head</sub> = 128, base = 10,000</code>，扩展 <code>s = 8×</code> 至 <code>32,768</code>）：</strong></p>
+  <p><strong>取 <code>L₀ = 4096, d<sub>head</sub> = 128, base = 10,000</code>，将窗口扩展 <code>s = 8</code> 倍至 <code>32,768</code>，比较各频段的波长。</strong></p>
   <ul>
-    <li><strong>边界位置：</strong><code>r = 32</code> 对应 <code>λ = 4096 / 32 = 128</code>，落在 <code>i ≈ 20.94</code>（即 <code>i = 0…20</code> 共 21 对维度完全不缩放）；<code>r = 1</code> 对应 <code>λ = 4096</code>，落在 <code>i ≈ 45.03</code>（即 <code>i = 46…63</code> 共 18 对维度完全按 PI 放慢 8 倍）。</li>
-    <li><strong>高频 <code>i = 0</code>：</strong>原始 <code>λ₀ = 6.28</code>（<code>r = 651.9</code>，<code>γ = 1</code>）。PI 压成 <code>50.3</code>；NTK 与 YaRN 均精确保持 <code>6.28</code>。</li>
-    <li><strong>过渡区 <code>i = 30</code>：</strong>原始 <code>λ₃₀ = 471.2</code>（<code>r = 8.693</code>），算得 <code>γ = (8.693 − 1) / 31 = 0.2482</code>。PI 拉伸至 <code>3,769.4</code>；NTK（<code>b' = 10000 × 8<sup>128/126</sup> ≈ 82,685</code>）拉伸至 <code>1,268.3</code>；YaRN 拉伸至 <code>1,377.1</code>。</li>
-    <li><strong>低频 <code>i = 63</code>：</strong>原始 <code>λ₆₃ = 54,410</code>（<code>r = 0.075</code>，<code>γ = 0</code>）。PI、NTK 与 YaRN 三者全部精确汇合到 <code>8 × 54,410 = 435,281</code>。</li>
-    <li><strong>YaRN 温度因子：</strong><code>√(1/t) = 0.1 × ln(8) + 1 ≈ 1.2079</code>，对应 <code>1/t ≈ 1.459</code>，即 Attention Logits 整体锐化约 <strong>45.9%</strong>。</li>
+    <li><strong>两个频段边界</strong>由旋转圈数决定。<code>r = 32</code> 对应 <code>λ = 4096 / 32 = 128</code>，即 <code>i ≈ 20.94</code>，因此 <code>i = 0…20</code> 共 21 对分量保持原频率。<code>r = 1</code> 对应 <code>λ = 4096</code>，即 <code>i ≈ 45.03</code>，因此 <code>i = 46…63</code> 共 18 对分量采用 PI，频率降至原来的 1/8。</li>
+    <li><strong>高频通道 <code>i = 0</code></strong> 的原始波长为 <code>λ₀ ≈ 6.28</code>（<code>r ≈ 651.9</code>，<code>γ = 1</code>）。PI 将波长延长至约 <code>50.3</code>，NTK-Aware 和 YaRN 都保持原来的 <code>6.28</code>。</li>
+    <li><strong>过渡区通道 <code>i = 30</code></strong> 的原始波长为 <code>λ₃₀ ≈ 471.2</code>（<code>r ≈ 8.693</code>），混合权重 <code>γ = (8.693 − 1) / 31 ≈ 0.2482</code>。PI、NTK-Aware（<code>b' = 10000 × 8<sup>128/126</sup> ≈ 82,685</code>）和 YaRN 对应的波长分别约为 <code>3,769.4</code>、<code>1,268.3</code> 和 <code>1,377.1</code>。</li>
+    <li><strong>低频通道 <code>i = 63</code></strong> 的原始波长为 <code>λ₆₃ ≈ 54,410</code>（<code>r ≈ 0.075</code>，<code>γ = 0</code>）。PI、NTK-Aware 和 YaRN 都将波长扩展到原来的 8 倍，即 <code>8 × λ₆₃ ≈ 435,281</code>。</li>
+    <li><strong>YaRN 的温度缩放因子</strong>为 <code>√(1/t) = 0.1 × ln(8) + 1 ≈ 1.2079</code>，对应 <code>1/t ≈ 1.459</code>。因此 Attention Logits 的绝对值增加约 <strong>45.9%</strong>。</li>
   </ul>
 
   <div class="code-wrap">
@@ -167,8 +169,8 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
   <!-- Interactive Widget -->
   <section class="widget" id="c09-demo1">
     <div class="widget-kicker">交互演示 · 09</div>
-    <h3>RoPE 频谱与波长缩放对比器</h3>
-    <p class="widget-desc">固定预训练配置 <code>L₀ = 4096, base = 10,000, d<sub>head</sub> = 128</code>（64 对维度），选择目标扩展倍数 <code>s</code> 并叠加对比四种策略。拖动下方维度探针 <code>i</code>，逐一观察高频区（<code>β<sub>fast</sub> = 32</code>）、过渡区与低频区（<code>β<sub>slow</sub> = 1</code>）的精确波长与 YaRN 混合权重 <code>γ</code>。</p>
+    <h3>不同扩展方法下的 RoPE 波长</h3>
+    <p class="widget-desc">固定预训练配置 <code>L₀ = 4096, base = 10,000, d<sub>head</sub> = 128</code>（64 对分量）。选择扩展倍数 <code>s</code>，勾选要比较的策略。拖动索引 <code>i</code>，查看高频区（<code>β<sub>fast</sub> = 32</code>）、过渡区和低频区（<code>β<sub>slow</sub> = 1</code>）的波长与 YaRN 混合权重 <code>γ</code>。</p>
 
     <div class="c09-row" id="c09-s-row">
       <span class="c09-row-lbl">扩展倍数 s：</span>
@@ -194,7 +196,7 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
 
     <div class="widget-controls" style="margin-bottom:0.55rem">
       <label style="flex:1;min-width:220px">
-        <span>维度探针 <var>i</var>（0–63）：<b id="c09-probe-i" class="mono">30</b></span>
+        <span>维度对索引 <var>i</var>（0–63）：<b id="c09-probe-i" class="mono">30</b></span>
         <input type="range" id="c09-slider-i" min="0" max="63" value="30">
       </label>
     </div>
@@ -222,20 +224,27 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
         <strong id="c09-st-hi">—</strong>
       </div>
     </div>
-    <p class="widget-note">观察技巧：切到 <strong>32×（128K）</strong> 时，PI 曲线整条向上平移了 1.5 个数量级，高频 <code>i = 0</code> 波长从 6.28 膨胀到 201（局部语序严重变糊）；而 YaRN 曲线（青绿实线）在 <code>i ≤ 20</code> 死死贴住原生曲线，在 <code>i ≥ 46</code> 完美贴住 PI 曲线，并在中间优雅过渡——这就是“高频保留、低频拉伸”的几何全貌。</p>
+    <p class="widget-note">选择 <strong>32×（128K）</strong> 并查看波长曲线。PI 将各通道的波长都延长到原来的 32 倍，在对数坐标上相当于向上平移约 1.5 个数量级。对高频通道 <code>i = 0</code>，波长从 6.28 增至约 201。YaRN 曲线（青绿实线）在 <code>i ≤ 20</code> 时与原始曲线重合，在 <code>i ≥ 46</code> 时与 PI 曲线重合，过渡区的波长介于两者之间。</p>
   </section>
 
-  <h2 id="s3"><span class="sec-tag">09.3</span>长文继续预训练的数据配方</h2>
-  <p>只改 RoPE 频率而不继续训练，通常只能安全外推 2×–4×；要把窗口从 4K/8K 真正推到 128K 甚至 1M，并且不掉短文本能力，工业界依靠的是<strong>渐进式扩窗（Progressive Context Extension）+ 长短数据配比 + 推理期免训练外推</strong>的组合拳。我们直接看几份代表性技术报告的真实配方：</p>
+  <h2 id="s3"><span class="sec-tag">09.3</span>长文继续预训练与数据配比</h2>
+  <p>仅调整 RoPE 频率时，常见的扩展幅度是 2–4 倍。如果要从 4K 或 8K 扩展到 128K 甚至 1M，同时维持短文本任务的表现，通常需要<strong>渐进式扩窗（Progressive Context Extension）</strong>。训练时逐步增加序列长度，混合长短样本，部分模型还会在推理时进一步外推。下面比较四份技术报告中的做法。</p>
 
   <ul>
-    <li><strong>Llama 3 / 3.1 (2024)：</strong>先在 <strong>8K</strong> 窗口下完成约 <strong>15.6T</strong> Token 的主预训练（RoPE <code>base</code> 直接设为 <strong>500,000</strong>）。随后进入长文继续预训练阶段，分 <strong>6 个阶段</strong>逐步从 <strong>8K 拉到 128K</strong>，总计仅消耗约 <strong>800B Token</strong>（占主预训练的约 5%！）。每个阶段晋级的硬标准有两条：① 短上下文基准评测完全恢复到扩窗前水平；② 在当前长度下的“大海捞针（NIAH）”检索达到满分。</li>
-    <li><strong>Qwen2.5-1M (2025)：</strong>采用 <strong>5 阶段渐进式扩展</strong>，逐步配合 ABF 抬升 RoPE <code>base</code>：<code>4,096 (10K) → 32,768 (1M) → 65,536 (1M) → 131,072 (5M) → 262,144 (10M)</code>。在后三个扩展阶段，训练数据严格配比为 <strong>75% 当前最大长度序列 + 25% 较短序列</strong>，并辅以合成长文数据（克服自然界高质量超长文档稀缺的难题）。更巧妙的是，训练只跑到 <strong>256K</strong>，最终的 <strong>256K → 1M（4×）</strong> 在推理期通过免训练的 <strong>Dual Chunk Attention (DCA)</strong>（把长序列分块并重映射相对位置，避免出现超过训练长度的大距离）叠加上文 <strong>YaRN 注意力缩放</strong> <code>√(1/t) = 0.1 ln(s) + 1</code> 无缝完成——且在 ≤ 256K 时完全不改变模型行为！</li>
-    <li><strong>Qwen3 (2025)：</strong>在最后的长文预训练阶段将序列拉到 <code>32,768</code>，语料包含 <strong>75% 的 16K–32K 文本与 25% 的 4K–16K 文本</strong>，同样用 ABF 把 <code>base</code> 从 <code>10,000</code> 升至 <code>1,000,000</code>，推理时配合 <strong>DCA + YaRN</strong> 实现 4× 外推（128K）。</li>
-    <li><strong>Gemma 3 (2025)：</strong>先在 32K 下完成预训练，末期使用缩放因子 <strong>8</strong> 的 RoPE 位置内插将 4B/12B/27B 模型扩至 128K；同时将全局 Attention 层的 RoPE <code>base</code> 从 <code>10K</code> 升至 <code>1M</code>，而局部 Sliding Window Attention 层仍保留 <code>10K</code>。</li>
+    <li><strong>Llama 3 / 3.1 (2024)</strong> 在 <strong>8K</strong> 窗口下完成约 <strong>15.6T</strong> Token 的主要预训练，RoPE <code>base</code> 设为 <strong>500,000</strong>。随后分 <strong>6 个阶段</strong>将窗口从 <strong>8K 扩展到 128K</strong>，共使用约 <strong>800B Token</strong>，相当于主要预训练数据量的约 5%。进入下一阶段前，短上下文基准需恢复到扩展前的水平，当前长度下的 Needle in a Haystack（NIAH）检索也要达到满分。</li>
+    <li><strong>Qwen2.5-1M (2025)</strong> 采用<strong>五阶段训练</strong>，配合 ABF 调整 RoPE <code>base</code>。各阶段的序列长度和对应的底数（括号内）依次为 <code>4,096 (10K) → 32,768 (1M) → 65,536 (1M) → 131,072 (5M) → 262,144 (10M)</code>。后三个阶段使用 <strong>75% 当前最大长度序列和 25% 较短序列</strong>，并用合成长文补充真实长文数据。训练长度达到 <strong>256K</strong> 后，推理时再通过 <strong>Dual Chunk Attention (DCA)</strong> 和 <strong>YaRN 温度缩放</strong>（<code>√(1/t) = 0.1 ln(s) + 1</code>）从 <strong>256K 扩展到 1M（4×）</strong>。这一步无需额外训练，长度不超过 256K 时沿用原有计算方式。</li>
+    <li><strong>Qwen3 (2025)</strong> 在长文预训练的最后阶段将序列长度增加到 <code>32,768</code>，语料包含 <strong>75% 的 16K–32K 文本与 25% 的 4K–16K 文本</strong>。训练时用 ABF 将 <code>base</code> 从 <code>10,000</code> 升至 <code>1,000,000</code>。推理时结合 <strong>DCA + YaRN</strong> 实现 4× 外推（128K）。</li>
+    <li><strong>Gemma 3 (2025)</strong> 先在 32K 窗口下预训练，末期使用缩放因子 <strong>8</strong> 的 RoPE 位置内插将 4B/12B/27B 模型扩至 128K。全局 Attention 层的 RoPE <code>base</code> 从 <code>10K</code> 升至 <code>1M</code>，局部 Sliding Window Attention 层仍保留 <code>10K</code>。</li>
   </ul>
 
-  <p>这里值得专门拆解一下 <strong>Dual Chunk Attention (DCA)</strong> 的直觉。在 Qwen2.5-1M 的推理阶段，为什么训练只跑到 256K 就能直接免训练扩展到 1M？DCA 把超长序列切成若干不超过训练窗口的 Chunk，并把任意两个 Token 的相对位置分成三种模式处理：<strong>① Intra-Chunk Attention（块内）</strong>保留完全精确的原始相对位置；<strong>② Successive-Chunk Attention（相邻块）</strong>在局部窗口内延续精确相对位置，避免跨块边界的句子被生硬割裂，超出局部窗口后则转入跨块策略；<strong>③ Inter-Chunk Attention（非相邻远块）</strong>用重复且不超过训练上限的相对位置索引代替超大距离。这样一来，任何一对 <code>(Q, K)</code> 的相对距离都不会踏入未训练的 OOD 区间，同时又保留了局部的精细语序；再叠加上 YaRN 的温度缩放压住百万 Token 下的 Softmax 熵稀释，便构成了零训练成本的 4× 扩窗方案。当然，这种免训练外推主要解决“看得见、不崩溃”，对于极复杂的多跳跨文档推理，依然离不开前期 256K 阶段的渐进式真实长文训练。</p>
+  <p><strong>Qwen2.5-1M 如何在推理时从 256K 扩展到 1M？</strong> Dual Chunk Attention (DCA) 将序列切成长度不超过训练窗口的块（Chunk），再根据两个 Token 所在的块处理相对位置。</p>
+  <ul>
+    <li><strong>块内（Intra-Chunk Attention）</strong>保留原始相对位置。</li>
+    <li><strong>相邻块（Successive-Chunk Attention）</strong>在边界附近的局部窗口内保留真实距离，使跨越分块边界的句子保持连续。超出局部窗口后，采用跨块策略。</li>
+    <li><strong>非相邻块（Inter-Chunk Attention）</strong>复用训练范围内的相对位置索引来表示更大的距离。</li>
+  </ul>
+
+  <p>这样，每对 <code>(Q, K)</code> 使用的位置差都在训练范围内，局部语序也得以保留。YaRN 的温度缩放则用于缓解候选 Key 增多时注意力权重分散的问题。推理时可以据此将窗口再扩展 4 倍，复杂的跨文档多跳推理仍依赖此前各阶段的长文训练。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -250,7 +259,7 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
       </thead>
       <tbody>
         <tr><td>Llama 3.1 (2024)</td><td>8K → 128K（6 阶段）</td><td>500,000（全程）</td><td>约 800B Token</td><td>无</td></tr>
-        <tr><td>Qwen2.5-1M (2025)</td><td>4K → 32K → 64K → 128K → 256K</td><td>10K → 1M → 1M → 5M → 10M</td><td>75% 最大长 + 25% 短 + 合成</td><td>DCA + YaRN → 1M</td></tr>
+        <tr><td>Qwen2.5-1M (2025)</td><td>4K → 32K → 64K → 128K → 256K</td><td>10K → 1M → 1M → 5M → 10M</td><td>75% 最大长度、25% 较短，含合成数据</td><td>DCA + YaRN → 1M</td></tr>
         <tr><td>Qwen3 (2025)</td><td>末阶段 → 32K</td><td>10K → 1M (ABF)</td><td>75% 16–32K + 25% 4–16K</td><td>DCA + YaRN → 128K</td></tr>
         <tr><td>Gemma 3 (2025)</td><td>32K → 128K（4B/12B/27B）</td><td>全局 10K→1M，局部 10K</td><td>RoPE 缩放因子 8</td><td>无</td></tr>
       </tbody>
@@ -259,20 +268,20 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
 
   <figure class="paper-fig">
     <img src="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/lc_all_sizes3.png" alt="Gemma 3 4B、12B、27B 模型在 RoPE 扩窗前后的 16K 至 512K 平均 Perplexity 曲线" loading="lazy">
-    <figcaption><strong>图 9.1　Gemma 3 (2025) 长文 RoPE 扩窗前后的 Perplexity 对比。</strong>虚线为扩窗前（32K 预训练），实线为扩窗后（<code>+ long context</code>）。可以看到，扩窗前三条虚线在 32K–64K 后纷纷走平甚至失控（12B 橙色虚线在 32K 后急剧飙升）；经过 RoPE 缩放与长文继续训练后，三个尺寸的实线均在 128K 甚至 256K 附近持续下降，直到超出缩放承受范围后才重新抬头。</figcaption>
+    <figcaption><strong>图 9.1　Gemma 3 (2025) 扩展上下文前后的 Perplexity。</strong>虚线表示使用 32K 序列预训练后的结果，实线表示调整 RoPE 并用长文继续训练后的结果（<code>+ long context</code>）。扩展前，三条曲线在 32K–64K 后趋平或上升，其中 12B 的橙色虚线在 32K 后上升较快。扩展后，三种规模的模型在更长序列上仍保持下降趋势，曲线的转折点后移到 128K 或 256K 附近。</figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">工程陷阱：拼凑短文 ≠ 真正的长文（Packing 与 Intra-Document Mask）</div>
-    <p>把 16 篇毫无关联的 8K 新闻首尾拼接成一条 128K 样本，虽然 GPU 利用率拉满了，但模型根本学不到“跨越 10 万字的远距离依赖”！高质量长文配方必须上采样<strong>天然长依赖文档</strong>（整本图书、学术论文、整个代码仓库、长对话记录），并配合长文合成任务。同时，如果把多篇短文 pack 在同一条序列里，必须使用<strong>文档内因果掩码（Intra-Document Causal Mask）</strong>，防止后一篇文档的 Token 错误地 Attention 到前一篇无关文档的末尾。</p>
+    <div class="callout-title">文档拼接（Packing）与文档内因果掩码</div>
+    <p>把 16 篇相互独立的 8K 新闻拼成一条 128K 样本，可以提高 GPU 利用率，但这些文章之间缺少需要跨越数万 Token 才能建立的联系。要训练模型处理长距离依赖，可以提高<strong>具有长程关联的文档</strong>在训练数据中的比例，例如整本图书、学术论文、代码仓库和长对话记录，也可以补充合成长文任务。将独立文档放入同一序列时，可用<strong>文档内因果掩码（Intra-Document Causal Mask）</strong>限制每个 Token 只关注当前文档内的上文，避免无关文档相互影响。</p>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">09.4</span>名义长度 vs 有效长度</h2>
-  <p>当你打开一个模型的发布页，看到赫然写着“支持 128K / 1M Context Window”，请务必保持冷静：<strong>名义长度（Claimed Length）只代表推理引擎能塞进这么多 Token 而不报错，绝不等于模型在整段长度上都保持同样敏锐的读写能力（Effective Length）。</strong></p>
+  <h2 id="s4"><span class="sec-tag">09.4</span>名义长度与有效长度</h2>
+  <p>模型发布页标注的 128K 或 1M 是<strong>名义长度（Claimed Length）</strong>，表示模型声明支持的上下文规模。实际使用时，更关心的是<strong>有效长度（Effective Length）</strong>，即在给定任务和准确率要求下，模型能可靠利用多长的上下文。要测量它，需要同时考虑证据所在的位置和任务的复杂度。</p>
 
-  <p><strong>1. Lost in the Middle（中间迷失现象）。</strong>Liu 等人 (2023) 在多文档问答实验中发现了一条经典的 <strong>U 型准确率曲线</strong>：当关键证据放在上下文的<strong>最开头</strong>（首因效应，Primacy Bias）或<strong>最末尾</strong>（近因效应，Recency Bias）时，模型回答准确率最高；一旦把同一句话埋在文档正中间，准确率会断崖式下跌，有时甚至不如不给任何文档！</p>
+  <p><strong>1. 证据位置如何影响准确率？</strong> Liu 等人 (2023) 在多文档问答中观察到 <strong>U 型准确率曲线</strong>。当关键证据位于上下文的<strong>开头</strong>（首因效应，Primacy Bias）或<strong>末尾</strong>（近因效应，Recency Bias）时，回答准确率较高。将相同证据移到中间后，准确率明显下降，部分实验中甚至低于未提供文档的情况。这一现象称为 Lost in the Middle。</p>
 
-  <p><strong>2. 大海捞针（NIAH / Passkey Retrieval）为什么太简单了？</strong>早期长文模型最爱贴一张从绿到红的 NIAH 热力图——在十万字无关噪声中随机插入一句“<em>今天我的密码是 48291</em>”，再让模型把数字念出来。这项测试作为<strong>底线冒烟测试</strong>（检查 RoPE 有没有算错）非常有用，但它只考了最浅层的“单点字面精确匹配”。如下方 Mixtral 8x7B 的真实论文图所示，现代模型几乎都能把 Passkey 热力图轻松刷成一片 100% 纯绿。</p>
+  <p><strong>2. 单条信息检索能检验什么？</strong> 在常见的“大海捞针”测试（NIAH / Passkey Retrieval）中，评测者在长文的随机位置插入一句话，例如“<em>今天我的密码是 48291</em>”，再要求模型返回这组数字。这样的<strong>基础检索测试</strong>能帮助发现位置编码或长距离检索中的问题。由于只需定位并复述一条信息，得分很容易接近上限，难以反映整合多条证据的能力。</p>
 
   <div class="c09-two-fig">
     <figure class="svg-fig">
@@ -320,39 +329,39 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
         <line x1="34" y1="216" x2="58" y2="216" stroke="#a64624" stroke-width="2.4"/>
         <text x="64" y="220" font-size="9.8" fill="#162425">Llama-3.1-70B-Instruct RULER（96.5 → 66.6）</text>
       </svg>
-      <figcaption><strong>图 9.2　中间迷失 U 型趋势（左）与 NIAH vs RULER 落差（右）。</strong>右图 RULER 数值引自 Qwen2.5-1M 技术报告 RULER 评测表（详见下文）。更多 NIAH 原图见 <a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/needle_in_a_haystack.pdf" target="_blank" rel="noopener">DeepSeek-V2 PDF ↗</a> 与 <a class="fig-src" href="../LLM/Qwen/2025-05-14.%20Qwen3/source/figures/passkey_retrieval.pdf" target="_blank" rel="noopener">Qwen3 PDF ↗</a>。</figcaption>
+      <figcaption><strong>图 9.2　证据位置与问答准确率的关系（左），以及 NIAH 和 RULER 得分随长度的变化（右）。</strong>右图的 RULER 分数引自 Qwen2.5-1M 技术报告。更多 NIAH 原图见 <a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/needle_in_a_haystack.pdf" target="_blank" rel="noopener">DeepSeek-V2 PDF ↗</a> 与 <a class="fig-src" href="../LLM/Qwen/2025-05-14.%20Qwen3/source/figures/passkey_retrieval.pdf" target="_blank" rel="noopener">Qwen3 PDF ↗</a>。</figcaption>
     </figure>
 
     <figure class="paper-fig">
-      <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/passkey.png" alt="Mixtral 8x7B 在 0K 至 32K 序列长度与任意位置的 Passkey Retrieval 100% 绿色热力图" loading="lazy">
-      <figcaption><strong>图 9.3　Mixtral 8x7B (2024) 的 Passkey Retrieval 热力图。</strong>无论密码藏在 0K–32K 的哪个位置，准确率都是全绿的 1.0（100%）。这类单针测试极易饱和，无法暴露复杂长文推理的退化。</figcaption>
+      <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/passkey.png" alt="Mixtral 8x7B 在 0K 至 32K 范围内不同位置的 Passkey Retrieval 准确率热力图" loading="lazy">
+      <figcaption><strong>图 9.3　Mixtral 8x7B (2024) 的 Passkey Retrieval 热力图。</strong>在图中 0K–32K 范围内的各个测试位置，准确率均为 1.0（100%）。当单条信息检索达到满分后，还需要用更复杂的任务区分长文处理能力。</figcaption>
     </figure>
   </div>
 
-  <p><strong>3. RULER：揭开真实有效长度的“照妖镜”。</strong>为了让评测真正贴近长文工作负载，Hsieh 等人 (2024) 提出了 <strong>RULER</strong> 基准，把考题从单针检索扩展到了四大类：① <strong>多针/多查询检索</strong>（同时找出并整合多条分散线索）；② <strong>多跳变量追踪</strong>（例如在十万字里穿插 <code>X1 = 42; … X2 = X1; … X5 = X4;</code>，追问 <code>X5</code>）；③ <strong>全局聚合</strong>（统计整篇长文中出现频次最高的若干词）；④ <strong>长文问答</strong>。</p>
+  <p><strong>3. 如何评估跨位置的信息整合？</strong> Hsieh 等人 (2024) 提出的 <strong>RULER</strong> 基准包含四类任务。<strong>多针和多查询检索</strong>要求同时找出多条分散的线索。<strong>多跳变量追踪</strong>要求沿着分散在长文中的赋值关系推断结果，例如给出 <code>X1 = 42; … X2 = X1; … X5 = X4;</code>，再询问 <code>X5</code> 的值。<strong>全局聚合</strong>要求汇总全文信息，例如统计出现频率最高的若干词。<strong>长文问答</strong>则要求根据文档内容回答问题。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文实证：名义 128K 在 RULER 上的真实落差</div>
-    <p>根据 <strong>Qwen2.5-1M (2025)</strong> 技术报告的 RULER 评测表，以及 <strong>Gemma 3 (2025)</strong> 的长文评测表：</p>
+    <div class="callout-title">不同上下文长度下的 RULER 得分</div>
+    <p>以下结果来自 <strong>Qwen2.5-1M (2025)</strong> 和 <strong>Gemma 3 (2025)</strong> 技术报告中的长文评测。</p>
     <ul>
-      <li><strong>Llama-3.1-70B-Instruct</strong>（名义 128K）：4K 得分高达 <strong>96.5</strong>，64K 降至 <strong>88.4</strong>，128K 骤降至 <strong>66.6</strong>。</li>
-      <li><strong>Qwen2.5-14B-Instruct</strong>（原训练 32K）：在 128K 下原生 RoPE 仅得 <strong>53.0</strong>；开启免训练 <strong>DCA + YaRN</strong> 后立刻跳升至 <strong>78.1</strong>；而经过 5 阶段渐进训练的 <strong>Qwen2.5-14B-Instruct-1M</strong> 在 128K 下稳守 <strong>92.2</strong>（4K–128K 平均 <strong>95.7</strong>）。</li>
-      <li><strong>Gemma 3 27B IT</strong>（名义 128K）：RULER 从 32K 的 <strong>91.1</strong> 降至 128K 的 <strong>66.0</strong>（12B IT 从 <strong>80.3</strong> 降至 <strong>57.1</strong>）。</li>
+      <li><strong>Llama-3.1-70B-Instruct</strong>（名义长度 128K）在 4K、64K 和 128K 下的得分分别为 <strong>96.5</strong>、<strong>88.4</strong> 和 <strong>66.6</strong>。</li>
+      <li><strong>Qwen2.5-14B-Instruct</strong>（训练长度 32K）在 128K 下使用原始 RoPE 时得分为 <strong>53.0</strong>，推理时启用 <strong>DCA + YaRN</strong> 后为 <strong>78.1</strong>。经过五阶段训练的 <strong>Qwen2.5-14B-Instruct-1M</strong> 在 128K 下得分为 <strong>92.2</strong>，4K–128K 的平均分为 <strong>95.7</strong>。</li>
+      <li><strong>Gemma 3 27B IT</strong>（名义长度 128K）的得分从 32K 时的 <strong>91.1</strong> 降至 128K 时的 <strong>66.0</strong>。12B IT 在相同长度下的得分从 <strong>80.3</strong> 降至 <strong>57.1</strong>。</li>
     </ul>
-    <p>这说明，即便同属“名义 128K”且 NIAH 全绿的模型，在多跳追踪和聚合任务上的有效长度差距依然可以高达 25–30 个百分点。在工业选型时，务必区分“能输入多长”和“RULER/实际任务在多长之后开始掉点”。</p>
+    <p>同样输入 128K Token，上述模型的 RULER 得分可能相差 25–30 分。选型时，可以在目标任务上逐步增加输入长度，并改变证据位置，记录准确率从多长的上下文开始低于业务要求。</p>
   </div>
 
-  <p>最后还有一个实操上的小提醒：从 8K 扩到 128K 之后，即使你把 <strong>Base Model</strong> 的 RULER 分数训到了 90 分以上，如果在后续的 <strong>Post-Training（SFT 与 RLHF）</strong> 阶段只喂几千 Token 的短指令对话，模型往往会重新出现“偷懒退化”——在 128K 上明显掉点。这也是为什么 Llama 3.1 与 Qwen2.5-1M 都在技术报告中强调，Post-Training 阶段同样需要精心混入长上下文指令微调数据与合成问答，才能把预训练阶段辛苦攒下的有效窗口完整保留到最终的对话模型中。</p>
+  <p><strong>Post-Training（SFT 与 RLHF）</strong> 也会影响有效长度。例如，<strong>Base Model</strong> 扩展到 128K 后，RULER 得分即使超过 90，后续若只使用几千 Token 的短指令对话训练，长文任务的表现仍可能下降。Llama 3.1 和 Qwen2.5-1M 的技术报告都讨论了在这一阶段加入长上下文指令和合成问答数据，以保留预训练阶段获得的长文能力。</p>
 
-  <p>现在，位置编码这一关已经打通——哪怕是 128K 甚至 1M 的超长序列，我们也能稳稳地算准相对距离。但新的灾难立刻在推理显存里爆发：如果上下文真的拉到 128K，仅仅是缓存所有历史 Token 的 <strong>KV Cache</strong>，在标准 MHA 下就会瞬间吃光一整张 80GB GPU 的 HBM！下一章，我们进入现代 Attention 的瘦身革命：<strong>MQA、GQA 与 MLA</strong>。</p>
+  <p>扩展到 128K 或 1M 后，推理时还要为历史 Token 分配<strong> KV Cache</strong>。在标准 MHA 下，缓存大小随上下文长度和并发请求数线性增加。对于层数多、隐藏维度大的模型，128K 上下文的缓存就可能超过一张 80 GB GPU 的容量。下一章比较 <strong>MQA、GQA 与 MLA</strong> 如何降低这部分显存开销。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Position Interpolation (PI)：</strong>将所有 RoPE 频率统一除以扩展倍数 <var>s</var>（<code>λ'<sub>i</sub> = s · λ<sub>i</sub></code>），把旋转角压回预训练区间，但会误伤原本早已转完数百圈的高频通道，损失局部语序分辨率。</li>
-      <li><strong>NTK-Aware、ABF 与 YaRN：</strong>核心思想是“高频保留、低频拉伸”。NTK-Aware 缩放底数 <code>b' = b · s<sup>d/(d−2)</sup></code>；ABF 在训练期直接大幅抬高 <code>base</code>；<strong>YaRN</strong> 结合按圈数 <code>r = L₀ / λ<sub>i</sub></code> 分段的 <strong>NTK-by-parts</strong>（<code>β<sub>fast</sub> = 32, β<sub>slow</sub> = 1</code>）与 Attention 温度缩放 <code>√(1/t) = 0.1 ln(s) + 1</code>。</li>
-      <li><strong>渐进式扩窗配方：</strong>Llama 3.1 用 6 阶段、约 800B Token 将 8K 扩至 128K（<code>base = 500K</code>）；Qwen2.5-1M 用 5 阶段渐进 + ABF（<code>base</code> 升至 <code>10M</code>）+ 75% 长/25% 短配比训至 256K，再在推理期用 <strong>DCA + YaRN</strong> 免训练外推到 1M。</li>
-      <li><strong>名义长度 ≠ 有效长度：</strong>Lost in the Middle 会造成 U 型曲线；单针 NIAH/Passkey 极易饱和，必须用 <strong>RULER</strong> 等包含多跳变量追踪与聚合的基准检验真实有效长度。</li>
+      <li><strong>Position Interpolation (PI)</strong> 将所有 RoPE 频率统一除以扩展倍数 <var>s</var>（<code>λ'<sub>i</sub> = s · λ<sub>i</sub></code>），使旋转角保持在预训练范围内，代价是相邻位置的相位差变小。</li>
+      <li><strong>NTK-Aware、ABF 与 YaRN</strong> 都尽量保留高频分辨率，并延长低频通道的波长。NTK-Aware 调整底数，使 <code>b' = b · s<sup>d/(d−2)</sup></code>。ABF 在训练期直接增大 <code>base</code>。<strong>YaRN</strong> 结合按圈数 <code>r = L₀ / λ<sub>i</sub></code> 分段的 <strong>NTK-by-parts</strong>（<code>β<sub>fast</sub> = 32, β<sub>slow</sub> = 1</code>）与 Attention 温度缩放 <code>√(1/t) = 0.1 ln(s) + 1</code>。</li>
+      <li><strong>渐进式扩窗</strong>将长文训练分为多个阶段。Llama 3.1 用 6 个阶段、约 800B Token 从 8K 扩展到 128K（<code>base = 500K</code>）。Qwen2.5-1M 在 5 个阶段中配合 ABF 将 <code>base</code> 提高到 <code>10M</code>，后三个阶段使用 75% 长序列和 25% 短序列。训练长度达到 256K 后，推理时再用 <strong>DCA + YaRN</strong> 扩展到 1M。</li>
+      <li><strong>有效长度</strong>随任务和证据位置变化。Lost in the Middle 表现为准确率随证据位置变化的 U 型曲线。单针 NIAH/Passkey 得分接近满分时，可以结合 <strong>RULER</strong> 中的多跳变量追踪、全局聚合和实际任务进一步评估。</li>
     </ul>
   </section>
 
@@ -360,15 +369,15 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
   <div class="quiz">
     <details>
       <summary>1. 为什么 YaRN 的 Attention 温度缩放 √(1/t) = 0.1 ln(s) + 1 可以在不修改 FlashAttention 内核的情况下实现？</summary>
-      <div class="q-ans">因为 <code>(q<sup>⊤</sup> k) / (t √d<sub>head</sub>) = ((√(1/t) · q)<sup>⊤</sup> (√(1/t) · k)) / √d<sub>head</sub></code>。只需在调用 FlashAttention 之前，把 <code>q</code> 和 <code>k</code>（或者更省事地，把预先缓存的 RoPE <code>cos</code> 和 <code>sin</code> 表）整体乘以标量 <code>√(1/t)</code>，就能在矩阵乘法外部等价地完成温度锐化，零内核改动、零额外显存占用。</div>
+      <div class="q-ans">因为 <code>(q<sup>⊤</sup> k) / (t √d<sub>head</sub>) = ((√(1/t) · q)<sup>⊤</sup> (√(1/t) · k)) / √d<sub>head</sub></code>。在调用 FlashAttention 之前，可以把 <code>q</code> 和 <code>k</code>（或预先缓存的 RoPE <code>cos</code> 和 <code>sin</code> 表）整体乘以标量 <code>√(1/t)</code>。这样就能在内核外完成等价的温度缩放，无需额外保存缩放后的分数矩阵。</div>
     </details>
     <details>
-      <summary>2. 在 Qwen2.5-1M 和 Qwen3 的长文继续预训练阶段，为什么不把 100% 的数据都换成最大长度（如 256K），而是刻意保留 25% 较短序列？</summary>
-      <div class="q-ans">这是为了防止<strong>灾难性遗忘与分布偏移</strong>。日常推理请求绝大多数依然是几百到几千 Token 的短上下文；如果扩窗阶段 100% 只喂 256K 超长文本，模型在短序列上的注意力分配模式、指令遵循与知识问答能力会出现明显退化。保留约 25% 的高质量短文本（同时监控短文基准是否恢复，如 Llama 3.1 的晋级标准）能在拉长窗口的同时守住短文基本盘。</div>
+      <summary>2. 在长文继续预训练阶段，Qwen2.5-1M 和 Qwen3 为什么要保留约 25% 的较短序列？</summary>
+      <div class="q-ans">混合不同长度的样本有助于减轻<strong>分布偏移和灾难性遗忘</strong>。许多实际请求只有几百到几千个 Token。如果扩展期间只使用最大长度的样本，模型在短序列上的注意力分配可能改变，指令遵循和知识问答能力也可能下降。保留约 25% 的短文本，并像 Llama 3.1 那样跟踪短文基准表现，有助于兼顾长短两类任务。</div>
     </details>
     <details>
-      <summary>3. 为什么一个模型在 128K 的 Passkey / NIAH 测试中拿到 100% 全绿，却可能在同长度的 RULER 上掉到 60 多分？</summary>
-      <div class="q-ans">NIAH/Passkey 只需让某个 Attention Head 在整段文本里做一个“显眼异类词”的单点匹配并直接复制，属于最浅层的字面检索；而 RULER 包含多针同时检索、多跳变量追踪（需要跨层、跨距离多次串联指针）和全局词频聚合（需要把信息分布到大量 Token 上再汇总）。随着长度增加，Softmax 熵稀释、位置区分度下降和中间迷失会严重放大多步推理误差，从而暴露真实有效长度的衰减。</div>
+      <summary>3. 为什么模型在 128K 的 Passkey / NIAH 测试中准确率达到 100%，在同长度的 RULER 上却可能只有 60 多分？</summary>
+      <div class="q-ans">单针 NIAH/Passkey 主要考查定位和复制一条信息的能力。RULER 还要求模型同时检索多条信息、沿着跨位置的赋值关系进行多跳推断，或汇总全文词频。随着长度增加，注意力权重分散、位置分辨率下降和中间迷失都可能影响单步检索。多步任务中，这些误差还可能累积。</div>
     </details>
   </div>
 
@@ -590,7 +599,7 @@ def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
       <line x1="${px.toFixed(1)}" y1="${pt}" x2="${px.toFixed(1)}" y2="${H - pb}" stroke="#162425" stroke-width="1.1" stroke-dasharray="2 2"/>
       ${probeDots}
 
-      <text x="${(pl + pw / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="#526365">RoPE 维度对索引 i（0 = 最快高频秒针，63 = 最慢低频时针）</text>
+      <text x="${(pl + pw / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="#526365">RoPE 维度对索引 i（0 为最高频，63 为最低频）</text>
       <text x="15" y="${(pt + ph / 2).toFixed(1)}" text-anchor="middle" font-size="10.2" fill="#526365" transform="rotate(-90 15 ${(pt + ph / 2).toFixed(1)})">${yAxisTitle}</text>
     `;
 

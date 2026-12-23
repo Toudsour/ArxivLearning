@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 33 章　长链 RL 演进：DAPO、CISPO、GSPO 与训练稳定性 · 从 GPT-2 到前沿 LLM</title>
+<title>第 33 章　长链强化学习中的 DAPO、CISPO 与 GSPO · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c33-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
@@ -74,9 +74,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 07 篇 · 第 33 章</div>
-    <h1>长链 RL 演进：DAPO、CISPO、GSPO 与训练稳定性</h1>
-    <p class="lead-q"><strong>核心问题：</strong>直接拿原版 GRPO 训 32K 长思维链，为什么模型会越写越啰嗦、或者中途塌缩？</p>
-    <p class="ch-intro">DeepSeek-R1 开源后的半年里，几乎所有复现长链 RL 的团队都踩进了同一批坑：答错的回答一路狂飙到最大长度、Entropy 在几百步内掉进冰窟窿、换上 MoE 架构更是动不动 Loss 爆炸。这一章把 2025 年最关键的几套手术方案——<strong>Dr. GRPO</strong>、<strong>DAPO</strong>、<strong>CISPO</strong> 与 <strong>GSPO</strong>——一次性摆上解剖台，看看每一招究竟治哪一个病灶。</p>
+    <h1>长链强化学习中的 DAPO、CISPO 与 GSPO</h1>
+    <p class="lead-q"><strong>核心问题：</strong>用 GRPO 训练长达 32K Token 的推理序列时，为什么可能出现回答冗长或策略熵过低的问题？</p>
+    <p class="ch-intro">将 GRPO 用于长推理序列时，回答长度、题目难度和采样策略都会影响梯度。使用 MoE 时，训练与推理引擎的数值差异还可能改变专家选择。本章逐项比较 Dr. GRPO、DAPO、CISPO 和 GSPO 对这些问题的处理。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 17 章 · 第 32 章</b></span>
@@ -85,7 +85,7 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">33.1</span>长度偏差与难度偏差：Dr. GRPO 的数学诊断</h2>
+  <h2 id="s1"><span class="sec-tag">33.1</span>Dr. GRPO 对长度偏差和难度偏差的分析</h2>
   <p>把上一章 <code>grpo_loss</code> 的目标函数完整展开到逐 Token 层面（先忽略 KL 项）：</p>
 
   <div class="eq">
@@ -93,21 +93,21 @@
     <span class="eq-note">注意高亮的双重平均：先按每条回答自身长度 |o<sub>i</sub>| 除以平均，再按组大小 G 平均（Sample-level averaging）。</span>
   </div>
 
-  <p>看似人畜无害的一行除法 <code>1 / |o<sub>i</sub>|</code>，却在长链 RL 里埋下了一个极其阴险的<strong>长度偏差（Response-Level Length Bias）</strong>（Liu et al., 2025, <em>Dr. GRPO</em>）：</p>
+  <p>原始 GRPO 先对每条回答内部的 Token 求平均，再对回答求平均。系数 1/|oᵢ| 使单个 Token 的权重与回答长度成反比，这会引入<strong>回答长度偏差（Response-Level Length Bias）</strong>。</p>
   <ul>
-    <li><strong>答错时（<var>A</var><sub><var>i</var></sub> &lt; 0）：</strong>假设同组里有 1 条 10 Token 的干脆错答和 1 条 100 Token 的啰嗦错答，两者的 Advantage 都是 <code>−0.707</code>。在原版 GRPO 下，短错答每个 Token 吃到的梯度权重是 <code>1/(G·10)</code>，长错答只有 <code>1/(G·100)</code>——<strong>惩罚被稀释了整整 10 倍！</strong>于是模型迅速领悟到一个歪门邪道：<em>一旦遇到不会做的题，千万别早早收尾，疯狂车轱辘话写满 32K，平均到每个词的挨打力度最小！</em></li>
-    <li><strong>答对时（<var>A</var><sub><var>i</var></sub> &gt; 0）：</strong>正好反过来——短的对答每个 Token 分到的正向激励比长的对答强得多，抑制了真正需要的细致推演。</li>
+    <li><strong>回答错误时（Aᵢ &lt; 0）</strong>，设同组有两条长度分别为 10 和 100 个 Token 的错答，优势均为 −0.707。归一化后，单个 Token 的系数分别为 1/(G·10) 和 1/(G·100)。长错答中每个 Token 的负向更新权重只有短错答的十分之一，可能使模型在未能解题时仍持续生成。</li>
+    <li><strong>回答正确时（Aᵢ &gt; 0）</strong>，相同的归一化也让短回答中每个 Token 获得更大的正向更新权重。对需要多步推导的题目，这可能抑制必要的中间步骤。</li>
   </ul>
-  <p>这还不是全部。Dr. GRPO 顺手揪出了第二个隐蔽病灶——<strong>难度偏差（Question-Level Difficulty Bias）</strong>，藏在 <code>A<sub>i</sub> = (r<sub>i</sub> − μ) / σ</code> 的分母 <code>σ</code> 里。对于 0/1 准确率奖励，假设某道题的真实通过率是 <var>p</var>，则伯努利标准差为 <code>σ = √(p(1 − p))</code>：</p>
+  <p>第二个问题是<strong>题目难度偏差（Question-Level Difficulty Bias）</strong>。在 Aᵢ = (rᵢ − μ)/σ 中，σ 的大小也与题目难度有关。对于 0/1 奖励，若单次通过率为 p，伯努利分布的标准差为 σ = √(p(1 − p))。</p>
   <ul>
     <li><strong>中等题（<var>p</var> = 0.50）：</strong><code>σ = 0.50</code>，答对 <code>A = +1.00</code>，答错 <code>A = −1.00</code>。</li>
-    <li><strong>极简单题（<var>p</var> = 0.90）：</strong><code>σ = 0.30</code>，一旦偶尔手滑答错，<code>A = (0 − 0.9) / 0.3 = −3.00</code>！极难题（<var>p</var> = 0.10）同理，方差项把极简/极难题目的单步梯度整体放大了 <code>0.5 / 0.3 ≈ 1.67×</code>，让模型把大量更新步数浪费在偶发噪声上。</li>
+    <li>通过率较高时（p = 0.90），σ = 0.30，偶尔答错的优势为 (0 − 0.9)/0.3 = −3.00。对 p = 0.10 的难题，偶尔答对时则为 +3.00。与 p = 0.50 时相比，两种情况的标准差归一化系数都增至约 0.5/0.3 ≈ 1.67 倍，少见结果对更新的影响更大。</li>
   </ul>
-  <p><strong>Dr. GRPO</strong>（<em>GRPO Done Right</em>）的处方干脆利落：第一，把 <code>1 / |o<sub>i</sub>|</code> 换成一个与响应长度无关的常数（或像 DAPO 那样直接除以全组总 Token 数 <code>∑ |o<sub>i</sub>|</code>）；第二，直接删掉分母 <code>σ</code>，令 <code>A<sub>i</sub> = r<sub>i</sub> − mean({r<sub>1</sub>, …, r<sub>G</sub>})</code>。仅靠这两刀减法，它就在无偏恢复标准策略梯度的同时，显著抑制了无意义的错误回答膨胀。</p>
+  <p><strong>Dr. GRPO（GRPO Done Right）</strong>用与回答长度无关的常数代替 1/|oᵢ|，并省去标准差归一化，令 Aᵢ = rᵢ − mean({r₁, …, r<sub>G</sub>})。这样可分别减小长度和题目通过率对样本权重的影响。下文的 DAPO 则用全组 Token 数作分母。</p>
 
   <section class="widget" id="c33-demo1">
     <span class="widget-kicker">交互实验 · 33.1</span>
-    <h3>长度偏差梯度显微镜 &amp; Clip-Higher 探索探针</h3>
+    <h3>比较长度归一化与 Clip-Higher 的影响</h3>
     <p class="widget-desc">拖动两条回答的 Token 长度 <code>L<sub>short</sub></code> 与 <code>L<sub>long</sub></code>，对比<strong>原版 GRPO（Sample-level 平均）</strong>与 <strong>DAPO / Dr. GRPO（Token-level 平均）</strong>下<strong>单个 Token</strong> 分到的梯度权重（以 <code>|g<sub>t</sub>|</code> 相对幅值展示，设 <code>r<sub>i,t</sub> = 1</code> 未裁剪）。</p>
     <div class="widget-controls">
       <div class="c33-ctrl-block">
@@ -150,16 +150,16 @@
       <div class="stat-card"><small>DAPO 单 Token 权重比</small><strong>1.0×（完全平等）</strong></div>
       <div class="stat-card"><small>全组总 Token 数 Σ|oᵢ|</small><strong id="c33-st-tot">—</strong></div>
     </div>
-    <p class="widget-note">说明：“2 错 1 对”中默认还有 1 条 40 Token 的正确回答使组内 <code>A<sub>wrong</sub> &lt; 0</code>（否则全错组 <code>A = 0</code>）；“1 对 1 错”中短答为正确（<code>r=1, A=+1</code>）、长答为错误（<code>r=0, A=−1</code>），可直观看到短对答被过度激励、长错答被严重宽容。</p>
+    <p class="widget-note">“2 错 1 对”预设中包含一条 40 Token 的正确回答，使两条错答的优势为负。若全组答错，优势都为 0。“1 对 1 错”预设中短答正确、长答错误，可用于比较两种归一化方式下的单 Token 权重。</p>
   </section>
 
-  <h2 id="s2"><span class="sec-tag">33.2</span>DAPO：四招开源复现长链 RL</h2>
-  <p>同样在 2025 年 3 月，字节跳动 Seed 团队发表 <strong>DAPO</strong>（<em>Decoupled Clip and Dynamic sAmpling Policy Optimization</em>, <code>arXiv:2503.14476</code>），开源了完整的长链 RL 训练系统，并总结出四项直击痛点的改进（同时在纯推理长链训练中直接去掉了 KL 惩罚 <code>β = 0</code>，因为强推理策略本就需要大幅偏离 Base Model）：</p>
+  <h2 id="s2"><span class="sec-tag">33.2</span>DAPO 对采样、裁剪和损失的调整</h2>
+  <p>字节跳动 Seed 团队在 2025 年 3 月发布 DAPO（Decoupled Clip and Dynamic sAmpling Policy Optimization，arXiv:2503.14476）。论文的长链推理训练设置中，KL 惩罚系数 β 取 0，并对以下四个环节进行调整。</p>
   <ol>
-    <li><strong>Clip-Higher（解耦上下裁剪界）：</strong>这是拯救 <strong>Entropy 塌缩</strong>的关键一招。在原版 GRPO 的对称裁剪 <code>[1 − 0.2, 1 + 0.2]</code> 下，一个高概率的保守词 <code>p<sub>old</sub> = 0.80</code> 一次能涨到 <code>0.96</code>（<code>+0.16</code>）；而一个低概率的探索词（如 <code>"Wait"</code>、<code>"Alternatively"</code>）<code>p<sub>old</sub> = 0.02</code> 一次最多只能涨到 <code>0.024</code>（<code>+0.004</code>）！结果强者愈强、弱者永远冒不了头，策略迅速退化成单一确定性模板。DAPO 保持下界 <code>ε<sub>low</sub> = 0.20</code>（防止把好词一步压死），把上界放宽到 <code>ε<sub>high</sub> = 0.28</code>，给低概率探索词留出喘息空间。</li>
-    <li><strong>Dynamic Sampling（动态重采样）：</strong>直接回应上一章交互演示里的 <code>σ = 0</code> 困局。训练中随着模型变强，越来越多简单题变成“全对组”，极难题仍是“全错组”。DAPO 在 Rollout 阶段持续过采样，<strong>直接丢弃所有全对和全错组</strong>，保证每个送进反传的 Batch 都塞满有效梯度（<code>0 &lt; 答对数 &lt; G</code>），维持稳定有效 Batch Size。</li>
-    <li><strong>Token-Level Policy Gradient Loss：</strong>把外层系数从 <code>(1/G) · (1/|o<sub>i</sub>|)</code> 统一改成 <code>1 / ∑<sub>i=1</sub><sup>G</sup> |o<sub>i</sub>|</code>，如 33.1 节所示彻底消除长度偏差——啰嗦的 100 Token 错答现在总惩罚是 10 Token 错答的 10 倍，单个 Token 挨打一样重。</li>
-    <li><strong>Overlong Reward Shaping（超长温和塑形）：</strong>原版 RL 一旦回答撞到最大长度 <code>L<sub>max</sub></code> 被截断，无论前面推导多正确，一律判 <code>r = 0</code>，往梯度里灌入大量噪声。DAPO 在 <code>[L<sub>max</sub> − L<sub>cache</sub>, L<sub>max</sub>]</code> 区间设置平滑递减的软惩罚，或直接屏蔽超长截断样本的 Loss，避免冤杀“只是没写完”的好思路：
+    <li><strong>Clip-Higher</strong>分别设置上下裁剪边界。对正优势样本，若上界为 1.20，旧概率 0.80 和 0.02 对应的裁剪位置分别是 0.96 和 0.024，绝对增量为 0.16 和 0.004。DAPO 保留 ε<sub>low</sub> = 0.20，将 ε<sub>high</sub> 提高到 0.28，扩大低概率候选获得正向更新的范围。</li>
+    <li><strong>Dynamic Sampling</strong>处理组内奖励相同的情形。对二元正确性奖励，若同题回答全对或全错，组内优势均为 0。DAPO 在 Rollout 时增加采样，筛除这两类组，再从 0 &lt; 答对数 &lt; G 的组中构造训练批次。</li>
+    <li><strong>Token-Level Policy Gradient Loss</strong> 将外层系数从 <code>(1/G) · (1/|o<sub>i</sub>|)</code> 改为 <code>1 / ∑<sub>i=1</sub><sup>G</sup> |o<sub>i</sub>|</code>。如 33.1 节所述，这样可以消除按回答长度归一化引入的权重差异。若其他条件相同，每个 Token 的权重相等，100 个 Token 的错误回答所受的总惩罚是 10 个 Token 的错误回答的 10 倍。</li>
+    <li><strong>Overlong Reward Shaping</strong>处理达到最大生成长度的回答。被截断的推导可能尚未写出最终结果，直接给零分会混淆推理错误与长度不足。可以在 [L<sub>max</sub> − L<sub>cache</sub>, L<sub>max</sub>] 内逐步增加长度惩罚，或屏蔽截断样本的损失。
       <div class="eq" style="margin:0.55rem 0 0.25rem;padding:0.55rem 0.8rem;font-size:0.93rem">
         <var>R</var><sub>len</sub>(|<var>y</var>|) = 0（|<var>y</var>| ≤ <var>L</var><sub>max</sub> − <var>L</var><sub>cache</sub>）；&nbsp;
         <span class="frac"><span>(<var>L</var><sub>max</sub> − <var>L</var><sub>cache</sub>) − |<var>y</var>|</span><span><var>L</var><sub>cache</sub></span></span>（缓冲区间内线性降至 −1）；&nbsp;
@@ -168,18 +168,18 @@
     </li>
   </ol>
 
-  <p>这正好与 2025 年关于 RL Entropy 机制的研究（Cui et al., 2025）相呼应：在长链推理中，绝大多数 Token 都是低 Entropy 的常规连接词与语法词，真正决定推理走向的恰恰是占比极少的高 Entropy“分叉词”。如果算法只顾着给高概率 Token 锦上添花、却把低概率分叉词拦在裁剪线外，模型就会迅速停止探索、性能停滞。</p>
+  <p>Cui 等人（2025）观察到，长推理中很多位置的候选分布较集中，少数高熵位置则对应多种可能的后续步骤。若低概率候选的正向更新过早进入裁剪区，策略保留不同解题路径的能力可能下降。</p>
   <figure class="paper-fig">
     <img src="../LLM/Magistral/2025-06-12.%20Magistral/source/images/entropy_bonus_math_and_code.png" alt="Magistral 论文中 3B 模型在 math and code 数据上对比 ε_high=0.2、0.28 与 entropy bonus 的 Entropy 曲线" loading="lazy">
-    <figcaption><strong>图 33-1　为什么不直接加传统 Entropy Bonus？</strong>Mistral 的 <strong>Magistral</strong> 技术报告（2025 年 6 月）在 3B 模型（math + code 混合数据）上做了消融：直接加上看似直觉的 <code>entropy bonus = 7×10<sup>−4</sup></code>（蓝线）在第 160 步附近触发了剧烈的 Entropy 爆炸（冲破 <code>2.0</code>），而且同一个系数在纯数学数据上反而压不住 Entropy 下降，极难调参；相比之下，采用 DAPO 的 <strong>Clip-Higher</strong>（红线 <code>ε<sub>high</sub> = 0.28</code>，Magistral 正式训练中在 <code>0.26–0.28</code> 间微调）曲线平滑可控，同时比 <code>ε<sub>high</sub> = 0.20</code>（黄线）保留了更高的后期探索空间。<a class="fig-src" href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">本地底本 README ↗</a></figcaption>
+    <figcaption><strong>图 33-1　Entropy Bonus 与 Clip-Higher 的消融。</strong>Magistral 报告在 3B 模型的数学和代码混合数据上加入 7×10⁻⁴ 的熵奖励后，蓝线在第 160 步附近超过 2.0。相同系数在纯数学数据上却未能阻止熵下降。图中 Clip-Higher（红线，ε<sub>high</sub> = 0.28）的曲线较平稳，后期熵高于上界为 0.20 的对照组。正式训练中采用的设置在 0.26–0.28 之间。<a class="fig-src" href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">本地底本 README ↗</a></figcaption>
   </figure>
 
   <h2 id="s3"><span class="sec-tag">33.3</span>CISPO 与 GSPO：改变裁剪与重要性采样的粒度</h2>
-  <p>DAPO 把上界从 <code>0.20</code> 抬到 <code>0.28</code>，但没有改变 PPO 裁剪本身的一个固有毛病：<strong>一旦比率 <code>r<sub>i,t</sub></code> 越界，整个 Token 的梯度就会被 <code>min(·)</code> 硬生生截成 0！</strong>2025 年 6–7 月，MiniMax 与 Qwen 团队分别给出了更根本的解法。</p>
+  <p>DAPO 将裁剪上界从 1.20 放宽到 1.28，但对正优势样本，概率比超过上界后，PPO 的裁剪目标仍会进入零梯度区。MiniMax 和 Qwen 分别改变了裁剪对象与计算比率的粒度。</p>
 
-  <h3 id="s3-cispo">CISPO：只裁剪权重，不杀死梯度（MiniMax-M1）</h3>
-  <p>MiniMax-M1（2025 年 6 月）是一个 <strong>456B 总参 / 45.9B 激活</strong>（32 专家）的混合架构推理模型——每 7 层 Lightning Attention 后接 1 层标准 Softmax Attention，上下文长达 1M，RL 输出长度一路拉到 <code>40K</code> 与 <code>80K</code>（AIME 2024 分别达 <code>83.3%</code> 与 <code>86.0%</code>，完整 RL 仅耗费 512 张 H800 约 3 周、约 <code>$0.53M</code> 租用成本）。在用 PPO/GRPO 训这套长链混合架构时，团队发现性能卡死——元凶正是那些像 <strong><code>However</code>、<code>Recheck</code>、<code>Wait</code>、<code>Aha</code></strong> 一样的稀有“推理分叉词（Fork Tokens）”。</p>
-  <p>因为这些词在 Base Model 里的概率极低，稍微一更新，<code>r<sub>i,t</sub> = π<sub>θ</sub> / π<sub>old</sub></code> 就会轻松飙过 <code>1.20</code> 甚至 <code>1.28</code>，于是 PPO/GRPO 的硬裁剪把它们在后续 off-policy 更新里的梯度<strong>彻底抹零</strong>！MiniMax-M1 提出的 <strong>Clipped IS-weight Policy Optimization (CISPO)</strong> 退回标准带重要性采样的 REINFORCE，改而只对<strong>重要性采样权重本身</strong>做裁剪并用 <code>sg(·)</code>（stop-gradient）截断权重回传：</p>
+  <h3 id="s3-cispo">CISPO 对重要性采样权重进行裁剪</h3>
+  <p>MiniMax-M1（456B 总参数、45.9B 激活参数，32 个专家）每 7 层 Lightning Attention 配 1 层 Softmax Attention，支持 1M 上下文。论文报告 40K 与 80K 输出设置下的 AIME 2024 成绩分别为 83.3% 和 86.0%，RL 训练使用 512 张 H800 约 3 周，估算租用成本为 53 万美元。该实验关注了 However、Recheck、Wait、Aha 等可能改变推理方向的低概率 Token。</p>
+  <p>当旧策略对某个 Token 的概率很低时，绝对概率的小幅增加也可能让比率 rᵢ,ₜ 超过 1.20 或 1.28。对正优势样本，后续更新就可能失去相应的梯度。MiniMax-M1 的<strong>Clipped IS-weight Policy Optimization（CISPO）</strong>在带重要性采样的 REINFORCE 目标中只裁剪权重，并用 sg(·) 阻断该权重的梯度。</p>
 
   <div class="eq">
     𝒥<sub>CISPO</sub>(θ) = 𝔼 [ <span class="frac"><span>1</span><span>∑<sub><var>i</var>=1</sub><sup><var>G</var></sup> |<var>o</var><sub><var>i</var></sub>|</span></span> ∑<sub><var>i</var>=1</sub><sup><var>G</var></sup> ∑<sub><var>t</var>=1</sub><sup>|<var>o</var><sub><var>i</var></sub>|</sup>
@@ -187,7 +187,7 @@
     <span class="eq-note">其中 <var>r̂</var><sub><var>i</var>,<var>t</var></sub>(θ) = clip(<var>r</var><sub><var>i</var>,<var>t</var></sub>(θ), 1 − ε<sub>low</sub><sup>IS</sup>, 1 + ε<sub>high</sub><sup>IS</sup>)。实验中作者把 ε<sub>low</sub><sup>IS</sup> 设得极大（等价于不设下界），仅调节上界。</span>
   </div>
 
-  <p>对 θ 求一次导就豁然开朗：<code>∇<sub>θ</sub> 𝒥<sub>CISPO</sub> ∝ r̂<sub>i,t</sub> · Â<sub>i,t</sub> · ∇<sub>θ</sub> log π<sub>θ</sub></code>。当 <code>"Wait"</code> 的比率冲到 <code>1.65</code> 时，它的步长被温柔地封顶在 <code>1 + ε<sub>high</sub><sup>IS</sup></code>（防梯度爆炸），但<strong>梯度方向完整保留、不再归零</strong>！而且写成 PyTorch 同样只需短短几行——与上一章的 <code>grpo_loss</code> 相比，甚至更加简洁，只需把 <code>ratio</code> 放进 <code>detach()</code> 并改用 Token-level 归约：</p>
+  <p>对 θ 求导，得到 ∇J<sub>CISPO</sub> ∝ r̂ᵢ,ₜ · Âᵢ,ₜ · ∇log πθ。例如，“Wait”的概率比达到 1.65 时，重要性权重被限制在上界，但对数概率仍能提供梯度。下面的 PyTorch 示例用 <code>detach()</code> 处理裁剪后的比率，并按 Token 汇总损失。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · CISPO &amp; GSPO 核心差异</span><button type="button" class="code-copy">复制</button></div>
@@ -196,7 +196,7 @@
 def cispo_loss(logp, old_logp, adv, mask, eps_high: float = 0.28):
     # logp/old_logp/mask: [G, T], adv: [G, 1]; eps_high 为示例上界，按任务调节
     ratio = torch.exp(logp - old_logp)
-    # 仅裁剪 IS 权重并 stop-gradient，保留 logp 对所有 Token 的梯度！
+    # 仅裁剪 IS 权重并 stop-gradient，保留 logp 对所有 Token 的梯度
     is_weight = ratio.clamp(max=1.0 + eps_high).detach()
     loss = -(is_weight * adv * logp) * mask
     return loss.sum() / mask.sum().clamp_min(1.0)
@@ -208,7 +208,7 @@ def gspo_seq_ratio(logp, old_logp, mask):
   </div>
 
   <h3 id="s3-gspo">GSPO：回到序列级重要性采样（Qwen）</h3>
-  <p>Qwen 团队的 <strong>Group Sequence Policy Optimization (GSPO)</strong>（<code>arXiv:2507.18071</code>）则从统计学根本上指出了 GRPO 的“粒度错配”：在 RLVR 里，奖励 <var>r</var><sub><var>i</var></sub> 和优势 <var>Â</var><sub><var>i</var></sub> 都是<strong>整条序列级</strong>的，但 GRPO 却对每个 Token 单独算重要性采样比率 <code>r<sub>i,t</sub>(θ)</code>。根据重要性采样原理，单条轨迹只有一个样本，逐 Token 比率在长链上积攒了巨大噪声——在 MoE 模型里，个别 Token 的专家切换更会让 <code>r<sub>i,t</sub></code> 剧烈跳变。</p>
+  <p>Qwen 团队的 Group Sequence Policy Optimization（GSPO，arXiv:2507.18071）关注奖励和重要性比率的粒度。结果奖励通常针对整条回答，GRPO 却为每个 Token 分别估算比率。序列越长，越容易出现个别比率偏差较大的位置。MoE 中的专家切换还可能进一步放大这种波动。</p>
   <p>GSPO 把重要性比率提升回<strong>整段序列的几何平均</strong>（按长度 <code>1 / |y<sub>i</sub>|</code> 归一化，防止长序列连乘下溢）：</p>
 
   <div class="eq">
@@ -217,12 +217,12 @@ def gspo_seq_ratio(logp, old_logp, mask):
     <span class="eq-note">随后直接在序列级做裁剪：min(s<sub>i</sub>(θ) Â<sub>i</sub>, clip(s<sub>i</sub>(θ), 1 − ε, 1 + ε) Â<sub>i</sub>)，整条序列同进同退，所有 Token 共享同一裁剪决策。</span>
   </div>
 
-  <p>GSPO 的数学直觉也经得起<strong>数值下溢验算</strong>：假设一条 <code>|y<sub>i</sub>| = 4,000</code> Token 的长思维链上，每个 Token 的概率平均只漂移了 <code>0.99</code>（极其温和）。如果不做 <code>1 / |y<sub>i</sub>|</code> 长度归一化，直接做序列连乘会得到 <code>0.99<sup>4000</sup> ≈ 3.5 × 10<sup>−18</sup></code>（在 BF16 甚至 FP32 下极易下溢或数值失真）；一旦取几何平均，结果立刻回到极其温和的 <code>s<sub>i</sub>(θ) = 0.99</code>！这也解释了为什么 GSPO 可以在数万 Token 甚至更长的链条上，与序列级奖励保持同一数量级与同一统计粒度。不过它也有小代价：由于裁剪是“整条连坐”，一旦整条序列被判越界，这条回答里哪怕原本很平缓的 Token 也会一起失去梯度，因此 GSPO 往往采用比 PPO/GRPO 更窄的序列级裁剪阈值（通常在 <code>10<sup>−4</sup></code> 量级附近，而非 <code>0.2</code>）。</p>
+  <p>设一条回答有 4,000 个 Token，每个位置的概率比都是 0.99。直接连乘得到 0.99<sup>4000</sup> ≈ 3.5 × 10⁻¹⁸，而几何平均仍是 0.99。长度归一化有助于比较长短不同的回答。但如果一条序列进入裁剪区，整条回答的策略梯度都可能受到影响。GSPO 的序列级裁剪阈值通常比逐 Token 的阈值小，例如取 10⁻⁴ 量级。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO/GRPO、CISPO 与 GSPO 在关键转折词 Wait 上的梯度处理对比">
       <rect x="0" y="0" width="760" height="245" fill="#ffffff" rx="6"/>
-      <text x="20" y="25" font-size="12.5" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">同一条正确回答（Âᵢ = +1.2）中，稀有分叉词 "Wait" 的概率比率飙升至 r = 1.65 时的命运对比</text>
+      <text x="20" y="25" font-size="12.5" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">比较正优势回答（Âᵢ = +1.2）中“Wait”的概率比达到 1.65 时的梯度</text>
 
       <!-- Row 1: GRPO -->
       <rect x="18" y="40" width="724" height="58" fill="#fbf1ec" stroke="#e1b8a6" rx="6"/>
@@ -249,7 +249,7 @@ def gspo_seq_ratio(logp, old_logp, mask):
       <text x="215" y="148" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r̂=1.02 · ∇logπ</text>
       <rect x="272" y="119" width="118" height="36" fill="#0f6b61" rx="4"/>
       <text x="331" y="134" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="#ffffff">"Wait," r̂=1+ε</text>
-      <text x="331" y="148" text-anchor="middle" font-size="9" font-weight="700" font-family="ui-monospace,monospace" fill="#eaf2ee">权重封顶 · ∇logπ 存活!</text>
+      <text x="331" y="148" text-anchor="middle" font-size="9" font-weight="700" font-family="ui-monospace,monospace" fill="#eaf2ee">裁剪权重，保留 ∇logπ</text>
       <rect x="402" y="119" width="102" height="36" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
       <text x="453" y="134" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">"let's check"</text>
       <text x="453" y="148" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r̂=0.98 · ∇logπ</text>
@@ -264,9 +264,9 @@ def gspo_seq_ratio(logp, old_logp, mask):
       <text x="337" y="202" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace,monospace" fill="#235789">整段共享 sᵢ = (1.02 × 1.65 × 0.98)^(1/3) ≈ 1.18</text>
       <text x="337" y="216" text-anchor="middle" font-size="9" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">单点毛刺被几何平均吸收 → 整条序列按同一 sᵢ 统一更新或裁剪</text>
       <text x="520" y="202" font-size="10" font-weight="700" fill="#235789" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">结果：与序列级奖励同粒度</text>
-      <text x="520" y="218" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">大幅抑制 MoE 路由抖动方差</text>
+      <text x="520" y="218" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">减小个别路由变化的影响</text>
     </svg>
-    <figcaption><strong>图 33-2　三种策略优化算法在稀有转折词上的梯度行为差异。</strong>PPO/GRPO 裁剪后梯度硬归零；CISPO 借 <code>sg(r̂)</code> 保住 <code>∇log π</code>；GSPO 则把比率与裁剪一并提升到序列级几何平均。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/acc_compare_cropped.pdf" target="_blank" rel="noopener">MiniMax-M1 acc_compare_cropped.pdf ↗</a><a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/figure2_computation_scaling.pdf" target="_blank" rel="noopener">figure2_computation_scaling.pdf ↗</a></figcaption>
+    <figcaption><strong>图 33-2　三种方法在正优势样本上的梯度。</strong>PPO/GRPO 在超过上界后采用常数项。CISPO 通过 sg(r̂) 保留对数概率的梯度。GSPO 用整条序列的几何平均比率进行裁剪。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/acc_compare_cropped.pdf" target="_blank" rel="noopener">MiniMax-M1 acc_compare_cropped.pdf ↗</a> <a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/figure2_computation_scaling.pdf" target="_blank" rel="noopener">figure2_computation_scaling.pdf ↗</a></figcaption>
   </figure>
 
   <div class="tbl-wrap">
@@ -320,32 +320,32 @@ def gspo_seq_ratio(logp, old_logp, mask):
     </table>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">33.4</span>MoE 与混合架构在 RL 中的特殊坑：训练/推理不一致</h2>
-  <p>就算你把上面所有算法都写得滴水不漏，把它们搬到超大 <strong>MoE</strong> 或混合注意力模型上跑 RL，仍然经常会在第一天遇到奖励纹丝不动甚至直接 NaN 的诡异崩溃。罪魁祸首往往藏在系统底层——<strong>训练/推理引擎的数值不一致（Train-Inference Mismatch）</strong>。</p>
+  <h2 id="s4"><span class="sec-tag">33.4</span>MoE 与混合架构的训练和推理一致性</h2>
+  <p>在 MoE 和混合注意力模型上进行强化学习时，即使使用同一份权重，生成引擎和训练引擎也可能给出不同的 Token 概率。这类差异称为<strong>训练与推理不一致（Train-Inference Mismatch）</strong>，它会直接影响用于更新的概率比。</p>
   <p>现代 RL 系统为了快，通常用 <strong>vLLM / SGLang</strong> 做 Rollout 采样（产出 <code>π<sub>infer</sub></code>），再把轨迹送给 <strong>Megatron / FSDP</strong> 做梯度反传（算出 <code>π<sub>train</sub></code>）。两套引擎虽然加载了完全相同的权重，但矩阵分块大小、算子融合顺序、<code>BF16</code> 累加舍入和 <code>All-to-All</code> 并行方式略有不同，导致同一个 Token 的 Logits 出现 <code>10<sup>−4</sup></code> 量级的微小漂移。</p>
-  <p>在稠密模型里，<code>10<sup>−4</sup></code> 漂移几乎察觉不到；但在 <strong>Sparse MoE</strong> 里，<code>Router</code> 是一个<strong>硬离散的 <code>Top-k</code> 选择器</strong>！只要两个候选专家的门控分数挨得很近，这 <code>10<sup>−4</sup></code> 的抖动就会把同一个 Token 在推理引擎里送进专家 #5，而在训练引擎里送进专家 #12。于是，哪怕模型一步都没更新（理论上 <code>r<sub>i,t</sub> = 1.000</code>），实际算出来的 <code>π<sub>train</sub> / π<sub>infer</sub></code> 却可能跳到 <code>0.3</code> 或 <code>3.5</code>，把整场 on-policy 训练瞬间污染成失真的 off-policy 噪声！</p>
+  <p>在 MoE 的 Top-k 路由中，若两个候选专家的分数非常接近，10⁻⁴ 量级的数值差异就可能改变入选集合。例如，同一 Token 在推理时分给专家 5，训练时却分给专家 12。即使策略参数没有更新，π<sub>train</sub>/π<sub>infer</sub> 也可能由预期的 1 偏离到 0.3 或 3.5，使重要性比率无法准确反映策略变化。</p>
 
   <div class="callout paper">
-    <div class="callout-title">真实踩坑案例：MiniMax-M1 的 FP32 LM Head 修复</div>
-    <p>在 MiniMax-M1（456B/45.9B 混合 Lightning Attention + MoE）的 RL 早期，团队也遭遇了训练与推理概率严重错位、奖励完全不涨的问题（且在更小的稠密 Softmax 模型上从未复现）。逐层排查后，他们把元凶锁定在输出层 <strong>LM head 中的高幅值激活</strong>导致的精度损失。把 LM head 单独提升到 <strong><code>FP32</code></strong> 后，训练与推理概率的相关性立刻从 <strong><code>~0.9x</code> 跃升到 <code>~0.99x</code></strong>，奖励曲线随之稳步起飞。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/precision_comparison_v2.pdf" target="_blank" rel="noopener">查看 precision_comparison_v2.pdf ↗</a></p>
+    <div class="callout-title">MiniMax-M1 的 FP32 输出层实验</div>
+    <p>MiniMax-M1 团队在强化学习早期观察到训练与推理概率偏差较大、奖励停滞，而较小的稠密模型没有出现同样现象。逐层检查后，团队将原因定位到 LM Head 中大幅度激活带来的精度损失。将 LM Head 改为 FP32 后，两套引擎的概率相关性由约 0.9x 提高到约 0.99x，奖励也开始提高。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/precision_comparison_v2.pdf" target="_blank" rel="noopener">查看 precision_comparison_v2.pdf ↗</a></p>
   </div>
 
-  <p>结合 2025 年各家大厂的实战经验，治理训练/推理不一致通常有四板斧：</p>
+  <p>可以分别从精度、专家选择和重要性比率三个方面检查这一问题。</p>
   <ul>
     <li><strong>关键层升精度：</strong>把 <code>LM head</code> 与 <code>Router</code> 门控层固定在 <code>FP32</code>，并持续监控 <code>π<sub>train</sub></code> 与 <code>π<sub>infer</sub></code> 的 KL / 相关性仪表盘。</li>
-    <li><strong>Routing Replay（路由重放）：</strong>在 Rollout 采样时顺手记录每个 Token 选中的专家索引，在训练引擎反传时<strong>强制重放同一组专家</strong>（参考 <code>arXiv:2510.11370</code>），直接消除 <code>Top-k</code> 翻转。</li>
-    <li><strong>冻结 Router 或改用 GSPO：</strong>对小幅微调可直接冻结 Router 权重；如果希望 Router 也能随 RL 共同演化，切换为 <strong>GSPO</strong> 的序列级几何平均比率能天然平滑掉少量专家翻转带来的单点毛刺。</li>
+    <li><strong>Routing Replay（路由重放）：</strong>在 Rollout 采样时记录每个 Token 选中的专家索引，在训练引擎反传时<strong>强制重放同一组专家</strong>（参考 <code>arXiv:2510.11370</code>），直接消除 <code>Top-k</code> 翻转。</li>
+    <li><strong>冻结 Router 或使用 GSPO。</strong>微调幅度较小时可以冻结 Router 的权重。如果需要同时调整路由，序列级几何平均比率可以减小个别位置的概率波动对更新的影响。</li>
     <li><strong>Rollout 重要性采样修正：</strong>用推理引擎真实采样的 <code>log π<sub>infer</sub></code> 而非训练引擎重算的 <code>log π<sub>old</sub></code> 当作分母，配合截断重要性采样（Truncated IS）纠正引擎间的分布偏移。</li>
   </ul>
-  <p>把这些数学与数值雷区排干净后，单步 RL 终于稳如磐石。但新的瓶颈立刻浮上水面：当一条长链动辄 32K–80K Token 时，如果整个集群必须“等最慢的那条回答写完”才能开始同步训练，90% 的 GPU 都在发呆。下一章，我们走进<strong>异步 RL 系统与混合思考</strong>，看工程团队如何榨干算力集群的每一张卡。</p>
+  <p>长链推理还会影响集群调度。若同一批回答的长度从几百到 32K 甚至 80K Token 不等，同步训练就要等待最长的一条完成。下一章分析如何通过异步 RL 减少等待，并按任务难度分配推理预算。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Dr. GRPO 的两大诊断：</strong>Sample-level 平均 <code>1/|oᵢ|</code> 会稀释长错答的惩罚、诱发胡言乱语；除以 <code>σ</code> 会过度放大极简/极难题的权重。去掉二者即可恢复无偏更新。</li>
-      <li><strong>DAPO 四板斧：</strong>Clip-Higher（放宽 <code>ε<sub>high</sub></code> 救活低概率探索、比 Entropy Bonus 更稳）、Dynamic Sampling（过滤全对/全错零梯度组）、Token-Level Loss 与 Overlong Reward Shaping。</li>
-      <li><strong>CISPO 与 GSPO：</strong>CISPO 只裁剪 IS 权重并 <code>stop-gradient</code>，保住 <code>"Wait/However"</code> 等稀有分叉词的梯度；GSPO 改用序列级几何平均比率 <code>sᵢ(θ)</code>，对齐奖励粒度并大幅稳住 MoE RL。</li>
-      <li><strong>MoE RL 稳定性核心在于对齐训练与推理：</strong>硬 <code>Top-k</code> 路由会把微小 <code>BF16</code> 舍入误差放大为专家切换；通过 <code>FP32</code> LM head/Router、Routing Replay 与序列级比率可彻底化解。</li>
+      <li><strong>Dr. GRPO</strong>去掉按单条回答长度和组内奖励标准差的归一化，减小回答长度与题目难度对梯度权重的影响。</li>
+      <li><strong>DAPO</strong>调整上下裁剪边界，筛选组内存在奖励差异的样本，按 Token 汇总损失，并单独处理超长回答。</li>
+      <li><strong>CISPO 与 GSPO</strong>分别改变裁剪对象和比率粒度。CISPO 限制重要性权重，GSPO 则计算序列级的几何平均比率。</li>
+      <li><strong>训练与推理一致性</strong>对 MoE 尤其重要。可以提高关键层精度、重放路由或调整重要性比率，并持续监测两套引擎的概率差异。</li>
     </ul>
   </section>
 
@@ -353,15 +353,15 @@ def gspo_seq_ratio(logp, old_logp, mask):
   <div class="quiz">
     <details>
       <summary>1. 在“2 错 1 对”的组里，短错答 10 Token、长错答 100 Token、正确答 40 Token。切换到 DAPO 的 Token-Level Loss 后，短错答和长错答“单个 Token”的梯度大小一样了，那它们“整条回答合计”的梯度大小还一样吗？</summary>
-      <div class="q-ans">不一样。全组总 Token 数为 <code>10 + 100 + 40 = 150</code>。每个错答 Token 的权重都是 <code>|A<sub>wrong</sub>| / 150</code>，因此 100 Token 长错答<strong>整条合计</strong>吃到的惩罚是 <code>100/150</code>，恰好是 10 Token 短错答（<code>10/150</code>）的 <strong>10 倍</strong>。这正是我们想要的：每多写一个错字，就多担一份错责，再也无法靠凑字数摊薄惩罚。</div>
+      <div class="q-ans">全组共有 10 + 100 + 40 = 150 个 Token。若两条错答的优势相同，单个 Token 的权重都是 |A<sub>wrong</sub>| / 150。长、短错答的权重之和分别与 100/150 和 10/150 成正比，相差 10 倍。实际梯度还取决于每个 Token 的对数概率梯度方向。</div>
     </details>
     <details>
       <summary>2. 为什么 DAPO 的 Clip-Higher 只放宽上界 <code>ε<sub>high</sub></code>（0.20 → 0.28），而不顺便把下界 <code>ε<sub>low</sub></code> 也放宽到 0.28？</summary>
-      <div class="q-ans">因为上界决定了一个 Token 的概率最多能被<strong>抬升</strong>多少（保护低概率探索词不至于涨不动），而下界决定了一个 Token 的概率最多能被<strong>压低</strong>多少（防止在错误样本里把概率一步砸到接近 0，彻底丧失多样性）。如果把 <code>ε<sub>low</sub></code> 也放大，反而会加速把低概率探索词碾死、加剧 Entropy 塌缩。</div>
+      <div class="q-ans">上界影响正优势样本的概率增加到什么程度后停止获得额外激励。下界则影响负优势样本的概率降低到什么程度后停止受到惩罚。放宽下界会允许错误轨迹中的低概率候选被进一步压低，可能减少后续采样的多样性。</div>
     </details>
     <details>
-      <summary>3. 在 CISPO 公式 <code>sg(clip(r, 1−ε<sub>low</sub>, 1+ε<sub>high</sub>)) · Â · log π<sub>θ</sub></code> 中，如果程序员手滑忘写了 <code>sg(·)</code>（<code>.detach()</code>），在未裁剪区域会出现什么数学错误？</summary>
-      <div class="q-ans">记 <code>r = π<sub>θ</sub> / π<sub>old</sub></code>。如果忘写 <code>sg(·)</code>，对 <code>r · log π<sub>θ</sub></code> 求导会触发乘法求导法则：<code>∇(r · log π<sub>θ</sub>) = r · (1 + log π<sub>θ</sub>) · ∇log π<sub>θ</sub></code>！由于 <code>π<sub>θ</sub> ∈ (0, 1)</code>，当 <code>π<sub>θ</sub> &lt; 1/e ≈ 0.368</code> 时 <code>1 + log π<sub>θ</sub></code> 居然变成<strong>负数</strong>——也就是说，只要概率低于 0.368，整个梯度方向会彻底反转，把模型往反方向训炸！</div>
+      <summary>3. 在 CISPO 公式 <code>sg(clip(r, 1−ε<sub>low</sub>, 1+ε<sub>high</sub>)) · Â · log π<sub>θ</sub></code> 中，如果省略 <code>sg(·)</code>（<code>.detach()</code>），在未裁剪区域会出现什么数学错误？</summary>
+      <div class="q-ans">设 r = πθ / π<sub>old</sub>。若在未裁剪区间省略 sg(·)，乘积法则给出 ∇(r · log πθ) = r · (1 + log πθ) · ∇log πθ。相较预期的梯度，多了一个因子 1 + log πθ。当 πθ &lt; 1/e ≈ 0.368 时，该因子为负，会使这一项的梯度方向反转。</div>
     </details>
   </div>
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 15 章　训练稳定性实战：驯服 Loss Spike 与超参数迁移 · 从 GPT-2 到前沿 LLM</title>
+<title>第 15 章　训练稳定性、Loss Spike 与超参数迁移 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c15-presets { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.75rem; }
@@ -59,9 +59,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 03 篇 · 第 15 章</div>
-    <h1>训练稳定性实战：驯服 Loss Spike 与超参数迁移</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么小模型怎么训都稳，一放大到千亿参数就动不动 Loss 飙升、梯度变 NaN？</p>
-    <p class="ch-intro">前面三章我们已经算清了算力配比、洗好了万亿语料，也搭好了多阶段预训练配方。可真正把任务提交到千卡集群、准备连跑两三个月时，最让人夜不能寐的并不是“模型不够聪明”，而是第 60 天凌晨 Loss 曲线突然竖起一根大尖刺（Loss Spike），紧接着整个梯度变成 <code>NaN</code>。这一章我们拆解 OPT-175B、GLM-130B 到前沿万亿模型踩过的稳定性暗礁，最后看看 Maximal Update Parametrization (μP) 如何让我们在小模型上试好学习率，直接“零样本”搬到大模型。</p>
+    <h1>训练稳定性、Loss Spike 与超参数迁移</h1>
+    <p class="lead-q"><strong>核心问题：</strong>小规模实验中表现稳定的配置，为什么在扩大模型后可能出现 Loss Spike 或梯度异常？</p>
+    <p class="ch-intro">一次大规模预训练可能持续数周。若损失突然升高（Loss Spike），应如何区分数值误差、数据问题和硬件异常？本章以 OPT-175B 和 GLM-130B 等模型的记录为例，分析监控与恢复方法，再介绍如何用 μP 将小模型上的超参数迁移到大模型。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 04–05 章、第 07 章、第 14 章</b></span>
@@ -71,9 +71,9 @@
   </div>
 
   <!-- 15.1 -->
-  <h2 id="s1"><span class="sec-tag">15.1</span>FP16 vs BF16：数值精度里的暗礁</h2>
+  <h2 id="s1"><span class="sec-tag">15.1</span>FP16 与 BF16 的精度和动态范围</h2>
 
-  <p>在 1 亿参数的小模型上，你甚至可以用 FP32（32-bit Floating Point）从头训到尾，几乎感觉不到数值边界的存在。但放大到百亿、千亿参数后，显存带宽和算力迫使我们全面采用半精度甚至 8-bit 浮点。一旦位宽减半，一个在纸面上完全等价的公式，在 GPU 里就可能瞬间撞上<strong>上溢（Overflow）</strong>、<strong>下溢（Underflow）</strong>或<strong>舍入消失（Swamping）</strong>三块暗礁。</p>
+  <p>与 FP32 相比，16 位浮点数可以降低存储开销，并利用 GPU 的低精度矩阵运算能力。但缩短位宽也会影响数值范围和精度。训练时需要区分上溢（Overflow）、下溢（Underflow）以及小量与大量相加时的舍入损失（Swamping）。</p>
 
   <p>所有现代 IEEE-754 风格浮点数都由三段比特拼接而成：<strong>1 位符号位（Sign, <var>s</var>）</strong>决定正负，<strong><var>E</var> 位指数位（Exponent, <var>e</var>）</strong>决定数值能跨越多大数量级（动态范围），<strong><var>M</var> 位尾数位（Mantissa, <var>m</var>）</strong>决定相邻两个数之间能切多细（相对精度）。记偏置为 <var>bias</var> = 2<sup><var>E</var>−1</sup> − 1，在最常见的规格化数（Normal，即 0 &lt; <var>e</var> &lt; 2<sup><var>E</var></sup>−1）与极小的次规格化数（Subnormal，即 <var>e</var> = 0）下，其精确数值为：</p>
 
@@ -84,7 +84,7 @@
     <span class="eq-note">指数位多 1 位，可表示的最大数值大约平方一次；尾数位多 1 位，相邻刻度步长缩小一半。</span>
   </div>
 
-  <p>同样只有 16 位，FP16（1/5/10）与 Brain Floating Point (BF16, 1/8/7) 做出了截然相反的押注。FP16 把 10 位留给尾数，只给了 5 位指数，结果最大有限值只有区区 <strong>65,504</strong>；而 BF16 干脆保留 FP32 完整的 8 位指数，把尾数砍到 7 位——精度粗糙了 8 倍，动态范围却与 FP32 几乎一致（约 3.39 × 10<sup>38</sup>）。实践证明，<strong>深度学习对动态范围极其敏感，对低位尾数噪声反而相当宽容</strong>：丢掉几个小数点后一位只相当于加了微小噪声，可只要有一个激活或梯度超过 65,504，整张张量就会立刻传染成 <code>Inf</code> / <code>NaN</code>。</p>
+  <p>FP16 和 BF16 都占 16 位，但位数分配不同。FP16 有 5 位指数、10 位尾数，最大有限值为 65,504。BF16 保留 FP32 的 8 位指数，尾数为 7 位，最大有限值约为 3.39 × 10<sup>38</sup>。同一指数区间内，BF16 的相邻数值间距通常是 FP16 的 8 倍。选择格式时，要权衡激活与梯度的动态范围，以及小幅更新所需的精度。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -149,7 +149,7 @@
     </table>
   </div>
 
-  <p>表里有一个经常考倒工程师的细节：按照 Open Compute Project (OCP) 的 FP8 E4M3FN 规范，8 位实在太紧俏，于是它<strong>放弃了 <code>Inf</code> 编码</strong>，只把全 1（指数 <code>1111</code> 且尾数 <code>111</code>，即 <code>0x7F</code>/<code>0xFF</code>）留作 <code>NaN</code>，从而把最大有限值从 240 硬生生拔高到了 <strong>448</strong>（2<sup>8</sup> × (1 + 6/8) = 256 × 1.75）。关于如何配合块级缩放把 FP8 用进大规模训练，我们会在第 21 章深入展开。</p>
+  <p>Open Compute Project（OCP）的 FP8 E4M3FN 格式不单独编码 Inf。指数和尾数均为全 1 时（0x7F/0xFF）表示 NaN，其余部分编码可供有限值使用，因此最大有限值可达 448，即 2<sup>8</sup> × (1 + 6/8)。第 21 章将介绍块级缩放如何配合 FP8 训练。</p>
 
   <section class="widget" id="c15-demo1">
     <div class="widget-kicker">交互演示 · 15.1</div>
@@ -190,30 +190,30 @@
       <div class="stat-card"><small>次规格化 / 下溢归零</small><strong id="c15-st-sub">0 / 0</strong></div>
       <div class="stat-card"><small>BF16 vs FP16 相对误差</small><strong id="c15-st-cmp">—</strong></div>
     </div>
-    <p class="widget-note" id="c15-fp-note">试试点击 <code>65504</code> 与 <code>70000</code>：FP16 在 65504 还能精准保存，到了 70000 直接上溢成 Inf；而 BF16 在 65504 反而舍入成了 65536（步长 256），却能轻松扛住 1e8 甚至 1e38。</p>
+    <p class="widget-note" id="c15-fp-note">分别输入 65,504 和 70,000。FP16 能准确表示前者，后者则会溢出为 Inf。BF16 会把 65,504 舍入为 65,536，但能表示 10⁸ 甚至 10³⁸ 量级的数值。</p>
   </section>
 
-  <h3>手算两个最经典的数值陷阱</h3>
-  <p>光看表格容易觉得“65,504 挺大的呀”，不妨直接代入训练中的两个真实瞬间：</p>
+  <h3>计算上溢与舍入误差</h3>
+  <p>下面分别考察 Softmax 的指数项和优化器的权重更新。</p>
   <ul>
-    <li><strong>陷阱一：FP16 下的 Softmax 爆炸。</strong>因为 ln(65,504) ≈ 11.09，只要某个 Attention Logit 达到 <code>12.0</code>（在百亿模型里非常常见），直接算 exp(12) ≈ 162,755 就会立刻上溢！即使先减去行最大值，Softmax 的求和归一化与反向传播仍极易丢精度；同时另一头，FP16 最小规格化数是 6.10 × 10<sup>−5</sup>，反向梯度大量落在 10<sup>−6</sup>–10<sup>−8</sup>，会直接下溢成 0。因此 FP16 训练必须把 Softmax 抬升到 FP32，并配合 <strong>Dynamic Loss Scaling</strong>——先把 Loss 乘以一个大系数（例如 GLM-130B 初始设为 <code>65536</code>，<code>hysteresis = 2</code>），把梯度整体“抬”进 FP16 舒适区，更新前再除回去；一旦检测到 <code>Inf/NaN</code> 就跳过该步并把系数减半。</li>
-    <li><strong>陷阱二：为什么 BF16 依然需要 FP32 Master Weights？</strong>假设某权重 <var>w</var> = 1.0，学习率乘以更新方向给出 Δ<var>w</var> = −10<sup>−4</sup>，理想新权重是 <code>0.9999</code>。在 BF16 里，区间 [0.5, 1.0) 的指数是 −1、尾数只有 7 位，刻度步长为 2<sup>−1−7</sup> = 2<sup>−8</sup> ≈ <strong>0.003906</strong>；比 1.0 小的下一个可表示数是 <code>0.996094</code>。由于 <code>0.9999</code> 离 <code>1.0</code> 远比离 <code>0.996094</code> 近，舍入后依然等于 <code>1.0</code>——<strong>100% 的参数更新悄无声息地蒸发了</strong>！所以混合精度训练必须在优化器里保留一份 FP32 的 Master Weights 负责累加微小步长（或者像第 21 章会介绍的，使用随机舍入 Stochastic Rounding），前反向矩阵乘才 cast 成 BF16。</li>
+    <li><strong>FP16 中的 Softmax 与梯度。</strong>ln(65,504) ≈ 11.09，若 Logit 为 12，直接计算 exp(12) ≈ 162,755 会上溢。常见实现先减去行最大值，再用 FP32 累加。FP16 的最小正规正数约为 6.10 × 10<sup>−5</sup>，较小的梯度可能损失精度或下溢。动态损失缩放（Dynamic Loss Scaling）先放大 Loss，更新前再还原梯度。GLM-130B 的初始缩放因子为 65,536，hysteresis = 2。检测到 Inf 或 NaN 时，可跳过该步并按策略减小缩放因子。</li>
+    <li><strong>BF16 中的小幅更新。</strong>设权重 w = 1.0，更新量为 −10<sup>−4</sup>，预期结果是 0.9999。在 BF16 的 [0.5, 1.0) 区间内，间距为 2<sup>−8</sup> ≈ 0.003906。比 1.0 小的相邻值约为 0.996094，因此 0.9999 会舍入到 1.0。这次更新没有改变存储的权重。常见做法是用 FP32 主权重累积更新，再转换为 BF16 做矩阵乘法。第 21 章还会讨论随机舍入。</li>
   </ul>
 
   <div class="callout paper">
-    <div class="callout-title">论文现场 · GLM-130B (2022) 为什么“明知山有虎”仍选 FP16？</div>
-    <p>BF16 在 NVIDIA Ampere（A100）之后才普及。2022 年 GLM-130B 团队在 96 台 DGX-A100 (8×40G) 上拿到 60 天训练窗口，训了 400B Token（中英各约 200B）。为了兼顾更广泛的 V100 推理生态，同时避免当时框架里 BF16 梯度累加转 FP32 带来的约 15% 额外运行时显存开销，他们咬牙选了 FP16 混合精度（Apex O2），代价就是花了数月时间与频繁的 Loss Spike 搏斗——并强制开启了 <code>attention_softmax_in_fp32 = True</code>。到了今天，H100/H800 与成熟框架已让 BF16 彻底成为默认底线。</p>
+    <div class="callout-title">GLM-130B 选择 FP16 时考虑了哪些条件？</div>
+    <p>GLM-130B 团队在 96 台 DGX-A100（每台 8 张 40 GB 显卡）上用约 60 天训练了 400B Token，中英文各约 200B。团队希望兼容 V100 推理环境，同时避免当时框架中 BF16 梯度转为 FP32 累加所需的约 15% 额外显存，因此选用 FP16 混合精度（Apex O2），并设置 <code>attention_softmax_in_fp32 = True</code>。在支持 BF16 的 A100、H100 和 H800 上，也可以选择更大的动态范围。</p>
   </div>
 
   <!-- 15.2 -->
-  <h2 id="s2"><span class="sec-tag">15.2</span>Loss Spike 的常见元凶与急救手段</h2>
+  <h2 id="s2"><span class="sec-tag">15.2</span>Loss Spike 的成因与恢复方法</h2>
 
-  <p>就算换上了 BF16，Loss Spike 也不会彻底绝迹。GLM-130B 论文把百亿模型遇到的不稳定精辟地分成两类：<strong>系统性不稳定（Systematic Instability）</strong>多出现在训练早期，伴随梯度范数一路稳步爬升，靠跳过 Batch 或微调学习率只能延后崩溃，根因在架构或精度配方；<strong>数值性不稳定（Numerical Instability）</strong>多出现在训练中后期且越来越频繁，常常毫无征兆地突然飙升，有时自己恢复，有时直接崩成 NaN。</p>
+  <p>使用 BF16 仍可能出现 Loss Spike。GLM-130B 论文将观察到的问题分为两类。系统性不稳定（Systematic Instability）多出现在训练早期，常伴随梯度范数持续上升。数值性不稳定（Numerical Instability）较常见于中后期，损失可能突然升高，随后恢复或进一步变为 NaN。</p>
 
-  <h3>1. Embedding 梯度暴走与 DeepNorm</h3>
-  <p>在 GLM-130B 的排查中，团队发现许多崩溃都源于<strong>Embedding 层的梯度范数在训练初期比其他层大出几个数量级</strong>，且剧烈震荡。视觉 Transformer 可以直接把 Patch Projection 层冻住，但语言模型离不开可学习的词表 Embedding。BLOOM-176B 曾在 Embedding 后直接加一层 LayerNorm，虽然稳住了训练，却明显伤害了 Zero-shot 能力。</p>
+  <h3>1. Embedding 梯度异常与 DeepNorm</h3>
+  <p>在 GLM-130B 的排查中，团队发现部分不稳定与以下现象有关。<strong>Embedding 层的梯度范数在训练初期比其他层大出几个数量级</strong>，且剧烈震荡。视觉 Transformer 可以直接把 Patch Projection 层冻住，但语言模型离不开可学习的词表 Embedding。BLOOM-176B 曾在 Embedding 后直接加一层 LayerNorm，虽然稳住了训练，但也影响了 Zero-shot 能力。</p>
 
-  <p>GLM-130B 借鉴 CogView，采用了极其轻量的 <strong>Embedding Layer Gradient Shrink (EGS)</strong>：在 PyTorch 里只需一行代码，前向输出保持 100% 不变，反向传播时把流回 Embedding 的梯度乘以 <code>α = 0.1</code>：</p>
+  <p>GLM-130B 借鉴 CogView，采用了 <strong>Embedding Layer Gradient Shrink (EGS)</strong>：在 PyTorch 里只需一行代码，前向输出保持 100% 不变，反向传播时把流回 Embedding 的梯度乘以 <code>α = 0.1</code>：</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
@@ -222,7 +222,7 @@ alpha = 0.1
 word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha)</pre>
   </div>
 
-  <p>这一行几乎零延迟的改动就抹掉了 GLM-130B 绝大多数尖刺（整轮 400B Token 正式训练仅出现 3 次后期发散，进一步压低 Embedding 梯度后全部拉回）。在归一化结构上，GLM-130B 共有 <strong>70 层</strong>（<code>hidden_size = 12,288</code>，为平衡 8 路流水线两端额外的词表显存，取 9×8 − 2 = 70）。团队发现 Pre-LN 在深层会让主干 Residual 数值越滚越大，最终选择了带 <strong>DeepNorm</strong> 初始化的 Post-LN：</p>
+  <p>GLM-130B 报告，在正式训练的 400B Token 中出现了三次后期发散，进一步缩小 Embedding 梯度后恢复。该模型的隐藏维度为 12,288，采用 8 路流水线，考虑到两端词表的显存开销，层数设为 9 × 8 − 2 = 70。为控制深层残差流的幅度，团队选择了使用 DeepNorm 初始化的 Post-LN。</p>
 
   <div class="eq">
     DeepNorm(<var>x</var>) = LayerNorm(<span class="hl-a"><var>α</var></span> · <var>x</var> + Network(<var>x</var>)), &nbsp;&nbsp; <var>α</var> = (2<var>N</var>)<sup>1/2</sup>
@@ -231,45 +231,45 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
 
   <p>当然，现代 Dense/MoE 模型（Llama、Qwen、DeepSeek 等）主流仍采用 <strong>Pre-LN (RMSNorm)</strong>，配合更大的动态范围（BF16）、QK-Norm（第 7 章）和更精细的初始化与裁剪来约束数值尺度——条条大路通罗马，核心目标都是不让深层激活或梯度越界。</p>
 
-  <h3>2. 回滚、跳过脏 Batch 与现代 MoE 的裁剪</h3>
-  <p>Meta 在 2022 年公开的 <strong>OPT-175B</strong> 训练日志堪称“灾难现场教科书”：遇到 Loss Spike 时，工程师手动回滚到 100–200 步前的 Checkpoint，跳过疑似触发异常的 Batch，甚至下调学习率或重启。但 PaLM-540B 与 GLM-130B 随后都给出了一个反直觉的观察：<strong>那些触发尖刺的 Batch 单独拿出来看往往并不是“乱码脏数据”</strong>，有时仅仅改一下学习率或稍微扰动模型权重就能顺利通过——换句话说，尖刺经常是“特定参数状态 × 特定正常 Batch”共振的产物。</p>
+  <h3>2. 从 Checkpoint 恢复与 MoE 路由调整</h3>
+  <p>Meta 的 OPT-175B 训练日志记录了几种恢复措施，包括回滚到 100–200 步前的 Checkpoint、跳过可疑批次、降低学习率或重启训练。PaLM-540B 和 GLM-130B 的记录也表明，触发异常的批次可能并无明显数据问题。调整学习率或略微改变模型参数后，同一批次有时可以正常完成。排查时应同时检查参数状态和输入数据。</p>
 
-  <p>到了 2026 年的万亿级 MoE，这一现象演变成了更棘手的 <strong>Router–Outlier 恶性循环</strong>。DeepSeek-V4 技术报告指出，在训练 DeepSeek-V4-Flash（284B/13B）与 DeepSeek-V4-Pro（1.6T/49B）时，单纯回滚只能暂时恢复，尖刺会反复卷土重来，因为异常大激活会误导 Router，而 Router 把更多 Token 集中送入少数专家又进一步放大了离群值。他们的两招组合拳非常务实：</p>
+  <p>DeepSeek-V4 技术报告讨论了 Flash（284B/13B）与 Pro（1.6T/49B）训练中的另一种情况。异常激活可能影响 Router 的选择，使负载集中到少数专家，继而放大离群值。仅回滚无法消除这种反馈，因此团队还采用了以下两种方法。</p>
   <ul>
-    <li><strong>SwiGLU Clamping：</strong>直接把 SwiGLU 里的线性分支裁剪到 <code>[−10, 10]</code>，把门控（Gate）分支的上界封顶在 <code>10</code>，从源头摁住离群值而不掉点。</li>
-    <li><strong>Anticipatory Routing（前瞻路由）：</strong>检测到 Loss Spike 后短暂回滚并临时启用——第 <var>t</var> 步前向特征用当前权重 <var>θ<sub>t</sub></var>，但路由索引改用几步前的历史权重 <var>θ<sub>t−Δt</sub></var> 预先算好并缓存，从而打断骨干网络与 Router 同步更新的正反馈，待平稳后再切回标准模式（额外开销约 20%，因仅短时触发，整体可忽略）。</li>
+    <li><strong>SwiGLU Clamping</strong>将线性分支裁剪到 [−10, 10]，将门控分支上限设为 10，以限制异常激活的幅度。</li>
+    <li><strong>Anticipatory Routing（前瞻路由）：</strong>检测到 Loss Spike 后短暂回滚并临时启用——第 <var>t</var> 步前向特征用当前权重 <var>θ<sub>t</sub></var>，但路由索引改用几步前的历史权重 <var>θ<sub>t−Δt</sub></var> 预先算好并缓存，从而打断骨干网络与 Router 同步更新的正反馈，待平稳后再切回标准模式（额外开销约 20%，因仅短时触发，对总耗时的影响较小）。</li>
   </ul>
 
   <h3>3. Output Softmax 漂移与 z-loss</h3>
-  <p>第 7 章已经介绍过 Attention 内部的 Logit 爆炸（可以用 QK-Norm 或 Gemma 2 的 Soft-capping 抑制，下一章还会看到 Kimi K2 的 QK-Clip）。但还有一个容易被忽略的角落：<strong>最后一层词表投影（LM Head）输出的 Softmax</strong>。由于 Softmax 具有平移不变性——把 10 万个 Logits 同时加上 <code>+500</code>，概率分布和 Cross-Entropy Loss 丝毫不变——训练久了，整个 Logits 分布可能毫无约束地漂移到几百甚至几千，导致梯度下溢或数值失稳。</p>
+  <p>第 07 章讨论了如何用 QK-Norm 和 Soft-Capping 控制 Attention 分数。输出端的 LM Head 也可能发生 Logits 漂移。若对所有词表分数加上同一个常数，例如 500，Softmax 的概率和交叉熵在数学上都不变。训练目标因而无法约束这种整体平移，过大的数值会增加有限精度计算的风险。</p>
 
-  <p>PaLM 与 ST-MoE（2022）的解法优雅到只需多加一项极小的正则项 <strong>z-loss</strong>，把 Softmax 归一化常数 log <var>Z</var> = log ∑<sub><var>j</var></sub> exp(<var>z<sub>j</sub></var>) 轻轻拉回 0 附近：</p>
+  <p>PaLM 和 ST-MoE（2022）在训练目标中加入 <strong>z-loss</strong> 正则项，用于约束 Softmax 归一化常数的对数 log Z = log ∑<sub>j</sub> exp(z<sub>j</sub>)，使其接近 0。</p>
 
   <div class="eq">
     <var>L</var><sub>total</sub> = <var>L</var><sub>CE</sub> + <span class="hl-w"><var>c<sub>z</sub></var></span> · (log <var>Z</var>)<sup>2</sup>, &nbsp;&nbsp;&nbsp; <var>c<sub>z</sub></var> ≈ 10<sup>−4</sup>
-    <span class="eq-note">当 log Z 接近 0 时惩罚几乎为零，不干扰正常分类概率；一旦 Logits 整体漂移，二次项立刻施加温柔的拉力。</span>
+    <span class="eq-note">当 log Z 接近 0 时，惩罚项也接近 0。Logits 整体平移使 log Z 偏离 0 时，惩罚随偏移量的平方增大。</span>
   </div>
 
-  <h3>4. 潜伏在隐藏层里的 Activation Outliers</h3>
-  <p>即便模型没有炸掉，百亿以上 LLM 的隐藏层激活也绝非“乖巧的高斯分布”。下面两张来自 GLM-130B 论文附录的真实可视化非常震撼：99.98% 的维度幅度都老老实实待在 6 以下，却有极个别通道像避雷针一样捅到 50 甚至超过 100。与 OPT-175B / BLOOM-176B 仅约 0.1% 特征维度出现离群值不同，GLM-130B 在不同样本和 Token 上累计有约 30% 的维度可能冒出离群值——而且它们承载着重要的记忆信号，不能在量化时粗暴丢弃。</p>
+  <h3>4. 隐藏层中的 Activation Outliers</h3>
+  <p>训练损失稳定时，部分通道也可能出现离群值。GLM-130B 的可视化中，单个隐藏状态有 99.98% 的维度幅度在 6 以内，少数维度达到 50 甚至超过 100。若跨样本和 Token 统计，GLM-130B 约有 30% 的维度可能出现过离群值，OPT-175B 与 BLOOM-176B 的相应比例约为 0.1%。这些维度可能携带重要信息，量化时需要评估裁剪的影响。</p>
 
   <figure class="paper-fig">
     <div class="c15-fig-pair">
       <img src="../LLM/GLM/2022-10-05.%20GLM-130B/source/figures/activation_outliers.jpeg" alt="GLM-130B 隐藏层激活离群值在 4096 维与约 375 个 Token 上的稀疏分布热力图" loading="lazy">
       <img src="../LLM/GLM/2022-10-05.%20GLM-130B/source/figures/outlier_scale.png" alt="GLM-130B 单隐藏状态激活幅度的对数纵轴直方图，绝大部分小于 6，个别维度超过 50 和 100" loading="lazy">
     </div>
-    <figcaption><strong>图 15-1　GLM-130B 隐藏层中的 Activation Outliers。</strong>左图：单个并行切分片（4,096 维，原隐藏维度 12,288）在一句输入上的离散亮斑分布，若干固定通道纵向反复触发；右图：单个隐藏状态激活幅度的对数尺度直方图（论文 Fig. 12），99.98% 的维度落在 6 以内，极少数离群维度却高达 50 乃至 100 以上。这些极端大值不仅让 FP16/FP8 容易溢出，也是第 41 章推理量化必须攻克的头号难题。来源：GLM-130B (Zeng et al., 2022)。</figcaption>
+    <figcaption><strong>图 15-1　GLM-130B 隐藏层中的 Activation Outliers。</strong>左图显示输入一个句子时，单个并行分片（4,096 维，原隐藏维度为 12,288）中的激活分布。纵向排列的亮点表示同一通道在多个位置出现较大激活。右图为单个隐藏状态的激活幅度直方图，采用对数尺度（论文 Fig. 12）。99.98% 的维度幅度不超过 6，少数维度达到 50，个别超过 100。这些离群值会增加 FP16/FP8 的溢出风险，也会影响推理量化的精度（见第 41 章）。图引自 GLM-130B（Zeng et al., 2022）。</figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">工程细节 · AdamW 的 β₂ 与 ε 也有讲究</div>
-    <p>经典 CV / 小模型常用 AdamW 参数 <code>β₂ = 0.999, ε = 1e-8</code>，但 LLM 预训练几乎清一色把 <strong><code>β₂</code> 调小到 <code>0.95</code></strong>（GLM-130B、Llama 3、DeepSeek-V4 皆如此）。原因在于 <code>v_t</code> 是梯度平方的指数移动平均：如果 <code>β₂ = 0.999</code>，半衰期约 693 步，一旦发生一次小尖刺，<code>v_t</code> 会被污染几百步，导致后续有效步长长期偏小；<code>β₂ = 0.95</code> 的半衰期只有约 13.5 步，能更快遗忘陈旧异常。另外，在极大规模训练下部分层的真实梯度会非常小，DeepSeek-V4 甚至在 AdamW 参数组中把 <strong><code>ε</code> 降到 <code>10<sup>−20</sup></code></strong>（GLM-130B 仍用 <code>10<sup>−8</sup></code>），避免 <code>ε</code> 反客为主把 AdamW 退化成未归一化的 SGD。</p>
+    <div class="callout-title">AdamW 的 β₂ 与 ε 如何影响更新？</div>
+    <p>AdamW 的二阶矩估计是梯度平方的指数移动平均。β₂ = 0.999 时半衰期约 693 步，一次异常梯度可能使后续多个更新的有效步长偏小。GLM-130B、Llama 3 和 DeepSeek-V4 等采用 β₂ = 0.95，半衰期约为 13.5 步。梯度很小时，分母中的 ε 也会影响更新幅度。GLM-130B 取 10<sup>−8</sup>，DeepSeek-V4 在 AdamW 参数组中取 10<sup>−20</sup>。</p>
   </div>
 
   <!-- 15.3 -->
   <h2 id="s3"><span class="sec-tag">15.3</span>监控面板与排查思路</h2>
 
-  <p>在千卡集群上，等 Loss 已经竖成一根针再拉警报通常已经晚了——因为你往往只能看到“尸体”，看不到“凶手”。GLM-130B 等多次百亿级实践的共同经验是：<strong>训练崩溃往往滞后于 Gradient Norm 尖刺好几个 Step</strong>。成熟的预训练团队会把监控面板细化到“逐层 + 逐 Rank”，至少盯紧四条生命体征曲线：</p>
+  <p>Loss 是汇总指标，单看它很难定位最早发生变化的层或设备。GLM-130B 等训练记录中，梯度范数的异常有时比损失上升早几步。除了全局指标，还可以按层和 Rank 记录以下四类信号。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 280" role="img" aria-label="四联预训练稳定性监控面板示意：Loss、Gradient Norm、Max Attention Logit 与 Adam 二阶矩 RMS">
@@ -278,7 +278,7 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
       <g transform="translate(18,16)">
         <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
         <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">1. Training Loss</text>
-        <text x="340" y="19" text-anchor="end" font-size="10" fill="#526365">滞后报警（第 t 步爆发）</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#526365">Loss 在第 t 步升高</text>
         <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
         <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
         <!-- Warning vertical line t-5 and t -->
@@ -300,7 +300,7 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
       <g transform="translate(390,16)">
         <rect x="0" y="0" width="352" height="114" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
         <text x="12" y="19" font-size="11.5" font-weight="700" fill="#162425">2. Global / Per-Layer Grad Norm (裁剪前)</text>
-        <text x="340" y="19" text-anchor="end" font-size="10" fill="#8a6116">提前预警！</text>
+        <text x="340" y="19" text-anchor="end" font-size="10" fill="#8a6116">提前预警</text>
         <line x1="36" y1="30" x2="36" y2="96" stroke="#c2cac4" stroke-width="1"/>
         <line x1="36" y1="96" x2="338" y2="96" stroke="#c2cac4" stroke-width="1"/>
         <rect x="200" y="30" width="22" height="66" fill="#fbf4e4" opacity="0.9"/>
@@ -308,7 +308,7 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
         <text x="336" y="64" text-anchor="end" font-size="8.8" fill="#0f6b61">clip = 1.0</text>
         <path d="M 38 78 L 70 76 L 105 80 L 140 77 L 175 79 L 195 75 L 210 38 L 222 62 L 234 44 L 246 31" fill="none" stroke="#a64624" stroke-width="2.2"/>
         <circle cx="210" cy="38" r="3.5" fill="#8a6116"/>
-        <text x="198" y="45" text-anchor="end" font-size="9.5" font-weight="700" fill="#8a6116">先于 Loss 飙升</text>
+        <text x="198" y="45" text-anchor="end" font-size="9.5" font-weight="700" fill="#8a6116">可能先于 Loss 上升</text>
         <text x="210" y="108" text-anchor="middle" font-size="9" fill="#8a6116">t−5</text>
         <text x="246" y="108" text-anchor="middle" font-size="9" fill="#a64624">t</text>
         <text x="30" y="40" text-anchor="end" font-size="9" fill="#526365">12</text>
@@ -354,10 +354,10 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
         <text x="187" y="108" text-anchor="middle" font-size="9" fill="#526365">Training Steps →</text>
       </g>
     </svg>
-    <figcaption><strong>图 15-2　大模型预训练核心监控面板（示意）。</strong>务必记录 <strong>Gradient Clipping 之前</strong>的原始 Gradient Norm：如果只看裁剪后的值，它永远卡在 <code>1.0</code>，会彻底掩盖即将到来的风暴。同时把 Max Attention Logit 与 Adam 二阶矩 <code>v_t</code> 并排展示，能一眼区分“短期尖刺”和“慢性漂移”。</figcaption>
+    <figcaption><strong>图 15-2　预训练监测指标示例。</strong>记录裁剪前的 Gradient Norm，才能观察超过阈值的实际幅度。结合 Max Attention Logit 和 Adam 二阶矩 v<sub>t</sub> 的变化，可以区分短时异常和持续漂移。</figcaption>
   </figure>
 
-  <p>当你半夜被报警叫醒，屏幕上躺着一根 Loss Spike 时，第一时间要做的不是盲目改超参，而是回答一个分叉问题：<strong>这是算法发散，还是硬件静默错误（Silent Data Corruption, SDC）？</strong>在万卡规模上，单张 GPU 的 HBM 比特翻转、NVLink 丢包或散热降频几乎每天都会发生。</p>
+  <p>排查 Loss Spike 时，先判断异常能否复现。可以在另一组健康节点上加载相同 Checkpoint，重放同一批数据，并核对显存、互连和运行日志，区分训练过程中的数值问题与硬件静默数据错误（Silent Data Corruption，SDC）。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -377,7 +377,7 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
         <tr>
           <td><strong>前兆特征</strong></td>
           <td>往往伴随某层 Activation / Grad Norm 或 Max Logit 连续多步缓慢抬头</td>
-          <td>毫无征兆，单一 Step 从平稳瞬间跳变到 <code>10<sup>20</sup></code> 或 <code>NaN</code></td>
+          <td>数值可能在一个 Step 内从稳定水平升至 <code>10<sup>20</sup></code> 或变为 <code>NaN</code></td>
         </tr>
         <tr>
           <td><strong>空间分布</strong></td>
@@ -396,13 +396,13 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
   <!-- 15.4 -->
   <h2 id="s4"><span class="sec-tag">15.4</span>μP (Maximal Update Parametrization) 超参数迁移</h2>
 
-  <p>前面讨论的都是“训练跑起来之后怎么救火”，还有一个更根本的问题：<strong>第一次训 70B 甚至 1T 模型时，学习率到底该设多少？</strong>在小模型上，网格搜索 10 个学习率只要一顿饭的钱；在千亿模型上，哪怕只试跑 3 个学习率，烧掉的电费和卡时都是几百万美元。</p>
+  <p>前面讨论了异常发生后的诊断和恢复。另一个问题出现在启动训练之前。第一次训练 70B 甚至 1T 模型时，应该采用多大的学习率？直接在目标规模上比较多个配置需要较多 GPU 时间，因此希望先在小模型上搜索超参数。</p>
 
   <p>为什么我们不能在 40M 小模型上搜出最优学习率（比如 <code>3×10<sup>−3</sup></code>），直接拿去训 70B 模型？让我们追踪一次 AdamW 更新如何改变隐藏层激活 <var>h</var> = <var>W x</var>（设权重宽度从 <var>n</var><sub>0</sub> 放大到 <var>n</var> = <var>m</var> · <var>n</var><sub>0</sub>）：</p>
   <ol>
     <li>在传统的 <strong>Standard Parametrization (SP)</strong> 下，所有层共用同一个学习率 <var>η</var>，隐藏层权重初始化为标准差 1/√<var>n</var>。第 0 步时，权重与输入随机独立，点积 <var>h</var><sub>0</sub> = <var>W</var><sub>0</sub> <var>x</var> 的每个元素由 <var>n</var> 个随机项相加，标准差恰好是 √<var>n</var> × (1/√<var>n</var>) = <strong>O(1)</strong>。</li>
-    <li>但经过一步 Adam 更新后，情况剧变！Adam 把每个元素的梯度归一化到了约 ±1，所以 Δ<var>W</var> 的每个元素大小都是 <strong>O(<var>η</var>)</strong>，而且 Δ<var>W</var> 与 <var>x</var> 不再独立——它们来自同一反向梯度，是<strong>强相关的</strong>！</li>
-    <li>于是激活变化量 Δ<var>h</var> = Δ<var>W</var> · <var>x</var> 变成了 <var>n</var> 个同号项的累加，幅度直接暴涨到 <strong>O(<var>η</var> · <var>n</var>)</strong>！宽度每翻一倍，激活的更新步子就跟着翻一倍。为了不让大模型一步踩爆，你只能被迫不断调小学习率——这就是 SP 下最优学习率随宽度一路向左漂移的数学根源。</li>
+    <li>Adam 第一次更新时，忽略 ε 后，非零梯度经归一化得到约 ±1，对应的 ΔW 元素量级为 O(η)。权重更新来自与输入相关的梯度，因此 ΔW 与 x 之间可能存在明显相关性。</li>
+    <li>当相关项同向累加时，激活变化 Δh = ΔW · x 的幅度可达 O(η · n)。在这种近似下，宽度增加一倍而学习率保持不变，单步激活变化也可能增加一倍。这解释了为什么标准参数化下适合的学习率往往随宽度增加而减小。</li>
   </ol>
 
   <p>Yang 等人（2022，<em>Tensor Programs V</em>）提出的 <strong>μP (Maximal Update Parametrization)</strong> 的核心信念异常纯粹：<strong>无论模型宽度 <var>n</var> 怎么放大，每一层的激活 <var>h</var>、激活变化量 Δ<var>h</var> 和最终输出 Logits 的幅度，都应该严格保持在 O(1)</strong>——既不爆炸（否则发散），也不衰减到 0（否则退化成不学特征的核方法）。</p>
@@ -451,7 +451,7 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
     </table>
   </div>
 
-  <p>上表中 <var>m</var> = <var>n</var> / <var>n</var><sub>0</sub> 是目标宽度与代理小模型基底宽度之比（若矩阵非方阵，隐藏层按 <code>fan_in</code> 缩放）。除了学习率，初始化方差、部分倍率超参也都能一起迁移。Yang 等人正是用这套规则，只在 <strong>40M</strong> 代理模型上调好超参，零样本直接迁移到 <strong>6.7B</strong> 规模的 GPT-3，不仅省下了巨额调参算力，验证集效果还优于原论文公开的 6.7B 基线！</p>
+  <p>上表中的 m = n / n₀ 表示目标宽度与代理模型宽度之比。对非方阵，隐藏层按 fan_in 缩放。Yang 等人将 40M 代理模型上的学习率、初始化尺度等设置按规则迁移到 6.7B 的 GPT-3 规模模型，减少了大模型调参成本，验证集表现也优于论文中对照的 6.7B 基线。</p>
 
   <section class="widget" id="c15-demo2">
     <div class="widget-kicker">交互演示 · 15.2</div>
@@ -508,30 +508,30 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
         </div>
       </div>
     </div>
-    <p class="widget-note" id="c15-mup-note">SP 模式下，把代理宽度 n₀=256 的最优学习率直接照搬到 n=2048，会直接撞上右侧发散悬崖！切换到 μP 后，各宽度曲线的谷底严格对齐在同一个基底学习率上。</p>
+    <p class="widget-note" id="c15-mup-note">在 SP 模式下，将 n₀ = 256 时选出的学习率用于 n = 2048，观察它与目标曲线最低点的距离。切换到 μP 后，示意曲线的最低点对应同一个基底学习率。</p>
   </section>
 
   <div class="callout intuition">
-    <div class="callout-title">防翻车秘籍 · 永远先跑 Coordinate Check！</div>
-    <p>μP 代码最容易漏掉某个乘数（比如忘了缩放 LM Head 初始化、或 Weight Tying 没拆开、或 Decoupled Weight Decay 在部分实现里没乘回 <var>m</var>）。上集群前，只要在 CPU/单卡上用宽度 <code>256, 512, 1024, 2048</code> 各跑 <strong>5 步</strong>，画出每层 <code>mean(|h|)</code> 和 <code>mean(|Δh|)</code> 随宽度的曲线（即 Coordinate Check）：如果是一条漂亮的水平线，你的 μP 就写对了；只要有一条线往上翘或往下掉，立刻回头查那一层的缩放因子！</p>
+    <div class="callout-title">用 Coordinate Check 检查缩放规则</div>
+    <p>在 CPU 或单张 GPU 上，分别用宽度 256、512、1024 和 2048 的模型运行 5 步。逐层绘制 mean(|h|) 与 mean(|Δh|) 随宽度变化的曲线。若量级基本稳定，说明缩放行为符合预期。若某层持续上升或下降，优先检查该层的学习率、LM Head 初始化、权重绑定和解耦权重衰减的倍率。</p>
   </div>
 
-  <p>现在，我们已经用 BF16 稳住了动态范围、用 EGS / DeepNorm / z-loss / Clamping 驯服了 Loss Spike，又用 μP 拿到了跨尺度迁移学习率的门票。但你有没有想过一个更大胆的问题：过去十年里，我们所有这些配方都围绕着同一个优化器——<strong>AdamW</strong>——打转。它把权重矩阵拆成几百万个彼此无关的孤立标量，真的合理吗？下一章，我们来看看 2025–2026 年异军突起的矩阵级优化器 <strong>Muon</strong> 与 <strong>MuonClip</strong>。</p>
+  <p>本章讨论了浮点格式、训练监控和跨规模学习率迁移。AdamW 按参数分别调整更新幅度。若将整个权重矩阵作为一个线性变换来更新，又会有什么不同？下一章介绍 Muon 与 MuonClip。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>精度选择看动态范围：</strong>FP16（1/5/10）最大仅 65,504，易在 Softmax（ln 65504 ≈ 11.09）和深层激活处上溢；BF16（1/8/7）保留 FP32 完整 8 位指数，已成为现代训练默认格式，但因尾数步长粗，仍需 FP32 Master Weights 避免微小更新被舍入吞噬。FP8 E4M3FN 为换取 448 上限取消了 <code>Inf</code> 编码。</li>
-      <li><strong>驯服 Loss Spike 靠多层防线：</strong>早期系统性不稳定靠架构与归一化（如 GLM-130B 的 DeepNorm 与 EGS <code>α = 0.1</code>）；输出 Logits 漂移靠 <strong>z-loss</strong>（<var>c<sub>z</sub></var> (log <var>Z</var>)<sup>2</sup>）；现代万亿 MoE 还会辅以 SwiGLU Clamping 与短期 Anticipatory Routing；遇到偶发尖刺则回滚 100–200 步并跳过或扰动 Batch。</li>
-      <li><strong>监控先看“前兆”再分软硬：</strong>务必记录裁剪前的 Gradient Norm（通常早于 Loss 数步抬头）、逐层 Activation Norm、Max Attention Logit 与 Adam 二阶矩 <code>v_t</code>（LLM 常用 <code>β₂ = 0.95</code> 加快遗忘尖刺）；定位尖刺第一步是换健康节点重跑同一 Batch，区分算法发散与硬件 SDC。</li>
-      <li><strong>μP 实现零样本超参迁移：</strong>SP 下 Adam 的隐藏层更新幅度 Δ<var>h</var> 随宽度按 O(<var>n</var>) 膨胀；μP 通过保持 Embedding 不变、把隐藏层与输出层 LR 缩为 <var>η</var><sub>0</sub> / <var>m</var> 并按规则缩放初始化，使各宽度共享同一最优基底学习率，并用 5 步 Coordinate Check 验真。</li>
+      <li><strong>Loss Spike</strong>可能与残差尺度、Embedding 梯度、输出分数漂移或 MoE 路由有关。可结合 DeepNorm、EGS、z-loss 和裁剪等方法处理，必要时从较早的 Checkpoint 恢复。</li>
+      <li><strong>监控与复现。</strong>同步观察裁剪前的梯度范数、逐层激活范数、最大注意力分数和二阶矩。换节点重放相同批次，有助于判断异常来源。</li>
+      <li><strong>μP</strong>根据宽度倍率 m 调整学习率与初始化。在本例中，Embedding 学习率保持不变，隐藏层和输出层学习率按 η₀ / m 缩放。用 Coordinate Check 检查不同宽度下激活更新的量级。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 把 <code>w = 1.0</code> 减去 <code>0.001</code>，为什么在 FP16 下能更新，在 BF16 下却会“原地踏步”？</summary>
+      <summary>1. 将 <code>w = 1.0</code> 减去 <code>0.001</code>，为什么 FP16 能表示这次更新，而 BF16 舍入后的值仍为 1.0？</summary>
       <div class="q-ans">
         在区间 [0.5, 1.0) 内指数为 −1。FP16 有 10 位尾数，最小刻度步长是 2<sup>−11</sup> ≈ 0.000488，<code>0.999</code> 距离 <code>1 − 2×2<sup>−11</sup> ≈ 0.999023</code> 最近，所以能成功向下跳两格；而 BF16 只有 7 位尾数，步长是 2<sup>−8</sup> ≈ 0.003906，<code>0.999</code> 的偏移量不到半格（0.001953），按最近偶数舍入会直接弹回 <code>1.0</code>。这就是为什么 BF16 训练必须把权重更新累加在 FP32 Master Weights 上。
       </div>
@@ -539,13 +539,13 @@ word_embedding = word_embedding * alpha + word_embedding.detach() * (1.0 - alpha
     <details>
       <summary>2. GLM-130B 写的 <code>x = x * 0.1 + x.detach() * 0.9</code> 为什么不直接改成把 Embedding 层的学习率除以 10？</summary>
       <div class="q-ans">
-        两者在 AdamW 下效果并不等价！在 AdamW 里，单个参数更新量约等于 −<var>η</var> · <var>m<sub>t</sub></var> / (√<var>v<sub>t</sub></var> + <var>ε</var>)。如果只把梯度缩小 0.1，分子 <var>m<sub>t</sub></var> 和分母 √<var>v<sub>t</sub></var> 会同时缩小 0.1，在稳态下几乎抵消；但真正变化的是<strong>全局 Gradient Clipping 的占比</strong>以及<strong><var>ε</var> 与二阶矩突变时的响应</strong>——Embedding 原本极大的异常梯度不再霸占全局梯度的 ℓ<sub>2</sub> 范数，也就不会把其他 70 层 Transformer 的正常梯度一并“误杀”裁剪成 0！（若同时配合更小的 Embedding 学习率，还可额外压低单步幅度。）
+        在 AdamW 中，更新量约为 −η · mₜ / (√vₜ + ε)。如果梯度整体缩小到 0.1 倍，稳态下分子和分母的主要部分也会同步缩小，更新幅度可能变化不大。缩小 Embedding 梯度还会降低它对全局梯度范数的贡献，使其他层较少因这一层的异常而被一起裁剪。单独调低学习率只影响更新步长。
       </div>
     </details>
     <details>
       <summary>3. 在 μP 下，你从基底宽度 <code>n₀ = 256</code> 放大到 <code>n = 4096</code>，如果用 AdamW 训练且不小心沿用了 SP 的隐藏层学习率（没除以 16），单步激活更新 |Δh| 会变成原来的多少倍？</summary>
       <div class="q-ans">
-        宽度倍率 <var>m</var> = 4096 / 256 = <strong>16</strong>。因为 Adam 更新 Δ<var>W</var> 与输入 <var>x</var> 高度相关，|Δ<var>h</var>| = |Δ<var>W</var> · <var>x</var>| 随 <code>LR × fan_in</code> 线性增长；隐藏层学习率没除以 16，意味着单步 |Δ<var>h</var>| 会直接放大约 <strong>16 倍</strong>，极大概率在最初几步就引发 Loss Spike 或梯度爆炸。在 Coordinate Check 里，这会立刻表现为一条斜率为 1 的上升折线。
+        宽度倍率为 m = 4096 / 256 = 16。在本章的近似下，若隐藏层学习率没有除以 16，单步激活变化可能放大约 16 倍，增加训练早期不稳定的风险。在 Coordinate Check 的双对数图中，变化量可能表现为斜率接近 1 的上升曲线。
       </div>
     </details>
   </div>

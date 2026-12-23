@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 37 章　全模态 Omni 与端侧模型：实时音视频与轻量部署 · 从 GPT-2 到前沿 LLM</title>
+<title>第 37 章　Omni 与端侧模型的实时音视频处理 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c37-grp { display: flex; flex-wrap: wrap; gap: 0.38rem; align-items: center; }
@@ -26,9 +26,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 08 篇 · 第 37 章</div>
-    <h1>全模态 Omni 与端侧模型：实时音视频与轻量部署</h1>
-    <p class="lead-q"><strong>核心问题：</strong>如何让模型一边看着实时摄像头、听着你说话、还能随时被打断并秒回语音？</p>
-    <p class="ch-intro">上一章我们解决了“怎么看懂一张静态图”。可一旦切换到真实音视频对话，世界不再静止：画面每秒都在变、语音带着语气与空间方向，人类对对话停顿的耐心只有两三百毫秒，而且你随时可能插话。本章先拆解云端全模态（Omni-modal）模型的<strong>时间对齐、Thinker-Talker 解耦与全双工打断</strong>，再把镜头拉回手机与笔记本——看看如何把多模态能力塞进几 GB 内存的端侧设备。</p>
+    <h1>Omni 与端侧模型的实时音视频处理</h1>
+    <p class="lead-q"><strong>核心问题：</strong>怎样在处理实时视频和语音的同时生成语音回复，并在用户插话时及时响应？</p>
+    <p class="ch-intro">静态图像需要保留空间关系，实时音视频还需要对齐时间。例如，用户一边展示画面一边提问，可能在回答中途插话。本章分析全模态模型如何对齐输入、流式生成语音和处理打断，再讨论手机与笔记本上的内存和带宽约束。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 24、25、36 章</b></span>
@@ -39,24 +39,24 @@
 
   <h2 id="s1"><span class="sec-tag">37.1</span>音频与视频的时间建模</h2>
 
-  <p>传统语音助手把三个独立模型串成一条“电话接线”：Automatic Speech Recognition (ASR) 转文字 → LLM 思考 → 语音合成（TTS）读出来。这种级联方案不仅延迟动辄数秒，更致命的是<strong>语气、笑声、停顿、背景音与多人重叠</strong>在转成纯文本的瞬间全部蒸发。全模态模型的做法是让音频与视频直接作为 Token 进入主干：</p>
+  <p>传统语音助手依次执行自动语音识别（ASR）、语言模型生成和语音合成（TTS）。各阶段的等待时间会累积，转为纯文本时也可能丢失语气、停顿、背景音和多人重叠等信息。全模态模型直接处理音频与视频表示，使这些线索也能参与推理。</p>
 
   <ul>
-    <li><strong>连续音频特征 vs 离散 Audio Codec Token：</strong>在<strong>理解端（输入）</strong>，主流模型倾向保留连续特征——先把音频重采样到 16 kHz，切窗转成 Mel-spectrogram，再经卷积下采样与编码器输出连续向量（如 Gemma 4 E2B/E4B 每 40 ms 输出一帧连续表示，不做量化）。在<strong>生成端（输出）</strong>，为了用自回归 Transformer 直接“吐声音”，通常借助 <strong>Residual Vector Quantization (RVQ)</strong> 等离散声学 Codec，把连续波形拆成多层残差码本（第 1 层管语义和主音调，后续残差层补齐细腻音色与高频细节）。</li>
-    <li><strong>压缩音频帧率与保留空间方位：</strong>以 <strong>Qwen3.8-Omni-Flash (2026-09)</strong> 为例，其通用音频编码器 <strong>AuT</strong> 将 16 kHz 音频转成 128 通道 Mel-spectrogram（25 ms 窗长、10 ms 步长），经过 4 个 Conv2D 模块做 <strong>16×</strong> 下采样与时序 Self-Attention 后，最终以仅 <strong>6.25 Hz</strong> 的极低帧率输出 Token（约每 <strong>160 ms</strong> 仅 1 个 Token！），并采用动态注意力窗口训练以兼顾流式缓存与离线长音频理解。针对多声道场景，它还并行接入了 <strong>Spatial AuT</strong>：先把多声道转为 First-Order Ambisonics (FOA) 格式，输入保留实部与虚部的复数 Short-Time Fourier Transform (STFT) 以留住声道间的幅度与相位差（对应声源方向、距离与运动）。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/3.8aut.pdf" target="_blank" rel="noopener">查看 AuT 原图 PDF ↗</a></li>
+    <li><strong>连续音频特征与离散声学 Token。</strong>理解端常将输入重采样至 16 kHz，分帧计算 Mel 频谱，再通过下采样和编码器得到连续表示。例如，Gemma 4 E2B/E4B 每 40 ms 输出一帧。生成端则可通过残差向量量化（RVQ）将波形编码为多层码本，便于自回归预测。第一层表示主要的语义和音调，后续层逐级补充音色与高频细节。</li>
+    <li><strong>压缩音频帧率与保留空间方位：</strong>以 <strong>Qwen3.8-Omni-Flash (2026-09)</strong> 为例，其通用音频编码器 <strong>AuT</strong> 将 16 kHz 音频转成 128 通道 Mel-spectrogram（25 ms 窗长、10 ms 步长），经过 4 个 Conv2D 模块做 <strong>16×</strong> 下采样与时序 Self-Attention 后，最终以 <strong>6.25 Hz</strong> 的帧率输出 Token（约每 <strong>160 ms</strong> 输出 1 个 Token），并采用动态注意力窗口训练以兼顾流式缓存与离线长音频理解。针对多声道场景，它还并行接入了 <strong>Spatial AuT</strong>：先把多声道转为 First-Order Ambisonics (FOA) 格式，输入保留实部与虚部的复数 Short-Time Fourier Transform (STFT) 以留住声道间的幅度与相位差（对应声源方向、距离与运动）。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/3.8aut.pdf" target="_blank" rel="noopener">查看 AuT 原图 PDF ↗</a></li>
   </ul>
 
-  <p>视频本质上是“按帧率（FPS）采样的图像序列 + 同步音轨”。但不同模态的采样率天差地别——视频常取 1 FPS，AuT 音频是 6.25 Hz，空间音频每个时间片还有多个空间向量。如果不做显式对齐，LLM 很难知道“第 37 秒的那声巨响”究竟对应哪一帧画面。Qwen3.8-Omni 的做法是把视觉、音频与空间音频向量按时间顺序交错排布，并在序列中<strong>直接保留显式文本时间戳</strong>暴露原始时间轴；同一时间片的多个空间音频 Embedding 共享同一个时间索引、各自持有独立空间位置索引，与一帧图像内的视觉 Patch 布局如出一辙。</p>
+  <p>假设视频每秒采样一帧，音频编码器每秒输出 6.25 帧。要判断第 37 秒的声音与哪一帧画面对应，模型需要统一的时间参照。Qwen3.8-Omni 按时间交错排列视觉、音频和空间音频向量，并保留文本时间戳。同一时间片的空间音频向量共享时间索引，另有不同的空间位置索引。</p>
 
   <p><strong>手算 1 小时音视频 Token 预算：</strong>设一段 1 小时（3,600 秒）的视频以 1 FPS 采样，每帧经池化后占 256 个视觉 Token：</p>
   <div class="eq">
     <var>T</var><sub>video</sub> = 3600 × 1 × 256 = <span class="hl-w">921,600</span>, &emsp;
     <var>T</var><sub>audio</sub> = 3600 × <var>r</var><sub>a</sub> =
     { <strong>22,500</strong> (<var>r</var><sub>a</sub>=6.25 Hz) &nbsp;/&nbsp; <strong>90,000</strong> (<var>r</var><sub>a</sub>=25 Hz) }
-    <span class="eq-note">可见 1 小时音视频合计约 <strong>94.4 万–101 万 Token</strong>，视觉帧占了 90% 以上的预算！</span>
+    <span class="eq-note">按上述配置，1 小时音视频约需 94.4 万至 101 万个 Token，其中视觉帧占 90% 以上。</span>
   </div>
 
-  <p>这正好解释了为什么长视频与长音频天然倒逼<strong>百万级 Context Window</strong> 与高效混合架构。<strong>Gemini 1.5 (2024-03)</strong> 凭借稀疏 MoE Transformer 将原生多模态上下文推至 10M Token（全模态检索召回率 &gt;99%）：实测 <strong>107 小时</strong>多说话人音频约 9.7M–9.9M Token（即约 11 小时音频/1M Token），Gemini 1.5 Pro 在 Audio Haystack 检索准确率达 <strong>100%</strong>、Flash 达 <strong>98.7%</strong>（对比 Whisper 30 秒分段转写 + GPT-4 Turbo 仅 94.5%）；<strong>10.5 小时</strong> 1 FPS 视频共 37,994 帧约 9.9M Token（即约 1 小时/1M Token）。而 <strong>Qwen3.8-Omni-Flash</strong> 在 Thinker 主干中把固定状态的 Gated DeltaNet (GDN) 与选择性检索的 Qwen Sparse Attention (QSA) 混合，配合稀疏 MoE 在 256K 上下文预训练、后训练扩展至 <strong>1M Token</strong>。</p>
+  <p>长视频与长音频可能需要 <strong>百万级 Context Window</strong> 与高效混合架构。<strong>Gemini 1.5 (2024-03)</strong> 在稀疏 MoE Transformer 的实验中将多模态上下文扩展到 10M Token（全模态检索召回率 &gt;99%）：实测 <strong>107 小时</strong>多说话人音频约 9.7M–9.9M Token（即约 11 小时音频/1M Token），Gemini 1.5 Pro 在 Audio Haystack 检索准确率达 <strong>100%</strong>、Flash 达 <strong>98.7%</strong>（对比 Whisper 30 秒分段转写 + GPT-4 Turbo 仅 94.5%）；<strong>10.5 小时</strong> 1 FPS 视频共 37,994 帧约 9.9M Token（即约 1 小时/1M Token）。而 <strong>Qwen3.8-Omni-Flash</strong> 在 Thinker 主干中把固定状态的 Gated DeltaNet (GDN) 与选择性检索的 Qwen Sparse Attention (QSA) 混合，配合稀疏 MoE 在 256K 上下文预训练、后训练扩展至 <strong>1M Token</strong>。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/Gemini/2024-03-08.%20Gemini%201.5/source/figs/1hvideoqa.png" alt="Gemini 1.5 Pro 在 1H-VideoQA 与 EgoSchema 上随采样帧数变化的准确率" loading="lazy">
@@ -65,18 +65,18 @@
 
   <h2 id="s2"><span class="sec-tag">37.2</span>Thinker-Talker 解耦架构（Qwen3.8-Omni）</h2>
 
-  <p>看懂听懂之后，模型还要“开口说话”。如果让同一个庞大的 LLM 主干一边做复杂的逻辑推理和工具调用，一边逐帧自回归预测高帧率、多层码本的声学 Token，会立刻出现两个冲突：第一，<strong>表示失衡</strong>——语言推理需要高度抽象的语义，语音波形却充斥着基频、呼吸和停顿，硬塞进同一套权重往往会“为了说得像人而变笨”；第二，<strong>算力浪费</strong>——把一个 100 字的答案读出来可能需要 400–800 个声学帧，每吐一帧声学细节都把百亿级大脑完整跑一遍，延迟和显存带宽完全扛不住。</p>
+  <p>语音回复既要表达正确的语义，又要生成音高、停顿和节奏。一个 100 字的回答可能对应 400–800 个声学帧。若每一帧都调用完整的语言模型，计算和权重读取成本会较高，语音生成也会与语言推理争用资源。</p>
 
-  <p><strong>Qwen3.8-Omni</strong> 延续并升级了 Qwen-Omni 系列的 <strong>Thinker-Talker 解耦架构</strong>，把“大脑”和“嘴巴”清晰拆开，但又保持隐藏表示层面的直连（而不是退回冰冷的纯文本级联）：</p>
+  <p>Qwen3.8-Omni 使用<strong>Thinker-Talker</strong>架构，将理解与语音生成分配给两个模块。两者通过隐藏表示和文本前缀交换信息，保留了纯文本接口难以传递的语音特征。</p>
 
   <ul>
-    <li><strong>Thinker（大脑）：</strong>混合稀疏 MoE 语言主干（GDN + QSA，约 250K 词表），专注全模态理解、深度推理、对话策略与 Tool Use，同时向 Talker 流式输送高层隐藏表示与文本前缀。</li>
-    <li><strong>Talker（嘴巴）：</strong>专门负责流式语音生成的轻量模块，工作在 <strong>RVQ 离散声学 Token</strong> 上。它使用 <strong>ARIA</strong> 机制自适应地交错对齐文本与语音 Token，因此<strong>无需等 Thinker 把整句话说完</strong>，只要吐出前几个词的前缀就能立刻接续发声。在每个声学解码步，Talker 搭配一个 <strong>Multi-Token Prediction (MTP)</strong> 模块并行补齐当前帧的残差 RVQ 码本，再送入因果 <strong>Code2Wav</strong> 解码器逐帧增量合成波形（内置上采样通路将音质从 24 kHz 提升至 <strong>48 kHz</strong>）。</li>
+    <li><strong>Thinker</strong>采用结合 GDN 与 QSA 的稀疏 MoE 主干，词表约为 250K。它负责多模态理解、推理、对话策略与工具调用，并向 Talker 流式发送隐藏表示和文本前缀。</li>
+    <li><strong>Talker</strong>用 ARIA 机制交错对齐文本和语音 Token，收到部分文本后即可开始语音合成。每个解码步通过 MTP 并行预测当前帧的残差 RVQ 码本，再用因果 Code2Wav 解码器增量生成波形，内置上采样通路将采样率从 24 kHz 提高到 48 kHz。</li>
   </ul>
 
   <div class="callout detail">
-    <div class="callout-title">Talker 如何学会“自然且不带口音”？</div>
-    <p>Qwen3.8-Omni 为 Talker 设计了五阶段训练流水线：预训练 → Continual Pre-Training (CPT) 引入复杂对话上下文 → 训练各语种专家并用我们在第 35 章学过的 Multi-Teacher On-Policy Distillation (MOPD) 融合，消除单语料带来的异国口音 → 轻量说话人微调锁定音色 → 最后以对齐后的 Thinker 为奖励信号，用 GSPO（第 33 章）对 Talker 做 RL 优化。这种解耦让“大脑”与“嘴巴”可以独立迭代，互不拖累智商。</p>
+    <div class="callout-title">Talker 的多语言与音色训练</div>
+    <p>Qwen3.8-Omni 的 Talker 训练分五个阶段。先预训练，再通过继续预训练（CPT）引入复杂对话。随后训练不同语种的专家，使用第 35 章的多教师在线蒸馏（MOPD）融合各语种能力，减少单一语料对口音的影响。最后进行说话人微调，并利用对齐后的 Thinker 提供奖励信号，通过 GSPO（第 33 章）优化语音生成。</p>
   </div>
 
   <figure class="svg-fig">
@@ -113,7 +113,7 @@
 
       <!-- Thinker -->
       <rect x="178" y="56" width="166" height="94" rx="8" fill="#162425"/>
-      <text x="261" y="82" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Thinker（大脑）</text>
+      <text x="261" y="82" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Thinker（推理）</text>
       <text x="261" y="100" text-anchor="middle" font-size="9.8" fill="#eaf2ee">GDN + QSA 混合 MoE</text>
       <text x="261" y="116" text-anchor="middle" font-size="9.5" fill="#b8cac6">时间戳对齐 · 1M 上下文</text>
       <text x="261" y="132" text-anchor="middle" font-size="9.5" fill="#b8cac6">推理 / 文本 / 异步 Tool Use</text>
@@ -129,7 +129,7 @@
 
       <!-- Talker -->
       <rect x="398" y="60" width="166" height="86" rx="8" fill="#0f6b61"/>
-      <text x="481" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Talker（嘴巴）</text>
+      <text x="481" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Talker（语音生成）</text>
       <text x="481" y="102" text-anchor="middle" font-size="9.6" fill="#eaf2ee">ARIA 图文声流式对齐</text>
       <text x="481" y="118" text-anchor="middle" font-size="9.6" fill="#eaf2ee">RVQ + MTP 残差码本</text>
       <text x="481" y="134" text-anchor="middle" font-size="9.2" fill="#d3e8e2">仅轻量计算 · 逐帧输出</text>
@@ -180,24 +180,24 @@
       <rect x="242" y="299" width="324" height="15" rx="3" fill="#f7faf8"/>
       <text x="404" y="310" text-anchor="middle" font-size="9" font-weight="700" fill="#a64624">仅将“已实际播出”的前缀写入历史（异步后台工具任务不被取消）</text>
     </svg>
-    <figcaption><strong>图 37.2　Thinker-Talker 解耦流式管线与全双工打断状态机。</strong>大脑与嘴巴通过流式隐藏表示直连，既保护推理能力又降低声学生成开销；下方展示用户插话时的状态重置链路。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/realtime.pdf" target="_blank" rel="noopener">查看 Qwen3.8-Omni 实时架构原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 37.2　Thinker-Talker 解耦流式管线与全双工打断状态机。</strong>Thinker 将隐藏表示以流式方式传给 Talker，使推理与语音生成可以重叠执行。下图展示用户插话时系统如何重置状态。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/realtime.pdf" target="_blank" rel="noopener">查看 Qwen3.8-Omni 实时架构原图 PDF ↗</a></figcaption>
   </figure>
 
   <h2 id="s3"><span class="sec-tag">37.3</span>全双工（Full-Duplex）与打断机制</h2>
 
-  <p>在实时语音交互中，工程上必须把四个延迟指标分清：<strong>感知/判停延迟</strong>（Voice Activity Detection (VAD) 确认用户说完）、<strong>Time-to-First-Text (TTFT)</strong>（Thinker 吐出第一个文本 Token）、<strong>Time-to-First-Audio (TTFA)</strong>（也称 Time-to-First-Audio-Chunk (TTFC)，客户端收到第一块可播放音频的总等待），以及持续吐音频的 <strong>Real-Time Factor (RTF)</strong>——生成耗时除以音频时长，<code>RTF &lt; 1</code> 才不会播着播着卡顿。</p>
+  <p>评估实时语音交互时，需要区分响应延迟与持续生成速度。<strong>感知与判停延迟</strong>是语音活动检测（Voice Activity Detection，VAD）确认用户发言结束所需的时间。<strong>Time-to-First-Text（TTFT）</strong>衡量等待 Thinker 输出首个文本 Token 的时间。<strong>Time-to-First-Audio（TTFA）</strong>也称 Time-to-First-Audio-Chunk（TTFC），衡量客户端收到首块可播放音频前的总等待时间。<strong>Real-Time Factor（RTF）</strong>为音频生成耗时与音频时长之比。<code>RTF &lt; 1</code> 表明平均生成速度快于播放速度。</p>
 
-  <p>看两组论文实测口径的对照，就能体会端到端模型与线上 API 的差异：</p>
+  <p>比较以下两组延迟时，要先区分模型响应时间和包含网络传输的线上 API 耗时。</p>
   <ul>
     <li><strong>GPT-4o (2024-10)：</strong>端到端在单一神经网络内训练文本、视觉与音频，音频响应最低 <strong>232 ms</strong>、平均 <strong>320 ms</strong>，逼近人类日常对话的停顿间隔。</li>
-    <li><strong>Qwen3.8-Omni-Flash-Realtime (2026-09)：</strong>论文实测了包含客户端网络传输与服务端处理（关闭 VAD、显式提交轮次）的线上 API 延迟：纯音频（6 / 12 / 20 秒）的 TTFT 为 <code>591 / 605 / 618 ms</code>，TTFC 为 <code>978 / 983 / 1026 ms</code>；加入 1280×720 @ 1 FPS 视频后，TTFT 升至 <code>838 / 912 / 981 ms</code>，TTFC 升至 <code>1215 / 1268 / 1350 ms</code>。但一旦开始发声，持续生成 RTF 稳定在 <strong>0.153</strong> 左右（约 <strong>6.5× 实时速度</strong>），文本吞吐维持 <code>81–85 tok/s</code>。注意 <code>TTFC − TTFT ≈ 356–408 ms</code>，正是 Talker 对齐缓冲 + 首帧 RVQ + Code2Wav 合成的耗时。</li>
+    <li><strong>Qwen3.8-Omni-Flash-Realtime (2026-09)：</strong>论文实测了包含客户端网络传输与服务端处理（关闭 VAD、显式提交轮次）的线上 API 延迟：纯音频（6 / 12 / 20 秒）的 TTFT 为 <code>591 / 605 / 618 ms</code>，TTFC 为 <code>978 / 983 / 1026 ms</code>；加入 1280×720 @ 1 FPS 视频后，TTFT 升至 <code>838 / 912 / 981 ms</code>，TTFC 升至 <code>1215 / 1268 / 1350 ms</code>。开始输出语音后，持续生成 RTF 稳定在 <strong>0.153</strong> 左右（约 <strong>6.5× 实时速度</strong>），文本吞吐维持 <code>81–85 tok/s</code>。注意 <code>TTFC − TTFT ≈ 356–408 ms</code>，其中包括 Talker 对齐缓冲、首帧 RVQ 和 Code2Wav 合成的耗时。</li>
   </ul>
 
-  <p>更微妙的挑战是<strong>全双工（Full-Duplex）与 Barge-in（打断）</strong>。半双工像对讲机，“你讲完松手我再讲”；全双工则像面对面聊天，系统在播报的同时，麦克风与摄像头仍在持续上行。做好 Barge-in 需要三道硬功夫：</p>
+  <p>在半双工模式下，用户输入和语音播报轮流进行。全双工（Full-Duplex）系统则在播放语音时继续接收麦克风和摄像头的输入。用户插话（Barge-in）时，需要协调三个环节。</p>
   <ol>
-    <li><strong>回声消除（Acoustic Echo Cancellation (AEC)）：</strong>把扬声器正在播放的自家声音从麦克风里减去，否则模型一开口就会“听见自己说话”并把自己打断。</li>
-    <li><strong>双流截断与历史对齐：</strong>因为 Talker 以 6.5× 实时速度超前生成，用户听到第 1.5 秒插话时，服务端可能已经生成到第 6 秒的文本了。系统不仅要立刻 Flush 掉播放队列与 Talker 的 KV Cache，还必须<strong>回滚 Thinker 的对话历史，只保留客户端确认已经播出的前缀</strong>——否则下一轮用户问“你刚才说到哪了”，模型会以为自己把整段话都讲完了。</li>
-    <li><strong>前台可打断、后台不中断：</strong>在 <strong>Qwen-Live-Harness</strong> 的实战设计中，前台语音交互与后台耗时的子 Agent（如写代码、检索）是异步解耦的——用户随时可以打断模型正在念的废话，而<strong>不会取消已经派发出去的后台任务</strong>，任务完成后再找对话空隙语音播报。</li>
+    <li><strong>声学回声消除（AEC）。</strong>从麦克风输入中抑制扬声器播放的信号，减少误触发打断的情况。</li>
+    <li><strong>截断输出与对齐历史。</strong>用户在听到第 1.5 秒时插话，服务端可能已经生成了 6 秒的内容。系统需要清除尚未播放的音频和相应的 Talker 缓存，再按客户端确认的播放位置调整 Thinker 的历史记录。下一轮只能把用户已经听到的内容作为双方共有的上下文。</li>
+    <li><strong>区分语音播放和后台任务。</strong>Qwen-Live-Harness 将前台交互与检索、代码执行等较长的任务异步解耦。用户可以打断当前播报，已经提交的后台任务仍可继续，完成后再通知用户。</li>
   </ol>
 
   <section class="widget" id="c37-demo1">
@@ -258,7 +258,7 @@
 
   <h2 id="s4"><span class="sec-tag">37.4</span>端侧轻量多模态设计（Gemma 4）</h2>
 
-  <p>离开云端集群来到手机、平板与笔记本，约束瞬间变得苛刻：总内存只有 4–32 GB，且自回归 Decode 严格受限于内存带宽（第 6、40 章）。早期端侧探索如 <strong>Llama 3.2 (2024-09)</strong> 通过剪枝与知识蒸馏压缩出 1B（1.23B）与 3B 纯文本模型（128K 上下文、Grouped-Query Attention (GQA)、共享 Embedding，配合 QLoRA / SpinQuant 量化）；<strong>Gemma 3n (2025-06)</strong> 则推出面向端侧的 E2B / E4B 多模态模型，让模型以低于总参数量的“有效 2B / 4B”规模运行。</p>
+  <p>手机、平板与笔记本的可用内存可能只有 4–32 GB，且自回归 Decode 常受限于内存带宽（第 6、40 章）。早期端侧探索如 <strong>Llama 3.2 (2024-09)</strong> 通过剪枝与知识蒸馏压缩出 1B（1.23B）与 3B 纯文本模型（128K 上下文、Grouped-Query Attention (GQA)、共享 Embedding，配合 QLoRA / SpinQuant 量化）；<strong>Gemma 3n (2025-06)</strong> 则推出面向端侧的 E2B / E4B 多模态模型，让模型以低于总参数量的“有效 2B / 4B”规模运行。</p>
 
   <p>到了 <strong>Gemma 4 (2026-07)</strong>，整个家族系统展示了 2.3B 到 31B（全系共享 262K 词表 SentencePiece Tokenizer，Apache 2.0 开源）的端侧设计全貌。其中 <strong>E2B / E4B</strong> 沿用了 Gemma 3n 的 <strong>Per-Layer Embeddings (PLE)</strong>，分别在 5B / 8B 总参数中仅保持 <strong>2.3B / 4.5B 有效活跃计算参数</strong>：</p>
 
@@ -332,28 +332,28 @@
   </div>
   <p style="font-size:0.8rem;color:var(--muted);margin-top:-0.7rem;">* 纯文本权重与 int8 KV Cache 占用（32K 上下文）：<sup>†</sup> 移动端混合 int2/int4 量化；<sup>‡</sup> Q4_0 块量化（26B-A4B 激活权重约 7.6 GB BF16 / 2.8 GB Q4_0，但全部 16.2 GB 仍需常驻内存）。数据源自 Gemma 4 Technical Report (2026)。</p>
 
-  <p>把这么强的能力塞进端侧，核心靠四把手术刀：</p>
+  <p>评估端侧部署时，可以分别考虑计算量、缓存、编码器和解码速度。</p>
   <ol>
-    <li><strong>Dense vs 小 MoE 的带宽博弈：</strong><code>26B-A4B</code> 每次 Decode 仅激活 3.8B 参数（约 2.8 GB Q4_0），吐字速度直逼 E4B，智力却接近 31B（MMLU Pro <code>82.6</code> vs <code>85.2</code>，AIME 2026 <code>88.3</code> vs <code>89.2</code>，Arena Text Elo <code>1438</code> vs <code>1451</code>）。代价是全部 16.2 GB 专家权重仍要驻留内存——因此小 MoE 最适合“内存充裕但带宽有限”的统一内存笔记本，而非 4–6 GB 手机。</li>
-    <li><strong>长上下文 KV Cache 压榨：</strong>全系保持 <code>5:1</code> 的局部滑动窗口与全局 Attention 比例（E2B 为 <code>4:1</code>）；全局层启用 <code>p</code>-RoPE（<var>p</var> = 0.25）且除 E2B/E4B 外复用 <code>values = keys</code>，将全局 KV Cache 缩减 <strong>37.5%</strong>；E2B 与 E4B 还以 <code>20/35</code> 和 <code>18/42</code> 的比例跨层共享 KV Cache，使 E2B 在 32K 上下文下的 int8 KV Cache 仅占 <strong>0.05 GB（约 50 MB）</strong>。</li>
-    <li><strong>连编码器一起瘦身 + QAT：</strong>端侧部署时千万别忘了编码器也吃内存！Gemma 4 将 E2B/E4B 的 USM 音频编码器从 680M 砍去 <strong>55%</strong> 至 305M（2 层下采样卷积 + 12 层 Conformer），再通过 Quantization-Aware Training (QAT) 对激活做 int8、权重按层簇做 <code>{2, 4, 8}</code>-bit 量化，磁盘体积从 Gemma 3n 的 390 MB 暴降 <strong>78%</strong> 至 <strong>87 MB</strong>，FLEURS ASR 平均 Word Error Rate (WER) 反而更低（E2B <code>0.108 → 0.090</code>，E4B <code>0.085 → 0.075</code>）！150M 视觉编码器经 W8A8 QAT 后，前向总内存减半（<code>400 MB → 200 MB</code>），端侧延迟降低 <strong>44%</strong>。</li>
+    <li><strong>参数量与读取带宽。</strong>26B-A4B 每次 Decode 约激活 3.8B 参数，Q4_0 下约需读取 2.8 GB 权重。生成速度接近 E4B。与 31B 对照，MMLU Pro 为 82.6 对 85.2，AIME 2026 为 88.3 对 89.2，Arena Text Elo 为 1438 对 1451。若要避免频繁换页，仍需为全部 16.2 GB 权重预留内存，因此更适合内存容量较大、带宽有限的设备。</li>
+    <li><strong>长上下文的 KV Cache 管理：</strong>全系保持 <code>5:1</code> 的局部滑动窗口与全局 Attention 比例（E2B 为 <code>4:1</code>）；全局层启用 <code>p</code>-RoPE（<var>p</var> = 0.25）且除 E2B/E4B 外复用 <code>values = keys</code>，将全局 KV Cache 缩减 <strong>37.5%</strong>；E2B 与 E4B 还以 <code>20/35</code> 和 <code>18/42</code> 的比例跨层共享 KV Cache，使 E2B 在 32K 上下文下的 int8 KV Cache 仅占 <strong>0.05 GB（约 50 MB）</strong>。</li>
+    <li><strong>编码器量化。</strong>Gemma 4 E2B/E4B 将音频编码器从 680M 减至 305M，包含两层下采样卷积和 12 层 Conformer。通过量化感知训练（QAT），激活使用 int8，权重按层组采用 2、4 或 8 位。与 Gemma 3n 相比，磁盘占用从 390 MB 降至 87 MB。报告中的 FLEURS 平均词错误率也有所下降，E2B 从 0.108 降至 0.090，E4B 从 0.085 降至 0.075。150M 视觉编码器使用 W8A8 QAT 后，前向内存由 400 MB 降至 200 MB，端侧延迟降低 44%。</li>
     <li><strong>自带轻量 MTP Drafter：</strong>每个型号都随附一个 4 层 Transformer（3 局部 + 1 全局；E2B/E4B 维度 256，26B/31B 维度 1024）的 MTP 草稿头用于 Speculative Decoding，通过 Cross-Attention 直接复用主模型的 KV Cache（省去 MTP 自己的 Prefill）。为了不让 262K 大词表拖慢端侧草稿头，E2B/E4B 用词簇 Top-k 投影把末层矩阵乘从 <code>d × 262,000</code> 压至 <code>d × 4,096</code>（缩小约 <strong>64×</strong>）而保持相近接受率。<a class="fig-src" href="../LLM/Gemma/2026-07-02.%20Gemma%204/source/assets/mtp_gemma_4.pdf" target="_blank" rel="noopener">查看 MTP Drafter 原图 PDF ↗</a></li>
   </ol>
 
   <div class="callout warn">
     <div class="callout-title">端侧 FP16 稳定性细节</div>
-    <p>很多手机 NPU 与消费级 GPU 缺乏原生 BF16 算子，必须退回动态范围窄得多的 FP16。Gemma 4 在每个 Transformer Block 引入了标量缩放因子来约束激活幅度，防止在 FP16 推理时溢出为 <code>NaN</code>——这是把云端 BF16 模型搬到端侧时最容易踩的实战坑之一。</p>
+    <p>部分手机 NPU 和消费级 GPU 缺少原生 BF16 支持，部署时需要使用动态范围较小的 FP16。Gemma 4 在各个 Transformer Block 中引入标量缩放因子，控制激活幅度并降低 FP16 溢出风险。</p>
   </div>
 
-  <p>到这一步，模型已经拥有了能看能听能说的感官，既能在云端毫秒级互动，也能压缩进手机本地运行。不过，它还缺少两样让它真正“干活”的器官：能检索最新私人知识的<strong>外挂记忆</strong>，以及能查数据库、跑代码、改文件的<strong>双手</strong>。下一章，我们进入 RAG 与 Tool Use。</p>
+  <p>音视频模型可以理解实时输入并生成语音，但查阅最新文档、查询数据库或执行代码还需要外部系统。下一章介绍 RAG 与 Tool Use 如何将检索和执行结果加入上下文。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>时间轴与预算：</strong>音视频通过低帧率音频编码（如 Qwen3.8-Omni AuT 的 6.25 Hz / 160 ms）与按 FPS 采样的视频帧交错拼装，并辅以显式时间戳对齐。1 小时 1 FPS 视频加音频约占 1M Token，直接催生了 1M–10M 级多模态上下文与混合线性/稀疏 Attention。</li>
-      <li><strong>Thinker-Talker 解耦：</strong>将负责推理与工具调用的 Thinker 与负责流式声学生成（RVQ + MTP + 48 kHz 因果 Code2Wav）的 Talker 拆开，经隐藏表示直连，兼顾高智商、低延迟与可独立迭代。</li>
+      <li><strong>Thinker-Talker 解耦。</strong>Thinker 负责推理与工具调用，Talker 负责流式语音生成（RVQ + MTP + 48 kHz 因果 Code2Wav）。两者通过隐藏表示连接，可以分别优化推理质量与语音生成延迟。</li>
       <li><strong>全双工与延迟拆解：</strong>区分 TTFT、TTFA 与 RTF（Qwen3.8-Omni-Flash-Realtime 约 0.153，即 6.5× 实时）；做好 Barge-in 打断必须配合 AEC 回声消除、播放队列 Flush、仅提交“已播出前缀”的历史回滚，以及不取消后台异步任务的解耦控制。</li>
-      <li><strong>端侧四把刀：</strong>Gemma 4 展示了 PLE 降有效参、小 MoE（26B-A4B）换取带宽效率、局部/全局混合 + <code>p</code>-RoPE + KV 共享压缩缓存、主干与编码器联合 QAT（E2B 压至 0.8 GB、音频编码器 87 MB），以及带词簇 Top-k 投影的轻量 MTP Drafter。</li>
+      <li><strong>端侧部署：</strong>Gemma 4 展示了 PLE 降有效参、小 MoE（26B-A4B）换取带宽效率、局部/全局混合 + <code>p</code>-RoPE + KV 共享压缩缓存、主干与编码器联合 QAT（E2B 压至 0.8 GB、音频编码器 87 MB），以及带词簇 Top-k 投影的轻量 MTP Drafter。</li>
     </ul>
   </section>
 
@@ -361,11 +361,11 @@
   <div class="quiz">
     <details>
       <summary>1. 既然 Qwen3.8-Omni-Flash-Realtime 的语音生成 RTF 只有 0.153（约 6.5× 实时），为什么用户在第 4.5 秒打断时不能直接把 Thinker 已生成的全部文本留作对话历史？</summary>
-      <div class="q-ans">因为生成速度远快于人耳收听的 1× 实时速度，服务端和客户端缓冲里往往囤积了好几秒“已经算完但还没播放出来”的文本与音频。如果把整段未播文本留在历史里，模型会误以为用户已经听到了后面的关键信息，导致下一轮指代错乱或答非所问。必须根据客户端实际播放时间戳精准截断，只把用户真正听到的前缀提交回 Thinker 历史。</div>
+      <div class="q-ans">服务端生成速度可能高于客户端实际播放速度，缓冲区中还有尚未播出的内容。如果保留全部生成历史，模型下一轮可能假设用户已听到这部分信息。应按客户端确认的播放时间戳截断历史，只保留已播放的前缀。</div>
     </details>
     <details>
       <summary>2. 在一台 8 GB 统一内存的笔记本上，为什么无法流畅运行 Q4_0 量化后的 Gemma 4 26B-A4B（尽管它每次只激活 2.8 GB 权重），而 12B Q4_0（7.65 GB）也很吃紧？</summary>
-      <div class="q-ans">MoE 的“稀疏激活”只减少每个 Token 的计算量和内存读取量，但因为每次路由会动态选中不同专家，<strong>全部 16.2 GB 权重都必须常驻在内存中</strong>，8 GB 内存根本装不下，一旦换页到 SSD 会瞬间卡死。同样，12B Q4_0 仅纯文本权重就占 7.65 GB，算上操作系统、KV Cache 与推理框架缓冲也会爆内存；该设备最稳妥的选择是 E4B（量化后 2.3 GB + 编解码器与 KV Cache）。</div>
+      <div class="q-ans">26B-A4B 每步只访问部分专家，但不同 Token 的选择会变化。若 16.2 GB 的权重无法常驻内存，频繁换页会增大延迟。12B Q4_0 的纯文本权重也已占 7.65 GB，还需为系统、KV Cache 和推理框架留出空间。8 GB 设备上可以先评估 E4B（量化权重约 2.3 GB），再核算编解码器和缓存的需求。</div>
     </details>
     <details>
       <summary>3. 为什么降低音频编码器帧率（如从 50 Hz 降到 6.25 Hz）能大幅省 Token，却可能轻微拉高首包采集等待（Audio capture latency）？</summary>
@@ -534,7 +534,7 @@
       out += `<text x="${(ax + aw / 2).toFixed(1)}" y="93" text-anchor="middle" font-size="8.8" font-weight="700" fill="#162425">${text}</text>`;
     };
     drawSpeech(0.8, 3.0, '#0f6b61', '用户提问 1');
-    if (bargeIn) drawSpeech(4.5, 6.2, '#a64624', '插话打断！');
+    if (bargeIn) drawSpeech(4.5, 6.2, '#a64624', '用户插话');
 
     // Track 2: Interleaved timestamps
     for (let s = 0; s <= 10; s++) {
@@ -614,7 +614,7 @@
 
     const vidPct = ((vid10 / tok10) * 100).toFixed(1);
     const verdict = ttfa <= 350 ? '接近人类自然对话节奏' : (ttfa <= 700 ? '可接受的实时互动延迟' : '停顿感明显，建议降低帧率或缩小缓冲块');
-    const ctxNote = tok1h > 1000000 ? '（1 小时已超出 1M Context Window！）' : '（1 小时可装入 1M Context Window）';
+    const ctxNote = tok1h > 1000000 ? '（1 小时超过 1M Token）' : '（1 小时在 1M Token 以内）';
     noteEl.textContent = `当前 10 秒流中视觉占 ${fmt(vid10)} Token（${vidPct}%），音频占 ${fmt(aud10)} Token，时间戳约 ${ts10} Token。TTFA = ${ttfa} ms：${verdict}${ctxNote}。`;
 
     fpsBtns.forEach(b => b.classList.toggle('is-active', Number(b.dataset.fps) === fps));

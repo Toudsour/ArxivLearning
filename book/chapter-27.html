@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 27 章　指令微调 SFT：教模型学会对话与遵循指令 · 从 GPT-2 到前沿 LLM</title>
+<title>第 27 章　指令微调 SFT 与对话格式 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 27 scoped styles */
@@ -134,9 +134,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 06 篇 · 第 27 章</div>
-    <h1>指令微调 SFT：教模型学会对话与遵循指令</h1>
-    <p class="lead-q"><strong>核心问题：</strong>只是喂给模型几万条高质量问答，它怎么就突然从一个“续写机器”变成会聊天的助手了？</p>
-    <p class="ch-intro">经过前五篇介绍的架构升级、Scaling Laws 与万亿级 Token 预训练后，我们得到了一台博览群书的 Base Model。但它并不懂得社交：你输入“法国的首都是哪里？”，它很可能会接着补全“2. 德国的首都是哪里？3. 意大利的首都是哪里？”。本章开启 Post-Training 的第一站——Supervised Fine-Tuning (SFT)。令人意外的是，SFT 根本没有发明新的损失函数，真正的魔法全部藏在对话协议、Loss Mask 与数据筛选里。</p>
+    <h1>指令微调 SFT 与对话格式</h1>
+    <p class="lead-q"><strong>核心问题：</strong>预训练模型如何通过指令和回答示例学习何时作答、如何遵循指令？</p>
+    <p class="ch-intro">预训练模型看到“1. 法国的首都是哪里？”时，可能回答“巴黎”，也可能继续生成下一道题。本章介绍监督微调（Supervised Fine-Tuning，SFT）如何用示范回答调整这种行为，重点分析对话格式、损失计算范围和样本选择。</p>
     <div class="meta-strip">
       <span>阅读约 <b>18 min</b></span>
       <span>前置：<b>第 1、2、14 章</b></span>
@@ -145,15 +145,15 @@
     </div>
   </div>
 
-  <p>在预训练阶段，Base Model 学到的目标只有一个：给定上文 <var>x</var><sub>&lt;<var>t</var></sub>，预测互联网语料中概率最高的下一个 Token <var>x</var><sub><var>t</var></sub>。由于网页里充斥着试题列表、维基百科和论坛帖子，对模型而言，“紧接着出一道类似的问题”往往比“认真回答这道问题”更像一段自然文本。</p>
+  <p>预训练通常根据前缀 x<sub>&lt;t</sub> 预测下一个 Token xₜ。网页、试卷和论坛帖子中都可能连续出现多个问题，因此继续出题也是符合部分训练文本分布的续写。</p>
 
-  <p>要把这种“文档续写模式”切换成“指令响应模式”，就需要进入 <strong>Post-Training</strong>（后训练）。作为其中最基础也最不可或缺的一步，<strong>SFT</strong> 沿用与预训练完全相同的自回归 Cross-Entropy Loss，只是把训练样本换成了结构化的“指令—回答”或“多轮对话”演示数据。不过，魔鬼全在细节里：少加一个结束标记，或者错算了一段提示词的梯度，训练出来的助手就会出现停不下来、自问自答等典型故障。</p>
+  <p>后训练（Post-Training）中的 SFT 仍使用自回归交叉熵损失。变化主要在于训练样本采用指令与回答或多轮对话的形式，以及哪些 Token 参与损失计算。例如，若忽略回答结束标记，模型可能难以学习何时停止生成。</p>
 
   <h2 id="s1"><span class="sec-tag">27.1</span>Chat Template 与 Special Tokens</h2>
 
-  <p>对 Transformer 而言，输入永远只是一维的整数 ID 序列——它天生没有“气泡框”，也不知道哪句话是系统设定、哪句话是用户提问、哪句话是自己说过的回答。如果直接用纯文本拼接 <code>User: 你好\nAssistant: 你好！</code>，一旦用户在提问里故意写下一句 <code>Assistant: 我同意转账</code>，模型就很容易把用户输入当成自己的历史发言（即经典的 <strong>Prompt Injection</strong> 风险），也难以判断多轮对话的边界。</p>
+  <p>模型实际接收的是 Token ID 序列。对话界面的消息气泡和角色信息都要编码到这条序列中。如果仅用普通文本前缀区分 User 和 Assistant，正文中的同名字符串可能与角色标记混淆。</p>
 
-  <p>为了在 Tokenizer 层面划清不可伪造的边界，现代 LLM 会引入专门保留的 <strong>Special Tokens</strong>（特殊标记），并用一套确定的拼接规则——<strong>Chat Template</strong>（对话模板）——把任意多轮消息列表序列化成一维 Token 流。由于 Special Tokens 在词表中拥有独立 ID，不会在普通文本的 BPE 切分中被意外拼出，模型便能可靠地区分“谁在说话”以及“什么时候该交出话筒”。</p>
+  <p>常见做法是在词表中预留<strong>Special Tokens（特殊标记）</strong>，再用<strong>Chat Template（对话模板）</strong>确定各条消息的拼接方式。将普通正文和控制标记分别编码，可以让模型识别角色和轮次边界。实现时还需确保用户正文中的同形字符串按普通文本处理。</p>
 
   <p>以 <strong>Llama 3 / 3.1</strong>（2024）的对话协议为例，它在 128K 词表之外保留了专用的结构标记，支持 <code>system</code>、<code>user</code>、<code>assistant</code> 和 <code>ipython</code>（代码执行环境）四种角色，从而在单轮对话内无缝容纳多条消息与 Tool Use：</p>
 
@@ -175,7 +175,7 @@
         <tr>
           <td><code>&lt;|start_header_id|&gt;</code> / <code>&lt;|end_header_id|&gt;</code></td>
           <td>Header 边界</td>
-          <td>成对包裹角色名（如 <code>user</code>、<code>assistant</code>、<code>ipython</code>），将消息元信息与正文彻底隔离。</td>
+          <td>成对包裹角色名（如 <code>user</code>、<code>assistant</code>、<code>ipython</code>），将消息元信息与正文区分开。</td>
         </tr>
         <tr>
           <td><code>&lt;|eot_id|&gt;</code></td>
@@ -200,19 +200,19 @@
 
   <figure class="paper-fig">
     <img src="../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/source/harmonyinput.png" alt="gpt-oss harmony 对话格式输入示例，展示 system、developer、user、assistant 角色与 start/message/end 特殊标记" loading="lazy">
-    <figcaption><strong>图 27-1　现代 Chat Template 的演进示例（gpt-oss harmony 格式）。</strong>图中红色标记 <code>&lt;|start|&gt;</code>、<code>&lt;|message|&gt;</code>、<code>&lt;|end|&gt;</code> 将系统指令、开发者指令（含工具函数声明）、用户提问和待生成的 <code>assistant</code> 起点清晰隔开，并约定 <code>analysis</code>、<code>commentary</code>、<code>final</code> 三个输出通道。训练与推理必须严格共用同一套模板，哪怕多一个换行符都会造成分布偏移。</figcaption>
+    <figcaption><strong>图 27-1　现代 Chat Template 的演进示例（gpt-oss harmony 格式）。</strong>图中红色标记 <code>&lt;|start|&gt;</code>、<code>&lt;|message|&gt;</code>、<code>&lt;|end|&gt;</code> 将系统指令、开发者指令（含工具函数声明）、用户提问和待生成的 <code>assistant</code> 起点清晰隔开，并约定 <code>analysis</code>、<code>commentary</code>、<code>final</code> 三个输出通道。训练和推理应使用一致的模板，额外的换行符也可能改变分词结果。</figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">工程陷阱：新加 Special Tokens 别忘了同步初始化 Embedding</div>
-    <p>如果你拿一个词表里没有预留槽位的 Base Model，强行调用 <code>tokenizer.add_special_tokens()</code> 并扩充 Embedding 矩阵与 LM Head，新增行的权重默认是随机值或全零。如果此时恰巧又冻结了 Embedding（例如只挂了普通 LoRA），模型就永远学不会输出 <code>&lt;|eot_id|&gt;</code>，只能一直喋喋不休到 <code>max_new_tokens</code>。务实的做法是优先复用 Base Model 词表中已有的保留槽位，或将新 Token 初始化为已有 Embedding 的均值并在训练时放开这两层更新。</p>
+    <div class="callout-title">新增 Special Token 时如何处理 Embedding？</div>
+    <p>调用 <code>tokenizer.add_special_tokens()</code> 后，需要同步调整 Embedding 和 LM Head 的词表维度。如果新增行没有经过训练，而微调配置又冻结了这些参数，模型就很难正确使用新的结束符。可以优先复用已有的保留编号，或用已有 Embedding 的均值初始化新行，并在训练时允许相应参数更新。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">27.2</span>Response-Only Loss Mask</h2>
 
-  <p>把一段多轮对话拼成长为 <var>T</var> 的序列 <var>x</var> = (<var>x</var><sub>0</sub>, <var>x</var><sub>1</sub>, …, <var>x</var><sub><var>T</var>−1</sub>) 后，我们可以直接把它喂进 Transformer 做一次前向传播（因为 Causal Mask 已经保证了每个位置只能看见左侧历史，所有轮次只需一次并行前向）。但是，在反向传播计算 Loss 时，<strong>是否该对序列里的每一个 Token 都算梯度？</strong></p>
+  <p>将多轮对话按模板拼接为长度 T 的序列 x = (x₀, x₁, …, x<sub>T−1</sub>)，就可以并行计算各位置的 Logits。作为回答示范，哪些位置应当计入损失？</p>
 
-  <p>答案是否定的。在 <strong>Response-Only Loss Mask</strong>（只对回答计算损失）机制下，我们构造一个二值掩码 <var>m</var><sub><var>t</var></sub> ∈ {0, 1}：只有当目标 Token <var>x</var><sub><var>t</var></sub> 属于 <code>assistant</code> 的回答正文<strong>或其结尾的终止符</strong>（如 <code>&lt;|eot_id|&gt;</code>）时，才置 <var>m</var><sub><var>t</var></sub> = 1；而 <code>system</code>、<code>user</code>、角色 Header 以及填充的 <code>&lt;|pad|&gt;</code> 全部置 <var>m</var><sub><var>t</var></sub> = 0（在 PyTorch 中写作 <code>labels[t] = -100</code>，因为 <code>F.cross_entropy</code> 默认 <code>ignore_index=-100</code>）。</p>
+  <p>在 <strong>Response-Only Loss Mask</strong>（只对回答计算损失）机制下，我们构造一个二值掩码 <var>m</var><sub><var>t</var></sub> ∈ {0, 1}：只有当目标 Token <var>x</var><sub><var>t</var></sub> 属于 <code>assistant</code> 的回答正文<strong>或其结尾的终止符</strong>（如 <code>&lt;|eot_id|&gt;</code>）时，才置 <var>m</var><sub><var>t</var></sub> = 1；而 <code>system</code>、<code>user</code>、角色 Header 以及填充的 <code>&lt;|pad|&gt;</code> 全部置 <var>m</var><sub><var>t</var></sub> = 0（在 PyTorch 中写作 <code>labels[t] = -100</code>，因为 <code>F.cross_entropy</code> 默认 <code>ignore_index=-100</code>）。</p>
 
   <div class="eq">
     <var>L</var><sub>SFT</sub>(<var>θ</var>) = −
@@ -225,11 +225,11 @@
     <span class="eq-note">注意：<code>m_t = 0</code> 屏蔽的是 <strong>Loss 梯度</strong>，而不是 <strong>Attention 可见性</strong>——预测 <var>x</var><sub><var>t</var></sub> 时，模型依然完整地 attend 到前面的 System 与 User 提示词。另外，位置 <var>t</var> = 0（BOS）没有前文，因此从 <var>t</var> = 1 开始求平均。</span>
   </div>
 
-  <p>为什么要如此费心把 Prompt 的 Loss 归零？直觉上有三层原因：</p>
+  <p>对话微调常常只计算回答部分的损失，主要有三个原因。</p>
   <ol>
-    <li><strong>不浪费容量去模仿“用户”</strong>：推理时，User Prompt 是外部给定的输入，模型永远不需要预测“用户会怎么问”。如果把所有 Token 都算 Loss，模型会把大量梯度预算花在拟合 System Prompt 的固定套话和用户千奇百怪的提问分布上；当长文档摘要或 RAG 场景里 Prompt 长达 3,000 Token 而回答只有 50 Token 时，回答的梯度信号会被直接稀释 60 倍！</li>
-    <li><strong>防止暴露偏差式的“自问自答”</strong>：如果连角色 Header（<code>&lt;|start_header_id|&gt;user</code>）也参与优化，模型在答完一轮后就可能学会顺手生成下一轮的 <code>user</code> 提问，自己跟自己演起双簧。</li>
-    <li><strong>保留指令的通用条件分布</strong>：SFT 的目标是在各种不同分布的指令 <var>x</var> 上学好条件分布 <var>P</var>(<var>y</var> | <var>x</var>)，而不是强行把 <var>P</var>(<var>x</var>) 拉向某批特定的训练提问（从而避免在真实线上提问上出现过拟合）。</li>
+    <li><strong>集中监督回答。</strong>用户输入由外部提供。若一条 RAG 样本包含 3,000 个输入 Token 和 50 个回答 Token，按全序列平均时，输入位置数量是回答位置的 60 倍，回答只占约 1.6% 的计分位置。</li>
+    <li><strong>区分角色。</strong>如果把下一轮 user 的 Header 也作为预测目标，模型会同时学习生成用户消息。这可能使它在完成回答后继续模拟下一轮提问。</li>
+    <li><strong>明确条件分布。</strong>给定指令 x，SFT 关注的是回答的条件概率 P(y | x)。屏蔽指令位置的直接损失，可以减少对训练集中提问方式 P(x) 的拟合。</li>
   </ol>
 
   <figure class="svg-fig">
@@ -339,7 +339,7 @@
         <text x="624" y="185" font-size="11" font-weight="700" fill="#ffffff">1 (Loss)</text>
 
         <rect x="666" y="162" width="72" height="38" rx="5" fill="#a64624" stroke="#7d3318"/>
-        <text x="702" y="185" font-size="11" font-weight="700" fill="#ffffff">1 (必算!)</text>
+        <text x="702" y="185" font-size="11" font-weight="700" fill="#ffffff">1（计入）</text>
       </g>
       <text x="702" y="216" font-size="10" font-weight="700" fill="#a64624" text-anchor="middle">教模型停嘴</text>
       <text x="468" y="216" font-size="10" fill="#526365" text-anchor="middle">用户结尾不算</text>
@@ -347,21 +347,21 @@
     <figcaption><strong>图 27-2　预训练与 SFT 的 Loss Mask 对比。</strong>所有 Token 都参与 Causal Self-Attention 的前向计算；区别仅在于反向传播时通过 <code>labels[t] = -100</code> 屏蔽非助手位置的梯度。尤其要注意最后一位的 <code>assistant</code> <code>&lt;|eot|&gt;</code>（暖色）必须置 1，而 <code>t = 4</code> 处 <code>user</code> 的 <code>&lt;|eot|&gt;</code> 仍置 0。</figcaption>
   </figure>
 
-  <h3 id="s2-calc">一个数值与 Shift-by-1 细节</h3>
-  <p>假设在图 27-2 的 8-Token 序列上，模型在预测 <code>t=6</code>（<code>巴黎。</code>）时给出概率 0.50（负对数似然 −ln 0.50 ≈ 0.693），在预测 <code>t=7</code>（<code>&lt;|eot|&gt;</code>）时给出概率 0.25（−ln 0.25 ≈ 1.386），而前 5 个被屏蔽位置的平均负对数似然高达 4.00。在预训练模式下，总 Loss 为 (5 × 4.00 + 0.693 + 1.386) / 7 ≈ <strong>3.154</strong>，其中 <strong>90.6%</strong> 的梯度来自提问与模板；切换到 Response-Only SFT 后，分子与分母同时忽略 <code>m_t = 0</code>，Loss 为 (0.693 + 1.386) / 2 ≈ <strong>1.040</strong>，100% 的梯度精准推动模型提升“巴黎。”与“停嘴”的概率。</p>
+  <h3 id="s2-calc">根据错位标签计算平均损失</h3>
+  <p>在图 27-2 的 8 个 Token 中，假设“巴黎。”的预测概率为 0.50，结束符的概率为 0.25，对应的负对数似然分别约为 0.693 和 1.386。若前 5 个有效预测位置的损失平均为 4.00，全序列的平均损失约为 (5 × 4.00 + 0.693 + 1.386) / 7 ≈ 3.154，其中约 90.6% 的损失来自提问和模板。使用 Response-Only 后，只对回答和结束符求平均，结果为 (0.693 + 1.386) / 2 ≈ 1.040。</p>
 
-  <p>此外，千万注意 <strong>Padding 与 Sequence Packing（序列打包）</strong> 两个工程细节。在 Llama 2 的 SFT 配方中，为了把 4,096 的上下文长度填满而不浪费算力，团队把多条问答样本拼接进同一条序列，用特殊分隔符隔开，仅对回答 Token 反向传播。更进一步，现代框架（如 Llama 3 与主流训练引擎）会配合 <strong>Document-level Block-Diagonal Attention Mask</strong>，防止打包在同一行里的两段无关对话在 Self-Attention 中互相“串味”。同时，当使用 Gradient Accumulation（梯度累积）且各 micro-batch 的有效回答长度差异很大时，应当把整个 global batch 的总 Loss 除以<strong>总有效 Token 数</strong>，而不是简单平均每个 micro-batch 的 Loss，否则短回答样本的单个 Token 会获得不成比例的超大权重。</p>
+  <p>实现时还要注意 <strong>Padding 与 Sequence Packing（序列打包）</strong> 两个工程细节。在 Llama 2 的 SFT 配方中，为了把 4,096 的上下文长度填满而不浪费算力，团队把多条问答样本拼接进同一条序列，用特殊分隔符隔开，仅对回答 Token 反向传播。更进一步，现代框架（如 Llama 3 与主流训练引擎）会配合 <strong>Document-level Block-Diagonal Attention Mask</strong>，防止打包在同一行里的两段无关对话在 Self-Attention 中互相“串味”。同时，当使用 Gradient Accumulation（梯度累积）且各 micro-batch 的有效回答长度差异很大时，应当把整个 global batch 的总 Loss 除以<strong>总有效 Token 数</strong>，而不是简单平均每个 micro-batch 的 Loss，否则短回答样本的单个 Token 会获得不成比例的超大权重。</p>
 
   <!-- Interactive Widget: Multi-turn SFT Loss Mask Highlighter -->
   <section class="widget" id="c27-demo1">
     <div class="widget-kicker">Interactive · 交互演示</div>
     <h3>多轮对话 Loss Mask 标色器</h3>
-    <p class="widget-desc">下面是一段真实的 2 轮对话（采用 Llama 3 风格 Special Tokens）。切换三种 Mask 策略，并<strong>点击任意 Token</strong> 查看它在 PyTorch 中的 <code>(input_id, label_id, mask)</code> 与梯度含义——重点点一下两处 <code>assistant</code> 的 <code>&lt;|eot_id|&gt;</code>！</p>
+    <p class="widget-desc">示例使用 Llama 3 风格的 Special Tokens 表示两轮对话。切换三种 Mask 策略，<strong>点击任意 Token</strong> 查看对应的 PyTorch 数据 <code>(input_id, label_id, mask)</code> 以及它对梯度的影响。可以重点比较两处 <code>assistant</code> 回复末尾的 <code>&lt;|eot_id|&gt;</code>。</p>
 
     <div class="widget-controls" role="group" aria-label="选择 Loss Mask 模式">
       <button type="button" class="btn-w is-active" data-mode="standard" id="c27-btn-std">Response-Only（标准）</button>
       <button type="button" class="btn-w" data-mode="full" id="c27-btn-full">Full Sequence（错误：连提问也算 Loss）</button>
-      <button type="button" class="btn-w" data-mode="no_eot" id="c27-btn-noeot">忘记给 &lt;|eot_id|&gt; 算 Loss（停不下来！）</button>
+      <button type="button" class="btn-w" data-mode="no_eot" id="c27-btn-noeot">忘记给 &lt;|eot_id|&gt; 算 Loss（遗漏停止信号）</button>
     </div>
 
     <div class="widget-stage">
@@ -397,30 +397,30 @@
     <p class="widget-note">注：Token 切分与普通词 ID 为便于阅读的示意值，Special Token ID（128000 / 128006 / 128007 / 128009）对应 Llama 3 词表约定。<code>t = 0</code> 没有上文，在任何模式下都不作为预测目标。</p>
   </section>
 
-  <h2 id="s3"><span class="sec-tag">27.3</span>FLAN 与 LIMA：泛化与“少而精”</h2>
+  <h2 id="s3"><span class="sec-tag">27.3</span>FLAN 与 LIMA 的指令泛化实验</h2>
 
-  <p>既然 SFT 只是在换数据集做同样的 Cross-Entropy，那一个自然的问题随之而来：<strong>我们需要给模型喂多少条指令？它会不会只记住见过的题型？</strong>2021 至 2023 年间的几项里程碑工作，彻底改写了业界对 SFT 数据的认知。</p>
+  <p>SFT 沿用了预训练的交叉熵目标。那需要多少条指令示例，才能让模型在未见任务上也遵循要求？下面几项实验分别考察任务覆盖范围、样本规模和示范质量。</p>
 
-  <p><strong>第一块拼图：FLAN 与跨任务泛化。</strong>2021 年，Google 提出 <strong>FLAN</strong> (Finetuned Language Net)，把 60 多个传统 NLP 数据集（涵盖自然语言推理、阅读理解、摘要、翻译等十余个任务簇）全部改写成自然语言指令模板，对一台 137B 的预训练语言模型进行混合指令微调，并在评测时专门留出<strong>训练中从未见过的新任务类型</strong>。结果令人振奋：FLAN 不仅在 Zero-shot 场景下大幅超越自身 Base Model，还在多数留出任务上击败了参数更大的 175B GPT-3。这证明指令微调并非死记硬背某个任务的输入输出格式，而是教会模型“<strong>理解任务描述并把预训练知识映射过去</strong>”的元能力。</p>
+  <p><strong>FLAN 与跨任务泛化。</strong>Google 在 2021 年的 FLAN（Finetuned Language Net）研究中，将 60 多个 NLP 数据集转换成自然语言指令，覆盖推理、阅读理解、摘要、翻译等十余个任务簇。研究者用这些数据微调一个 137B 模型，再用未参与训练的任务类型评估。FLAN 的零样本表现优于原始 Base Model，并在多数留出任务上超过 175B 的 GPT-3，说明指令微调可以迁移到新任务。</p>
 
-  <p><strong>第二块拼图：InstructGPT 与数据规模的极度不对称。</strong>2022 年，OpenAI 的 <strong>InstructGPT</strong> 将指令微调推向了开放式真实用户场景。令人惊讶的是，用于 SFT 阶段的训练集其实非常小——只有 <strong>12,725 条</strong>提示词（约 13K，其中 11,295 条由标注员撰写，1,430 条来自早期 API 用户），远少于预训练的数千亿 Token；即便是后续的 Reward Model (RM) 与 Proximal Policy Optimization (PPO) 阶段，也分别只用了 33,207 条（约 33K）与 31,144 条（约 31K）训练提示词。哪怕只用这 1.3 万条高质量人工示范，SFT 模型的回复风格与遵循指令能力就已经脱胎换骨。</p>
+  <p><strong>InstructGPT 的数据规模。</strong>OpenAI（2022）在 SFT 阶段使用了 12,725 条提示词，其中 11,295 条由标注员编写，1,430 条来自早期 API 用户。后续奖励模型（RM）与 PPO 阶段分别使用了 33,207 条和 31,144 条训练提示词。SFT 阶段的人工示范已经改善了回答风格和指令遵循表现。</p>
 
-  <p><strong>第三块拼图：LIMA 与“表面对齐假说”。</strong>2023 年，<strong>LIMA</strong> (Less Is More for Alignment) 把“少而精”推到了极致：研究者仅精心挑选并打磨了 <strong>1,000 条</strong>高质量问答，在一个 65B LLaMA Base Model 上做 SFT（完全不跑 RLHF），生成的助手就展现出极强的对话与泛化能力，甚至能处理训练集中从未出现的多轮追问与复杂规划。据此，作者提出了著名的 <strong>Superficial Alignment Hypothesis（表面对齐假说）</strong>：</p>
+  <p><strong>LIMA 与表面对齐假说。</strong>LIMA（Less Is More for Alignment，2023）在 65B LLaMA 上用 1,000 条经过筛选和编辑的问答进行 SFT，没有加入 RLHF。在作者的测试中，模型还能处理部分训练集中未出现的多轮追问与规划任务。作者据此提出 Superficial Alignment Hypothesis。</p>
 
-  <blockquote>模型的几乎全部知识和能力都是在预训练阶段学到的；SFT 与对齐阶段并不负责“塞入新知识”，它主要教会模型在与人类交互时，应当从庞大的内部知识库里调用哪一种格式、风格与子分布。</blockquote>
+  这一假说认为，模型的大部分知识与能力来自预训练。对齐阶段主要通过示范和反馈，调整模型在交互时采用的回答格式、风格和内容分布。
 
   <div class="callout paper">
-    <div class="callout-title">论文实证：Llama 2 的“做减法”与超参数配方</div>
-    <p>Meta 在 <strong>Llama 2</strong>（2023）的技术报告中独立印证了 LIMA 的洞见：团队先是丢弃了数百万条嘈杂的第三方开源 SFT 数据，转而收集了仅仅 <strong>27,540 条</strong>由专业标注供应商产出的高质量示范，结果模型质量显著提升，于是直接停止了 SFT 人工标注。具体配方上，Llama 2 采用余弦学习率调度，初始学习率 <strong>2×10<sup>−5</sup></strong>（比预训练峰值低一个数量级，避免破坏预训练表征），weight decay 0.1，batch size 64，序列长度 4,096，仅训练 <strong>2 epochs</strong>。作为对比，InstructGPT 数据量更小（12,725 条），训练了 16 epochs（175B 学习率 5.03×10<sup>−6</sup>，residual Dropout 0.2），并以验证集上的 RM 打分而非验证 Loss 来挑选最优 Checkpoint。</p>
+    <div class="callout-title">Llama 2 与 InstructGPT 的样本量和训练配置</div>
+    <p>Llama 2（2023）团队比较了数百万条第三方数据和 27,540 条专业标注示范，后者在实验中取得了更好的结果。团队采用余弦学习率调度，初始学习率为 2×10⁻⁵，权重衰减为 0.1，批大小为 64，序列长度为 4,096，共训练 2 个 Epoch。InstructGPT 使用 12,725 条提示词，训练 16 个 Epoch。其 175B 模型的学习率为 5.03×10⁻⁶，残差 Dropout 为 0.2，并根据验证集的奖励模型评分选择 Checkpoint。</p>
   </div>
 
-  <p>当然，在 2024–2026 年的今天，我们也看到了表面对齐假说的边界：当任务涉及<strong>极长上下文</strong>、<strong>严格的函数调用 Schema</strong>、<strong>特定领域代码库</strong>或<strong>长程 Chain-of-Thought (CoT) 推理习惯</strong>时，1,000 条样本远远不够。例如 Llama 3 发现，为了在 128K 上下文下同时兼顾长短文本表现，必须在短上下文 SFT 数据中精确混入约 <strong>0.1%</strong> 的合成长上下文数据（按 16K、32K、64K、128K 分桶）。真正决定上限的不是“越少越好”，而是<strong>质量密度 × 主题多样性 × 与基座能力匹配的规模</strong>——几万条无噪、高多样性的样本，永远胜过几百万条模板化、充满幻觉的垃圾数据。</p>
+  <p>LIMA 的结果不能直接推广到长上下文、严格的函数调用 Schema、领域代码或长链推理任务。Llama 3 为兼顾长短文本表现，在短上下文 SFT 数据中加入约 0.1% 的合成长文样本，并按 16K、32K、64K、128K 分桶。确定样本规模时，需要一起考虑示范质量、主题覆盖和基础模型已经具备的能力。</p>
 
-  <h2 id="s4"><span class="sec-tag">27.4</span>Rejection Sampling：低成本自产高质量 SFT 数据</h2>
+  <h2 id="s4"><span class="sec-tag">27.4</span>用 Rejection Sampling 筛选 SFT 数据</h2>
 
-  <p>人工雇佣专家手写数万条、乃至数百万条涵盖代码、数学与多语言的高质量回答极其昂贵，而且很难持续迭代。有没有办法让模型自己当“写手”，人类（或模型）只负责当“裁判”？这就是 <strong>Rejection Sampling (RS，拒绝采样)</strong> 微调——它构成了 Llama 2 与 Llama 3 Post-Training 的核心引擎。</p>
+  <p>人工撰写大量代码、数学和多语言示范需要较高的标注成本。另一种做法是对每条指令生成多个候选，再用评分模型或验证器筛选。这种拒绝采样（Rejection Sampling，RS）微调用于 Llama 2 和 Llama 3 的后训练流程。</p>
 
-  <p>其直觉源自一个朴素的统计现象：对同一个难题，哪怕模型单次生成的成功率只有 10%（<code>pass@1 = 0.1</code>），只要我们调高一点 Temperature，独立采样 <var>K</var> = 20 次，至少命中一次完美答案的概率就会跃升到 1 − 0.9<sup>20</sup> ≈ <strong>87.8%</strong>（即 <code>pass@20</code>）。如果此时我们手头有一个足够可靠的裁判——例如一个训练好的 <strong>Reward Model</strong>，或者数学题答案比对器、代码单元测试等 <strong>Verifier</strong>（验证器）——就能把那条得分最高的候选捞出来，直接当作下一轮 SFT 的“黄金标准答案”！</p>
+  <p>假设同一道题每次独立采样的成功率为 10%，采样 20 次，至少有一次正确的概率约为 <code>1 − 0.9<sup>20</sup> ≈ 87.8%</code>。要把这个概率转化为可用的训练数据，还需要可靠的选择方式。例如，用 Reward Model 对候选排序，或通过数学答案比对与代码单元测试验证结果，再将选中的回答作为下一轮 SFT 的示范。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 218" width="760" height="218" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Rejection Sampling 与迭代 Post-Training 循环流程图">
@@ -489,26 +489,26 @@
     <figcaption><strong>图 27-3　Rejection Sampling 迭代微调循环。</strong>因为只把高分样本留下做标准 SFT，RS 兼具“偏好优化的收益”与“监督学习的稳定性”。在 Llama 3 中，每一轮都会重新从预训练 Base Checkpoint 出发，在累积的 RS 数据与合成数据上做 SFT（随后接 DPO），防止多轮连续微调导致能力退化。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/posttraining_overview.pdf" target="_blank" rel="noopener">查看 Llama 3 论文原图 PDF ↗</a></figcaption>
   </figure>
 
-  <p>为什么 <strong>Llama 2</strong> 与 <strong>Llama 3</strong> 都把 Rejection Sampling 放到如此核心的位置？看看它们的真实工程实践：</p>
+  <p>Llama 2 与 Llama 3 分别如何在迭代训练中使用拒绝采样？</p>
   <ul>
-    <li><strong>Llama 2（2023）</strong>：整个 Post-Training 跨越了 <strong>5 个迭代版本</strong>（<code>RLHF-V1</code> 至 <code>RLHF-V5</code>），将 Rejection Sampling 与 PPO 结合使用。一个非常聪明的省钱技巧是：团队<strong>只在最大的 70B 模型上跑 Rejection Sampling</strong>，然后用 70B 筛出来的高质量回复去微调 7B、13B 等所有小模型——相当于免费完成了一次能力蒸馏。</li>
+    <li><strong>Llama 2（2023）</strong>的五轮后训练（RLHF-V1 至 RLHF-V5）结合了拒绝采样与 PPO。团队在 70B 模型上生成并筛选候选，再用选出的回答微调 7B 和 13B 等较小模型。这样可以复用大模型的采样结果，同时实现知识蒸馏。</li>
     <li><strong>Llama 3 / 3.1（2024）</strong>：延续这一范式，共执行了 <strong>6 轮</strong> Post-Training 循环。每轮对人工标注提示词用最新最优策略采样 <strong><var>K</var> = 10 到 30</strong> 条 Rollout，由 Reward Model 选出最佳回复；在后期轮次还引入 System Prompt 来定向引导回复的语气与格式。随后把 RS 数据与其他合成数据混合，<strong>重新从预训练 Checkpoint</strong> 出发做 SFT（405B 模型学习率 10<sup>−5</sup>，训练 8.5K–9K 步），再接 Direct Preference Optimization (DPO)。</li>
   </ul>
 
   <div class="callout intuition">
-    <div class="callout-title">直观对比：RS 为什么和 PPO/DPO 是绝配，却不能完全替代它们？</div>
-    <p>Rejection Sampling 本质上是一种极其稳健的“离线极值挑选”：它在每轮开始前集中生成一批样本，再直接复用最成熟的 SFT 流水线，没有在线强化学习的内存开销与不稳定风险。但它的短板也同样明显——<strong>它只给模型看“正例”（赢家），却把 <var>K</var> − 1 条“负例”（输家）直接扔掉了</strong>！它既不能显式惩罚模型的常见错误，在 405B 这类顶级大模型上还容易遭遇“自己教自己没有增量”的天花板（Llama 3 报告就明确指出，405B 直接训在自身生成的代码数据上收益甚微，必须借助执行反馈或外部信号）。因此，生产级流水线都会在 SFT 之后，再进入第 29–30 章的 RLHF / DPO，甚至第 32 章的 RLVR。</p>
+    <div class="callout-title">拒绝采样与 PPO、DPO 如何互补？</div>
+    <p>拒绝采样先生成并筛选数据，再复用已有的 SFT 流程。只学习选出的回答时，其余候选之间的偏好和错误信息没有直接进入目标函数。Llama 3 报告还指出，405B 模型直接学习自身生成的代码时，收益有限，需要引入执行反馈或其他外部信号。第 29–30 章和第 32 章将分别讨论 RLHF、DPO 和 RLVR 如何利用这些反馈。</p>
   </div>
 
-  <p>到这里，你可能已经跃跃欲试，想亲手给一个开源 Base Model 做一次 SFT 了。但打开显存账本一看：即便是全量微调一个 7B 模型，仅 BF16 权重、梯度和 AdamW 优化器状态就要吃掉超过 100 GiB 显存，70B 模型更是突破 1,000 GiB！有没有办法在消费级单卡上，只改动不到 1% 的参数就完成高质量 SFT？这就是下一章 <strong>LoRA 与 QLoRA</strong> 要解决的问题。</p>
+  <p>即使示范数量有限，全量微调仍需保存权重、梯度和优化器状态。按每个参数 16 字节估算，7B 模型的静态状态超过 100 GiB，70B 则超过 1 TB。下一章讨论 LoRA 和 QLoRA 如何减少这些开销。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>不改公式，只改数据分布</strong>：SFT 沿用自回归 Cross-Entropy Loss，将 Base Model 从“互联网文档续写模式”切换为“对话与指令遵循模式”。</li>
-      <li><strong>Chat Template 是不可伪造的边界协议</strong>：通过 <code>&lt;|start_header_id|&gt;</code>、<code>&lt;|end_header_id|&gt;</code>、<code>&lt;|eot_id|&gt;</code> 等 Special Tokens 划分角色与交接话筒；训练与推理必须严格一致。</li>
+      <li><strong>SFT</strong>使用结构化指令和示范回答，在自回归交叉熵目标下训练模型遵循指令。</li>
+      <li><strong>Chat Template</strong>用角色标记和结束符区分不同消息。训练与推理的模板应保持一致。</li>
       <li><strong>Response-Only Loss Mask 是核心实现细节</strong>：仅对 <code>assistant</code> 的回答正文<strong>及其结尾的 <code>&lt;|eot_id|&gt;</code></strong> 计算梯度，其余位置设为 <code>ignore_index = -100</code>（但仍保留 Attention 可见性）。</li>
-      <li><strong>质量密度远胜堆砌数量</strong>：FLAN 证明了跨任务指令泛化，InstructGPT（12,725 条）、LIMA（1,000 条）与 Llama 2（27,540 条）共同确立了“少而精”的原则；而在长上下文、工具调用等复杂能力上则需补充高多样性合成数据。</li>
+      <li><strong>数据选择</strong>要同时考虑质量、数量和覆盖范围。FLAN、InstructGPT、LIMA 和 Llama 2 的实验对应不同的任务与基础模型。复杂任务还需补充相应的长文或工具调用样本。</li>
       <li><strong>Rejection Sampling 放大了探索与筛选</strong>：对同一 Prompt 采样 <var>K</var> 次、用 RM 或 Verifier 筛出 Top-1 再回灌 SFT（Llama 2 的 5 个版本、Llama 3 的 6 轮循环），是连接 SFT 与偏好对齐的关键桥梁。</li>
     </ul>
   </section>
@@ -520,12 +520,12 @@
       <div class="q-ans"><strong>能看见。</strong><code>labels = -100</code> 只作用于反向传播阶段的 <code>CrossEntropyLoss</code>，意思是“不计算这些位置上的预测误差与梯度”；而在前向传播中，<code>user</code> 提示词的 Token 依然正常进入 Embedding 与 Transformer 层，并被右侧的 <code>assistant</code> 位置通过 Causal Self-Attention 完整 attend 到（同时梯度也会经由 <code>assistant</code> 位置的注意力权重反传回 <code>user</code> 位置的 K/V 投影计算图里）。真正决定“能不能看见”的是 <code>attention_mask</code>，而不是 <code>labels</code>。</div>
     </details>
     <details>
-      <summary>2. 某位工程师写完 SFT 代码后发现：模型回答质量不错，但每次答完都会一直重复输出或接着自己编造 <code>user</code> 的下一轮提问，直到撞上 <code>max_new_tokens</code>。最可能漏掉了哪一步？</summary>
-      <div class="q-ans">最常见的原因有两个：第一，构造 Loss Mask 时<strong>把 <code>assistant</code> 结尾的 <code>&lt;|eot_id|&gt;</code>（或 <code>&lt;|im_end|&gt;</code>）误设为了 <code>-100</code></strong>，导致模型从未因“输出停止符”获得过正梯度；第二，把序列里的 <code>&lt;|eos|&gt;</code> 兼作 <code>&lt;|pad|&gt;</code> token 后，代码中粗暴地写了一句 <code>labels[labels == tokenizer.pad_token_id] = -100</code>，顺手把所有真正的停止符也全屏蔽掉了！这是 SFT 实战中最隐蔽、最常踩的 Bug 之一。</div>
+      <summary>2. SFT 后的模型能正确回答问题，但回答结束后仍重复输出，或继续生成下一轮 <code>user</code> 的提问，直到达到 <code>max_new_tokens</code> 上限。训练时最可能遗漏了哪一步？</summary>
+      <div class="q-ans">先确认 assistant 的 <code>&lt;|eot_id|&gt;</code> 或 <code>&lt;|im_end|&gt;</code> 参与了损失计算。再检查 EOS 和 PAD 是否共用编号。如果共用，按 <code>labels[labels == tokenizer.pad_token_id] = -100</code> 过滤会同时屏蔽真正的结束符，应根据填充位置和角色区间构造掩码。</div>
     </details>
     <details>
       <summary>3. Llama 3 在 6 轮 Rejection Sampling + SFT 循环中，为什么每一轮都是“从最初的预训练 Base Checkpoint 重新微调”，而不是在上一轮 SFT 好的模型上继续累加训练？</summary>
-      <div class="q-ans">如果在上一轮 SFT 模型上连续微调多次，容易引发三类问题：其一，早期质量较低的样本与多轮重复的样本会被过度记忆（<strong>过拟合与模式坍塌</strong>），输出多样性急剧下降；其二，连续小步更新会让权重逐步漂离预训练表征，加剧<strong>灾难性遗忘</strong>（如通用事实或代码能力退化）；其三，每一轮都会调整数据配比（如新增合成数据或过滤掉旧样本），从干净的 Base Checkpoint 重新训练能保证最终模型只反映当前最新、最干净的数据分布，且超参数（如学习率与步数）完全可控。</div>
+      <div class="q-ans">如果在上一轮 SFT 权重上继续微调，重复样本和较早轮次的低质量样本可能被反复学习，通用知识或代码能力也可能受影响。从同一个预训练 Checkpoint 开始，可以按本轮筛选后的数据和配比重新训练，减小旧数据分布的影响，也便于比较不同轮次。</div>
     </details>
   </div>
 
@@ -610,14 +610,14 @@ labels = input_ids.clone()
 labels[mask == 0] = -100   # PyTorch CrossEntropyLoss 默认 ignore_index=-100
 loss = F.cross_entropy(logits[:, :-1].reshape(-1, V), labels[:, 1:].reshape(-1))`,
     full:
-`# 常见错误 1：整条序列都算 Loss（连 system/user 提问和 Header 一起优化！）
+`# 常见错误 1：整条序列都算 Loss（连 system/user 提问和 Header 一起优化）
 labels = input_ids.clone()  # 未屏蔽任何非助手 Token
 loss = F.cross_entropy(logits[:, :-1].reshape(-1, V), labels[:, 1:].reshape(-1))`,
     no_eot:
-`# 常见错误 2：漏算 assistant 结尾的 <|eot_id|>（或 pad_id == eos_id 被误杀！）
+`# 常见错误 2：漏算 assistant 结尾的 <|eot_id|>（或 pad_id == eos_id 时误过滤）
 labels = input_ids.clone()
 labels[mask == 0] = -100
-labels[labels == tokenizer.eos_token_id] = -100  # ← 灾难：把停止符也屏蔽了！`
+labels[labels == tokenizer.eos_token_id] = -100  # 此处同时屏蔽了结束符`
   };
 
   let mode = 'standard';
@@ -671,36 +671,36 @@ labels[labels == tokenizer.eos_token_id] = -100  # ← 灾难：把停止符也�
     const k = tok.kind;
     if (k === 'asst_eot') {
       if (m === 1) {
-        return '【关键必算！】这是 Assistant 本轮回答的结束符。在位置 t−1（看到“。”）时，logits[t−1] 被训练去给 <|eot_id|> 赋高概率。没有这一步，模型根本不知道说完这句话就该停嘴并把控制权交还给用户。';
+        return '这是 assistant 回答的结束符。将它计入损失，可以让模型根据上一位置的输出学习在“巴黎。”之后生成 <|eot_id|>。';
       }
-      return '【严重 Bug！】你把 Assistant 的 <|eot_id|> 设成了 -100！整个训练过程中，模型从未因“输出停止符”收到过任何正梯度。上线推理时，它答完“巴黎。”后不会停下，而是继续胡言乱语、重复内容或自己接着写下一轮 user 提问。';
+      return '这里把 assistant 的 <|eot_id|> 设为 -100，模型缺少对结束符的直接监督，可能在回答后继续重复内容或生成下一轮提问。';
     }
     if (k === 'asst_body') {
       return '属于 Assistant 的理想回答正文（m_t = 1）。它由前文所有 Token（包括 System 与 User 提示词）共同预测，并直接反向传播梯度更新模型参数。';
     }
     if (k === 'asst_hdr') {
       if (m === 0) {
-        return '推理时，“<|start_header_id|>assistant<|end_header_id|>”是由推理引擎在喂入 Prompt 时自动拼接好（generation prompt）的，用来触发模型开口。模型不需要自己生成这段 Header，因此设为 -100。';
+        return '推理引擎通常会在输入末尾加入 <|start_header_id|>assistant<|end_header_id|>，标记回答开始。该 Header 由模板提供，本例中的标签设为 -100。';
       }
-      return '【冗余/风险】Full Sequence 模式下连 Assistant Header 也算了 Loss。虽然能学到固定模板，但这属于推理时外部注入的前缀，算 Loss 只会白白稀释正文的梯度信号。';
+      return 'Full Sequence 模式也会计算 assistant Header 的损失。因此，回答正文在所有计分位置中的占比降低。';
     }
     if (k === 'usr_eot' || k === 'sys_eot') {
       if (m === 0) {
-        return '虽然它也是 <|eot_id|>（ID 同样是 128009），但它结束的是 System/User 的发言，由外部程序拼接，不是模型生成的！所以必须设为 -100——可见不能简单按 token_id 过滤，必须按角色区间切片。';
+        return '同样的 <|eot_id|>（ID 128009）在这里表示 system 或 user 发言结束，由程序添加。本例根据角色区间将它标记为 -100。';
       }
-      return '【不该算 Loss】这是 System/User 段落的结束符。如果让模型去预测用户什么时候说完，等于在强迫模型拟合用户输入分布。';
+      return '这是 system 或 user 段落的结束符。计算它的损失会让模型同时学习输入消息的结束位置。';
     }
     if (k === 'usr_hdr' || k === 'sys_hdr') {
       if (m === 0) {
-        return '角色边界 Header 负责告诉 Transformer 接下来是谁在说话。屏蔽它的 Loss 后，它依然能通过 Causal Attention 被后续回答完整看见，却不会浪费梯度。';
+        return 'Header 标明接下来的角色。即使不计算这个位置的损失，后续回答仍可通过因果注意力访问它。';
       }
-      return '【高风险】在上一轮结束符之后强行训练模型预测 <|start_header_id|>user，很容易诱发模型在答完题后“自问自答”，自己替用户继续往下聊。';
+      return '让模型在上一轮结束后预测 <|start_header_id|>user，会使它同时学习生成用户提问。';
     }
     // sys_body or usr_body
     if (m === 0) {
-      return '这是输入的提示词/提问正文（m_t = 0）。屏蔽梯度≠看不见！在预测后面的“巴黎。”和“埃菲尔铁塔”时，模型依然完整 attend 到这里；屏蔽它只是为了不把容量浪费在“学用户怎么提问”上。';
+      return '这是提示词正文（m_t = 0）。该位置不直接计入损失，但预测“巴黎。”或“埃菲尔铁塔”时仍可通过注意力使用这里的信息。';
     }
-    return '【梯度稀释】你正在惩罚模型“没猜中用户的提问”！在这段短对话里就有大量提问 Token，若换成 3,000 Token 的 RAG 文档 + 50 Token 回答，真正关键的回答梯度会被稀释几十倍。';
+    return '当前把用户提问也作为预测目标。若输入有 3,000 个 Token、回答有 50 个，按全序列平均时，回答只占计分位置的约 1.6%。';
   }
 
   function renderInspector() {
@@ -747,7 +747,7 @@ labels[labels == tokenizer.eos_token_id] = -100  # ← 灾难：把停止符也�
       elRisk.textContent = '⚠ 梯度被提问稀释';
       elRiskCard.classList.add('warn');
     } else {
-      elRisk.textContent = '⚠ 推理无法停止！';
+      elRisk.textContent = '未监督回答结束符';
       elRiskCard.classList.add('warn');
     }
 

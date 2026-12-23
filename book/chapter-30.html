@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 30 章　离线与在线偏好优化：DPO 及其分布偏移陷阱 · 从 GPT-2 到前沿 LLM</title>
+<title>第 30 章　DPO、在线偏好优化与分布偏移 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c30-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
@@ -63,9 +63,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 06 篇 · 第 30 章</div>
-    <h1>离线与在线偏好优化：DPO 及其分布偏移陷阱</h1>
-    <p class="lead-q"><strong>核心问题：</strong>PPO 要塞 4 个模型进显存太折腾了，能不能直接把偏好对变成一个简单 Loss？</p>
-    <p class="ch-intro">上一章的 RLHF-PPO 效果惊人，代价却非常沉重：四模型同框、Rollout 吞吐慢、Critic 训练脆弱。2023 年提出的 Direct Preference Optimization (DPO) 堪称后训练史上最优雅的论文之一——它只用四行代数变换，就证明你可以跳过 Reward Model 与 PPO，直接把“好/坏回答”的对数概率差写成一个监督式 Loss。但硬币的另一面很快暴露：离线 DPO 暗藏<strong>概率同步塌缩</strong>与<strong>分布偏移</strong>两大陷阱。</p>
+    <h1>DPO、在线偏好优化与分布偏移</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何直接用成对的偏好数据训练模型？当模型生成的回答与训练样本差异增大时会怎样？</p>
+    <p class="ch-intro">上一章的 RLHF-PPO 先训练奖励模型，再通过在线采样更新策略。直接偏好优化（Direct Preference Optimization，DPO）把偏好对中两份回答的对数概率写进一个监督式目标。本章推导这个目标，再用三个候选回答说明为什么损失下降时，受偏好回答的概率也可能下降。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 29 章 RLHF 与 PPO</b></span>
@@ -74,9 +74,9 @@
     </div>
   </div>
 
-  <p>回顾第 29 章，PPO 之所以复杂，本质上是“先拿偏好对拟合一个显式奖励函数 <code>r<sub>φ</sub>(x, y)</code>，再用在线采样去最大化带 KL 约束的 <code>r<sub>φ</sub></code>”。Rafailov 等人（2023）提出了一个反直觉的问题：既然带 KL 约束的 RL 目标已经存在<strong>唯一理论最优解 <code>π*</code></strong>，能不能直接把 <code>r(x, y)</code> 反解成 <code>π*</code> 的函数，然后代回 Bradley-Terry 损失里，让语言模型<strong>自己充当自己的 Reward Model</strong>？</p>
+  <p>回顾第 29 章，PPO 优化的是带 KL 约束的预期奖励。Rafailov 等人（2023）从这一目标的理论最优策略出发，用策略与参考模型的概率比表示奖励，再代入偏好模型。这样就可以直接利用偏好对更新语言模型。</p>
 
-  <h2 id="s1"><span class="sec-tag">30.1</span>DPO 的推导直觉：从 KL-RL 到闭式解</h2>
+  <h2 id="s1"><span class="sec-tag">30.1</span>从 KL 正则化目标推导 DPO</h2>
 
   <p><strong>第一步：写出带 KL Penalty 的 RL 优化目标。</strong>给定冻结的参考模型 <code>π<sub>ref</sub></code>（通常是 SFT 模型）与任意奖励函数 <code>r(x, y)</code>，我们希望最大化：</p>
 
@@ -85,7 +85,7 @@
     <span class="frac"><span>π(<var>y</var> | <var>x</var>)</span><span>π<sub>ref</sub>(<var>y</var> | <var>x</var>)</span></span> ]
   </div>
 
-  <p><strong>第二步：配凑成 KL 散度，得到闭式最优解。</strong>把 <code>−β</code> 提到括号外，引入归一化配分函数 <code>Z(x) = ∑<sub>y</sub> π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>，并定义一个合法的概率分布 <code>π*(y | x) = (1 / Z(x)) π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>。经过一次恒等变形，上式恰好等于 <code>−β D<sub>KL</sub>(π(·|x) ∥ π*(·|x)) + β log Z(x)</code>。由于 KL 散度恒非负且仅在 <code>π = π*</code> 时取 0，而 <code>Z(x)</code> 与 <code>π</code> 无关，我们立刻拿到了<strong>精确的唯一最优策略</strong>：</p>
+  <p><strong>第二步：配凑成 KL 散度，得到闭式最优解。</strong>把 <code>−β</code> 提到括号外，引入归一化配分函数 <code>Z(x) = ∑<sub>y</sub> π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>，并定义一个合法的概率分布 <code>π*(y | x) = (1 / Z(x)) π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>。经过一次恒等变形，上式恰好等于 <code>−β D<sub>KL</sub>(π(·|x) ∥ π*(·|x)) + β log Z(x)</code>。由于 KL 散度恒非负且仅在 <code>π = π*</code> 时取 0，而 <code>Z(x)</code> 与 <code>π</code> 无关，可以得到以下<strong>最优策略</strong>。</p>
 
   <div class="eq">
     π*(<var>y</var> | <var>x</var>) =
@@ -103,7 +103,7 @@
     <span class="eq-note">青色项被称为<strong>隐式奖励（implicit reward）</strong> <var>r̂</var>(<var>x</var>, <var>y</var>)；陶土色项 <var>β log Z</var>(<var>x</var>) 只依赖 Prompt <var>x</var>，与具体回答 <var>y</var> 无关。</span>
   </div>
 
-  <p><strong>第四步：代回 Bradley-Terry 模型，消掉 <code>Z(x)</code>。</strong>在同一 Prompt <code>x</code> 下比较胜出回答 <code>y<sub>w</sub></code> 与落败回答 <code>y<sub>l</sub></code> 时，两个 <code>β log Z(x)</code> <strong>一正一负完美抵消</strong>！用参数化策略 <code>π<sub>θ</sub></code> 替换 <code>π*</code>，就得到了最终的 DPO 损失函数：</p>
+  <p><strong>第四步：代回 Bradley-Terry 模型，消掉 <code>Z(x)</code>。</strong>在同一 Prompt <code>x</code> 下比较胜出回答 <code>y<sub>w</sub></code> 与落败回答 <code>y<sub>l</sub></code> 时，两个 <code>β log Z(x)</code> <strong>相互抵消</strong>。用参数化策略 <code>π<sub>θ</sub></code> 替换 <code>π*</code>，得到 DPO 损失函数：</p>
 
   <div class="eq">
     <var>L</var><sub>DPO</sub>(θ) = −𝔼<sub>(<var>x</var>, <var>y</var><sub>w</sub>, <var>y</var><sub>l</sub>)∼<var>D</var></sub>
@@ -113,16 +113,16 @@
     <big>)</big> <big>]</big>
   </div>
 
-  <p>再对 <code>θ</code> 求一次梯度，你会立刻爱上它的物理含义：记隐式奖励 <code>r̂<sub>θ</sub>(x, y) = β log(π<sub>θ</sub>(y|x) / π<sub>ref</sub>(y|x))</code>，则</p>
+  <p>对 <code>θ</code> 求导可以看出每个样本的更新权重。记隐式奖励 <code>r̂<sub>θ</sub>(x, y) = β log(π<sub>θ</sub>(y|x) / π<sub>ref</sub>(y|x))</code>，则</p>
 
   <div class="eq">
     ∇<sub>θ</sub> <var>L</var><sub>DPO</sub>(θ) = −β 𝔼
     <big>[</big> <span class="hl-w">σ( <var>r̂</var><sub>θ</sub>(<var>x</var>, <var>y</var><sub>l</sub>) − <var>r̂</var><sub>θ</sub>(<var>x</var>, <var>y</var><sub>w</sub>) )</span>
     · <big>(</big> ∇<sub>θ</sub> log π<sub>θ</sub>(<var>y</var><sub>w</sub> | <var>x</var>) − ∇<sub>θ</sub> log π<sub>θ</sub>(<var>y</var><sub>l</sub> | <var>x</var>) <big>)</big> <big>]</big>
-    <span class="eq-note">拉高 <var>y</var><sub>w</sub> 概率、压低 <var>y</var><sub>l</sub> 概率；前面的 Sigmoid 权重在“当前隐式奖励把好坏判反了”时自动接近 1（重拳纠错），判对且拉得很开时自动趋近 0。</span>
+    <span class="eq-note">更新方向有利于提高偏好回答 <var>y</var><sub>w</sub> 的相对概率，降低另一回答 <var>y</var><sub>l</sub> 的相对概率。当非偏好回答的隐式奖励明显更高时，Sigmoid 权重接近 1。当偏好回答的隐式奖励明显更高时，权重接近 0。</span>
   </div>
 
-  <p>工程收益立竿见影：训练循环里不再有 Reward Model，不再有 Critic，也不再有慢如蜗牛的在线 Rollout。以 7B 模型 BF16 + AdamW 静态显存为例，DPO 从 PPO 的 <strong>252 GB</strong>（4 个模型）直接腰斩到 <strong>126 GB</strong>（仅 112 GB 可训练 <code>π<sub>θ</sub></code> + 14 GB 冻结 <code>π<sub>ref</sub></code>）；若是纯静态数据集，甚至可以提前离线算好所有样本的 <code>log π<sub>ref</sub>(y|x)</code> 存盘，训练时只需放 <strong>1 个模型（112 GB）</strong>！</p>
+  <p>在静态偏好数据集上训练 DPO 时，无需单独训练奖励模型和 Critic，也不用在每次更新时进行在线 Rollout。按上一章四个 7B 模型的估算，PPO 的静态状态为 252 GB。DPO 需要 112 GB 的可训练策略状态与 14 GB 的冻结参考权重，合计 126 GB。若提前保存参考模型的对数概率，训练时只需常驻约 112 GB 的策略状态。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 740 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 四模型在线流程与 DPO 两模型离线流程对比图">
@@ -170,14 +170,14 @@
       <text x="605" y="169" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">单行 −log σ(r̂_w − r̂_l) 更新</text>
       <text x="605" y="183" text-anchor="middle" font-size="9.5" fill="#eaf2ee">仅更新 Actor π_θ</text>
     </svg>
-    <figcaption><strong>图 30.1　PPO 与 DPO 的架构与显存对比。</strong>DPO 用一次闭式反解消掉了显式 RM、Critic 价值网络和在线自回归采样，把偏好对齐简化成类似 SFT 的单阶段前向-反向传播。</figcaption>
+    <figcaption><strong>图 30.1　PPO 和 DPO 的训练流程与静态显存。</strong>DPO 通过最优策略反解奖励，直接对偏好对做前向与反向计算。图中的显存估算不包含激活与运行时缓冲区。</figcaption>
   </figure>
 
-  <h2 id="s2"><span class="sec-tag">30.2</span>为什么好/坏回答的概率会“一起下降”？</h2>
+  <h2 id="s2"><span class="sec-tag">30.2</span>为什么两份回答的概率可能同时下降？</h2>
 
-  <p>既然 DPO 这么简洁，为什么很多人跑完 DPO 后却发现：训练曲线上 Loss 一路漂亮下降、<code>r̂<sub>w</sub> − r̂<sub>l</sub></code> 越拉越大，打开日志一看，<strong><code>log π<sub>θ</sub>(y<sub>w</sub>|x)</code> 和 <code>log π<sub>θ</sub>(y<sub>l</sub>|x)</code> 竟然同时在往下掉</strong>？</p>
+  <p>训练日志有时会显示 DPO Loss 下降、隐式奖励差增大，但两份回答的对数概率都在降低。如何解释这组看似矛盾的指标？</p>
 
-  <p>把 DPO 括号里的对数差重写一下，真相瞬间大白：</p>
+  <p>将损失中的对数差改写成概率比，就能看出目标函数直接约束的量。</p>
 
   <div class="eq">
     Δ = log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>w</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>w</sub>)</span></span>
@@ -186,24 +186,24 @@
     − log <span class="frac"><span>π<sub>ref</sub>(<var>y</var><sub>w</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>l</sub>)</span></span>
   </div>
 
-  <p>DPO <strong>只在乎相对比值 <code>π<sub>θ</sub>(y<sub>w</sub>) / π<sub>θ</sub>(y<sub>l</sub>)</code></strong>，从未约束 <code>π<sub>θ</sub>(y<sub>w</sub>)</code> 本身的绝对大小！只要坏回答的概率掉得比好回答更快，Loss 就会疯狂奖励模型。<strong>来算一个经典的三候选反例</strong>（设词句空间只有 3 个回答：好回答 <code>y<sub>w</sub></code>、坏回答 <code>y<sub>l</sub></code>、标注者从未见过的怪异第三种/乱码 <code>y<sub>ood</sub></code>，取 <code>π<sub>ref</sub> = [0.50, 0.40, 0.10]</code>、<code>β = 0.20</code>）：</p>
+  <p>参考模型固定时，DPO 直接优化<strong>受偏好回答与另一份回答的概率比</strong>。如果后者的概率下降得更快，即使前者的绝对概率也下降，损失仍可降低。假设只有三个候选 y<sub>w</sub>、y<sub>l</sub> 和未参与比较的 y<sub>ood</sub>。取 <code>π<sub>ref</sub> = [0.50, 0.40, 0.10]</code>，β = 0.20，比较三种情况。</p>
 
   <ul>
     <li><strong>初始状态 <code>(0.50, 0.40, 0.10)</code>：</strong><code>Δ = 0</code>，<code>L<sub>DPO</sub> = −ln σ(0) = ln 2 ≈ 0.693</code>，好回答 Perplexity <code>1 / π(y<sub>w</sub>) = 2.00</code>。</li>
     <li><strong>理想提升 <code>(0.85, 0.10, 0.05)</code>：</strong><code>Δ = ln(1.7) − ln(0.25) ≈ 1.917</code>，<code>βΔ ≈ 0.383</code>，<code>L<sub>DPO</sub> ≈ 0.520</code>，<code>y<sub>w</sub></code> 稳居第一。</li>
-    <li><strong>经典塌缩 <code>(0.20, 0.01, 0.79)</code>：</strong><code>ln(0.20/0.50) ≈ −0.916</code>，<code>ln(0.01/0.40) ≈ −3.689</code>，两者相减 <code>Δ = ln 16 ≈ +2.773</code>，<code>βΔ ≈ +0.555</code>，<strong><code>L<sub>DPO</sub> ≈ 0.454</code></strong>！Loss 比初始直降 <strong>34.5%</strong>，甚至比“理想提升”的 <code>0.520</code> 还低，但此时 <code>π(y<sub>w</sub>)</code> 已腰斩至 0.20（Perplexity 升至 5.00），模型 Decode 时 <strong>79% 的概率会吐出乱码 <code>y<sub>ood</sub></code></strong>！</li>
+    <li><strong>两者同时下降 (0.20, 0.01, 0.79)。</strong>ln(0.20/0.50) ≈ −0.916，ln(0.01/0.40) ≈ −3.689，因此 Δ = ln 16 ≈ 2.773，βΔ ≈ 0.555，L<sub>DPO</sub> ≈ 0.454。损失比初始值低约 34.5%，也低于上一组的 0.520。但 y<sub>w</sub> 的概率已降至 0.20，概率最高的是没有参加偏好比较的第三个回答（0.79）。</li>
   </ul>
 
-  <p>在真实 LLM 里，梯度下降恰恰很容易滑向这种塌缩。原因有二：其一，在十几万词表的 Softmax 上，“把 <code>y<sub>l</sub></code> 的 Logit 往下压、让概率溢出到其余十几万个词上”，比“精准把概率集中到唯一的 <code>y<sub>w</sub></code> 上”阻力小得多；其二，在数学、代码或人工改写数据里，<code>y<sub>w</sub></code> 与 <code>y<sub>l</sub></code> 往往共享大段相同前缀（编辑距离很小），梯度 <code>∇log π(y<sub>w</sub>) − ∇log π(y<sub>l</sub>)</code> 在共享 Token 上彼此打架，顺手把整个合理句式的概率质量挤给了未见过的怪异续写。</p>
+  <p>语言模型的候选空间远大于三个回答。降低 y<sub>l</sub> 的概率后，增加的概率质量可能分散到许多未参与比较的序列。数学、代码和人工编辑的回答还常共享较长前缀。计算 ∇log π(y<sub>w</sub>) − ∇log π(y<sub>l</sub>) 时，相同前缀上的梯度项会相互抵消，更新信号主要来自两份回答出现差异之后的位置。</p>
 
   <section class="widget" id="c30-demo1">
     <span class="widget-kicker">交互演示 · 30.2</span>
-    <h3>DPO 概率塌缩反例演示</h3>
-    <p class="widget-desc">固定参考分布 π<sub>ref</sub> = [0.50, 0.40, 0.10]（竖线 <code>ref</code>）。拖动 π(<var>y</var><sub>w</sub>) 与 π(<var>y</var><sub>l</sub>)，剩余概率自动归入未知第三种/乱码 <var>y</var><sub>ood</sub> = 1 − π<sub>w</sub> − π<sub>l</sub>。先点三个预设感受反差，再手动调大/调小 β。</p>
+    <h3>用三个候选比较 DPO 损失与回答概率</h3>
+    <p class="widget-desc">参考分布固定为 [0.50, 0.40, 0.10]，以竖线 ref 标出。拖动前两个候选的概率，剩余部分自动分配给第三个候选。依次选择三种预设，再改变 β，比较损失和受偏好回答的概率。</p>
     <div class="c30-presets">
       <button type="button" class="btn-w is-active" id="c30-p-init">初始状态 (0.50, 0.40, 0.10)</button>
       <button type="button" class="btn-w" id="c30-p-good">理想提升 (0.85, 0.10, 0.05)</button>
-      <button type="button" class="btn-w" id="c30-p-bad">经典塌缩反例 (0.20, 0.01, 0.79)</button>
+      <button type="button" class="btn-w" id="c30-p-bad">概率同时下降 (0.20, 0.01, 0.79)</button>
     </div>
     <div class="widget-controls">
       <label>
@@ -245,10 +245,10 @@
       <div class="stat-card" id="c30-card-ppl"><small>PPL(<var>y</var><sub>w</sub>) = 1 / π<sub>w</sub></small><strong id="c30-st-ppl">2.00</strong></div>
       <div class="stat-card"><small>加 0.2×NLL 后总 Loss</small><strong id="c30-st-nll">0.832</strong></div>
     </div>
-    <p class="widget-note" id="c30-note">观察右下角：在经典塌缩反例中，纯 L<sub>DPO</sub> 从 0.693 暴跌到 0.454，但加上 0.2 × (−ln π<sub>w</sub>) 正则项后会被显著拉高，从而抑制好回答概率下滑。</p>
+    <p class="widget-note" id="c30-note">在第三种预设中，DPO 损失由 0.693 降到 0.454。加入 0.2 × (−ln π<sub>w</sub>) 后，受偏好回答的概率越低，额外的惩罚就越大。</p>
   </section>
 
-  <p>最直接的工程止血药，就是在 <code>L<sub>DPO</sub></code> 上叠加一项针对胜出回答的 <strong>Negative Log-Likelihood (NLL) 正则损失</strong>（类似 SFT 锚点），并在损失中掩码掉 <code>y<sub>w</sub></code> 与 <code>y<sub>l</sub></code> 共有的特殊格式 Token（如对话角色 header 与终止符）。下面是完整的 PyTorch 核心实现（注意张量形状与长度归一化）：</p>
+  <p>一种缓解方法是在 DPO 目标上加入受偏好回答的<strong>负对数似然（NLL）</strong>作为正则项。对于两份回答都包含的角色 Header 和结束符，还可以在偏好损失中屏蔽这些格式 Token。下面的 PyTorch 示例展示了损失掩码与长度归一化的处理。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · DPO + NLL Loss</span><button type="button" class="code-copy">复制</button></div>
@@ -277,27 +277,27 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
 
   <h2 id="s3"><span class="sec-tag">30.3</span>离线（Off-Policy）的分布偏移</h2>
 
-  <p>概率塌缩暴露的其实是更深层的结构问题：<strong>标准 DPO 是彻底离线（Off-Policy）的</strong>。训练集里的 <code>(x, y<sub>w</sub>, y<sub>l</sub>)</code> 是由某个旧策略 <code>π<sub>data</sub></code> 提前采样并固定下来的。只要梯度更新推进几百步，当前策略 <code>π<sub>θ</sub></code> 的实际生成分布就会漂离 <code>π<sub>data</sub></code>——上面反例里那个“79% 概率的 <code>y<sub>ood</sub></code>”，在真实对话里就是新策略自己发明出来的全新废话、循环复读或花式幻觉。</p>
+  <p>标准离线 DPO 使用固定的偏好数据。随着参数更新，当前策略产生的回答可能逐渐偏离采集数据时的分布。例如，上例中概率升至 79% 的第三个回答，在实际对话里可能对应新出现的重复、事实错误或格式异常。若数据集中没有这类样本，训练目标就缺少直接的比较信号。</p>
 
-  <p>对比一下在线的 PPO 与离线的 DPO：</p>
+  <p>可以从生成样本的来源比较 PPO 和离线 DPO。</p>
 
   <ul>
-    <li><strong>PPO（On-Policy）：</strong>每轮都让<strong>当下最新的 <code>π<sub>θ</sub></code></strong> 亲自开口说话（Rollout）。只要 <code>π<sub>θ</sub></code> 学会了一个新的糟糕套路 <code>y<sub>new</sub></code>，RM 立刻会给它打低分，PPO 在同一轮就把它按回土里。</li>
-    <li><strong>Offline DPO（Off-Policy）：</strong>不管 <code>π<sub>θ</sub></code> 现在变成什么样，训练器永远只拿几周前旧模型犯过的老错 <code>y<sub>l</sub></code> 来敲打它。对于 <code>π<sub>θ</sub></code> 新冒出来的坏习惯，静态数据集里压根没有这条样本，梯度一片盲区。</li>
+    <li><strong>PPO（On-Policy）</strong>根据当前策略采样，再用 RM 评价新回答。如果 RM 能识别新出现的错误，就可以在本轮更新中提供负向信号。</li>
+    <li><strong>离线 DPO（Off-Policy）</strong>反复使用既有的偏好对。如果策略出现了采样时尚未观察到的行为，需要补充数据才能直接对它进行比较。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">实战避坑 · 千万别只盯着 DPO 验证集 Loss 选 Checkpoint！</div>
-    <p>由于概率塌缩与分布偏移，DPO 验证集 Loss 经常一路单调下降，而真实人工胜率却在中途达到峰值后拐头向下。训练 DPO 时至少要同时盯紧四条曲线：<code>log π(y<sub>w</sub>)</code>（是否持续下跌）、<code>log π(y<sub>l</sub>)</code>（是否崩向负无穷）、隐式奖励差 <code>margin</code> 与偏序准确率，以及<strong>定期做真实 Decode 采样</strong>，用独立 RM 或基准（如指令遵循）评估胜率。此外，若偏好对中的 <code>y<sub>w</sub></code> 来自更强的外部模型、与 <code>π<sub>ref</sub></code> 分布相差很远，通常应先在 <code>y<sub>w</sub></code> 上做少量 SFT 热身，再启动 DPO。</p>
+    <div class="callout-title">选择 DPO Checkpoint 时还应检查哪些指标？</div>
+    <p>验证集损失下降与人工胜率提高未必同步。可以分别跟踪两类回答的对数概率、隐式奖励差和偏好排序准确率，并定期用当前策略生成新样本，由独立 RM 或指令遵循基准评估。若受偏好回答来自更强的外部模型，且与参考模型的输出差异较大，可以先用这些回答进行短期 SFT。</p>
   </div>
 
-  <p>顺带一提，<strong>Llama 3</strong> 论文记录了一个非常隐蔽的 DPO 对比损失 bug：他们在多消息对话模板里加入了特殊的 header 和终止符 Token，这些格式 Token 同时出现在 <code>y<sub>w</sub></code> 和 <code>y<sub>l</sub></code> 的一模一样的位置上，导致 DPO 既要拉高又要压低同一个 Token 的概率，结果模型出现<strong>尾部死循环复读</strong>或<strong>说到一半突然吐出终止符</strong>。把所有格式 Token 从 DPO 损失中 mask 掉后（即上方代码中 <code>mask = 0</code>），异常彻底消失。</p>
+  <p>Llama 3 报告还讨论了多轮对话中的格式 Token。若把角色 Header 和结束标记纳入偏好比较，模型可能出现重复生成或提前结束。团队在 DPO 损失中屏蔽了这些格式位置（上例的 mask = 0），以减少这类问题。</p>
 
-  <h2 id="s4"><span class="sec-tag">30.4</span>Iterative DPO 与两阶段工业界实践</h2>
+  <h2 id="s4"><span class="sec-tag">30.4</span>Iterative DPO 与分阶段偏好优化</h2>
 
-  <p>既然“完全在线的 PPO 太重、完全离线的 DPO 易漂移”，工业界在 2024 年迅速收敛到一条折中而高效的黄金路线：<strong>把静态 DPO 放进多轮“重新采样—重新打分—重新训练”的准在线循环（Iterative DPO）</strong>，甚至直接与新一代无 Critic 在线 RL 串联。</p>
+  <p>可以在两轮离线 DPO 之间，用更新后的策略重新生成候选并收集偏好，再用新数据训练下一轮。这样既能复用离线训练流程，也能减小样本与当前策略之间的分布差异。</p>
 
-  <p><strong>案例一：Llama 3 / 3.1（6 轮 Iterative DPO）。</strong>Meta 明确比较了 PPO 与 DPO，发现对于 405B 级别的超大模型，DPO 所需算力更少，而且效果更好——尤其在 <strong>IFEval</strong> 等精确指令遵循基准上优势明显。但请特别注意一个常见误解：<strong>Llama 3 并没有抛弃 Reward Model！</strong>它在每一轮都会用<strong>截至当前全部历史偏好数据</strong>训练一个强力 RM（移除了 Llama 2 的 margin 项，因为数据扩大后收益递减；且部分样本由标注员对胜出回复二次润色，形成 <code>edited &gt; chosen &gt; rejected</code> 三元组），用 RM 驱动 <strong>Rejection Sampling</strong>（每题采样 <code>K = 10..30</code> 份取最优）与数据质量过滤来构造 SFT 数据；而在随后的 DPO 阶段，<strong>只喂入最新一轮最强模型采集到的偏好批次</strong>（并只保留 <em>significantly better</em> 与 <em>better</em>），让数据紧贴当前策略分布！具体超参上，Llama 3 采用 <code>lr = 10<sup>−5</sup></code>、<code>β = 0.1</code>、掩码格式 Token，并在胜出序列上叠加权重 <strong><code>0.2×</code> 的 NLL 损失</strong>，在每个阶段末尾还会对不同数据配比与超参的 Checkpoint 做 <strong>Model Averaging</strong>（权重平均）。整个 RM → SFT → DPO 闭环共迭代了 <strong>6 轮</strong>。</p>
+  <p><strong>Llama 3 / 3.1 的六轮迭代。</strong>Meta 在 405B 模型上比较 PPO 与 DPO，报告 DPO 所需算力较少，在 IFEval 等评测中表现较好。每轮用累计偏好数据训练 RM，去掉 Llama 2 的间隔项，部分样本包含 edited &gt; chosen &gt; rejected 三档排序。RM 负责筛选合成数据，并从每题 10–30 份回答中选出 SFT 样本。DPO 只用最新一轮采集的偏好批次，保留 significantly better 和 better 两档。学习率设为 10⁻⁵，β = 0.1，屏蔽格式 Token，并对受偏好回答加入系数为 0.2 的 NLL。各阶段结束后，还会对不同配置得到的 Checkpoint 做权重平均。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 740 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Llama 3 六轮 Iterative DPO 后训练闭环示意图">
@@ -344,25 +344,25 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
       <rect x="332" y="166" width="190" height="22" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
       <text x="427" y="181" text-anchor="middle" font-size="10" font-weight="600" fill="#a64624">部署最新模型采样并收集新偏好对</text>
     </svg>
-    <figcaption><strong>图 30.2　Llama 3 的 Iterative DPO 后训练闭环示意图。</strong>关键在于“数据新鲜度分工”：RM 吃全量历史数据以追求泛化，DPO 只吃最新批次以贴近 on-policy；同时用掩码格式 Token 与 <code>0.2×</code> NLL 损失锁死 DPO 的稳定性。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/posttraining_overview.pdf" target="_blank" rel="noopener">查看论文原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 30.2　Llama 3 的迭代式后训练。</strong>RM 用历史偏好数据训练，DPO 使用最近一轮的样本。格式掩码和 0.2 倍 NLL 分别用于减少格式异常和约束受偏好回答的概率。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/posttraining_overview.pdf" target="_blank" rel="noopener">查看论文原图 PDF ↗</a></figcaption>
   </figure>
 
-  <p><strong>案例二：Qwen2.5（Offline DPO + Online RL 两阶段）。</strong>如果再把“迭代间隔”缩短到每一个 batch，就变成了完全的 <strong>Online DPO</strong>（每步由 <code>π<sub>θ</sub></code> 现场采样两条回复并由 RM 现场判胜负）或在线策略梯度。Qwen2.5（2024）展示了非常清晰的<strong>两阶段 RL 配方</strong>：</p>
+  <p><strong>Qwen2.5 的两阶段方案。</strong>若每个批次都按当前策略采样并重新评分，就可以进行 Online DPO 或在线策略梯度训练。Qwen2.5（2024）先用静态偏好对训练，再转向在线强化学习。</p>
 
   <ol>
-    <li><strong>阶段一：Offline RL（DPO）——主攻客观有标准答案的领域。</strong>在数学、代码、指令遵循与逻辑推理上，传统 RM 很难精准评判对错。Qwen2.5 让 SFT 模型重新采样，复用执行反馈（单元测试）与答案匹配来自动筛选正负例，再辅以人工与自动复核，构造约 <strong>15 万对</strong>偏好数据，用 Online Merging Optimizer 以 <code>lr = 7×10<sup>−7</sup></code> 跑 <strong>1 个 epoch</strong> 的 DPO。</li>
-    <li><strong>阶段二：Online RL（GRPO）——主攻全面偏好与在线探索。</strong>先按六大准则（真实性、有帮助性、简洁性、相关性、无害性、去偏见）训练多维 RM，随后采用 <strong>Group Relative Policy Optimization (GRPO)</strong> 做在线 RL：每道题现场采样 <strong>8 个回答</strong>（全局 batch size 2048），并优先训练 RM 分数<strong>方差更大</strong>的题目（说明模型在该题上好坏分化明显，学习信号最强）。</li>
+    <li><strong>第一阶段使用离线 DPO。</strong>在数学、代码、指令遵循和逻辑推理任务中，团队用 SFT 模型重新采样，通过单元测试或答案匹配筛选候选，再结合人工与自动复核构造约 15 万对偏好数据。使用 Online Merging Optimizer，学习率为 7×10⁻⁷，共训练 1 个 Epoch。</li>
+    <li><strong>第二阶段使用在线 GRPO。</strong>团队按真实性、有帮助性、简洁性、相关性、无害性和去偏见六项准则训练多维 RM。GRPO 每题采样 8 个回答，全局批大小为 2048。优先选择组内奖励方差较大的问题，以获得更明显的相对偏好信号。</li>
   </ol>
 
-  <h2 id="s5"><span class="sec-tag">30.5</span>第 06 篇总产出：Post-Training 演化总对照</h2>
+  <h2 id="s5"><span class="sec-tag">30.5</span>第 06 篇后训练方法对比</h2>
 
-  <p>到此，第 06 篇后训练的核心路线全部拼齐。让我们把<strong>同一条真实提问与候选回答</strong>塞进五种范式里，横向看清它们的数据形态、梯度来源、显存开销与核心失效模式：</p>
+  <p>下面用同一道 Python 题比较五种训练方法，分别关注样本形式、梯度来源、显存需求和常见局限。</p>
 
   <div class="c30-cap-box">
     <p><strong>统一 Prompt <code>x</code>：</strong>“Python 里把列表去重并保持原顺序，最简洁怎么写？”</p>
     <p><strong>胜出回答 <code>y<sub>w</sub></code>：</strong><code>list(dict.fromkeys(lst))</code>（Python 3.7+ 字典保序，时间复杂度 <code>O(n)</code>）。</p>
     <p><strong>落败回答 <code>y<sub>l</sub></code>：</strong><code>list(set(lst))</code>（集合不保序，结果错误）。</p>
-    <p><strong>在线新采样 <code>y<sub>new</sub></code>：</strong>当前策略临时吐出的冗余双层循环，或误写为 <code>sorted(set(lst))</code>。</p>
+    <p><strong>在线新采样 <code>y<sub>new</sub></code>：</strong>当前策略生成的冗余双层循环，或误写为 <code>sorted(set(lst))</code>。</p>
   </div>
 
   <div class="tbl-wrap">
@@ -408,7 +408,7 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
           <td><code>−log σ(r̂<sub>w</sub> − r̂<sub>l</sub>)</code>（+ <code>λ L<sub>NLL</sub></code>）</td>
           <td>1 训练 + 1 冻结<br>（<code>126 GB</code>，预存 <code>112</code>）</td>
           <td>Off-Policy</td>
-          <td>好/坏概率同步塌缩、分布偏移、格式符复读</td>
+          <td>两份回答的概率同步下降、分布偏移、重复生成格式标记</td>
         </tr>
         <tr>
           <td><strong>Iterative / Online DPO</strong><br><small>（第 30.4 节）</small></td>
@@ -422,15 +422,15 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
     </table>
   </div>
 
-  <p>盯着表格最后两行，你会发现下一个时代的门已经推开了一半。对于“Python 列表去重”或一道数学竞赛题，我们真的需要花百万美元雇人打分、或者冒险去押注一个容易被钻空子的神经网络 RM 吗？不需要——跑一遍 <code>assert f([3,1,2,1]) == [3,1,2]</code> 就能拿到<strong>零噪声、无法欺骗的 0/1 客观奖励</strong>。而在算法上，只要像 Qwen2.5 那样用组内相对基线（GRPO）替换掉 112 GB 的 Critic，在线 RL 也能变得轻盈可控。欢迎进入<strong>第 07 篇：深度推理、RLVR 与现代蒸馏</strong>。</p>
+  <p>对于列表去重，可以执行 <code>assert f([3,1,2,1]) == [3,1,2]</code> 来验证一个具体条件。测试结果提供了可直接计算的奖励，但仍受测试覆盖范围限制。像 Qwen2.5 那样用 GRPO 的组内相对奖励替代独立 Critic，还可以减少训练状态。第 07 篇将讨论如何在数学和代码等任务上利用这些信号训练推理模型。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>DPO 闭式消去 RM：</strong>由带 KL 约束的 RL 目标配凑出最优解 <code>π*(y|x) ∝ π<sub>ref</sub>(y|x) exp(r/β)</code>，反解隐式奖励代回 BT 模型后，不可计算的配分函数 <code>Z(x)</code> 恰好抵消，7B 静态显存从 252 GB 降至 126 GB。</li>
-      <li><strong>概率同步塌缩陷阱：</strong>DPO 只关心 <code>π(y<sub>w</sub>) / π(y<sub>l</sub>)</code> 的相对比值；坏回答掉得更快即可让 Loss 暴跌，却把大量概率质量挤给未见过的 <code>y<sub>ood</sub></code>。实践需加 <code>L<sub>NLL</sub></code> 正则与格式 Token 掩码。</li>
-      <li><strong>Off-Policy 分布偏移：</strong>静态偏好对无法惩罚策略新学会的坏习惯，因此不能仅凭验证集 Loss 选 Checkpoint，必须监控 <code>chosen/rejected logp</code> 并结合真实采样评测。</li>
-      <li><strong>工业界收敛路线：</strong>Llama 3 采用 6 轮 Iterative DPO（全量数据训 RM 做 RS/SFT + 最新批次 DPO，<code>β = 0.1</code>、<code>0.2×</code> NLL、mask 格式符、Model Averaging）；Qwen2.5 则采用两阶段 RL（Offline DPO 15 万对 + Online GRPO 每题采样 8 份）。</li>
+      <li><strong>回答概率与相对偏好。</strong>即使两份回答的概率同时下降，只要另一份下降得更快，DPO Loss 仍可能降低。可以用 NLL 正则项和格式 Token 掩码缓解相关问题。</li>
+      <li><strong>分布偏移。</strong>静态偏好对无法直接评价新策略产生的全部行为。选择 Checkpoint 时还应检查两类回答的对数概率、偏好差和实际生成表现。</li>
+      <li><strong>迭代与在线训练。</strong>Llama 3 进行了六轮 RM、SFT 和 DPO 训练。Qwen2.5 先用约 15 万对偏好做离线 DPO，再用每题 8 个回答做在线 GRPO。</li>
     </ul>
   </section>
 
@@ -442,7 +442,7 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
     </details>
     <details>
       <summary>2. Llama 3 既然选择了 DPO 而不是 PPO，为什么论文里仍然训练了 Reward Model，而且给 DPO 额外加了 0.2× NLL 损失？</summary>
-      <div class="q-ans">第一，RM 在 Llama 3 里依然承担两大任务：对每题采样 <code>K = 10..30</code> 份回复做 <strong>Rejection Sampling</strong> 挑出最优样本喂给 SFT，以及辅助大规模合成数据的质量过滤；而且 RM 吃的是全部历史偏好数据，泛化更稳。第二，加 <code>0.2×</code> NLL 损失在胜出回答上，是为了维持生成格式并直接锚定 <code>log π<sub>θ</sub>(y<sub>w</sub>)</code>，防止 DPO 的概率同步塌缩。</div>
+      <div class="q-ans">RM 使用累计偏好数据训练，用于对每题 10–30 份回答进行拒绝采样和筛选合成数据。DPO 本身无需调用 RM。加入系数 0.2 的 NLL 可以直接鼓励模型提高受偏好回答的概率，减少两份回答概率同步下降的情况。</div>
     </details>
     <details>
       <summary>3. 在上面 30.2 的反例里，如果只把 β 从 0.20 调大到 0.50，能消除“塌缩反例的 Loss 比理想提升更低”吗？为什么？</summary>
@@ -572,10 +572,10 @@ def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef
 
     if (oodWins) {
       alertBox.hidden = false;
-      alertBox.innerHTML = `<strong>⚠ 触发 DPO 概率塌缩警报！</strong>L<sub>DPO</sub> 已从 0.693 降至 <strong>${lossDpo.toFixed(3)}</strong>（下降 ${dropPct.toFixed(1)}%），隐式奖励差 βΔ = ${fmtS(margin, 3)} 看起来一片大好；但实际贪心输出已变成 <strong>未知/乱码 y<sub>ood</sub>（${o}%）</strong>，好回答概率跌至 ${w}%（PPL 从 2.00 恶化到 ${pplW.toFixed(2)}）。`;
+      alertBox.innerHTML = `<strong>两个回答的概率同时下降。</strong>L<sub>DPO</sub> 已从 0.693 降至 <strong>${lossDpo.toFixed(3)}</strong>（下降 ${dropPct.toFixed(1)}%），隐式奖励差 βΔ = ${fmtS(margin, 3)}。贪心解码将选择 <strong>未参与比较的 y<sub>ood</sub>（${o}%）</strong>，受偏好回答的概率降至 ${w}%（PPL 从 2.00 升至 ${pplW.toFixed(2)}）。`;
     } else if (silentDrop) {
       alertBox.hidden = false;
-      alertBox.innerHTML = `<strong>⚠ 隐性下滑提示：</strong>L<sub>DPO</sub>（${lossDpo.toFixed(3)}）虽低于初始 0.693，但好回答 π(y<sub>w</sub>) 已从 50% 掉到 <strong>${w}%</strong>——Loss 下降完全靠坏回答 π(y<sub>l</sub>) 掉得更快（${l}%）撑起来。`;
+      alertBox.innerHTML = `<strong>注意回答的绝对概率。</strong>L<sub>DPO</sub>（${lossDpo.toFixed(3)}）虽低于初始 0.693，但受偏好回答 π(y<sub>w</sub>) 已从 50% 降至 <strong>${w}%</strong>。另一份回答 π(y<sub>l</sub>) 的概率下降得更快（${l}%）。`;
     } else {
       alertBox.hidden = true;
     }

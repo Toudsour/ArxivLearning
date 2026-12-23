@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 45 章　2026 前沿架构全景拆解：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1 · 从 GPT-2 到前沿 LLM</title>
+<title>第 45 章　2026 年模型架构对比：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   #c45-demo1 .c45-axis-bar {
@@ -137,9 +137,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 10 篇 · 第 45 章</div>
-    <h1>2026 前沿架构全景拆解：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1</h1>
-    <p class="lead-q"><strong>核心问题：</strong>把全书所有积木拼在一起，2026 年最顶尖的三家开源架构分别长什么样？</p>
-    <p class="ch-intro">读到这里，你已经不再是只盯着总参数量的门外汉了。这一章，我们把 2026 年下半年发布的三份里程碑级开源技术报告并排摊开，用同一把四维尺子——Token Mixing、Depth Residual、Channel &amp; Capacity、Prefill–Decode &amp; KV Cache——逐一拆解它们的工程取舍与共同演进方向。</p>
+    <h1>2026 年模型架构对比：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1</h1>
+    <p class="lead-q"><strong>核心问题：</strong>这三种模型如何组合 Attention、MoE 和缓存机制？哪些设计相近，哪些取舍不同？</p>
+    <p class="ch-intro">总参数量相近的模型，在长文检索、单步生成和多轮 Agent 任务中的成本可能相差很大。本章按四个维度比较三份 2026 年的技术报告，分别考察序列中的信息交换、层间残差连接、FFN 与模型容量，以及 Prefill、Decode 和 KV Cache 的开销。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 16–18、24–26、43–44 章</b></span>
@@ -148,18 +148,18 @@
     </div>
   </div>
 
-  <p>回顾全书开篇的 GPT-2（2019），它的架构几乎可以用一句话说完：把完全相同的 <code>MHA + FFN</code> 模块沿深度堆叠，再用一条固定权重的 Residual 串起来。到了 2026 年下半年，单靠“把同一个模块变宽、变深”早已撞上三重物理墙：<strong>长序列的二次算力与 KV Cache 墙</strong>、<strong>深层 Pre-LN 的信号稀释墙</strong>，以及 <strong>HBM 容量与 All-to-All 通信带宽墙</strong>。</p>
+  <p>第 01 篇中的 GPT-2 重复堆叠结构相同的 MHA 与 FFN，通过残差连接传递层间信息。增加模型深度、宽度和序列长度后，需要同时考虑全量 Attention 的平方级计算量、KV Cache 的增长、深层特征的保留，以及 HBM 与跨节点通信带宽的限制。</p>
 
-  <p>本章聚焦的三款代表性开源模型，分别面向三种截然不同的目标点：<strong>Kimi K3</strong>（2026-07）把开源基座推向 3T 级极限；<strong>Qwen3.8-Flash-Next</strong>（2026-08）追问如何用极小激活算力撬动前代旗舰能力；<strong>DeepSeek-V4.1-Flash</strong>（2026-09）则围绕“重输入、轻输出”的长程 Agent 负载重新定义了编解码与缓存边界。它们看似各走各路，拆开后却全都是你已在前面各章学过的积木。</p>
+  <p>三种架构各有侧重。Kimi K3（2026 年 7 月）研究如何扩大预训练规模。Qwen3.8-Flash-Next（8 月）关注较低激活参数量下的模型表现。DeepSeek-V4.1-Flash（9 月）则面向输入较长、输出较短的 Agent 负载，分别设计编码、解码与缓存路径。</p>
 
-  <h2 id="s1"><span class="sec-tag">45.1</span>Kimi K3：三维信息流的极致统一（2.78T / 104.2B 激活）</h2>
+  <h2 id="s1"><span class="sec-tag">45.1</span>Kimi K3 的序列、深度与宽度设计</h2>
 
-  <p>在 <a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3</a> 技术报告中，作者开宗明义地提出一个判断：开源社区在推理期 RL 与 Test-Time Compute 上追赶极快，但预训练基座长期停留在 1T 级别；要同时推进双轴 Scaling，必须把架构、数据与优化器当成一个整体来升级。Kimi K3 将整张网络视作沿<strong>序列、深度、宽度</strong>三个正交维度流动的信息系统，总参数达到 <strong>2.78T</strong>，每 Token 激活 <strong>104.2B</strong>，共 <strong>93 层</strong>，训练 Context Window 达 <strong>1M</strong>（相比 Kimi K2 的 1.04T / 32.6B / 61 层 / 128K，配合数据与训练配方，整体 Scaling 效率提升约 <strong>2.5×</strong>；注：报告未披露绝对预训练 Token 总量）。</p>
+  <p><a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3</a> 的技术报告将架构、数据和优化器放在一起评估，区分预训练规模扩展与推理时增加计算量的作用。与 Kimi K2 的 1.04T 总参数、32.6B 激活参数、61 层和 128K 上下文相比，K3 采用 2.78T 总参数、104.2B 激活参数、93 层和 1M 训练上下文。团队报告整体 Scaling 效率约为原来的 2.5 倍，这一变化包含数据与训练方案的影响。报告未披露预训练 Token 总量。</p>
 
   <ul>
-    <li><strong>沿序列（Token Mixing）：3:1 的 KDA + Gated MLA。</strong>主干重复堆叠 23 个“3 层 Kimi Delta Attention (KDA) + 1 层 Gated Multi-Head Latent Attention (MLA)”模块，并在最末端额外追加 1 层 Gated MLA 确保最终输出拥有全局视野，合计 <code>23 × 3 = 69</code> 层 KDA 与 <code>23 × 1 + 1 = 24</code> 层 MLA（共 93 层，96 个注意力头，Vocab 160K）。在 KDA 中，K3 用带下界的 Scaled Sigmoid 替代无界负 Softplus 参数化衰减门：<code>g<sub>t</sub><sup>h</sup> = g<sub>min</sub> · Sigmoid(e<sup>A<sub>h</sub></sup> z<sub>t</sub><sup>h</sup>)</code>，固定 <code>g<sub>min</sub> = −5</code>，使每步保留因子 <code>α<sub>t,j</sub><sup>h</sup> &gt; e<sup>−5</sup> ≈ 6.7 × 10<sup>−3</sup></code>，16-Token Tile 内的累积对数衰减落入 <code>(−80, 0)</code>——对应的倒数缩放小于 <code>e<sup>80</sup></code>，始终留在 BF16 动态范围内，从而让对角块也能走稠密 Tensor Core 矩阵乘。在周期性 MLA 层，K3 采用 <strong>NoPE（No Position Encoding）</strong>，把位置与近因建模交由夹在中间的 KDA 层，扩到 1M 上下文时无需再调 RoPE 频率基或 YaRN；KDA 与 MLA 均配备输入相关的<strong>全秩输出门控</strong>（Full-Rank Output Gate），且训练时 FlashAttention 输出保持 FP32 以消除低精度有偏舍入误差。</li>
-    <li><strong>沿深度（Depth Residual）：Block AttnRes。</strong>如第 43 章所述，标准 Residual 把所有历史层均匀压进单一状态 <code>h<sub>l</sub></code>。K3 采用 <strong>Block Attention Residuals (Block AttnRes)</strong>，将 <code>L</code> 层划分为 <code>N</code> 个块（每块 <code>S = L/N</code> 层），块内先求局部和 <code>b<sub>n</sub></code>（并令 <code>b<sub>0</sub></code> 保留原始 Embedding），块间再用可学习的伪查询向量对各块输出做注意力汇聚，将显存与通信开销从 <code>O(Ld)</code> 压低至 <code>O(Nd)</code>。</li>
-    <li><strong>沿宽度（Channel &amp; Capacity）：Stable LatentMoE。</strong>除第 1 层为 Dense FFN 外，其余 92 层均为 Stable LatentMoE。常规 MoE 一旦把专家池扩到数百个、激活数翻倍，每个路由 Token 都得携带完整的 <code>d</code> 维向量跨卡分发。K3 把模型主干宽度 <code>d = 7,168</code> 与路由专家空间分离：<strong>2 个共享专家</strong>保留全宽 <code>7,168</code> 处理共性特征；路由路径先通过 <code>W<sup>↓</sup></code> 压到半宽潜空间 <code>ℓ = 3,584 (0.5×)</code>，从 <strong>896 个路由专家</strong>中激活 <strong>Top-16</strong>（每专家内部宽度 <code>3,072</code>），聚合后再经 <code>W<sup>↑</sup></code> 投回 <code>7,168</code>。同时引入 <strong>SiTU-GLU</strong>（Sigmoid Tanh Unit GLU）与 <strong>Quantile Balancing (QB)</strong>：前者用平滑截断 <code>softcap(x, β) = β tanh(x/β)</code> 分别约束门控线性分支与上投影分支以抑制激活爆炸；后者延续无辅助损失路由（仅在 Top-k 选择时加专家偏置 <code>b<sub>j</sub></code>，不改变聚合权重），但不再用固定步长符号更新，而是直接按路由器得分的分位数设定偏置，避免 896 专家下的负载振荡或适应过慢。</li>
+    <li><strong>沿序列（Token Mixing）：3:1 的 KDA + Gated MLA。</strong>主干重复堆叠 23 个“3 层 Kimi Delta Attention (KDA) + 1 层 Gated Multi-Head Latent Attention (MLA)”模块，并在最末端额外追加 1 层 Gated MLA 以便最终输出直接利用全局信息，合计 <code>23 × 3 = 69</code> 层 KDA 与 <code>23 × 1 + 1 = 24</code> 层 MLA（共 93 层，96 个注意力头，Vocab 160K）。在 KDA 中，K3 用带下界的 Scaled Sigmoid 替代无界负 Softplus 参数化衰减门：<code>g<sub>t</sub><sup>h</sup> = g<sub>min</sub> · Sigmoid(e<sup>A<sub>h</sub></sup> z<sub>t</sub><sup>h</sup>)</code>，固定 <code>g<sub>min</sub> = −5</code>，使每步保留因子 <code>α<sub>t,j</sub><sup>h</sup> &gt; e<sup>−5</sup> ≈ 6.7 × 10<sup>−3</sup></code>，16-Token Tile 内的累积对数衰减落入 <code>(−80, 0)</code>——对应的倒数缩放小于 <code>e<sup>80</sup></code>，始终留在 BF16 动态范围内，从而让对角块也能走稠密 Tensor Core 矩阵乘。在周期性 MLA 层，K3 采用 <strong>NoPE（No Position Encoding）</strong>，把位置与近因建模交由夹在中间的 KDA 层，扩到 1M 上下文时无需再调 RoPE 频率基或 YaRN；KDA 与 MLA 均配备输入相关的<strong>全秩输出门控</strong>（Full-Rank Output Gate），且训练时 FlashAttention 输出保持 FP32 以减小低精度舍入偏差。</li>
+    <li><strong>沿深度（Depth Residual）：Block AttnRes。</strong>如第 43 章所述，标准 Residual 把所有历史层累加到单一状态 <code>h<sub>l</sub></code>。K3 采用 <strong>Block Attention Residuals (Block AttnRes)</strong>，将 <code>L</code> 层划分为 <code>N</code> 个块（每块 <code>S = L/N</code> 层），块内先求局部和 <code>b<sub>n</sub></code>（并令 <code>b<sub>0</sub></code> 保留原始 Embedding），块间再用可学习的伪查询向量对各块输出做注意力汇聚，将显存与通信开销从 <code>O(Ld)</code> 压低至 <code>O(Nd)</code>。</li>
+    <li><strong>沿宽度（Channel &amp; Capacity）：Stable LatentMoE。</strong>除第 1 层为 Dense FFN 外，其余 92 层均为 Stable LatentMoE。在常规 MoE 中，每个路由 Token 需要携带完整的 <code>d</code> 维向量跨卡分发。K3 把模型主干宽度 <code>d = 7,168</code> 与路由专家空间分离：<strong>2 个共享专家</strong>保留全宽 <code>7,168</code> 处理共性特征；路由路径先通过 <code>W<sup>↓</sup></code> 压到半宽潜空间 <code>ℓ = 3,584 (0.5×)</code>，从 <strong>896 个路由专家</strong>中激活 <strong>Top-16</strong>（每专家内部宽度 <code>3,072</code>），聚合后再经 <code>W<sup>↑</sup></code> 投回 <code>7,168</code>。同时引入 <strong>SiTU-GLU</strong>（Sigmoid Tanh Unit GLU）与 <strong>Quantile Balancing (QB)</strong>：前者用平滑截断 <code>softcap(x, β) = β tanh(x/β)</code> 分别约束门控线性分支与上投影分支以控制激活幅度；后者延续无辅助损失路由（仅在 Top-k 选择时加专家偏置 <code>b<sub>j</sub></code>，不改变聚合权重），但不再用固定步长符号更新，而是直接按路由器得分的分位数设定偏置，避免 896 专家下的负载振荡或适应过慢。</li>
     <li><strong>原生视觉与优化器：</strong>前端内置 <strong>MoonViT-V2</strong>（401M 参数、27 层、Patch Size 14、12 头）与轻量投影器处理图像与视频；末端保留 1 层 MTP；优化器采用 <strong>Per-Head Muon</strong>——把 <code>Q/K/V</code> 投影的动量矩阵按注意力头切分后再分别做 Newton–Schulz 正交化（配合 K2 引入的权重裁剪），而非把整块拼接矩阵混在一起正交化。</li>
   </ul>
 
@@ -169,68 +169,68 @@
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">手算验证 · LatentMoE 省下了多少 All-to-All 带宽？</div>
+    <div class="callout-title">估算 LatentMoE 的 All-to-All 数据量</div>
     <p>以 Kimi K3 单层、单个 Token（BF16，每元素 2 Bytes）为例，激活 <code>k = 16</code> 个路由专家：</p>
     <ul>
       <li><strong>常规全宽 MoE（<code>d = 7,168</code>）：</strong>单次 Dispatch 发送 <code>16 × 7,168 × 2 = 229,376 B = 224.0 KiB</code>（Combine 回传再加 224.0 KiB）。</li>
-      <li><strong>Stable LatentMoE（<code>ℓ = 3,584</code>）：</strong>单次 Dispatch 仅发 <code>16 × 3,584 × 2 = 114,688 B = 112.0 KiB</code>，通信量与专家权重读入带宽直接腰斩 <strong>50%</strong>。这正是 K3 敢把路由专家从 K2 的 <code>384 选 8</code> 扩大到 <code>896 选 16</code>（翻倍激活数）的关键前提。</li>
+      <li><strong>Stable LatentMoE（ℓ = 3,584）。</strong>单次 Dispatch 发送 16 × 3,584 × 2 = 114,688 B，即 112.0 KiB。在激活专家数相同的比较中，传输量和路由专家的权重读取量均降低约 50%。K3 由此可以将每个 Token 选取的路由专家数量从 K2 的 8 个增加到 16 个。</li>
     </ul>
   </div>
 
-  <h2 id="s2"><span class="sec-tag">45.2</span>Qwen3.8-Flash-Next：极致性价比的混合与离卡记忆（125B / 6B + 51B）</h2>
+  <h2 id="s2"><span class="sec-tag">45.2</span>Qwen3.8-Flash-Next 的混合注意力与离卡记忆</h2>
 
-  <p>如果说 Kimi K3 展示的是“把开源能力上限往上顶”，<a href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md" target="_blank" rel="noopener">Qwen3.8-Flash-Next</a> 的核心命题则是“<strong>如何把每一份算力榨出最高收益</strong>”。报告强调一个工程上极具指导性的原则：任何架构改动都必须沿<strong>三条轴</strong>联合评估——（1）Loss 与下游 Benchmark；（2）训练、Prefill 与 Decode 开销；（3）最优超参数偏移与训练稳定性——因为这三条轴经常彼此打架。</p>
+  <p><a href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md" target="_blank" rel="noopener">Qwen3.8-Flash-Next</a> 的报告从三方面评价架构改动。第一，预训练损失与下游基准是否同时改善。第二，训练、Prefill 和 Decode 的成本分别如何变化。第三，改动后是否需要重新选择超参数，训练稳定性有何变化。</p>
 
-  <p>该模型主干为 <strong>125B</strong> 总参数、每 Token 仅激活 <strong>6B</strong> 的稀疏 MoE，并在加速器外部（Host RAM）额外挂载 <strong>51B</strong> 参数的 N-gram Embedding 查表层（注：技术报告聚焦架构消融，未在文中公开完整层数表与绝对预训练 Token 总量）。在涵盖知识、STEM、推理、代码与多语言的 14 项预训练 Benchmark 上，它的 Base 版本在 <strong>8 项</strong>上超过前代旗舰 <strong>397B-A17B</strong>（表中对应 Qwen3.7-Plus-Base），其余 6 项最大落后不超过 <strong>2.6 分</strong>——而代价仅为约 <strong>1/3 激活参数</strong>（6B vs 17B）、约 <strong>1/3 训练 Token</strong>，以及约 <strong>1/9 训练 FLOPs</strong>（按 <code>C ≈ 6 N<sub>act</sub> D</code>，<code>(1/3) × (1/3) = 1/9</code>）。</p>
+  <p>模型主干是 125B 参数的稀疏 MoE，每个 Token 激活 6B 参数，另有一张放在主机内存中的 51B N-gram 嵌入表。报告未列出完整层数与预训练 Token 总量。Base 版本在 14 项预训练评测中的 8 项超过 397B-A17B（表中的 Qwen3.7-Plus-Base），其余 6 项的最大分差不超过 2.6。按报告的相对规模估算，激活参数量和训练 Token 数都约为对照组的 1/3，因此按 C ≈ 6N<sub>act</sub>D 估算的训练 FLOPs 约为 1/9。</p>
 
   <ul>
-    <li><strong>预训练混合 + 继续预训练稀疏化（GDN + QSA）：</strong>预训练阶段采用 <strong>3:1</strong> 的 <strong>Gated DeltaNet (GDN)</strong> 与 Full Attention 层间混合——每 3 层 GDN 用固定大小递推状态以线性代价压缩历史，每 4 层插入 1 层 Full Attention 保留精确的 Token 级检索。进入继续预训练（CPT）拉长上下文后，这 1/4 的 Full Attention 层被替换为 <strong>Qwen Sparse Attention (QSA)</strong>：它用一个压缩的轻量级索引器在微块（Micro-block）粒度上给历史打分并选出 Top-k 块，再展开为稀疏掩码供核心注意力计算，连索引器本身的开销也大幅降低。在 <strong>1M</strong> 上下文下，QSA 的注意力模块相比稠密注意力在 Prefill 上快 <strong>7.6×</strong>、在 Decode 上快 <strong>4.9×</strong>；且在 8-needle MRCR 1M 测试中，QSA 反而从 Full Attention 的 <code>20.71</code> 升至 <code>26.44</code>（RULER + MRCR 综合均值 <code>80.93</code> vs <code>78.76</code>），在 4 步 MTP Speculative Decoding 下的平均接受长度也几乎无损（<code>4.07</code> vs <code>4.06</code>）。</li>
-    <li><strong>四路门控残差（Gated Residual, GR）：</strong>沿深度把单条 Residual 流拓宽为 <strong>4 条并行分支</strong>，每个块通过可学习标量与逐元素门控读取并调制分支状态。相比更复杂的动态超连接，GR 用极低的显存读写代价换取了残差容量扩展与信号重缩放稳定性。</li>
-    <li><strong>单层离卡 N-gram 查表（51B）：</strong>把“死记硬背”的局部词组与实体记忆抽离到主干之外的<strong>单层</strong> N-gram Embedding 表中。因为查表只依赖原始输入 Token ID，GPU 在计算前序层时即可异步通过 PCIe 从 Host RAM 预取向量，几乎不占 HBM。报告同时给出一个清醒的发现：<strong>扩大 N-gram 词表会让 Loss 单调下降，但部分下游基准会趋于饱和甚至波动</strong>（不过 C-Eval、CMMLU 等中文知识基准持续受益）。</li>
-    <li><strong>Muon 与超参数重拟合：</strong>架构升级叠加 Muon 优化器后，模型在抗压测试下显著更稳定，最优学习率与 Batch Size 均明显上移，且不再需要 Batch-Size Warmup。换言之，<strong>换了架构与优化器，就必须重新拟合超参数 Scaling Law</strong>，不能直接套用旧配方。</li>
+    <li><strong>GDN 与 QSA。</strong>预训练阶段每 3 层 Gated DeltaNet（GDN）配 1 层全量注意力。继续预训练（CPT）时，将全量层替换为 Qwen Sparse Attention（QSA）。轻量索引器按微块打分并选择 Top-k，再展开为主注意力的稀疏掩码。在 1M 上下文下，报告中的注意力算子相对稠密实现，Prefill 和 Decode 分别加速 7.6 倍和 4.9 倍。8-needle MRCR 1M 得分从 20.71 提高到 26.44，RULER 与 MRCR 综合均值为 80.93 对 78.76。4 步 MTP 的平均接受长度为 4.07 对 4.06。</li>
+    <li><strong>Gated Residual（GR）。</strong>残差流扩展为 4 条并行分支，采用逐元素门控读取和标量门控写入。第 43 章讨论了这种设计对跨层信息传递和访存的影响。</li>
+    <li><strong>单层 N-gram 表。</strong>51B 参数的查表模块为局部词组与实体提供额外特征。行号只依赖 Token ID，GPU 计算前序层时即可通过 PCIe 从主机内存预取向量。第 44 章的消融结果表明，扩大表容量可以降低训练损失，但部分推理基准较早趋于饱和，C-Eval、CMMLU 等中文知识基准则继续改善。</li>
+    <li><strong>Muon 与超参数。</strong>团队在调整架构并采用 Muon 后重新拟合了超参数的缩放关系。实验中，适宜的学习率与批大小均有所提高，并省去了 Batch Size Warmup。沿用原配置可能低估新架构的表现。</li>
   </ul>
 
   <div class="callout intuition">
-    <div class="callout-title">三条轴为何会打架？</div>
-    <p>Qwen3.8-Flash-Next 报告专门提醒读者：只看预训练 Loss，你会无脑扩大 N-gram 词表，却忽略了它在某些推理基准上的饱和以及 PCIe 预取带宽限制；只看稠密 128K 精度，你会舍不得换掉 1/4 的 Full Attention，却会在 1M 推理时被二次开销拖垮。真正优秀的前沿架构不是某一项指标的单点最优，而是<strong>在损失、吞吐与稳定性三角中选到帕累托前沿</strong>。</p>
+    <div class="callout-title">为什么三类指标可能给出不同的结论？</div>
+    <p>例如，只看预训练损失，扩大 N-gram 词表似乎一直有利。但部分推理任务的得分已趋于稳定，主机内存和 PCIe 传输成本仍会增加。同样，在 128K 下表现较好的全量注意力，扩展到 1M 后未必满足延迟要求。架构选择需要结合目标负载，比较质量、吞吐和训练稳定性。</p>
   </div>
 
-  <h2 id="s3"><span class="sec-tag">45.3</span>DeepSeek-V4.1-Flash：专为重输入 Agent 打造的 CED（552B 主干）</h2>
+  <h2 id="s3"><span class="sec-tag">45.3</span>DeepSeek-V4.1-Flash 面向长输入的 CED 架构</h2>
 
   <p>在 2026 年 4 月发布的 <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4</a> 中，DeepSeek 先推出了 <strong>Pro（1.6T / 49B 激活，33T Token）</strong> 与 <strong>Flash（284B / 13B 激活，32T Token）</strong>，引入 <strong>CSA + HCA + SWA</strong> 混合注意力、<strong>mHC</strong>（Manifold-Constrained Hyper-Connections）与 Muon 优化器，均支持 1M 上下文；在 1M 长度下，V4-Pro 的单 Token 推理 FLOPs 仅为 V3.2 的 <strong>27%</strong>，KV Cache 降至 <strong>10%</strong>。</p>
 
-  <p>仅仅五个月后，<a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash</a> 把目光锁死在一个更尖锐的生产瓶颈上：长程 Agent 每次调用工具、读完整个代码仓库，往往输入数万到数十万 Token，却只输出几百个 Token 的补丁或指令。在这样的<strong>重输入负载</strong>下，Prefill 算力以及 HBM / SSD 上的 KV Cache 传输成了最大成本。该模型拥有 <strong>552B 主干参数 + 196B Engram 参数</strong>，在 <strong>45T 多模态 Token</strong> 上预训练，支持 1M 上下文，核心武器包括四项：</p>
+  <p>长程 Agent 可能一次读取数万至数十万 Token 的代码和工具结果，最终只生成几百个 Token 的补丁。在这种负载下，Prefill 计算和 HBM、SSD 之间的缓存传输占比较高。<a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash</a> 使用 552B 主干和 196B Engram 参数，在 45T 多模态 Token 上预训练，支持 1M 上下文。下面分别看四项设计。</p>
 
   <ul>
-    <li><strong>Causal Encoder-Decoder (CED)——Prefill 8B / Decode 16B：</strong>语言主干共 <strong>40 层因果 Transformer</strong>，前 20 层为因果编码器（Causal Encoder），后 20 层为解码器（Decoder）。关键在于：<strong>解码器的全局 KV Cache 直接由编码器输出构造</strong>，因此绝大多数 Prompt Token 在 Prefill 阶段只需走完前 20 层即可，绕过了后 20 层解码器的完整前向计算！结果是<strong>Prefill 每 Token 仅激活 8B 参数，Decode 每 Token 激活 16B 参数</strong>（深度与算力按阶段非对称分配）。</li>
-    <li><strong>纯 CSA2 + FP4 KV Cache（890 B/tok）：</strong>相比 V4 的 CSA+HCA 混合，V4.1-Flash 统一为纯 <strong>Compressed Sparse Attention 2 (CSA2)</strong>（除前 2 层仅用 SWA 外，其余 38 层均含全局注意力与 SWA）。每层 CSA2 静态指定为三种模式之一：<code>Full</code>（独立算主 KV、索引器 Q/K 与 Top-K 索引）、<code>Reindex</code>（复用前层全局 KV 与索引器 K，仅用自身索引器 Q 重算 Top-K）、<code>Reuse</code>（直接复用前层全局 KV 与 Top-K 索引）。解码器还引入分层稀疏索引器（Hierarchical Sparse Indexer）进一步缩小打分候选池。叠加训练期即启用的 <strong>FP4 全局 KV Cache</strong>，常驻 HBM 的全局 KV 压低至惊人的 <strong>890 Bytes/Token</strong>，约为 DeepSeek-V4-Flash（<code>3,514 B/tok</code>）的 <strong>1/4</strong>。</li>
-    <li><strong>SWA Bounded Replay：</strong>由于 SWA 的局部依赖会逐层向外扩散，若某个长前缀请求命中了全局 KV 却丢失了 SWA KV，传统做法需要重算 <code>L × n<sub>win</sub></code> 个 Token。V4.1-Flash 提出 <strong>SWA Bounded Replay</strong>，把缺失恢复所需的重算量严格限制在 <code>n<sub>win</sub></code> 个 Token 以内，从而放心地将 SWA KV 移出持久化缓存（SSD / Host RAM），使持久化 KV 体积降至 V4-Flash 的约 <strong>1/8</strong>。</li>
-    <li><strong>Single-Pass mHC、Engram 与 DSpark：</strong>将原版 mHC 简化为 <strong>Single-Pass mHC</strong>，配套 <code>Mega-mHC</code> 融合内核，相比原四内核实现把激活显存访存量减半；保留 <strong>196B Engram</strong> 条件记忆与细粒度 MoE（增加图文模态感知负载均衡）；集成 <strong>DSpark</strong> 半自回归 Speculative Decoding；优化器同样采用 Muon（对 <code>Q/K</code> 权重使用 Head-wise Muon）。随着上下文从 4K 暴力拉长 256 倍至 1M，V4.1-Flash 的单 Token Decode FLOPs 仅增加约 <strong>1/4</strong>。</li>
+    <li><strong>因果编解码结构（CED）。</strong>40 层主干分为 20 层因果编码器和 20 层解码器。解码器的全局 KV 由编码器输出构造，多数输入位置只需执行前 20 层。Prefill 每个 Token 激活约 8B 参数，Decode 则激活约 16B。</li>
+    <li><strong>纯 CSA2 + FP4 KV Cache（890 B/tok）：</strong>相比 V4 的 CSA+HCA 混合，V4.1-Flash 统一为纯 <strong>Compressed Sparse Attention 2 (CSA2)</strong>（除前 2 层仅用 SWA 外，其余 38 层均含全局注意力与 SWA）。每层 CSA2 静态指定为三种模式之一：<code>Full</code>（独立算主 KV、索引器 Q/K 与 Top-K 索引）、<code>Reindex</code>（复用前层全局 KV 与索引器 K，仅用自身索引器 Q 重算 Top-K）、<code>Reuse</code>（直接复用前层全局 KV 与 Top-K 索引）。解码器还引入分层稀疏索引器（Hierarchical Sparse Indexer）进一步缩小打分候选池。叠加训练期即启用的 <strong>FP4 全局 KV Cache</strong>，常驻 HBM 的全局 KV 约为 <strong>890 Bytes/Token</strong>，约为 DeepSeek-V4-Flash（<code>3,514 B/tok</code>）的 <strong>1/4</strong>。</li>
+    <li><strong>SWA Bounded Replay：</strong>由于 SWA 的局部依赖会逐层向外扩散，若某个长前缀请求命中了全局 KV 却丢失了 SWA KV，传统做法需要重算 <code>L × n<sub>win</sub></code> 个 Token。V4.1-Flash 提出 <strong>SWA Bounded Replay</strong>，把缺失恢复所需的重算量严格限制在 <code>n<sub>win</sub></code> 个 Token 以内，以近似恢复换取存储空间，将 SWA KV 移出持久化缓存（SSD / Host RAM），使持久化 KV 体积降至 V4-Flash 的约 <strong>1/8</strong>。</li>
+    <li><strong>Single-Pass mHC、Engram 与 DSpark：</strong>将原版 mHC 简化为 <strong>Single-Pass mHC</strong>，配套 <code>Mega-mHC</code> 融合内核，相比原四内核实现把激活显存访存量减半；保留 <strong>196B Engram</strong> 条件记忆与细粒度 MoE（增加图文模态感知负载均衡）；集成 <strong>DSpark</strong> 半自回归 Speculative Decoding；优化器同样采用 Muon（对 <code>Q/K</code> 权重使用 Head-wise Muon）。随着上下文从 4K 扩展到 1M，V4.1-Flash 的单 Token Decode FLOPs 仅增加约 <strong>1/4</strong>。</li>
   </ul>
 
   <figure class="paper-fig">
     <img src="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/teaser_b.png" alt="DeepSeek-V1 到 DeepSeek-V4.1-Flash 每 Token 全局 KV Cache 字节数演进柱状图" loading="lazy">
-    <figcaption><strong>图 45-1 · 三年压缩 437 倍的全局 KV Cache：</strong>从 DeepSeek-V1（2023.11，<code>389,120 B/tok</code>）到 V3.2（2025.12，<code>48,068 B/tok</code>，↓8.1×），再到 V4-Flash（2026.04，<code>3,514 B/tok</code>，↓13.7×），直至 V4.1-Flash（2026.09，<code>890 B/tok</code>，↓3.9×）。来源：DeepSeek-V4.1-Flash 论文原图 <code>teaser_b.png</code>。 <a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看完整架构图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 45-1　四代模型的全局 KV Cache。</strong>每 Token 的全局 KV 从 DeepSeek-V1 的 389,120 字节降至 V3.2 的 48,068 字节、V4-Flash 的 3,514 字节和 V4.1-Flash 的 890 字节。这些数字比较的是完整配置，包含层数、缓存结构和精度变化的影响。图源为 DeepSeek-V4.1-Flash 报告中的 teaser_b.png。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看完整架构图 PDF ↗</a></figcaption>
   </figure>
 
   <div class="callout detail">
-    <div class="callout-title">手算验证 · 重输入 Agent 下 CED 省了多少算力？1M KV 占多大显存？</div>
+    <div class="callout-title">估算长输入请求的计算量与全局 KV 占用</div>
     <p><strong>（1）推理算力：</strong>假设一次代码 Agent 请求输入 <code>100,000</code> Token、输出 <code>2,000</code> Token（输入输出比 50:1），按推理近似 <code>2 N<sub>act</sub></code> FLOPs/Token 核算：</p>
     <ul>
       <li><strong>对称 16B 模型：</strong><code>2 × 16B × (100,000 + 2,000) = 3.264 × 10<sup>15</sup> FLOPs = 3.264 PFLOPs</code>。</li>
       <li><strong>CED（Prefill 8B / Decode 16B）：</strong><code>2 × (8B × 100,000 + 16B × 2,000) = 1.664 PFLOPs</code>——整次请求直接省下 <strong>49.0%</strong> 计算量，却仍保留了 16B 级别的输出思考深度。</li>
     </ul>
-    <p><strong>（2）1M 全局 KV Cache（<code>1,048,576</code> Token）：</strong>DeepSeek-V1 需要 <code>389,120 × 1,048,576 B = 380 GiB</code>（单张 80 GB GPU 连一条 1M 请求都塞不下）；DeepSeek-V4.1-Flash 仅需 <code>890 × 1,048,576 B = 890 MiB ≈ 0.87 GiB</code>，单条百万上下文请求在 HBM 里不到 1 GB，压缩比高达 <code>389,120 / 890 ≈ 437.2×</code>。</p>
+    <p><strong>（2）全局 KV Cache。</strong>按 1M = 1,048,576 Token 计算，DeepSeek-V1 需要 389,120 × 1,048,576 B = 380 GiB，DeepSeek-V4.1-Flash 需要 890 × 1,048,576 B = 890 MiB ≈ 0.87 GiB。前者约为后者的 437.2 倍。这里未计入模型权重、局部窗口和其他运行时开销。</p>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">45.4</span>横向对比、收敛趋势与生态速览（MiMo-V2.6 / Hy4）</h2>
+  <h2 id="s4"><span class="sec-tag">45.4</span>架构对比与扩展案例（MiMo-V2.6、Hy4）</h2>
 
-  <p>现在，用下面的交互式四维对照矩阵把三家架构放在同一张工作台上。你可以点击顶部标签切换三款模型或进入<strong>四维并排对比</strong>，也可以点击中间的维度按钮高亮对应路径；每个模块卡片下方都附带<strong>真实章节传送门</strong>，方便随时跳回全书任意章节复盘底层细节。</p>
+  <p>在下面的交互图中选择一个模型，再按序列、深度、容量和缓存四个维度查看计算流程。每个模块都附有相关章节的链接，可以回到对应的原理和公式。</p>
 
   <section class="widget" id="c45-demo1">
     <div class="widget-kicker">交互演示 · 四维架构全景工作台</div>
-    <h3>三大前沿架构四维对照矩阵 &amp; 可点击复习图</h3>
-    <p class="widget-desc">切换模型查看单 Token 前向计算流水线与核心参数；点击四个架构维度按钮可同步高亮 SVG 节点与对应模块卡；点击任意胶囊标签即可跳回全书对应章节复习。</p>
+    <h3>三种模型的计算路径与架构对比</h3>
+    <p class="widget-desc">切换模型，查看单个 Token 的计算路径与参数配置。选择某个维度，可以同时高亮图中的节点和对应说明。点击章节标签可查看原理。</p>
 
     <div class="widget-controls" id="c45-model-tabs">
       <button type="button" class="btn-w is-active" data-model="k3">Kimi K3 (2.78T / 104.2B)</button>
@@ -253,7 +253,7 @@
       <div class="c45-svg-wrap" id="c45-svg-wrap"></div>
       <div id="c45-detail-wrap"></div>
     </div>
-    <p class="widget-note" id="c45-note">提示：图中所有参数与结构均核对自本地 2026 官方技术报告源码；未在报告中公开的条目已明确标注。</p>
+    <p class="widget-note" id="c45-note">图中按技术报告披露的参数与结构整理。对未披露的配置，图中单独标明。</p>
   </section>
 
   <figure class="svg-fig">
@@ -284,7 +284,7 @@
 
       <!-- Center hub -->
       <rect x="364" y="102" width="128" height="82" rx="10" fill="#162425"/>
-      <text x="428" y="132" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">三堵物理墙</text>
+      <text x="428" y="132" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">三类资源约束</text>
       <text x="428" y="152" text-anchor="middle" font-size="11" fill="#d9e7e2">长序列 KV / 算力</text>
       <text x="428" y="168" text-anchor="middle" font-size="11" fill="#d9e7e2">深度稀释 · 带宽</text>
 
@@ -296,21 +296,21 @@
       <line x1="492" y1="166" x2="542" y2="224" stroke="#a64624" stroke-width="2" marker-end="url(#c45-arr-w)"/>
 
       <rect x="548" y="22" width="294" height="72" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
-      <text x="564" y="45" font-size="13" font-weight="700" fill="#a64624">路线 A：极限规模 + 线性混合</text>
+      <text x="564" y="45" font-size="13" font-weight="700" fill="#a64624">方案 A · 大规模 MoE 与线性混合注意力</text>
       <text x="564" y="65" font-size="11.5" fill="#162425">Kimi K3 · KDA + Gated MLA(NoPE)</text>
       <text x="564" y="82" font-size="11" fill="#4c5a5a">Block AttnRes · Stable LatentMoE (2.78T)</text>
 
       <rect x="548" y="107" width="294" height="72" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
-      <text x="564" y="130" font-size="13" font-weight="700" fill="#a64624">路线 B：极小激活 + 离卡记忆</text>
+      <text x="564" y="130" font-size="13" font-weight="700" fill="#a64624">方案 B · 稀疏激活与离卡记忆</text>
       <text x="564" y="150" font-size="11.5" fill="#162425">Qwen3.8-Flash-Next · GDN + QSA</text>
       <text x="564" y="167" font-size="11" fill="#4c5a5a">4-branch GR · 51B Host RAM N-gram 表</text>
 
       <rect x="548" y="192" width="294" height="72" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
-      <text x="564" y="215" font-size="13" font-weight="700" fill="#a64624">路线 C：非对称 CED + 极致 KV 压缩</text>
+      <text x="564" y="215" font-size="13" font-weight="700" fill="#a64624">方案 C · 非对称 CED 与 KV 压缩</text>
       <text x="564" y="235" font-size="11.5" fill="#162425">DeepSeek-V4.1-Flash · CSA2 + SWA</text>
       <text x="564" y="252" font-size="11" fill="#4c5a5a">FP4 KV (890 B/tok) · Engram (196B) · CED</text>
     </svg>
-    <figcaption><strong>图 45-2 · 2026 前沿开源架构的“殊途同归”与“分道扬镳”：</strong>面对相同的三堵物理墙，各家在五个底层共识上高度收敛，但在序列混合器、深度残差与外部记忆/部署耦合上分化出三条清晰路线。
+    <figcaption><strong>图 45-2　三种模型的共同设计与差异。</strong>三种模型都要处理长序列计算、层间信息传递和显存带宽限制，但在序列建模、残差结构与外部记忆方面采用了不同方案。
       <div class="c45-svg-links">
         <a class="fig-src" href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/source/figures/scaling-law.pdf" target="_blank" rel="noopener">Kimi K3 Scaling 曲线 PDF ↗</a>
         <a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/Qwen4Exp_GDN.drawio.pdf" target="_blank" rel="noopener">Qwen3.8 GDN 结构 PDF ↗</a>
@@ -319,7 +319,7 @@
     </figcaption>
   </figure>
 
-  <p>把时间轴拉回 2019 年，我们更能看清七年间 Transformer 的演进脉络：从稠密同质（GPT-2 / Llama 3），经由“细粒度 MoE + MLA”的分水岭（DeepSeek-V3），演化到 2026 年的<strong>异构混合 + 内存解耦</strong>。</p>
+  <p>GPT-2 和 Llama 3 的各层以稠密 FFN 为主。DeepSeek-V3 将细粒度 MoE 与 MLA 结合。本章的三个案例进一步展示了如何混合不同的注意力层，并将部分存储需求与主干计算分开。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -393,16 +393,16 @@
     </table>
   </div>
 
-  <p>如果把视野再拓宽到同期另外两家开源代表，你会发现这把四维尺子依然严丝合缝：</p>
+  <p>也可以用相同的四个维度分析另外两种模型。</p>
 
   <ul>
-    <li><strong>MiMo-V2.6（2026-10）：</strong>押注<strong>极致简洁的 SWA + GA 混合</strong>与全模态（文本 + 视觉 + 音频）。<code>MiMo-V2.6-Flash</code> 为 <strong>310B / 15B 激活</strong>（48 层：39 SWA + 9 GA，256 专家选 8，无共享专家，<code>d = 4,096</code>）；<code>MiMo-V2.6-Pro</code> 为 <strong>1.02T / 42B 激活</strong>（70 层：60 SWA + 10 GA，384 专家选 8，无共享专家，<code>d = 6,144</code>）。它的滑动窗口激进地设为 <code>W = 128</code>，仅首层用 GA + Dense FFN 稳住底层表示，并配 SWA + Dense FFN 的 MTP——它没有引入线性递推或离卡查表，而是用极窄窗口与标准算子换取工程与 RL 扩展的极致可控性。</li>
+    <li><strong>MiMo-V2.6（2026 年 10 月）</strong>支持文本、图像和音频，采用 SWA 与全局注意力（GA）混合。Flash 为 310B/15B，48 层中有 39 层 SWA、9 层 GA，256 个专家选 8 个，隐藏维度 4,096。Pro 为 1.02T/42B，70 层中有 60 层 SWA、10 层 GA，384 个专家选 8 个，隐藏维度 6,144。两个版本都没有共享专家，局部窗口 W = 128。首层采用 GA 与 Dense FFN，MTP 采用 SWA 与 Dense FFN。</li>
     <li><strong>Hunyuan Hy4（2026-11）：</strong>基于官方 GitHub 发布页（无公开 arXiv 论文），语言主干 <strong>770B / 49B 激活</strong>（不含 1.23B 动态分辨率 ViT、适配器与 3.3B 草稿模型），共 <strong>78 层</strong>（1 Dense + 77 MoE，256 路由选 8 + 1 共享，<code>d = 6,144</code>），支持 <strong>1M</strong> 上下文（<code>1,048,576</code>）。它的注意力采用 <strong>Gated DSA + IndexCache</strong>（建立在 64 头 MLA 之上，<code>kv_lora_rank = 512</code>，<code>q_lora_rank = 2,048</code>，索引器 32 头 × 128 维，每步选 Top-2,048 Token 并跨层复用稀疏索引）；残差采用 4 流 <strong>iHC</strong>（identity Hyper-Connections）；解码端内置 5 层并行草稿器 <strong>DFly2（3.3B）</strong>，复用主干 KV Cache 与稀疏索引实现低常数代价的长上下文 Speculative Decoding。</li>
   </ul>
 
   <div class="callout paper">
-    <div class="callout-title">收敛 vs 分化的本质：没有“唯一圣杯”，只有“目标负载”</div>
-    <p>为什么三家在“细粒度 MoE + 非标准残差 + 非纯全注意力 + 1M 上下文 + Muon”上高度一致，却在核心模块上各自下注？因为<strong>物理约束相同，业务权重不同</strong>：追求极限基座上限（Kimi K3）愿意承担 2.78T 与 Block AttnRes 的训练复杂度；追求超低成本通用推理（Qwen3.8-Flash-Next）宁可把 51B 知识搬进便宜的 Host RAM；面向高并发长程代码 Agent（DeepSeek-V4.1-Flash）则把一切设计让位于 Prefill 算力与 HBM/SSD 字节数。读懂目标负载，你就读懂了一半论文。</p>
+    <div class="callout-title">目标负载如何影响架构选择？</div>
+    <p>Kimi K3 用较大的预训练主干、LatentMoE 和 Block AttnRes 处理模型扩展问题。Qwen3.8-Flash-Next 以较少的激活参数完成计算，将 51B 个表参数放在主机内存。DeepSeek-V4.1-Flash 通过 CED 减少长输入的 Prefill 开销，再通过跨层复用与量化减少缓存需求。比较这些设计时，应先明确输入输出长度、并发量和硬件条件。</p>
   </div>
 
   <section class="summary-box" id="summary">
@@ -411,23 +411,23 @@
       <li><strong>Kimi K3（2.78T / 104.2B，93 层）：</strong>以 <code>69 KDA + 24 Gated MLA (NoPE)</code> 管序列、<code>Block AttnRes</code> 管深度、<code>Stable LatentMoE</code>（<code>ℓ = 3,584</code>，896 选 16 + 2 共享，<code>SiTU-GLU</code> + <code>Quantile Balancing</code>）管宽度，配合 <code>Per-Head Muon</code> 与 <code>MoonViT-V2</code>，相对 K2 取得约 2.5× Scaling 效率提升。</li>
       <li><strong>Qwen3.8-Flash-Next（125B / 6B + 51B 离卡）：</strong>以 <code>3:1 GDN + Full→QSA</code>（1M 下 Prefill 快 7.6×、Decode 快 4.9×）、4 路 <code>GR</code> 与单层 51B Host RAM N-gram 表，用约 1/3 激活参数、1/3 训练 Token 与 ~1/9 训练 FLOPs 在 8/14 预训练基准上超越 397B-A17B。</li>
       <li><strong>DeepSeek-V4.1-Flash（552B 主干 + 196B Engram，40 层 CED）：</strong>20 层因果编码器 + 20 层解码器实现 Prefill 8B / Decode 16B 非对称激活；<code>CSA2</code>（Full/Reindex/Reuse）+ <code>FP4 KV</code> 将常驻 HBM 全局 KV 压至 <code>890 B/tok</code>（约 0.87 GiB / 1M），<code>SWA Bounded Replay</code> 把持久化 KV 压至 V4-Flash 的约 1/8。</li>
-      <li><strong>2026 共识与分工：</strong>开源前沿已全面收敛至“非纯全注意力 + 增强残差 + 细粒度 MoE + 1M 上下文 + Muon + 原生多模态”，但在线性递推、动态稀疏、离卡记忆与非对称 CED 之间按目标负载做出不同权衡；MiMo-V2.6 与 Hy4 也清晰落入同一分类谱系。</li>
+      <li><strong>比较范围。</strong>本章的三个案例都采用了混合注意力、细粒度 MoE、改进的残差结构与 Muon。MiMo-V2.6 和 Hy4 说明，相近的目标也可以通过其他层次安排和缓存设计实现。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. Kimi K3 在 Gated MLA 层中完全去掉了位置编码（NoPE），模型为什么不会变成“词袋模型”？</summary>
+      <summary>1. Kimi K3 的 Gated MLA 层不使用显式位置编码（NoPE）。模型还能从哪些模块获得顺序信息？</summary>
       <div class="q-ans">因为 K3 的 MLA 并非孤立存在，每 1 层 Gated MLA 之前都夹着 3 层 KDA（含短因果卷积 ShortConv 与通道级指数衰减门 <code>α<sub>t</sub></code>）。KDA 的递推结构天然具有严格的因果顺序与近因偏好，已经把位置与局部结构信息写入隐藏状态；周期性 NoPE MLA 因此可以专职做无距离偏置的全局内容检索，并在扩展到 1M 上下文时免去重调 RoPE 频率基或 YaRN 的麻烦。</div>
     </details>
     <details>
-      <summary>2. 为什么 DeepSeek-V4.1-Flash 的 CED 在重输入 Agent 场景收益极大，而在“短提示词 + 超长思考链（如 500 输入 / 30,000 输出）”场景收益会明显缩小？</summary>
+      <summary>2. 为什么 CED 对长输入、短输出的 Agent 任务更有利，而在输入 500、输出 30,000 个 Token 时节省的计算量较少？</summary>
       <div class="q-ans">CED 只把 Prefill 阶段的激活参数从 16B 降到了 8B，Decode 阶段每个自回归 Token 仍需经过全部 40 层（激活 16B）。当输入 <code>P = 500</code>、输出 <code>G = 30,000</code> 时，对称 16B 需 <code>2 × 16B × 30,500 = 976 TFLOPs</code>，CED 需 <code>2 × (8B × 500 + 16B × 30,000) = 968 TFLOPs</code>，总算力仅节省 <strong>0.8%</strong>（相比 100K/2K 时的 49.0%）。不过 CSA2 + FP4 KV Cache 的极低显存与 SWA Bounded Replay 在超长生成阶段依然有效。</div>
     </details>
     <details>
       <summary>3. 在 Qwen3.8-Flash-Next 中，如果把 51B 的 N-gram 查表层放在第 20 层而不是极浅层（且假设它依赖第 19 层的隐藏状态），PCIe 异步预取为什么会失效？</summary>
-      <div class="q-ans">离卡预取能够“零延迟”隐藏 PCIe 传输开销，前提是<strong>索引地址在 GPU 还在算前面若干层时就已知</strong>。N-gram Embedding 的索引仅由原始输入 Token ID 哈希决定，第 0 步就能立即发起从 Host RAM 的异步 DMA 读取；一旦改为依赖深层隐藏状态（例如动态聚类 ID 或路由结果），GPU 就必须停下来等待该层算完才能发 PCIe 请求，预取与计算的重叠立刻瓦解，PCIe 带宽会直接变成硬瓶颈。</div>
+      <div class="q-ans">能提前发起传输的条件是尽早确定索引。若行号仅依赖 Token ID，模型可以在执行前几层时异步读取主机内存。若行号依赖第 19 层的输出，则必须等待这一层结束才能开始读取，到第 20 层使用时，可用于重叠的计算时间就很少。</div>
     </details>
   </div>
 
@@ -501,7 +501,7 @@
         },
         channel: {
           title: 'Stable LatentMoE + Per-Head Muon',
-          desc: '1 层 Dense + 92 层 LatentMoE。2 个共享专家走全宽 7,168；路由路径压缩至 ℓ=3,584，896 选 16（单专家隐层 3,072），All-to-All 通信腰斩 50%。配 SiTU-GLU 封顶、Quantile Balancing 分位数偏置与 Per-Head Muon。',
+          desc: '1 层 Dense + 92 层 LatentMoE。2 个共享专家走全宽 7,168；路由路径压缩至 ℓ=3,584，896 选 16（单专家隐层 3,072），相同专家数下 All-to-All 数据量减少约 50%。配 SiTU-GLU 封顶、Quantile Balancing 分位数偏置与 Per-Head Muon。',
           links: [
             ['Ch 16 Muon', 'chapter-16.html', false],
             ['Ch 17 MoE 架构', 'chapter-17.html', false],
@@ -537,13 +537,13 @@
         depthSub: '4 条并行残差流 + 逐元素门控',
         chanTop: '125B/6B 稀疏 MoE + 表',
         chanSub: 'Muon 优化器 · 无需 BS Warmup',
-        pdTop: '低激活 + PCIe 零延迟隐藏',
+        pdTop: '稀疏激活与 PCIe 预取',
         pdSub: '3/4 固定状态 · 1/4 稀疏 KV',
       },
       axes: {
         token: {
           title: '3:1 GDN 混合 + CPT 阶段 QSA 稀疏替换',
-          desc: '预训练每 3 层 Gated DeltaNet (GDN) 配 1 层 Full Attention；继续预训练时将 Full 层换为 Qwen Sparse Attention (QSA)，用轻量索引器在微块粒度打分选 Top-k，1M 下 Prefill 快 7.6×、Decode 快 4.9×。',
+          desc: '预训练每 3 层 Gated DeltaNet (GDN) 配 1 层 Full Attention；继续预训练时将 Full 层换为 Qwen Sparse Attention (QSA)，用轻量索引器在微块粒度打分选 Top-k，1M 下注意力算子的 Prefill 与 Decode 加速比分别为 7.6×、4.9×。',
           links: [
             ['Ch 24 GDN', 'chapter-24.html', true],
             ['Ch 25 QSA 稀疏', 'chapter-25.html', true],
@@ -568,8 +568,8 @@
           ],
         },
         pd: {
-          title: 'PCIe 异步预取 + 4 步 MTP 无损兼容',
-          desc: '因 N-gram 查表只依赖原始输入 Token ID，可在前序层计算时异步通过 PCIe 预取向量，几乎不占 HBM；QSA 替换后在 4 步 MTP Speculative Decoding 下的平均接受长度为 4.07（原 Full Attn 为 4.06）。',
+          title: 'PCIe 异步预取与 4 步 MTP',
+          desc: '因 N-gram 查表只依赖原始输入 Token ID，可在前序层计算时异步通过 PCIe 预取向量，减少 HBM 的常驻需求；QSA 替换后在 4 步 MTP Speculative Decoding 下的平均接受长度为 4.07（原 Full Attn 为 4.06）。',
           links: [
             ['Ch 40 推理调度', 'chapter-40.html', false],
             ['Ch 42 Speculative/MTP', 'chapter-42.html', true],
@@ -629,7 +629,7 @@
           title: '非对称 CED + FP4 KV + SWA Bounded Replay',
           desc: '20 层因果编码器 + 20 层解码器，解码器全局 KV 直接取自编码器，Prefill 仅激活 8B、Decode 激活 16B。FP4 全局 KV 压至 890 B/tok（≈1/4 V4-Flash）；SWA Bounded Replay 将持久化 KV 压至 ≈1/8。',
           links: [
-            ['Ch 26 极致 KV 压缩', 'chapter-26.html', true],
+            ['Ch 26 KV 缓存压缩', 'chapter-26.html', true],
             ['Ch 40 PD 分离与缓存', 'chapter-40.html', false],
             ['Ch 41 FP4 量化', 'chapter-41.html', true],
           ],

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 14 章　预训练配方演进：从 Next-Token Prediction 到 Mid-training · 从 GPT-2 到前沿 LLM</title>
+<title>第 14 章　分阶段预训练与 Mid-training · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* FIM widget */
@@ -41,9 +41,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 03 篇 · 第 14 章</div>
-    <h1>预训练配方演进：从 Next-Token Prediction 到 Mid-training</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么现代大模型不再一成不变地训到底，而是分成 Pre-training、Annealing 和 Mid-training？</p>
-    <p class="ch-intro">前两章我们算清了算力账本，也洗出了十几万亿高质量 Token。早期 GPT-2 与 GPT-3 的训练方式极度朴素：把全部语料倒进一口锅，只做单向 Next-Token Prediction，配上一条固定的 Cosine 学习率曲线从头炖到尾。但到了 2024–2025 年，前沿 Base Model 的真正秘诀已演变为一套精密的“多阶段烹饪法”：先用粗粮高学习率打底，再切换高纯度数学与代码精粮退火，中途拉长上下文窗口、混入合成推理轨迹，还悄悄加上了 Multi-Token Prediction 与小模型蒸馏等更密集的监督信号。</p>
+    <h1>分阶段预训练与 Mid-training</h1>
+    <p class="lead-q"><strong>核心问题：</strong>为什么在预训练的不同阶段调整数据配比、序列长度和学习率？</p>
+    <p class="ch-intro">确定训练预算和语料来源后，还要决定预测目标、数据顺序和学习率如何随训练进度变化。本章从下一 Token 预测出发，比较代码补全、多 Token 预测、分阶段训练和预训练蒸馏的设计。</p>
     <div class="meta-strip">
       <span>阅读约 <b>24 min</b></span>
       <span>前置：<b>第 5 · 8 · 9 · 12–13 章</b></span>
@@ -53,15 +53,15 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">14.1</span>训练目标的变体：NTP、GLM 与 FIM</h2>
-  <p>标准自回归语言模型使用 <strong>Next-Token Prediction (NTP)</strong>：最大化 <code>∏<sub>i</sub> P(t<sub>i</sub> | t<sub>&lt;i</sub>)</code>。它结构简洁、每步所有 Token 都能产生梯度，但有一个天然盲区——受限于 Causal Mask，模型永远<strong>看不见光标右侧的上下文</strong>。这在自然语言续写时无伤大雅，可一旦放到代码补全（IDE 光标停在函数中间）或完形填空场景，只看上文不看下文就像蒙着一只眼写代码。</p>
+  <p>标准自回归模型使用<strong>Next-Token Prediction（NTP）</strong>，根据已有前缀预测下一个 Token，最大化 ∏ᵢ P(tᵢ | t<sub>&lt;i</sub>)。Causal Mask 使每个位置只能访问已出现的内容。代码补全时，光标右侧的函数调用或返回值也可能提供约束。怎样让模型利用这些信息？</p>
 
   <h3 id="s1-glm">GLM (2021)：2D 位置编码与自回归空白填充</h3>
-  <p>为了在一套 Decoder 架构内同时兼容双向理解（BERT 风格）与自回归生成（GPT 风格），智谱与清华在 <strong>GLM (2021)</strong> 中提出了<strong>自回归空白填充（Autoregressive Blank Infilling）</strong>。做法非常巧妙：把一段原文随机挖去若干连续片段（Span），拆成两部分拼接送入模型：</p>
+  <p>GLM（2021）在同一个 Decoder 中结合双向上下文理解与自回归生成。训练时，先随机选取若干连续片段（Span），再将原文和待生成的片段组织为两部分。</p>
   <ul>
-    <li><strong>Part A（挖空正文）</strong>：被挖走的片段替换为一个特殊占位符 <code>[M]</code>（<code>[MASK]</code>）。Part A 内部使用<strong>双向注意力</strong>，每个 Token 都能同时看见左右上下文，但绝不能偷看 Part B。</li>
+    <li><strong>Part A 为带占位符的正文。</strong>被移除的片段由 <code>[M]</code>（<code>[MASK]</code>）替代。Part A 内部使用双向注意力，可以访问左右两侧的正文，但不能访问 Part B。</li>
     <li><strong>Part B（待填片段）</strong>：把被挖走的多个 Span <strong>打乱顺序</strong>排在后面，每段以 <code>[S]</code>（<code>[START]</code>）开头、以 <code>[E]</code>（<code>[END]</code>）作为结束预测目标。Part B 可以看见全部 Part A，但对自己和前面的 Part B 片段严格执行<strong>因果遮罩</strong>。</li>
   </ul>
-  <p>关键问题来了：Part B 的片段长度未知且顺序被打乱，模型怎么知道自己正在填哪一个坑、填到了第几个词？GLM 引入了 <strong>2D 位置编码</strong>：<strong>Position 1</strong> 编码片段在原文 Part A 中的“坑位”（同一 Span 内所有 Token 共享对应 <code>[M]</code> 的编号）；<strong>Position 2</strong> 编码片段内部的相对顺序（Part A 全为 <code>0</code>，Part B 每个坑内从 <code>1, 2, 3, …</code> 递增）。两套位置嵌入相加后，模型既能准确定位跨坑上下文，又能自由生成任意长度的填空内容！</p>
+  <p>Part B 的片段顺序可以改变，生成前也不知道每个片段的长度。GLM 使用<strong>二维位置编码</strong>区分原文位置和片段内部位置。Position 1 表示 Part A 中对应占位符 <code>[M]</code> 的编号，同一片段内的所有 Token 共享这个编号。Position 2 在 Part A 中为 0，在 Part B 的每个片段内从 1 开始递增。两组位置向量相加后，模型既能定位待补全的片段，又能表示片段内部的顺序。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 720 235" role="img" aria-label="GLM 自回归空白填充、2D 位置编码与注意力掩码示意图">
@@ -127,7 +127,7 @@
         <text x="250" y="202" font-weight="700">1</text><text x="286" y="202" font-weight="700">2</text><text x="322" y="202" font-weight="700">3</text>
         <text x="360" y="202" font-weight="700">1</text><text x="396" y="202" font-weight="700">2</text>
       </g>
-      <text x="228" y="223" font-size="9" text-anchor="middle" fill="#526365">Pos 1 = 跨片段坑位编号 · Pos 2 = 片段内部序号</text>
+      <text x="228" y="223" font-size="9" text-anchor="middle" fill="#526365">Pos 1 为占位符位置，Pos 2 为片段内序号</text>
 
       <!-- Divider -->
       <line x1="442" y1="16" x2="442" y2="222" stroke="#dde1dc" stroke-dasharray="4,4"/>
@@ -158,11 +158,11 @@
     <figcaption><strong>图 14.1　GLM (2021) 自回归空白填充与 2D 位置编码。</strong>基于原论文 Fig. 2 重绘。<a class="fig-src" href="../LLM/GLM/2021-03-18.%20GLM/source/figures/model.pdf" target="_blank" rel="noopener">查看论文原图 PDF ↗</a></figcaption>
   </figure>
 
-  <h3 id="s1-fim">FIM (Fill-in-the-Middle)：不改一行模型代码的右向感知</h3>
-  <p>虽然 GLM 很优雅，但现代超大规模预训练（尤其是配合 FlashAttention 与标准 RoPE）更偏爱<strong>纯粹的 Causal Mask</strong>。2022 年 OpenAI 提出的 <strong>Fill-in-the-Middle (FIM)</strong> 给出了一种惊人简洁的“零改动”方案：把文档随机切成 <code>(Prefix, Middle, Suffix)</code> 三段，仅靠插入三个哨兵 Token 重新排列顺序，照常喂给标准 NTP 模型！常见有两种排法：</p>
+  <h3 id="s1-fim">FIM 如何利用光标右侧的上下文？</h3>
+  <p>Fill-in-the-Middle（FIM，2022）可以直接使用标准因果注意力，便于配合 FlashAttention 和 RoPE。将文档随机切分成前缀（Prefix）、中间段（Middle）和后缀（Suffix），用特殊 Token 标记片段边界，再重排样本，让模型在预测中间段时同时看到前缀和后缀。常用顺序有两种。</p>
   <ul>
     <li><strong>PSM（Prefix-Suffix-Middle）</strong>：例如 <strong>DeepSeek-V3 (2024)</strong> 在文档级以 <strong>10%（0.1）</strong>的概率应用 PSM，格式为 <code>&lt;|fim_begin|&gt; f<sub>pre</sub> &lt;|fim_hole|&gt; f<sub>suf</sub> &lt;|fim_end|&gt; f<sub>middle</sub> &lt;|eos_token|&gt;</code>。</li>
-    <li><strong>SPM（Suffix-Prefix-Middle）</strong>：把后缀搬到最前面，变成 <code>&lt;PRE&gt; &lt;SUF&gt; f<sub>suf</sub> &lt;MID&gt; f<sub>pre</sub> f<sub>middle</sub></code>（或等价的 <code>&lt;SUF&gt; f<sub>suf</sub> &lt;PRE&gt; f<sub>pre</sub> &lt;MID&gt; f<sub>middle</sub></code>）。当程序员在 IDE 光标处连续打字时，<strong><code>Suffix</code> 固定在序列最开头纹丝不动</strong>，新敲的代码只追加在 <code>Prefix</code> 末尾，从而最大化复用 Prefix Caching 的 KV Cache；而在 PSM 中，<code>Prefix</code> 变长会直接导致排在它后面的整个 <code>Suffix</code> 的 KV Cache 全部失效重算！</li>
+    <li><strong>SPM（Suffix-Prefix-Middle）</strong>：把后缀搬到最前面，变成 <code>&lt;PRE&gt; &lt;SUF&gt; f<sub>suf</sub> &lt;MID&gt; f<sub>pre</sub> f<sub>middle</sub></code>（或等价的 <code>&lt;SUF&gt; f<sub>suf</sub> &lt;PRE&gt; f<sub>pre</sub> &lt;MID&gt; f<sub>middle</sub></code>）。当程序员在 IDE 光标处连续打字时，<strong><code>Suffix</code> 在序列开头保持不变</strong>，新输入的代码追加在 <code>Prefix</code> 末尾，因此可以复用未改变前缀的缓存。在 PSM 中，<code>Prefix</code> 变长会直接导致排在它后面的整个 <code>Suffix</code> 的 KV Cache 需要重新计算。</li>
   </ul>
   <p>经验表明，以适中比例混入 FIM 几乎不会损害正常的左到右 NTP 能力（被称为 <em>FIM-for-free</em>），因此已成为 DeepSeek-V3、GLM-4.5、Qwen 等现代代码与通用预训练的标准配置。</p>
 
@@ -186,8 +186,8 @@
   </section>
 
   <h2 id="s2"><span class="sec-tag">14.2</span>MTP (Multi-Token Prediction) 作为预训练信号</h2>
-  <p>即便有了 FIM，标准 NTP 在每个位置仍然只要求模型预测<strong>紧挨着的 1 个 Token</strong>（<code>t<sub>i+1</sub></code>）。这有时会让模型变得“短视”：把大量容量花在迎合局部语法搭配上，而缺乏对后续三五个词乃至整句话结构的提前规划。2024 年 Meta 提出的 <strong>Multi-Token Prediction (MTP)</strong> 让模型在每个位置用多个<strong>并行独立</strong>的输出头同时预测未来 <var>D</var> 个 Token，以加密训练信号。</p>
-  <p><strong>DeepSeek-V3 (2024)</strong> 在此基础上做了一次至关重要的改进：把“并行独立预测”改造成<strong>串行因果预测（Sequential MTP）</strong>，在每一个预测深度都完整保留了 Token 之间的因果链！具体而言，第 <var>k</var> 个 MTP 模块与主模型<strong>共享同一个 Embedding 层与 Output Head</strong>，仅额外增加极轻量的 <code>RMSNorm</code>、一个线性拼接投影矩阵 <code>M<sub>k</sub> ∈ ℝ<sup>d × 2d</sup></code> 以及 <strong>1 层</strong> Transformer Block <code>TRM<sub>k</sub></code>：</p>
+  <p>NTP 的每个位置直接监督下一个 Token（<code>t<sub>i+1</sub></code>）。Meta 在 2024 年提出的<strong>Multi-Token Prediction（MTP）</strong>使用多个并行输出头，同时预测未来 D 个 Token。这样，较远位置的目标也能对当前位置的表示提供监督。</p>
+  <p><strong>DeepSeek-V3 (2024)</strong> 采用<strong>串行因果预测（Sequential MTP）</strong>，使不同预测深度之间保持因果依赖。第 <var>k</var> 个 MTP 模块与主模型<strong>共享同一个 Embedding 层与 Output Head</strong>，另外使用 <code>RMSNorm</code>、一个线性拼接投影矩阵 <code>M<sub>k</sub> ∈ ℝ<sup>d × 2d</sup></code> 以及 <strong>1 层</strong> Transformer Block <code>TRM<sub>k</sub></code>：</p>
 
   <div class="eq eq-left">
     <var>h</var><sub><var>i</var></sub>′<sup><var>k</var></sup> = <var>M</var><sub><var>k</var></sub> · [ RMSNorm(<var>h</var><sub><var>i</var></sub><sup><var>k</var>−1</sup>) ; RMSNorm(Emb(<var>t</var><sub><var>i</var>+<var>k</var></sub>)) ]<br>
@@ -197,11 +197,11 @@
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">动手核对张量形状：DeepSeek-V3 的 MTP 开销有多小？</div>
+    <div class="callout-title">DeepSeek-V3 的 MTP 张量形状与参数量</div>
     <p>DeepSeek-V3 隐藏维 <code>d = 7,168</code>，词表 <code>V = 128K</code>（131,072），预训练序列长度 <code>T = 4,096</code>，取深度 <code>D = 1</code>（以单条样本 <code>B = 1</code> 为例）：</p>
     <ul>
       <li>主模型输出 <code>h<sup>0</sup>[1:4095]</code> 形状为 <code>[4095, 7168]</code>；右移 1 位的真值嵌入 <code>Emb(t[2:4096])</code> 形状同为 <code>[4095, 7168]</code>。</li>
-      <li>各自经过 <code>RMSNorm</code> 后拼接，得到 <code>[4095, 14336]</code>；经投影矩阵 <code>M<sub>1</sub> ∈ ℝ<sup>7168 × 14336</sup></code> 压回 <code>[4095, 7168]</code>。注意 <code>M<sub>1</sub></code> 仅含 <code>7,168 × 14,336 ≈ 102.8M</code> 参数，相对 671B 总参数微乎其微！</li>
+      <li>各自经过 <code>RMSNorm</code> 后拼接，得到 <code>[4095, 14336]</code>；经投影矩阵 <code>M<sub>1</sub> ∈ ℝ<sup>7168 × 14336</sup></code> 压回 <code>[4095, 7168]</code>。注意 <code>M<sub>1</sub></code> 仅含 <code>7,168 × 14,336 ≈ 102.8M</code> 个参数，占模型 671B 总参数的一小部分。</li>
       <li>通过 1 层 <code>TRM<sub>1</sub></code> 和共享 <code>OutHead</code>，输出 <code>[4095, 131072]</code> 的 Logits，对应预测 <code>t<sub>3</sub> … t<sub>4097</sub></code>（即 “Next² Token”，共 4,095 个有效监督目标）。</li>
     </ul>
   </div>
@@ -297,7 +297,7 @@
     <figcaption><strong>图 14.2　DeepSeek-V3 串行 MTP 结构示意图。</strong>基于原论文 Fig. 3 重绘（DeepSeek-V3 实际训练取 <code>D = 1</code>，即仅保留 MTP Module 1；后续如 GLM-4.5 与 MiMo-7B 也均采纳了单层 MTP 预训练）。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/nextn.pdf" target="_blank" rel="noopener">查看论文原图 PDF ↗</a></figcaption>
   </figure>
 
-  <p>训练完成后，MTP 的收益是“双重”的：一方面，迫使主模型表征提前为多步之后做规划，<strong>即便推理时直接丢弃全部 MTP 模块</strong>，主模型本身的 Benchmark 依然更强（零推理开销！）；另一方面，如果保留 MTP 模块，还能直接充当 Speculative Decoding 的草稿头加速推理（这一加速机制留到第 42 章展开）。</p>
+  <p>MTP 在训练时为主模型增加了预测后续多个位置的目标。推理时可以移除辅助模块，只运行主模型。也可以保留这些模块，让它们为 Speculative Decoding 提供候选 Token。第 42 章将讨论后一种用法。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · DeepSeek-V3 串行 MTP 前向与损失</span><button type="button" class="code-copy">复制</button></div>
@@ -318,24 +318,24 @@
   </div>
 
   <h2 id="s3"><span class="sec-tag">14.3</span>WSD 与 Mid-training（中期训练 / 退火）</h2>
-  <p>早期的 <strong>GPT-3 (2020)</strong> 采用单段 Cosine 学习率调度：前 375M Token 线性预热，随后在 260B Token 内按余弦曲线衰减到峰值的 10%，最后 40B Token 维持 10%。这种调度有一个致命工程痛点：<strong>开训第一天就必须猜准总训练步数</strong>！如果训到一半老板又批了一倍算力或新洗出 5T 优质语料，Cosine 已经降到谷底，强行继续训几乎学不动；若把学习率重新拉高（Re-warmup），又会破坏已收敛的 Loss 盆地并引发波动。</p>
-  <p>为了打破这个紧箍咒，业界在 2024 年提出了两条一脉相承的“可随时分叉”调度路线：</p>
+  <p>GPT-3（2020）在前 375M Token 线性预热，随后用约 260B Token 将学习率按余弦曲线降到峰值的 10%，最后 40B Token 维持该水平。这种调度需要预先确定衰减周期。如果之后增加预算或语料，学习率可能已较低。重新预热（Re-warmup）又可能引起训练损失波动。</p>
+  <p>如果希望从同一个 Checkpoint 继续训练，或比较不同的训练预算，可以采用以下两类调度。</p>
   <ul>
-    <li><strong>Multi-Step LR（DeepSeek LLM, 2024）</strong>：2,000 步 Warmup 后，前 <strong>80%</strong> Token 保持峰值学习率恒定；在 80% 处骤降至 <strong>31.6%</strong>（<code>≈ 10<sup>−0.5</sup></code>）；在 90% 处再降至 <strong>10%</strong>。如下图所示，它虽然在中段 Loss 略高于 Cosine，但只要一到 80% 降档就瞬间追平，最终 Loss 与 Cosine 几乎完全一致——最香的是，<strong>随时可以从 80% 之前的 Checkpoint 分叉继续训练</strong>，无需重头再来！</li>
-    <li><strong>Warmup-Stable-Decay / WSD（MiniCPM, 2024）</strong>：将上述思想彻底抽象为三段——短 Warmup、极长恒定高学习率的 <strong>Stable（稳态期）</strong>，以及末端仅占约 10% 的陡峭 <strong>Decay（退火期）</strong>。在 Stable 期你可以无止境地喂入通用“粗粮”；一旦要发版或做数据配比消融实验，只需拉出一个 Checkpoint 跑一段短 Decay，就能看到 Loss 断崖式跳水。</li>
+    <li><strong>Multi-Step LR（DeepSeek LLM，2024）</strong>先预热 2,000 步，随后保持峰值学习率。在训练进度达到 80% 时将其降到峰值的 31.6%，达到 90% 时再降到 10%。图中实验的中期损失略高于 Cosine，最终损失接近。若要追加数据，可以复用第一次衰减之前的 Checkpoint。</li>
+    <li><strong>Warmup-Stable-Decay（WSD，MiniCPM，2024）</strong>将学习率调度分为短期预热、较长的恒定学习率阶段和末尾的衰减阶段（例如占 10%）。可以从稳定阶段的同一 Checkpoint 启动多个衰减实验，对比不同的数据配比和总训练步数。</li>
   </ul>
 
   <figure class="paper-fig">
     <img src="../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/source/figures/loss_step_cosine.png" alt="DeepSeek LLM 多阶段学习率调度与 Cosine 调度训练 Loss 对比" loading="lazy">
-    <figcaption><strong>图 14.3　Multi-Step 阶梯调度 vs Cosine 调度。</strong>引自 DeepSeek LLM (2024) Fig. 1(a)（1.6B 模型，100B Token）。蓝线在 80B 处将学习率降至 31.6%、90B 处降至 10%，在末尾迅速追平橙色 Cosine 曲线，同时换来了宝贵的“稳态 Checkpoint 复用”能力。</figcaption>
+    <figcaption><strong>图 14.3　Multi-Step 与 Cosine 学习率调度。</strong>蓝线在 80B 和 90B Token 处分别将学习率降至峰值的 31.6% 和 10%。训练结束时，两种调度的损失接近。</figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">工程权衡：WSD 是万能银弹吗？</div>
-    <p>并非没有副作用！<strong>GLM-4.5 (2025)</strong> 报告称，在他们的早期实验中，纯 WSD 调度在 SimpleQA、MMLU 等通用知识评测上弱于 Cosine，团队怀疑这是稳态高学习率阶段<strong>欠拟合</strong>所致，因此 GLM-4.5 最终选择回归贯穿预训练与 Mid-training 的 Cosine 衰减（<code>2.5×10<sup>−4</sup> → 2.5×10<sup>−5</sup></code>）。而 <strong>DeepSeek-V3</strong> 则采取了折中的混合曲线：2K 步预热 → 恒定 <code>2.2×10<sup>−4</sup></code> 至 10T → Cosine 衰减 4.3T 至 <code>2.2×10<sup>−5</sup></code> → 最后 500B 分两段阶梯恒定（333B 维持 <code>2.2×10<sup>−5</sup></code>，167B 维持 <code>7.3×10<sup>−6</sup></code>）。</p>
+    <div class="callout-title">选择 WSD 时需要权衡什么？</div>
+    <p><strong>GLM-4.5 (2025)</strong> 报告称，在他们的早期实验中，纯 WSD 调度在 SimpleQA、MMLU 等通用知识评测上弱于 Cosine，团队怀疑这是稳态高学习率阶段<strong>欠拟合</strong>所致，因此 GLM-4.5 最终选择回归贯穿预训练与 Mid-training 的 Cosine 衰减（<code>2.5×10<sup>−4</sup> → 2.5×10<sup>−5</sup></code>）。而 <strong>DeepSeek-V3</strong> 则采取了折中的混合曲线：2K 步预热 → 恒定 <code>2.2×10<sup>−4</sup></code> 至 10T → Cosine 衰减 4.3T 至 <code>2.2×10<sup>−5</sup></code> → 最后 500B 分两段阶梯恒定（333B 维持 <code>2.2×10<sup>−5</sup></code>，167B 维持 <code>7.3×10<sup>−6</sup></code>）。</p>
   </div>
 
-  <p>既然学习率分了段，<strong>数据配比与上下文长度也完全可以同步分段！</strong>于是 2024–2025 年诞生了 <strong>Annealing（退火）</strong>与 <strong>Mid-training（中期训练）</strong>——把最昂贵、最稀缺、质量最高的“精粮”（数学、仓库级代码、合成推理链、长文档与 Agent 轨迹）留到学习率下降或专项阶段集中投喂，避免在早期高噪声探索中被冲淡；同时由于 Self-Attention 计算量随序列长度呈平方增长，长上下文扩展（如 4K → 32K → 128K）也被推迟到最后仅占总算力 1%–5% 的阶段完成。</p>
+  <p><strong>退火（Annealing）</strong>关注学习率的下降过程，<strong>中期训练（Mid-training）</strong>则可以包含数据配比与上下文长度的调整。模型在专项阶段可以增加数学、仓库级代码、合成推理过程、长文档和 Agent 轨迹的比例。由于全量 Self-Attention 的计算量随序列长度平方增长，一些方案把 4K → 32K → 128K 的逐步扩展安排在训练后期，给这一阶段分配约 1%–5% 的计算预算。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -402,29 +402,29 @@
   </section>
 
   <h2 id="s4"><span class="sec-tag">14.4</span>预训练阶段的小模型蒸馏</h2>
-  <p>前面讨论的技巧都在改进“数据”和“调度”，那监督信号本身还能更丰富吗？仔细想想标准 NTP 在每一步喂给小模型的究竟是什么——一个长度为 <var>V</var>（比如 256,000）的 <strong>One-Hot 硬标签向量</strong>：真值 Token 位置是 <code>1</code>，其余 255,999 个词全是冷冰冰的 <code>0</code>！</p>
-  <p>假如上文是 <code>"The scientist felt deeply"</code>，真值词是 <code>"moved"</code>。硬标签逼迫小模型把 <code>"moved"</code> 推向 1，却把同样合理的 <code>"touched"</code>、<code>"inspired"</code> 和完全荒谬的 <code>"refrigerator"</code> 一视同仁地惩罚为 <code>0</code>！</p>
-  <p><strong>Gemma 2 (2024)</strong> 在 <strong>2B（2T Token）</strong>与 <strong>9B（8T Token）</strong>的整个预训练阶段，彻底用<strong>知识蒸馏（Knowledge Distillation）</strong>取代了传统的硬标签 NTP（其 27B 模型则正常训了 13T Token）。具体做法是直接最小化小模型（Student）分布 <var>P</var><sub><var>S</var></sub> 与冻结的大模型教师（Teacher）分布 <var>P</var><sub><var>T</var></sub> 之间的交叉熵（等价于最小化 KL 散度 <code>D<sub>KL</sub>(P<sub>T</sub> ‖ P<sub>S</sub>)</code>，仅差一个与学生无关的教师熵常数 <code>H(P<sub>T</sub>)</code>）：</p>
+  <p>除了改变样本和训练顺序，还可以调整每个位置提供的监督信息。在标准 NTP 中，如果词表有 256,000 项，One-Hot 标签只将实际出现的 Token 标为 1，其余 255,999 项都为 0。</p>
+  <p>例如，前缀为“The scientist felt deeply”，实际出现的词为“moved”。硬标签无法直接体现“touched”和“inspired”也可能合适，而“refrigerator”在此处很少出现。教师模型给出的概率分布可以表达这种差别。</p>
+  <p><strong>Gemma 2 (2024)</strong> 在 <strong>2B（2T Token）</strong>与 <strong>9B（8T Token）</strong>的预训练阶段使用<strong>知识蒸馏（Knowledge Distillation）</strong>替代传统的硬标签监督（其 27B 模型则用常规目标训练了 13T Token）。具体做法是直接最小化小模型（Student）分布 <var>P</var><sub><var>S</var></sub> 与冻结的大模型教师（Teacher）分布 <var>P</var><sub><var>T</var></sub> 之间的交叉熵（等价于最小化 KL 散度 <code>D<sub>KL</sub>(P<sub>T</sub> ‖ P<sub>S</sub>)</code>，仅差一个与学生无关的教师熵常数 <code>H(P<sub>T</sub>)</code>）：</p>
 
   <div class="eq">
     min<sub><var>P</var><sub><var>S</var></sub></sub> &nbsp; ∑<sub><var>x</var> ∈ <var>V</var></sub> − <span class="hl-a"><var>P</var><sub><var>T</var></sub>(<var>x</var> | <var>x</var><sub><var>c</var></sub>)</span> · log <var>P</var><sub><var>S</var></sub>(<var>x</var> | <var>x</var><sub><var>c</var></sub>)
     <span class="eq-note">教师输出的软概率分布 <code>P<sub>T</sub></code> 携带了所谓的“暗知识（Dark Knowledge）”：不仅告诉学生“正确答案是谁”，还标出了所有备选词之间的相对概率排序与上下文不确定性。</span>
   </div>
 
-  <p>为什么这在 Over-training 小模型时威力巨大？因为相比 0/1 硬标签，Soft Logits 的每步监督信息量高出几个数量级，且<strong>梯度方差极低</strong>——当文本本身高度歧义或带有轻微噪声时，教师会给出平滑的概率分布，避免小模型去死记硬背孤立的噪声样本。最终，Gemma 2 的 2B 与 9B 取得了能够抗衡 <strong>2–3 倍参数量</strong>同代模型的惊人成绩！</p>
+  <p>在有歧义或含少量噪声的文本中，教师分布可以为多个合理候选提供训练信号，降低对单个观测标签的依赖。在 Gemma 2 报告的部分评测中，2B 和 9B 模型的表现接近同期参数量为其 2–3 倍的模型。</p>
 
   <div class="callout intuition">
     <div class="callout-title">工程细节：8 万亿 Token 的教师 Logits 存得下吗？</div>
-    <p>算一笔存储账就明白了：若词表 <code>V = 256K</code>，每个概率用 FP16（2 字节）保存，单 Token 完整分布就要 <code>512 KB</code>；乘以 Gemma 2 9B 的 <code>8 × 10<sup>12</sup></code> Token，总存储高达 <strong>4 EB（约 400 万 TB）</strong>——根本不可能提前落盘！因此工业界通常只有两条路：<strong>在线同步前向</strong>（一边用大模型教师实时算 <code>P<sub>T</sub></code>，一边训小模型，可一次教师前向同时喂多个不同尺寸学生以摊薄算力），或<strong>离线稀疏缓存</strong>（只保存每步概率最高的 Top-k 个 Logits 及其索引）。此外，离线预训练蒸馏属于 Off-Policy（在静态语料上模仿教师），与 Post-Training 阶段让小模型自己生成轨迹再请教师打分的 On-Policy Distillation (OPD) 互补——后者我们将在第 35 章展开。</p>
+    <p>词表大小为 256K 时，每个概率用 FP16 保存，单个 Token 的完整分布约占 512 KB。若为 8 万亿 Token 全部保存，约需<strong>4 EB（400 万 TB）</strong>存储。因此可以在训练时同步运行教师，让多个学生模型共享一次教师前向计算，也可以预先只保存各位置的 Top-k Logits 和索引。静态语料上的蒸馏属于 Off-Policy。第 35 章将讨论如何在学生自己生成的轨迹上进行 On-Policy Distillation（OPD）。</p>
   </div>
 
-  <p>至此，我们配齐了 Scaling Laws、万亿级精洗语料与现代多阶段预训练配方。不过，哪怕配方写得再完美，当你在上万张 GPU 上真正按下训练回车键后，现实世界还会送上最令工程师心跳骤停的“惊喜”——半夜三点突然垂直飙升的 Loss Spike。下一章我们将进入训练稳定性实战，拆解如何驯服梯度爆炸并用 μP 实现跨规模超参数迁移。</p>
+  <p>本章讨论了训练目标、学习率、数据配比和序列长度。模型规模扩大后，还需要持续检查损失、梯度和激活值。下一章介绍 Loss Spike 的诊断方法，以及如何用 μP 将超参数从小模型迁移到大模型。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>超越单向 NTP</strong>：GLM (2021) 通过 Part A 双向 + Part B 因果掩码与 <strong>2D 位置编码</strong>实现任意长度空白填充；现代纯 Causal 模型则普遍使用 <strong>FIM</strong>，仅重排 <code>Prefix / Suffix / Middle</code> 即可获得右向感知（其中 SPM 在 IDE 连续打字时更利于复用 Suffix 的 KV Cache）。</li>
-      <li><strong>MTP 加密监督信号</strong>：DeepSeek-V3 将 MTP 改为保留因果链的串行模块（共享 Embedding 与 Output Head，仅增 <code>RMSNorm + M<sub>k</sub> + TRM<sub>k</sub></code>），<code>D=1</code>、<code>λ = 0.3 → 0.1</code>。推理时丢弃也能白赚更强的主模型，保留则可用于 Speculative Decoding。</li>
+      <li><strong>MTP</strong>在每个位置增加多个预测目标。DeepSeek-V3 的串行模块共享 Embedding 与输出头。推理时可移除辅助模块，也可保留它来生成候选 Token。</li>
       <li><strong>WSD、Multi-Step 与 Mid-training</strong>：相比必须提前锁定总步数的单段 Cosine，DeepSeek LLM 的 Multi-Step（80%/10%/10%）与 WSD 支持随时复用稳态 Checkpoint。现代配方（Llama 3、DeepSeek-V3、MiMo-7B、GLM-4.5）将高纯度数学/代码/合成推理与 4K→128K 长上下文扩展集中在末尾 Annealing 与 Mid-training 阶段。</li>
       <li><strong>预训练期蒸馏</strong>：Gemma 2 在 2B/9B 全程预训练中用大模型教师的 Soft Logits 替代 One-Hot 硬标签，凭借更密集的“暗知识”与更低梯度方差，让小模型达到 2–3× 尺寸的竞争力。</li>
     </ul>
@@ -435,19 +435,19 @@
     <details>
       <summary>1. 在 GLM 的 2D 位置编码中，如果挖去了原文第 3 个词（长度 1）和第 5–6 个词（长度 2），为什么 Part B 内部所有属于第二个坑的 Token 的 Position 1 都要填成 5，而不是 5、6、7？</summary>
       <div class="q-ans">
-        因为在自回归生成阶段，模型<strong>事先并不知道</strong>这个坑里一共要填多少个词——如果让 Position 1 递增为 5、6、7，就会与 Part A 中原本排在坑后面的真实 Token 位置发生冲突或暴露长度。把 Position 1 锁定在对应 <code>[M]</code> 的坑位 <code>5</code> 上，再用独立的 <code>Position 2</code>（1, 2, 3, …）记录坑内相对顺序，模型就能在“知道自己属于哪个坑”的同时自由决定何时输出 <code>[E]</code> 结束。
+        生成时还不知道片段长度。如果 Position 1 按 5、6、7 递增，就可能与后续正文的位置重叠。固定 Position 1 为占位符编号 5，用 Position 2 记录片段内部顺序，模型就可以根据内容决定何时输出 <code>[E]</code>。
       </div>
     </details>
     <details>
       <summary>2. 在 IDE 实时代码补全中，为什么 SPM（Suffix-Prefix-Middle）通常比 PSM（Prefix-Suffix-Middle）拥有更高的 Prefix Caching 命中率？</summary>
       <div class="q-ans">
-        由于 Causal Attention 的 KV Cache 只能复用<strong>从序列开头连续完全一致</strong>的前缀，一旦某个位置发生改动，它后面所有 Token 的 Key/Value 都会受位置变化与新上下文影响而失效。用户连续在光标处打字时，<code>Suffix</code>（光标后的代码）不变，<code>Prefix</code> 只是在末尾追加新字符：在 SPM（<code>Suffix → Prefix → Middle</code>）中，<code>Suffix</code> 与旧 <code>Prefix</code> 全部位于新字符之前，因此 100% 命中缓存；而在 PSM（<code>Prefix → Suffix → Middle</code>）中，新字符插在 <code>Suffix</code> 之前，导致整个 <code>Suffix</code> 每次敲键盘都要重新计算！
+        由于 Causal Attention 的 KV Cache 只能复用<strong>从序列开头连续完全一致</strong>的前缀，一旦某个位置发生改动，它后面所有 Token 的 Key/Value 都会受位置变化与新上下文影响而失效。用户连续在光标处打字时，<code>Suffix</code>（光标后的代码）不变，<code>Prefix</code> 只是在末尾追加新字符：在 SPM（<code>Suffix → Prefix → Middle</code>）中，<code>Suffix</code> 与旧 <code>Prefix</code> 全部位于新字符之前，可以复用这部分缓存。在 PSM（<code>Prefix → Suffix → Middle</code>）中，新字符插在 <code>Suffix</code> 之前，导致整个 <code>Suffix</code> 需要重新计算。
       </div>
     </details>
     <details>
       <summary>3. 为什么现代大模型普遍把长上下文训练（如 4K → 128K）推迟到 Mid-training 阶段，而不是从第一个 Token 就直接开 128K 训练？</summary>
       <div class="q-ans">
-        原因有二：一是<strong>算力成本</strong>——标准 Self-Attention 的计算量与序列长度呈 <code>O(l<sub>seq</sub>²)</code> 关系，如第 12 章所算，在 128K 下 Attention 开销会暴涨至与全部线性层相当甚至反超，全流程开 128K 会让总训练算力翻倍以上，且早期模型连基本语法都还没学会，根本用不到超长依赖；二是<strong>数据分布</strong>——互联网上绝大多数高质量文档远短于 128K，先在 4K/8K 高吞吐学好通用知识与推理，最后仅用 1%–5% 的 Token 配合 RoPE 缩放（如 YaRN）与长文档完成 Mid-training，性价比高出一个数量级。
+        一方面，全量 Attention 的计算量随序列长度平方增长。在第 12 章的 128K 示例中，这部分开销已可超过线性层。另一方面，训练语料中大量文档短于 128K。先用 4K 或 8K 序列学习通用规律，后期再用长文和 YaRN 等方法扩展窗口，可以减少高成本的长序列训练。
       </div>
     </details>
   </div>
@@ -496,8 +496,8 @@
       add('tok-pre', 'Prefix', PRE, edited ? 'kv-hit' : '');
       if (edited) add('tok-new', '新输入', NEW, 'kv-miss');
       add('tok-mid', '待生成 Middle', MID, edited ? 'kv-miss' : '');
-      add('tok-suf', 'Suffix（不可见！）', SUF, edited ? 'kv-miss' : '');
-      fimInfo.innerHTML = '<strong>标准 NTP：</strong>生成 <code>Middle</code> 时位于 <code>Suffix</code> 之前，Causal Mask 屏蔽了右文，模型不知道后面循环里要用 <code>hi</code>！' +
+      add('tok-suf', 'Suffix（不可见）', SUF, edited ? 'kv-miss' : '');
+      fimInfo.innerHTML = '<strong>标准 NTP：</strong>生成 <code>Middle</code> 时位于 <code>Suffix</code> 之前，Causal Mask 屏蔽了右文，无法利用后续循环中的 <code>hi</code>。' +
         (edited ? ' 续写 <code>lo = 0;</code> 后前缀命中缓存，但仍无法看到后缀。' : '');
     } else if (fimMode === 'psm') {
       add('tok-sp', '哨兵', '<|fim_begin|>', edited ? 'kv-hit' : '');
@@ -509,7 +509,7 @@
       add('tok-mid', '待生成 Middle', MID, edited ? 'kv-miss' : '');
       add('tok-sp', '结束', '<|eos|>', '');
       fimInfo.innerHTML = '<strong>PSM（Prefix-Suffix-Middle）：</strong>生成 <code>Middle</code> 时已同时看到完整 <code>Prefix</code> 与 <code>Suffix</code>，立刻知道需要初始化 <code>hi</code>。' +
-        (edited ? ' <strong>但注意 KV Cache：</strong>新输入插入在 <code>Suffix</code> 之前，导致后面整段 <code>Suffix</code> 的 KV Cache 全部<strong>失效重算</strong>！' : '');
+        (edited ? ' 新输入插入在 <code>Suffix</code> 之前，导致后面整段 <code>Suffix</code> 的 KV Cache 需要<strong>重新计算</strong>。' : '');
     } else {
       add('tok-sp', '哨兵', '<|fim_suffix|>', edited ? 'kv-hit' : '');
       add('tok-suf', 'Suffix', SUF, edited ? 'kv-hit' : '');
@@ -520,7 +520,7 @@
       add('tok-mid', '待生成 Middle', MID, edited ? 'kv-miss' : '');
       add('tok-sp', '结束', '<|eos|>', '');
       fimInfo.innerHTML = '<strong>SPM（Suffix-Prefix-Middle）：</strong>同样无需改动任何注意力掩码，既能看见右文，又让 <code>Prefix</code> 紧挨着 <code>Middle</code>。' +
-        (edited ? ' <strong>KV Cache 优势显现：</strong><code>Suffix</code> 与旧 <code>Prefix</code> 都在新输入之前，<strong>100% 命中缓存</strong>，只需增量计算刚敲入的 <code>lo = 0;</code>！' : '');
+        (edited ? ' <code>Suffix</code> 与旧 <code>Prefix</code> 都在新输入之前，<strong>可复用已有缓存</strong>，只需增量处理 <code>lo = 0;</code>。' : '');
     }
 
     fimOut.innerHTML = chips.map(c =>
@@ -557,7 +557,7 @@
           mix: [96, 1, 2, 0, 1], lr0: 1.0, lr1: 0.1, curve: 'cos', ctx: '2K',
           lrDesc: '峰值 → 10% 峰值（余弦平滑）',
           goal: '在 260B Token 内一次性走完学习率衰减，吃尽全部 300B 中的主体语料。',
-          note: '痛点：必须开训前锁定 260B/300B 总步数；若事后想追加数据续训，余弦曲线已不可无痛延长。',
+          note: '训练开始前需确定余弦衰减区间。若追加数据，需要重新安排后续学习率。',
         },
         {
           name: '3. 尾部恒定低学习率', short: 'Tail 10%', range: '260B → 300B', w: 0.16,
@@ -579,11 +579,11 @@
           note: '以高吞吐短上下文启动，最大化 GPU 矩阵算力利用率。',
         },
         {
-          name: '2. Stable（粗粮稳态打底）', short: 'Stable 主训练', range: '20B → ~15T', w: 0.42,
+          name: '2. Stable（稳定学习率阶段）', short: 'Stable 主训练', range: '20B → ~15T', w: 0.42,
           mix: [68, 16, 13, 1, 2], lr0: 1.0, lr1: 1.0, curve: 'flat', ctx: '4K–8K',
-          lrDesc: '恒定峰值（可随时分叉！）',
-          goal: '持续吞吐万亿级清洗网页、书籍、代码与多语语料，广泛吸收世界知识与语言规律。',
-          note: '最大工程优势：稳态期任意 Checkpoint 均可保存为“主干分支”，后续随时拉出去试新配方或继续延长训练。',
+          lrDesc: '保持峰值学习率',
+          goal: '使用清洗后的网页、图书、代码与多语语料进行大规模预训练。',
+          note: '可以复用稳态期的 Checkpoint，比较不同训练方案或延长训练。',
         },
         {
           name: '3. Mid-training · 强推理扩容', short: 'Mid · 代码/推理', range: '~15T → ~21T', w: 0.22,
@@ -596,7 +596,7 @@
           name: '4. Mid-training · 长上下文扩展', short: 'Mid · 长文 128K', range: '~21T → ~22T', w: 0.14,
           mix: [20, 18, 12, 38, 12], lr0: 0.72, lr1: 0.28, curve: 'cos', ctx: '32K → 128K',
           lrDesc: '中低位平滑过渡',
-          goal: '配合 RoPE 调频 / YaRN 分级拉长窗口至 128K，仅用极少算力即可激活长程检索与跨文档阅读。',
+          goal: '配合 RoPE 调频 / YaRN 分级拉长窗口至 128K，改善长程检索与跨文档阅读。',
           note: '验证标准（参考 Llama 3）：短文评测完全恢复 + 大海捞针（NIAH）接近满分。',
         },
         {
@@ -622,7 +622,7 @@
           name: '2. 恒定峰值主干（前 10T）', short: 'Flat 10T', range: '0 → 10T', w: 0.42,
           mix: [54, 21, 19, 2, 4], lr0: 1.0, lr1: 1.0, curve: 'flat', ctx: '4K',
           lrDesc: '恒定 2.2×10⁻⁴（继承 Multi-Step 复用哲学）',
-          goal: '在 4K 高吞吐窗口下吃掉前 10T 多语、数学与代码强化语料（注：早期 DeepSeek LLM 则直接采用 80% 恒定 + 10% 降 31.6% + 10% 降 10%）。',
+          goal: '在 4K 窗口下训练前 10T 多语、数学与代码强化语料（注：早期 DeepSeek LLM 则直接采用 80% 恒定 + 10% 降 31.6% + 10% 降 10%）。',
           note: 'MTP λ = 0.3 持续提供密集前瞻梯度，强迫 37B 激活参数提前规划表征。',
         },
         {
@@ -644,7 +644,7 @@
           mix: [18, 20, 12, 44, 6], lr0: 0.033, lr1: 0.033, curve: 'flat', ctx: '32K → 128K',
           lrDesc: '恒定 7.3×10⁻⁶（衔接预训练终值）',
           goal: '对 MLA 解耦 RoPE 键应用 YaRN：第一段 32K（BS=1920，1K 步），第二段 128K（BS=480，1K 步）。',
-          note: '仅需 2,000 步即可无缝解锁 128K 窗口，总算力占比极低。',
+          note: '该方案用 2,000 步将上下文扩展到 128K。',
         },
       ],
     },

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 21 章　FP8 混合精度训练：如何省下一半算力却不掉点？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 21 章　FP8 混合精度训练与数值稳定性 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c21-bitbar { display: flex; gap: 3px; max-width: 420px; margin: 0.35rem 0 0.7rem; }
@@ -109,9 +109,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 04 篇 · 第 21 章</div>
-    <h1>FP8 混合精度训练：如何省下一半算力却不掉点？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>8 个比特最多只能表示 256 个不同的数，怎么可能用来稳定训练 671B 的大模型？</p>
-    <p class="ch-intro">从 BF16 降到 FP8，Hopper Tensor Core 的理论矩阵算力直接翻倍，激活缓存与通信带宽占用几乎减半。但 8 比特的动态范围窄如走钢丝——只要张量里混进一个离群异常值（Outlier），整块矩阵的小数值就会被瞬间压扁。本章拆解首个公开原生 FP8 训出顶流 671B 模型的 <strong>DeepSeek-V3</strong>，并收官绘制整张第 04 篇的单步训练剖析图。</p>
+    <h1>FP8 混合精度训练与数值稳定性</h1>
+    <p class="lead-q"><strong>核心问题：</strong>FP8 的表示范围和精度有限。训练 671B 参数的模型时，如何控制量化误差？</p>
+    <p class="ch-intro">在 Hopper GPU 上，FP8 矩阵乘法的理论峰值是 BF16 的两倍，低精度存储也能减少激活和通信数据量。训练能否从中受益，取决于量化与累加误差。本章以 DeepSeek-V3 为例，分析哪些运算适合 FP8，哪些环节需要更高精度。</p>
     <div class="meta-strip">
       <span>阅读约 <b>24 min</b></span>
       <span>前置：<b>第 05、19、20 章</b></span>
@@ -120,8 +120,8 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">21.1</span>FP8 格式：E4M3 vs E5M2</h2>
-  <p>浮点数永远在“<strong>指数位（动态范围）</strong>”与“<strong>尾数位（数值精度）</strong>”之间做零和博弈。2<sup>8</sup> = 256 个编码拿掉 1 位符号位 <var>S</var> 后，只剩 7 个比特可供分配。OCP / IEEE 生态最终收敛出两种标准 FP8 格式：</p>
+  <h2 id="s1"><span class="sec-tag">21.1</span>FP8 的两种格式 E4M3 和 E5M2</h2>
+  <p>8 位浮点数有 256 种编码。除去 1 位符号位，剩下 7 位需要在指数与尾数之间分配。指数位影响动态范围，尾数位影响相邻可表示数的间距。以下是两种常见的 FP8 格式。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -146,7 +146,7 @@
     </table>
   </div>
 
-  <p>为什么 <code>E4M3FN</code>（Finite, No Inf）的最大值是 <strong>448</strong>？因为它干脆取消了无穷大编码，把指数全 1（<var>e</var> = 15）里的 7 个尾数（<code>000</code>–<code>110</code>）全部拿来存正规数，只留 <code>111</code> 给 NaN：</p>
+  <p>E4M3FN（Finite，No Inf）不为无穷大保留编码。当指数为 1111 时，尾数 000–110 仍表示有限值，111 表示 NaN。因此最大有限值可达到 448。</p>
   <div class="eq">
     max(E4M3FN) = (1 + <span class="frac"><span>6</span><span>8</span></span>) × 2<sup>15 − 7</sup> = 1.75 × 256 = <strong>448</strong>
     &emsp;|&emsp;
@@ -168,24 +168,24 @@
     </div>
   </div>
 
-  <p>此前的混合 FP8 方案（如 NVIDIA Transformer Engine、FP8-LM）普遍采用“前向 <code>Fprop</code> 用 E4M3、反向 <code>Dgrad/Wgrad</code> 用 E5M2”，理由是梯度的动态范围太大。但 <strong>DeepSeek-V3 反其道而行之——所有三个核心 GEMM（<code>Fprop</code>、<code>Dgrad</code>、<code>Wgrad</code>）全部统一用 E4M3！</strong> 原则叫 <strong>Mantissa over Exponents（宁保尾数，不保指数）</strong>：E5M2 只有 2 位尾数，相邻可表示数间距高达 25%；只要用下面讲的细粒度分组缩放给每小块配一个专属 FP32 缩放因子（相当于“共享指数位”），就能既享有巨大动态范围，又留住 E4M3 珍贵的 3 位尾数（间距 12.5%）。</p>
+  <p>NVIDIA Transformer Engine、FP8-LM 等混合方案常在前向使用 E4M3，反向使用动态范围更大的 E5M2。DeepSeek-V3 的前向计算（Fprop）、输入梯度（Dgrad）和权重梯度（Wgrad）三类 GEMM 都采用 E4M3。这样保留了 3 位尾数。在 1 附近，E4M3 的向上间距为 12.5%，E5M2 为 25%。为了适应不同的数值范围，DeepSeek-V3 为较小的张量块分配独立的 FP32 缩放因子。</p>
 
-  <h2 id="s2"><span class="sec-tag">21.2</span>Fine-Grained Quantization：为什么逐张量缩放不行？</h2>
-  <p>要把一块 BF16 张量 <var>X</var> 塞进 <code>[−448, +448]</code>，最朴素的办法是 <strong>Per-Tensor Scaling（逐张量缩放）</strong>：找整个张量的绝对值最大值 <var>a</var><sub>max</sub> = max|<var>X</var>|，令缩放因子 <var>s</var> = <var>a</var><sub>max</sub> / 448，把每个元素量化为 <var>q</var><sub>i</sub> = Q<sub>E4M3</sub>(<var>x</var><sub>i</sub> / <var>s</var>)。</p>
+  <h2 id="s2"><span class="sec-tag">21.2</span>细粒度量化如何限制离群值的影响？</h2>
+  <p>逐张量缩放（Per-Tensor Scaling）用一个因子将整个 BF16 张量 X 映射到 [−448, +448]。先求绝对值的最大值 amax = max|X|，令 s = amax / 448，再逐元素计算 qᵢ = Q<sub>E4M3</sub>(xᵢ / s)。</p>
 
-  <p>大语言模型的激活值里偏偏经常冒出极少数<strong>离群值（Outliers）</strong>——幅值可以是正常元素的几十到上千倍。举个具体数字：假设 16 个激活里大多落在 <code>[−1.2, 1.4]</code>，其中一个正常小值是 <code>0.004</code>，而另一个元素飙到了 <code>280</code>（200×）。逐张量缩放下，<var>s</var> = 280 / 448 = <strong>0.625</strong>，整个张量能分辨的最小非零步长瞬间被撑大到 0.625 × 2<sup>−9</sup> ≈ <strong>0.00122</strong>；此时 <code>0.004 / 0.625 = 0.0064</code> 跌入次正规区，被硬生生舍入为 <code>3/512</code>，反量化后变成 <code>0.00366</code>（相对误差 <strong>8.5%</strong>）。若离群值进一步飙到 <code>1,400</code>（1000×），<var>s</var> = <strong>3.125</strong>，最小非零步长变成 <strong>0.00610</strong>，<code>0.002</code>、<code>0.003</code> 这类小于半步长（0.00305）的微弱信号会直接<strong>下溢归零</strong>——反向梯度与精细语义特征瞬间灰飞烟灭（即使 <code>0.004</code> 也会被粗暴拉高到 <code>0.0061</code>，相对误差超过 52%）。</p>
+  <p>假设 16 个激活值大多落在 [−1.2, 1.4]，其中一个为 0.004，另一个为 280。逐张量缩放时 s = 280 / 448 = 0.625，最小非零步长约为 0.625 × 2⁻⁹ ≈ 0.00122。此时 0.004 / 0.625 = 0.0064 落在次正规数区间，舍入为 3/512，反量化后约为 0.00366，相对误差约 8.5%。若离群值增至 1,400，s = 3.125，最小非零步长增至 0.00610。低于半个步长的 0.002 和 0.003 将舍入为零，0.004 则被重构为约 0.0061，相对误差超过 52%。</p>
 
-  <p>DeepSeek-V3 提出了<strong>细粒度在线量化（Fine-Grained Online Quantization）</strong>，把离群值的杀伤力关进极小的笼子里：</p>
+  <p>DeepSeek-V3 使用<strong>细粒度在线量化（Fine-Grained Online Quantization）</strong>，让离群值只影响所在分组的缩放因子。</p>
   <ul>
     <li><strong>激活（Activation）—— <code>1 × 128</code> Tile-wise</strong>：按单个 Token、每 128 个通道（沿 GEMM 内维 <var>K</var>）分一组，各自独立算 <var>a</var><sub>max</sub> 与缩放因子 <var>s</var><sub>x</sub>。</li>
-    <li><strong>权重（Weight）—— <code>128 × 128</code> Block-wise</strong>：每 128 输入通道 × 128 输出通道分一块，配一个缩放因子 <var>s</var><sub>w</sub>（注意：额外存储 1 个 FP32 scale 均摊到 16,384 个权重上，显存开销不到 0.03%！）。</li>
-    <li><strong>在线而非延迟（Online vs Delayed）</strong>：旧框架为省一次遍历，用前几步的历史 <var>a</var><sub>max</sub> 猜当前步的 scale（Delayed Scaling），一旦本步突发 Outlier 就会直接溢出截断；DeepSeek-V3 直接在线实时计算每小块的 <var>a</var><sub>max</sub>，彻底消除历史滞后。</li>
+    <li><strong>权重（Weight）—— <code>128 × 128</code> Block-wise</strong>：每 128 输入通道 × 128 输出通道分一块，配一个缩放因子 <var>s</var><sub>w</sub>（注意：额外存储 1 个 FP32 scale 均摊到 16,384 个权重上，显存开销不到 0.03%）。</li>
+    <li><strong>缩放因子的计算时机。</strong>延迟缩放（Delayed Scaling）根据前几步的 amax 估计本步的缩放因子，遇到新的离群值时可能发生截断。在线缩放直接使用当前块的 amax，避免这一滞后。</li>
   </ul>
 
   <section class="widget" id="c21-demo1">
     <span class="widget-kicker">交互实验 · 21.1</span>
-    <h3>离群值挤压实验：Per-Tensor vs 细粒度分组（精确 E4M3FN）</h3>
-    <p class="widget-desc">下方是一组 16 个正常小激活值（含若干贴近 0 的真实微弱值）。<strong>点击任意一个格子</strong>将它设为离群值，再拖动倍率滑块观察精确 <code>E4M3FN</code>（max = 448）量化后的重构误差：每格三行依次为 <code>原始值 / 重构值 / 相对误差</code>。</p>
+    <h3>逐张量缩放与细粒度分组的重构误差</h3>
+    <p class="widget-desc">在 16 个激活值中选择一个作为离群值，调整其放大倍数。对比两种方法在 E4M3FN（最大值 448）下的重构误差。每格依次显示原始值、重构值和相对误差。</p>
 
     <div class="widget-controls">
       <label>离群值倍率: <strong id="c21-mult-val" class="mono">200×</strong>
@@ -229,12 +229,12 @@
     <p class="widget-note" id="c21-note"></p>
   </section>
 
-  <h2 id="s3"><span class="sec-tag">21.3</span>高精度累加与“不可量化”的保留项</h2>
-  <p>如果只做了细粒度量化，在 Hopper H800/H100 上直接调默认 FP8 GEMM 依然会训偏！DeepSeek 团队挖出了一个极其隐蔽的<strong>硬件底层坑</strong>：虽然 Hopper 的 <code>WGMMA</code>（Warpgroup-level Matrix Multiply-Accumulate）指令号称“FP32 累加输出”，但它在 Tensor Core 内部累加器里实际<strong>仅保留约 14 位有效精度</strong>（远低于真正的 FP32 23 位尾数）！</p>
+  <h2 id="s3"><span class="sec-tag">21.3</span>高精度累加与混合精度分工</h2>
+  <p>分组缩放主要控制输入量化误差。矩阵乘法还需要累加许多乘积，累加精度也影响输出。DeepSeek-V3 报告指出，Hopper 的 WGMMA（Warpgroup-level Matrix Multiply-Accumulate）虽然输出 FP32 结果，但 Tensor Core 内部的部分和只保留约 14 位有效精度。</p>
 
-  <p>当矩阵乘法的内维 <var>K</var> 很大时（大模型里 <var>K</var> 常为 4,096–7,168），成千上万个微小的乘积不断往一个低精度累加器里加，舍入误差会持续累积。DeepSeek-V3 实测：两个 <var>K</var> = 4,096 的随机矩阵做默认 FP8 GEMM，<strong>最大相对误差竟逼近 2%</strong>！</p>
+  <p>当矩阵乘法的内维 K 达到 4,096–7,168 时，较小的乘积在累加中可能因舍入而丢失。DeepSeek-V3 报告的随机矩阵实验中，K = 4,096 时，默认 FP8 GEMM 的最大相对误差接近 2%。</p>
 
-  <p>绝妙的是，细粒度缩放与高精度累加正好可以<strong>一石二鸟</strong>地合二为一：每在 Tensor Core 上连续执行 <strong>4 次 WGMMA</strong>（对应内维 <strong><var>N</var><sub>C</sub> = 128 个元素</strong>，正好等于一个 <code>1 × 128</code> Tile 与 <code>128 × 128</code> Block 的宽度！），就把局部累加结果搬运（Promote）到 <strong>CUDA Core 的真 FP32 寄存器</strong>里，顺手乘上该块的反量化缩放因子 <var>s</var><sub>x</sub> · <var>s</var><sub>w</sub>，再累加进最终的 FP32 输出！而且 Hopper 允许两个 Warpgroup 并发驻留——当 A 组在 CUDA Core 做 FP32 晋升累加时，B 组正好在 Tensor Core 跑 WGMMA，几乎隐藏掉全部搬运开销。</p>
+  <p>每执行 4 次 WGMMA，就完成了内维上 128 个元素的计算，与激活 Tile 和权重 Block 的宽度一致。此时将部分和转移到 CUDA Core 的 FP32 寄存器，乘以该块的缩放因子 s<sub>x</sub> · s<sub>w</sub>，再累加到 FP32 输出。Hopper 可以同时驻留两个 Warpgroup，一组执行 FP32 累加时，另一组可以执行下一组 WGMMA。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 820 278" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepSeek-V3 1x128 与 128x128 细粒度量化及每 128 元素 CUDA Core FP32 累加">
@@ -365,40 +365,40 @@
   </div>
 
   <div class="callout intuition">
-    <div class="callout-title">一石二鸟 · 为什么必须搬到 CUDA Core 才能乘缩放因子？</div>
-    <p>标准 Hopper FP8 Tensor Core GEMM 只允许在整条内维 <var>K</var> 全部乘加完毕后，在出口处统一乘上<strong>一个</strong>全局标量 scale。一旦我们沿内维 <var>K</var> 每 128 个元素换一次缩放因子 <var>s</var><sub>x,k</sub> · <var>s</var><sub>w,k</sub>，数学上必须把<strong>每一小段的部分和分别反量化后再相加</strong>，而不能把不同尺度的 FP8 乘积直接混在一起累加。因此，每 4 次 WGMMA 晋升到 CUDA Core 不仅绕开了 Tensor Core 的 ~14-bit 累加精度陷阱，还顺带“白嫖”了逐块反量化乘法——这正是标准 <strong>Microscaling（微缩放，如 MXFP8 / MXFP4）</strong>的核心思想，也已在 NVIDIA 下一代 Blackwell 架构中被直接做进了硬件 Tensor Core 指令里。</p>
+    <div class="callout-title">为什么要在分块边界进行反量化？</div>
+    <p>若整次 GEMM 只有一个全局缩放因子，可以在计算结束后统一反量化。若沿内维 K 每 128 个元素使用一组新的缩放因子，就要先把各块的部分和还原到相同尺度，再相加。DeepSeek-V3 将分块反量化与 FP32 累加安排在同一步。Blackwell 的 Tensor Core 指令还提供了对 MXFP8、MXFP4 等块缩放格式的硬件支持。</p>
   </div>
 
-  <p>在 <strong>16B（1.33T Token）</strong>与 <strong>230B（0.9T Token）</strong>两组对照实验上，DeepSeek-V3 的 FP8 训练相对 BF16 基线的 <strong>Loss 相对误差始终低于 0.25%</strong>，完全落在训练随机波动区间内。</p>
+  <p>在 16B（1.33T Token）和 230B（0.9T Token）两组对照实验中，报告的 FP8 训练损失相对 BF16 基线的误差低于 0.25%，处在这些实验的训练波动范围内。</p>
 
-  <p>当然，并非所有算子都值得或能够放进 FP8。本着“只量化算力大头，保住敏感小头”的原则，DeepSeek-V3 把以下模块坚决留在 <strong>BF16 / FP32</strong>：</p>
+  <p>DeepSeek-V3 主要将计算量较大的矩阵乘法改用 FP8。对于对舍入较敏感的操作、优化器状态和反向传播所需的激活，则按用途选择格式。</p>
   <ul>
     <li><strong>核心保留算子（BF16 / FP32）</strong>：Embedding 层、Output Head（LM Head）、MoE Gating（Router）、归一化算子（RMSNorm）以及 Attention 算子。</li>
-    <li><strong>优化器与主状态</strong>：<strong>Master Weights 与权重梯度</strong>保留在 <strong>FP32</strong>；AdamW 的一阶/二阶动量 <var>m, v</var> 则大胆降为 <strong>BF16</strong>（省掉一半优化器状态显存，无可见精度损失）。</li>
+    <li><strong>优化器状态。</strong>主权重与权重梯度保留 FP32。AdamW 的一阶矩和二阶矩 m、v 改用 BF16，使这两项的存储需求减半。</li>
     <li><strong>两处特殊激活缓存</strong>：(1) Attention 输出后线性层的输入激活（同时供 Attention 反向使用，极为敏感）改用定制 <strong><code>E5M6</code></strong> 格式，缩放因子取 2 的整数次幂（避免 <code>1×128</code> 转 <code>128×1</code> 重排时引入额外量化误差）；(2) MoE 中 SwiGLU 的输入以 FP8 缓存，反向时重算 SwiGLU 输出。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">概念区分 · Llama 3 405B 的 FP8 是“推理量化”，不是“训练量化”！</div>
-    <p>读技术报告时切勿混淆：<strong>Llama 3 405B 全程用 BF16 训练</strong>，仅在<strong>推理部署</strong>时启用 H100 FP8（跳过首尾两层与 Self-Attention，采用 Row-wise 动态缩放并将 scale 上限钳制在 <code>1200</code> 以防日期等高困惑度 Token 触发下溢）。即便如此，如图 21-2 所示，FP8 把 405B 权重从 ~810 GB 砍到 ~405 GB，正好塞进<strong>单台 8 卡 H100 节点（TP8 FP8*）</strong>，免去了 BF16 跨 2 机（TP8/PP2）的 PP 通信，Decode 吞吐/卡直接翻倍且延迟大降。</p>
+    <div class="callout-title">Llama 3 405B 的 FP8 推理与 DeepSeek-V3 的 FP8 训练</div>
+    <p>Llama 3 405B 使用 BF16 训练，在 H100 推理时对部分权重采用 FP8，首尾层与 Self-Attention 保留较高精度。其逐行动态缩放将 scale 上限设为 1200，以减小部分 Token 的下溢风险。按位宽粗略估算，405B 权重从 BF16 的约 810 GB 降至 FP8 的约 405 GB，因而可以在一个 8 卡 H100 节点上部署，减少跨节点流水线通信。</p>
   </div>
 
   <figure class="paper-fig">
     <img src="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/decode_fp8.png" alt="Llama 3 405B 在 FP8 推理与 BF16 推理下的 Decode 吞吐与延迟对比" loading="lazy">
-    <figcaption><strong>图 21-2　Llama 3 405B 推理期 FP8 vs BF16 的 Decode 吞吐-延迟曲线（Llama 3 原图）。</strong> 注意标注 <code>*</code>：FP8 让 405B 塞进单机 8 卡（<code>TP8 FP8</code>），相比 2 机 16 卡的 <code>TP8/PP2 BF16</code> 单卡吞吐翻倍、延迟更低。这展示的是<strong>推理量化</strong>的内存红利；而 DeepSeek-V3 更进一步，把 FP8 带入了整条 <strong>14.8T Token 的原生训练</strong>链路。</figcaption>
+    <figcaption><strong>图 21-2　Llama 3 405B 推理时的 Decode 吞吐与延迟。</strong>原图中带星号的 TP8 FP8 配置使用单机 8 卡。与双机 16 卡的 TP8/PP2 BF16 配置相比，实验中的单卡吞吐约为两倍，延迟也更低。两种配置在精度与并行方式上都有差异。</figcaption>
   </figure>
 
-  <h2 id="s4"><span class="sec-tag">21.4</span>低精度通信、数值确定性与 2026 演进</h2>
-  <p>既然 <code>All-to-All Dispatch</code> 之后紧接着就是 FP8 的 MoE 上投影矩阵乘法，DeepSeek-V3 干脆把<strong>量化提前到发送之前</strong>：前向在 <code>Dispatch</code> 前把激活直接量化为 FP8（缩放因子取 2 的整数次幂），反向同样在发往专家前把激活梯度量化为 FP8——跨机 IB 流量瞬间再减半！不过，前向与反向的 <strong><code>Combine</code> 归约</strong>仍刻意保留在 <strong>BF16</strong>，以守住多专家加权求和的数值精度。</p>
+  <h2 id="s4"><span class="sec-tag">21.4</span>低精度通信与数值确定性</h2>
+  <p>All-to-All Dispatch 之后是 MoE 的 FP8 上投影。DeepSeek-V3 将量化提前到发送之前，前向传输 FP8 激活，反向传输 FP8 激活梯度。缩放因子取 2 的整数次幂。与 BF16 相比，向量本身的跨机传输量减半。涉及多个专家结果累加的 Combine 则保留 BF16。</p>
 
-  <p>这套“FP8 计算 + FP8 Dispatch + DualPipe + 64 路 EP”的组合拳，最终交出了载入史册的成本账单：在 <strong>2,048 张 H800</strong> 上，DeepSeek-V3 每训练 1T Token 仅需 <strong>180K GPU 小时</strong>（约 <strong>3.7 天</strong>）；完整预训练 <strong>14.8T Token</strong> 耗时 <strong>2,664K</strong> GPU 小时，加上上下文扩展（32K→128K，<strong>119K</strong>）与 Post-Training（<strong>5K</strong>），全流程总计仅 <strong>2.788M H800 GPU 小时</strong>（按 $2/GPU·h 估算约 <strong>$5.576M</strong>），且全程<strong>零不可恢复的 Loss Spike、零回滚</strong>。</p>
+  <p>DeepSeek-V3 结合 FP8 计算与 Dispatch、DualPipe 和 64 路 EP，在 2,048 张 H800 上每训练 1T Token 约需 180K GPU 小时，相当于 3.7 天。报告列出的 14.8T Token 预训练、上下文扩展和后训练分别使用 2,664K、119K 和 5K GPU 小时，合计<strong>2.788M H800 GPU 小时</strong>。按每 GPU 小时 2 美元估算，对应 557.6 万美元。报告称训练期间未因不可恢复的 Loss Spike 回滚。</p>
 
-  <p>不过，低精度也悄悄放大了一个微妙的幽灵——<strong>浮点非结合律与非确定性（Non-Determinism）</strong>。在计算机里 <code>(a + b) + c ≠ a + (b + c)</code>；精度越低，加法顺序对末位舍入的影响就越大。即便模型权重完全一致，当 Batch Size 改变、矩阵乘法切分采用 <code>split-k</code> 并行归约、或多个 SM 并发写入 MoE 反向缓冲区时，算出的 Logits 都会产生微小漂移。这种漂移正是后续 <strong>第 32–34 章 RL（强化学习）训练/推理引擎策略不一致（Train-Inference Mismatch）</strong>的隐蔽元凶之一。在 <strong>2026 年的 DeepSeek-V4</strong> 中，团队不仅推进到 <strong>FP4 (MXFP4) QAT</strong>（在后训练阶段对 MoE 专家权重与 CSA Indexer 的 QK 路径做 FP4 量化感知训练，并对 KV Cache 采用“RoPE 维度 BF16 + 其余维度 FP8”混合存储），还专门为 <strong>Batch-Invariant / 确定性算子</strong>投入了大量工程——例如在 MoE 反向前做 Token 顺序预处理并给各 Rank 隔离累加缓冲，在 <code>mHC</code> 极窄 <code>split-k</code> 矩阵乘中先分块输出再按固定顺序归约。</p>
+  <p>低精度还会影响计算的可复现性。由于浮点加法不一定满足结合律，改变批大小、split-k 归约顺序或多个 SM 写入缓冲区的顺序，都可能使 Logits 出现微小差异。这是第 32–34 章讨论的训练与推理不一致（Train-Inference Mismatch）的来源之一。DeepSeek-V4 将 MXFP4 量化感知训练用于 MoE 专家权重和 CSA Indexer 的 QK 路径，KV Cache 中 RoPE 分量保留 BF16，其他分量采用 FP8。为减少顺序差异，还会在 MoE 反向计算前整理 Token 顺序，隔离各 Rank 的累加缓冲，并在 mHC 的 split-k 运算中固定归约顺序。</p>
 
   <section class="c21-capstone" id="capstone">
     <span class="widget-kicker">第 04 篇产出 · 全景收官</span>
-    <h2><span class="sec-tag">21.5</span>DeepSeek-V3 单步训练剖析全景（串起第 17–21 章）</h2>
-    <p>把第 04 篇五章的所有拼图按真实比例扣在一起，下面这张图与表就是 <strong>DeepSeek-V3（671B 总参 / 37B 激活，61 层，隐藏维 7,168）</strong>在 2,048 张 H800 上跑一个 Training Step 的完整解剖图：</p>
+    <h2><span class="sec-tag">21.5</span>DeepSeek-V3 的单步训练流程</h2>
+    <p>下图和表格将第 17–21 章讨论的架构与系统设计放到同一个训练步中。示例采用 DeepSeek-V3 的配置，包含 671B 总参数、37B 激活参数、61 层和 7,168 维隐藏状态，在 2,048 张 H800 上训练。</p>
 
     <figure class="svg-fig" style="margin:1rem 0">
       <svg viewBox="0 0 820 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepSeek-V3 单步训练全景剖析图：集群并行边界、SM 与 DualPipe/FP8、80GB HBM 显存分布">
@@ -462,7 +462,7 @@
           <text x="463" y="94" font-size="7.8" fill="#526365" text-anchor="middle">BF16 传输归约 · 保精度</text>
           <rect x="574" y="69" width="202" height="30" rx="3" fill="#fbf4e4" stroke="#8a6116"/>
           <text x="675" y="83" font-size="9" font-weight="700" fill="#8a6116" text-anchor="middle">PP Send/Recv + ZeRO-1 RS</text>
-          <text x="675" y="94" font-size="7.8" fill="#526365" text-anchor="middle">定制 PTX 减 L2 干扰 · 近零暴露</text>
+          <text x="675" y="94" font-size="7.8" fill="#526365" text-anchor="middle">定制 PTX 减少 L2 干扰与通信等待</text>
         </g>
 
         <!-- Band 3: Per-GPU 80 GB HBM Memory -->
@@ -498,9 +498,9 @@
           <tr><th>章节</th><th>解决的核心瓶颈</th><th>DeepSeek-V3 核心机制</th><th>实测 / 量化收益</th></tr>
         </thead>
         <tbody>
-          <tr><td>第 17 章</td><td>稠密模型 FLOPs 随参数暴涨</td><td>256 路由 + 1 共享细粒度 MoE（58 层）</td><td>671B 总参仅激活 <strong>37B</strong></td></tr>
+          <tr><td>第 17 章</td><td>稠密模型 FLOPs 随参数量增长</td><td>256 路由 + 1 共享细粒度 MoE（58 层）</td><td>671B 总参仅激活 <strong>37B</strong></td></tr>
           <tr><td>第 18 章</td><td>Routing Collapse 与 Aux Loss 干扰</td><td>Auxiliary-Loss-Free 动态偏置 <var>b</var><sub>i</sub></td><td>零主梯度干扰、负载近乎均匀</td></tr>
-          <tr><td>第 19 章</td><td>10 TB+ 静态状态与单卡 80 GB</td><td><code>PP=16, EP=64, ZeRO-1 DP=128, TP=1</code></td><td>静态压至 <strong>~25.7 GB/卡</strong>，彻底去 TP</td></tr>
+          <tr><td>第 19 章</td><td>10 TB+ 静态状态与单卡 80 GB</td><td><code>PP=16, EP=64, ZeRO-1 DP=128, TP=1</code></td><td>单卡静态显存约为 <strong>25.7 GB</strong>，无需 TP</td></tr>
           <tr><td>第 20 章</td><td>跨 8 节点 All-to-All (1:1) 与气泡</td><td>Node-Limited (M=4) + DualPipe + 20 SM</td><td>通信近零暴露，气泡骤降</td></tr>
           <tr><td>第 21 章</td><td>Tensor Core 算力与通信/显存</td><td>FP8 E4M3 (<code>1×128</code>/<code>128×128</code>) + <code>N_C=128</code> FP32</td><td>相对误差 <strong>&lt; 0.25%</strong>，全训仅 <strong>2.788M GPU·h</strong></td></tr>
         </tbody>
@@ -508,14 +508,14 @@
     </div>
   </section>
 
-  <p>至此，<strong>第 04 篇《MoE 与超大规模训练系统》</strong>圆满收官——我们不仅能把模型扩展到 671B，还能把它高效地装进千卡集群并压低到 8 比特训练。但哪怕用上了 FlashAttention 与 MLA，标准 Attention 的计算量依然是 <var>O</var>(<var>N</var><sup>2</sup>)。当上下文迈向 1M Token，下一篇<strong>第 05 篇</strong>将开启超长序列架构大战——先从第 22 章的 <strong>Sliding Window Attention 与 Attention Sink</strong> 看起。</p>
+  <p>第 04 篇介绍了 MoE、分布式切分、通信重叠与混合精度训练。即使配合 FlashAttention 和 MLA，全量 Attention 的计算量仍随序列长度平方增长。第 05 篇将讨论如何处理百万 Token 的上下文，从第 22 章的 Sliding Window Attention 和 Attention Sink 开始。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>E4M3FN vs E5M2：</strong>E4M3FN 取消 Inf、最大正规数 <strong>448</strong>、拥有 3 位尾数（精度更高）；DeepSeek-V3 凭借细粒度缩放把 <code>Fprop</code>、<code>Dgrad</code>、<code>Wgrad</code> 全部统一为 <strong>E4M3</strong>（Mantissa over Exponents）。</li>
-      <li><strong>细粒度在线量化：</strong>激活按 <strong><code>1 × 128</code> Tile</strong>、权重按 <strong><code>128 × 128</code> Block</strong> 实时在线计算 <var>a</var><sub>max</sub> 缩放因子，把离群值的影响锁死在局部小格内，消除延迟缩放的历史滞后风险。</li>
-      <li><strong>破解 14-bit 累加坑：</strong>Hopper Tensor Core 上 FP8 WGMMA 内部累加仅保留约 <strong>14 位</strong>（<var>K</var> = 4,096 时误差近 2%）。每 <strong>4 次 WGMMA（<var>N</var><sub>C</sub> = 128）</strong>晋升到 CUDA Core 做真 FP32 累加并顺手乘 scale，将相对 Loss 误差压在 <strong>&lt; 0.25%</strong>。</li>
+      <li><strong>细粒度在线量化：</strong>激活按 <strong><code>1 × 128</code> Tile</strong>、权重按 <strong><code>128 × 128</code> Block</strong> 实时在线计算 <var>a</var><sub>max</sub> 缩放因子，把离群值的影响限制在局部小格内，消除延迟缩放的历史滞后风险。</li>
+      <li><strong>分块累加。</strong>Hopper 的 WGMMA 内部累加精度约为 14 位。DeepSeek-V3 每 4 次 WGMMA 将部分和转到 CUDA Core，在 FP32 下反量化并累加。报告中的相对损失误差低于 0.25%。</li>
       <li><strong>精度边界与低精度通信：</strong>Embedding、Output Head、Router、Norm、Attention 及 FP32 Master/梯度留高精度；AdamW <var>m, v</var> 用 BF16；<code>All-to-All Dispatch</code> 用 FP8 传输，<code>Combine</code> 留 BF16。</li>
     </ul>
   </section>
@@ -531,13 +531,13 @@
     <details>
       <summary>2. DeepSeek-V3 为什么把 FP8 量化用于 All-to-All Dispatch，却把 All-to-All Combine 保留在 BF16？</summary>
       <div class="q-ans">
-        <code>Dispatch</code> 只是把单个 Token 向量原样搬运到目标专家，且到达后紧接着就是 <strong>FP8</strong> 的 MoE 上投影矩阵乘——提前量化既无额外损失，又省一半跨机 IB 带宽。而 <code>Combine</code> 是将 8 个专家的输出乘以路由门控权重后<strong>做归约求和</strong>（反向同理），直接汇入主残差流；且不同专家输出幅值差异大，保留 BF16 可防止低精度累加破坏残差流精度。
+        Dispatch 将单个 Token 的表示发送到目标专家，下一步的上投影本身就会使用 FP8。把量化移到发送前可以减少通信量。Combine 需要对多个专家的输出加权求和，保留 BF16 有助于控制累加误差。
       </div>
     </details>
     <details>
       <summary>3. 在 DeepSeek-V3 中，如果把权重和激活都改成 128 × 128 Block-wise 缩放（而不是激活 1 × 128 Tile-wise），会有什么隐患？</summary>
       <div class="q-ans">
-        128 × 128 Block 会把 <strong>128 个不同 Token</strong>（以及 128 个通道）捆绑共享同一个缩放因子。大模型中常常出现极少数“高困惑度”或特殊 Token（如 <code>&lt;bos&gt;</code>、分隔符、日期）携带巨大离群值，一旦混进一个 128×128 激活块，就会把同块里另外 127 个正常 Token 的精度全部拖垮（DeepSeek-V3 附录也明确报告了激活使用 Block-wise 导致的训练不稳定）。
+        128 × 128 的激活块让 128 个 Token 的 128 个通道共享同一个缩放因子。如果其中一个 Token 含有离群值，同块其他 Token 的小幅激活也可能损失精度。按 1 × 128 分组能将影响限制在单个 Token 的一组通道内。DeepSeek-V3 附录报告了对激活使用 Block-wise 缩放时出现的训练不稳定现象。
       </div>
     </details>
   </div>
@@ -684,8 +684,8 @@
     $('c21-st-gain').textContent = `${sp.meanRel.toFixed(1)}% → ${sf.meanRel.toFixed(1)}% (${gain.toFixed(1)}×)`;
 
     $('c21-note').textContent = mult === 1
-      ? '无离群值时，所有 16 个数共享同一尺度，Per-Tensor 与细粒度分组的最大相对误差均贴近 E4M3 尾数理论上限（~6.25%）。点击 #10（1.40）并拉高倍率！'
-      : `第 ${outIdx + 1} 格放大至 ${fmt(vals[outIdx])} 后，Per-Tensor 被迫把全局最小步长拉大到 ${fmtSci(pt.scale * Math.pow(2, -9))}，导致 ${sp.zeros} 个小数归零、${sp.subs} 个跌入次正规区；而细粒度分组把离群值隔离在第 ${Math.floor(outIdx / 4) + 1} 组，其余 12 个元素依然保持高精度！（注：最大单格绝对误差若落在离群格本身，两组 MSE 接近，但非离群元素的相对误差差距悬殊。）`;
+      ? '无离群值时，所有 16 个数共享同一尺度，Per-Tensor 与细粒度分组的最大相对误差均贴近 E4M3 尾数理论上限（~6.25%）。选择第 10 格（1.40）并增大倍率。'
+      : `第 ${outIdx + 1} 格放大至 ${fmt(vals[outIdx])} 后，Per-Tensor 的全局最小步长增至 ${fmtSci(pt.scale * Math.pow(2, -9))}，导致 ${sp.zeros} 个小数归零、${sp.subs} 个进入次正规区。细粒度分组把离群值隔离在第 ${Math.floor(outIdx / 4) + 1} 组，其余 12 个元素仍沿用原来的分组尺度。若绝对误差主要来自离群值，两组 MSE 可能接近，此时还应比较其他元素的相对误差。`;
 
     document.querySelectorAll('#c21-demo1 .c21-cell').forEach(btn => {
       btn.addEventListener('click', () => { outIdx = Number(btn.dataset.idx); render(); });

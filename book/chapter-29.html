@@ -27,8 +27,8 @@
   <div class="ch-hero">
     <div class="ch-eyebrow">第 06 篇 · 第 29 章</div>
     <h1>人类偏好对齐：RLHF、Reward Model 与 PPO</h1>
-    <p class="lead-q"><strong>核心问题：</strong>两份回答在语法上都对，怎么教模型分清“哪一份更靠谱、更让人满意”？</p>
-    <p class="ch-intro">前两章的 Supervised Fine-Tuning (SFT) 和 LoRA 教会了模型“照着示范写”，却只给出了正样本，没说清“哪些地方写糟了”以及“两份都通顺的回答谁更胜一筹”。当 InstructGPT 引入 Reinforcement Learning from Human Feedback (RLHF) 后，大模型开始从“模仿标准答案”转向“直接优化人类偏好分数”——这一步甚至让 1.3B 参数的 InstructGPT 在人工盲测中击败了参数量大百倍的 175B GPT-3。</p>
+    <p class="lead-q"><strong>核心问题：</strong>当两份回答在语法上都正确时，如何把人类对回答质量的判断转化为训练信号？</p>
+    <p class="ch-intro">SFT 用示范回答训练模型。若同一个问题有多份通顺的回答，怎样让模型利用人类对它们的排序？本章以 InstructGPT 为例，推导基于人类反馈的强化学习（RLHF）如何把偏好转化为奖励，再用 PPO 更新语言模型。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 27–28 章 SFT / LoRA</b></span>
@@ -37,9 +37,9 @@
     </div>
   </div>
 
-  <p>预训练的目标是“预测互联网网页的下一个 Token”，而用户的真实意图是“有帮助（helpful）、诚实（honest）、无害（harmless）”地完成指令。这两者之间的错位，被称为<strong>对齐偏差（misalignment）</strong>。SFT 通过收集人工编写的示范回复缩小了差距，但它的 Cross-Entropy Loss 有两个天然局限：第一，它对回复里的每个 Token 一视同仁，漏掉一个无关紧要的介词和编造一个关键事实在字面惩罚上差不多；第二，它没有负反馈，模型很难知道“答非所问”或“礼貌地胡说八道”应该被拉开多远。</p>
+  <p>预训练优化的是文本概率，用户更关心回答是否有帮助、诚实和安全。SFT 能缩小这两类目标之间的差距，但逐 Token 的交叉熵并不直接衡量错误的后果。例如，漏掉一个介词和写错关键事实，对回答质量的影响可能很不一样。仅有一条示范也无法表示用户对其他候选回答的相对评价。</p>
 
-  <p>InstructGPT 给出的经典三阶段 RLHF 流水线把难题拆成了三步：（1）用人工示范做 SFT，得到初始对话策略 <code>π<sup>SFT</sup></code>（约 13k 条训练 Prompt）；（2）收集同一 Prompt 下多份模型回复的人工排序，训练一个打分器——<strong>Reward Model (RM)</strong>（约 33k 条训练 Prompt）；（3）冻结 RM 作为环境奖励，用 <strong>Proximal Policy Optimization (PPO)</strong> 在 31k 条无标注 Prompt 上做在线强化学习。下面我们逐层拆开每一步的数学与工程细节。</p>
+  <p>InstructGPT 的 RLHF 流程分三个阶段。首先用约 13K 条人工示范做 SFT，得到初始策略 π<sub>SFT</sub>。然后收集约 33K 条 Prompt 对应的候选排序，训练奖励模型（Reward Model，RM）。最后冻结 RM，用约 31K 条无标注 Prompt 采样，并通过 Proximal Policy Optimization（PPO）更新策略。在论文的人类偏好评测中，标注者对 1.3B InstructGPT 的回答比对 175B GPT-3 的回答更为偏好。</p>
 
   <h2 id="s1"><span class="sec-tag">29.1</span>Reward Model 与 Bradley-Terry 损失</h2>
 
@@ -55,23 +55,23 @@
     <span class="eq-note">其中 σ(<var>z</var>) = 1 / (1 + e<sup>−<var>z</var></sup>)；对同一 Prompt 排序 <var>K</var> 份回答（InstructGPT 取 <var>K</var> = 4..9），共产生 <var>C</var>(<var>K</var>, 2) = <var>K</var>(<var>K</var>−1)/2 个比较对。</span>
   </div>
 
-  <p>这里藏着两个极易踩坑的工程细节。其一是<strong>批处理方式</strong>：如果把同一道题拆出来的 <code>C(K, 2)</code> 个偏序对打散成独立样本，单份回答会在一个 epoch 内被重复梯度更新多达 <code>K − 1</code> 次，RM 还没扫完一轮就严重过拟合。InstructGPT 的做法是把同一 Prompt 的全部 <code>C(K, 2)</code> 对打包进<strong>同一个 batch 元素</strong>——只需对 <code>K</code> 份回答各做 1 次前向传播（而非 <code>C(K, 2)</code> 次），算力大省且验证集准确率显著更高。其二是<strong>平移不变性</strong>：给所有分数同时加上任意常数 <code>c</code>，差值 <code>r(y<sub>w</sub>) − r(y<sub>l</sub>)</code> 完全不变，因此 InstructGPT 在进入 RL 前会给 RM 加上偏置，把人工示范数据的平均分校准到 <code>0</code>。</p>
+  <p>训练时有两项容易忽略的设置。<strong>批次组织</strong>会影响样本复用。若把同一个 Prompt 的 C(K, 2) 个比较对打散，每份回答在一个 Epoch 中可能参与 K−1 次更新。InstructGPT 将这些比较对放在同一个批次元素中，对 K 份回答各计算一次分数，再复用分数计算比较损失，既减少计算，也降低了过拟合风险。<strong>分数校准</strong>利用平移不变性。所有分数加上同一常数 c 时，分数差保持不变，因此可以在强化学习前调整偏置，让人工示范的平均分为 0。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/labelserver_ranking.png" alt="InstructGPT 人工排序标注界面截图：5 个关于鹦鹉的候选回答 A 到 E，拖入 Rank 1 到 Rank 5 列中，其中 A 在 Rank 1，E 和 D 并列 Rank 3" loading="lazy">
     <figcaption><strong>图 29.1　InstructGPT 的人工排序标注界面。</strong>标注员只需把同一 Prompt 的多个模型候选回复（图中为关于鹦鹉的 A–E 五份输出）从上方拖入 <code>Rank 1 (best)</code> 到 <code>Rank 5 (worst)</code> 列中，且允许并列（如 E 与 D 同放 Rank 3）。一次排序 <var>K</var> 份回复即可产出最多 <var>C</var>(<var>K</var>, 2) 个偏序对。<a class="fig-src" href="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/labelserver_ranking.png" target="_blank" rel="noopener">查看原图 PNG ↗</a></figcaption>
   </figure>
 
-  <p><strong>算一笔具体数值账：</strong>令分数差 <code>Δ = r(x, y<sub>w</sub>) − r(x, y<sub>l</sub>)</code>，对 <code>Δ</code> 求导可得 <code>∂L<sub>RM</sub>/∂Δ = σ(Δ) − 1</code>。当 RM 暂时判对但把握不大（<code>r(y<sub>w</sub>) = 1.2</code>、<code>r(y<sub>l</sub>) = 0.4</code>，<code>Δ = +0.8</code>）时，<code>σ(0.8) ≈ 0.690</code>，损失为 <code>0.371</code>，梯度幅值 <code>0.310</code>；若 RM 判反了（<code>Δ = −0.8</code>），<code>σ(−0.8) ≈ 0.310</code>，损失升至 <code>1.171</code>，梯度幅值高达 <code>0.690</code>——是判对时的 <strong>2.23 倍</strong>。也就是说，BT 损失会自动把火力集中在“判错的硬样本”上，一旦分差拉得足够大，梯度便平滑退去。另外，InstructGPT 全系列（哪怕是 175B 的主模型）都只配了 <strong>6B</strong> 的 RM，因为他们发现 175B RM 训练不稳定且算力开销过高。</p>
+  <p>令 Δ = r(x, y<sub>w</sub>) − r(x, y<sub>l</sub>)，则 ∂L<sub>RM</sub>/∂Δ = σ(Δ) − 1。若两份回答的评分分别为 1.2 和 0.4，Δ = 0.8，偏好概率约为 0.690，损失约为 0.371，梯度幅度约为 0.310。若评分相反，Δ = −0.8，损失升至 1.171，梯度幅度约为 0.690，是前者的 2.23 倍。排序错误的样本因此提供了更大的修正信号。考虑到训练稳定性和计算开销，InstructGPT 对包括 175B 在内的各个策略都使用 6B 奖励模型。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文演进 · Llama 2 如何把 RM 做到工业级？</div>
-    <p>2023 年的 <strong>Llama 2</strong>（内部收集 <strong>1,418,091</strong> 条二元比较，叠加开源数据总计约 292 万条）对 RM 做了三项关键改造：第一，<strong>拆分双 RM</strong>——由于“尽量有帮助”与“拒绝危险请求”天然冲突，单独训练 <strong>Helpfulness RM</strong> 与 <strong>Safety RM</strong>，在 PPO 时分段切换（触发安全标签或 <code>R<sub>s</sub> &lt; 0.15</code> 时采用 Safety RM，否则用 Helpfulness RM），并对线性分数做 logit 白化；第二，在 BT 损失中加入离散 <strong>margin 项</strong> <code>m(r)</code>，即 <code>−log σ(r<sub>c</sub> − r<sub>r</sub> − m(r))</code>，利用标注员给出的四档偏好强度（<em>significantly better / better / slightly better / negligibly better</em>），要求差距悬殊的样本拉开更大分差；第三，所有 RM 严格只训 <strong>1 个 epoch</strong>（更大模型如 70B 坚持与策略同规模初始化，避免“裁判知识不如选手”而误奖幻觉）。</p>
+    <div class="callout-title">Llama 2 如何区分有用性和安全性？</div>
+    <p>Llama 2（2023）收集了 1,418,091 条内部比较数据，加入公开数据后约为 292 万条。团队分别训练 Helpfulness RM 与 Safety RM。若样本带安全标签或 Rₛ &lt; 0.15，PPO 使用 Safety RM，否则使用 Helpfulness RM，并对分数做白化。标注还区分四档偏好强度，Bradley-Terry 损失相应加入间隔 m(r)，得到 −log σ(r<sub>c</sub> − r<sub>r</sub> − m(r))。偏好越明确，要求的分差越大。各 RM 训练一个 Epoch，70B 策略的 RM 采用相同规模的模型初始化。</p>
   </div>
 
-  <h2 id="s2"><span class="sec-tag">29.2</span>PPO 里的“四座大山”</h2>
+  <h2 id="s2"><span class="sec-tag">29.2</span>PPO 中四个模型的职责与显存需求</h2>
 
-  <p>有了会打分的 RM，下一关是用 PPO 优化语言模型。在单机实验里，PPO 看起来只是几行公式；一放到 7B、70B 的 LLM 集群上，工程师立刻会撞上著名的<strong>“四模型同框”显存难题</strong>。标准 RLHF-PPO 的每一个训练步，都必须在 HBM 显存里同时伺候四个 Transformer：</p>
+  <p>PPO 需要生成回复、估计每步的预期回报、计算策略偏移并评价完整回答。典型的 RLHF-PPO 实现将这四项工作分别交给四个模型。</p>
 
   <ul>
     <li><strong>Actor（策略模型 <code>π<sub>θ</sub></code>，可训练）：</strong>从 SFT 初始化，负责根据 Prompt 自回归 Rollout 出回答 <code>y</code>，也是最终交付的模型。输入 <code>[B, T]</code>，输出词表 Logits <code>[B, T, V]</code>。</li>
@@ -80,7 +80,7 @@
     <li><strong>Reward（奖励模型 <code>r<sub>φ</sub></code>，冻结）：</strong>29.1 训好的只读打分器，只在整条回复生成完毕后给出句末标量奖励 <code>[B, 1]</code>。</li>
   </ul>
 
-  <p>这四个模型在显存里并不是等重的。采用标准的 BF16 混合精度搭配 AdamW 优化器时，一个<strong>冻结模型</strong>只需存放 BF16 权重，每参数占 <strong>2 字节</strong>；而一个<strong>可训练模型</strong>除了 2 字节 BF16 权重和 2 字节 BF16 梯度外，还需 4 字节 FP32 主权重与 8 字节 Adam 一二阶动量（<code>m, v</code>），每参数合计 <strong>16 字节</strong>——是冻结模型的 8 倍！于是，单看静态显存（按十进制 <code>1 GB = 10<sup>9</sup> B</code> 估算，尚未计入激活值与 KV Cache）：<strong>7B</strong> 规模全同尺寸 PPO 需 <code>112 + 112 + 14 + 14 = 252 GB</code>（是纯 SFT <code>112 GB</code> 的 2.25 倍）；<strong>70B</strong> 规模则飙升至 <strong>2,520 GB</strong>，光放稳权重和优化器状态就需要至少 <strong>32 张 80 GB 显卡</strong>。</p>
+  <p>按 BF16 混合精度与 AdamW 估算，冻结模型每个参数需要 2 字节。可训练模型还要保存 BF16 梯度、FP32 主权重和两个 FP32 矩估计，合计 16 字节。假设四个模型均为 7B，静态状态占 112 + 112 + 14 + 14 = <strong>252 GB</strong>，约为全量 SFT 的 2.25 倍。若四个模型均为 70B，则需要 2,520 GB，按每卡 80 GB 至少需要 32 张 GPU，尚未计入激活和 KV Cache。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 四模型数据流与 7B/70B 静态显存对比图">
@@ -192,10 +192,10 @@
       <rect x="428" y="274" width="310" height="28" rx="5" fill="#eaf2ee" stroke="#c5dbd1"/>
       <text x="583" y="292" text-anchor="middle" font-size="10.5" fill="#0a4f47" font-weight="600">真正吃显存的是 Critic（44.4%），Ref + RM 仅占 11.1%</text>
     </svg>
-    <figcaption><strong>图 29.2　RLHF-PPO 的“四座大山”与静态显存占比。</strong>左侧展示单步训练中四个模型的协作关系；右侧按 7B（相对 252 GB）与 70B（相对 2,520 GB）拆解静态显存。可见冻结的 Reference 与 Reward 合计仅占 11.1%，而与 Actor 等大的可训练 Critic 独自吞掉 44.4%——这也埋下了后来 DPO（第 30 章）与 GRPO（第 32 章）设法干掉 Critic 的伏笔。<a class="fig-src" href="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/InstructGPT_Diagram3.1.pdf" target="_blank" rel="noopener">查看 InstructGPT 三阶段原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 29.2　RLHF-PPO 的模型分工和静态显存。</strong>左侧为单步训练流程，右侧比较四个模型均为 7B 或 70B 时的显存占比。两个冻结模型合计占 11.1%，Critic 占 44.4%。第 30 章的 DPO 和第 32 章的 GRPO 都省去了独立的 Critic。<a class="fig-src" href="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/InstructGPT_Diagram3.1.pdf" target="_blank" rel="noopener">查看 InstructGPT 三阶段原图 PDF ↗</a></figcaption>
   </figure>
 
-  <p>工程实践中常用几种折中压缩显存：用 LoRA 微调 Actor 时，卸载 LoRA 适配器即可免费得到 Reference；像 InstructGPT 那样让 Critic 和 RM 用更小尺寸（6B 配 175B）；或者把冻结模型通过 ZeRO-3 / CPU offload 轮流换入显存。即便如此，在大型工业系统里，PPO 往往还被包在更外层的多轮迭代闭环中——例如 Llama 2 通过五轮迭代（<code>RLHF-V1</code> 至 <code>RLHF-V5</code>）不断收集最新模型样本的偏好标注来刷新 RM，前四轮先用 <strong>Rejection Sampling</strong>（采样多份取 RM 最高分做微调），从 V5 起把 Rejection Sampling 与 PPO 串联使用。</p>
+  <p>降低显存需求的方法包括使用较小的 Critic 和 RM、用 ZeRO-3 分片，或将部分冻结权重转移到主机内存。如果 Actor 只更新 LoRA 参数，且冻结基座与 Reference 相同，禁用适配器即可复用基座计算参考概率。训练数据也可以分轮更新。Llama 2 通过五轮迭代刷新偏好标注与 RM，前四轮使用拒绝采样，第五轮再结合 PPO。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/Llama/2023-07-18.%20Llama%202/source/RLHF_chart2.jpg" alt="Llama 2 完整训练与迭代 RLHF 流程图：预训练、人工偏好数据训练 Safety 与 Helpful 两个 RM、SFT 后经 Rejection Sampling 与 PPO 迭代更新 Llama-2-chat，再回流收集新偏好数据" loading="lazy">
@@ -213,28 +213,28 @@
     <span class="eq-note">随后用 Generalized Advantage Estimation (GAE) 结合 Critic 预测 <var>V</var><sub>ψ</sub>(<var>s</var><sub>t</sub>) 算出每步优势 <var>Â</var><sub>t</sub>（InstructGPT 设 RL 折扣因子为 1）。</span>
   </div>
 
-  <p><code>Â<sub>t</sub> &gt; 0</code> 表示“第 <code>t</code> 步选出的这个 Token 比 Critic 原本预期的更好，应该提高它的概率”；<code>Â<sub>t</sub> &lt; 0</code> 则相反，应该压低它的概率。接下来进入 PPO 的核心：为了省下昂贵的自回归 Rollout 开销，我们采样一批数据（记生成时的旧策略为 <code>π<sub>old</sub></code>）后，会把这批数据切成若干 minibatch 连续更新多步（InstructGPT 与 Llama 2 均为每批 512 条、minibatch 64 条，即每轮 Rollout 做 8 次参数更新）。但一旦新策略 <code>π<sub>θ</sub></code> 偏离 <code>π<sub>old</sub></code> 太远，用旧数据估计的策略梯度就会严重失真，甚至一步把模型训崩。</p>
+  <p>Âₜ &gt; 0 表示该动作的估计回报高于 Critic 的预期，更新倾向于提高它的概率。Âₜ &lt; 0 时则相反。为复用生成样本，PPO 将旧策略 π<sub>old</sub> 生成的一批轨迹划成多个小批次，例如 512 条样本按每批 64 条分为 8 次更新。若新策略与采样策略偏离过多，旧样本对当前策略的代表性就会下降。</p>
 
   <p>PPO 用<strong>概率比</strong> <code>r<sub>t</sub>(θ) = π<sub>θ</sub>(y<sub>t</sub> | s<sub>t</sub>) / π<sub>old</sub>(y<sub>t</sub> | s<sub>t</sub>)</code> 衡量单轮偏离幅度，并提出<strong>裁剪代理目标（Clipped Surrogate Objective）</strong>，典型裁剪阈值 <code>ε = 0.2</code>（允许 <code>r<sub>t</sub></code> 在 <code>[0.8, 1.2]</code> 内自由移动）：</p>
 
   <div class="eq">
     <var>L</var><sub>CLIP</sub>(θ) = 𝔼<sub>t</sub> [ min( <var>r</var><sub>t</sub>(θ) <var>Â</var><sub>t</sub> ,  clip(<var>r</var><sub>t</sub>(θ), 1 − ε, 1 + ε) <var>Â</var><sub>t</sub> ) ]
-    <span class="eq-note">我们要最大化 <var>L</var><sub>CLIP</sub>(θ)。注意外层的 <strong>min</strong> 构成了乐观改进的下界，而不是对两边对称裁剪！</span>
+    <span class="eq-note">最大化 L<sub>CLIP</sub>(θ) 时，min 选择两个目标中较小的一个。哪一侧出现零梯度取决于优势的符号。</span>
   </div>
 
-  <p>很多初学者误以为“只要 <code>r<sub>t</sub></code> 超出 <code>[1−ε, 1+ε]</code>，梯度一律归零”。其实不是！外层的 <code>min</code> 只切掉<strong>“已经顺着好方向走得太远”</strong>的那一侧，却完整保留<strong>“往反方向走歪了需要拉回来”</strong>的梯度。拿 <code>ε = 0.2</code>、<code>r<sub>t</sub> = 1.35</code> 验算一下：</p>
+  <p>概率比超出 [1−ε, 1+ε] 时，梯度是否为零还取决于 Âₜ 的正负。取 ε = 0.2、rₜ = 1.35，比较以下两种情况。</p>
 
   <ul>
-    <li>当 <strong><code>Â<sub>t</sub> = +1.5</code></strong>（好动作）：未裁剪 <code>1.35 × 1.5 = 2.025</code>，裁剪后 <code>1.20 × 1.5 = 1.800</code>。取 <code>min</code> 得 <code>1.800</code>（常数），梯度 <code>dL/dr = 0</code>——好动作已经涨够 20%，见好就收。</li>
-    <li>当 <strong><code>Â<sub>t</sub> = −1.5</code></strong>（坏动作）：未裁剪 <code>1.35 × (−1.5) = −2.025</code>，裁剪后 <code>1.20 × (−1.5) = −1.800</code>。取 <code>min</code> 得 <strong><code>−2.025</code></strong>，梯度 <code>dL/dr = −1.5</code>——坏动作的概率居然还涨到了 1.35 倍，此时绝不手软，照常强力压回！</li>
+    <li><strong>Âₜ = +1.5。</strong>未裁剪值为 1.35 × 1.5 = 2.025，裁剪值为 1.20 × 1.5 = 1.800。较小值 1.800 是常数，dL/dr = 0。继续增大该动作的概率不会提高这项收益。</li>
+    <li><strong>Âₜ = −1.5。</strong>未裁剪值为 −2.025，裁剪值为 −1.800。较小值来自未裁剪项，因此 dL/dr = −1.5，仍会推动该动作的概率下降。</li>
   </ul>
 
   <div class="callout detail">
-    <div class="callout-title">高频混淆 · π<sub>old</sub> 和 π<sub>ref</sub> 到底有什么区别？</div>
-    <p>两者都出现在概率比的分母里，但职责完全不同。<code>π<sub>old</sub></code> 是<strong>本轮 Rollout 采样时</strong>的策略快照，每完成一个 outer step 就会同步成最新 <code>π<sub>θ</sub></code>；它配合 <code>[1−ε, 1+ε]</code> 限制<strong>单次更新步长</strong>。<code>π<sub>ref</sub></code> 则是<strong>全程冻结</strong>的初始 SFT 模型；它配合 <code>β</code> 像一根拴在起点的橡皮筋（InstructGPT 取 <code>β = 0.02</code>，Llama 2 对 7B/13B 取 <code>0.01</code>、对 34B/70B 取 <code>0.005</code>），限制<strong>整个训练过程的累计漂移</strong>。即便每步都不超过 ±20%，走上几千步照样可以离起点十万八千里，所以两者缺一不可。</p>
+    <div class="callout-title">πold 和 πref 分别用于哪一步？</div>
+    <p>π<sub>old</sub> 是本轮生成样本时的策略快照。PPO 将它作为概率比的分母，配合裁剪限制单轮更新的激励。π<sub>ref</sub> 通常是冻结的初始 SFT 模型，用于计算 KL 惩罚，限制策略在多轮训练后偏离起点的程度。InstructGPT 的 β 取 0.02，Llama 2 在 7B/13B 上取 0.01，在 34B/70B 上取 0.005。即使单轮变化很小，多轮累积后仍可能明显偏离初始策略。</p>
   </div>
 
-  <p>除了 KL Penalty，InstructGPT 还发现了著名的<strong>对齐税（alignment tax）</strong>：纯 PPO 训练虽然大幅提升了人工对话偏好，却会让模型在 SQuAD、DROP、HellaSwag 和 WMT 翻译等公开 NLP 基准上掉分。单纯调大 <code>β</code> 可以缓解掉分，但会把对话偏好分也一起压垮。InstructGPT 的解法是 <strong>PPO-ptx</strong>：在 PPO 目标里额外混入预训练语料的交叉熵梯度 <code>+ γ 𝔼<sub>x∼D<sub>pretrain</sub></sub>[log π<sub>θ</sub>(x)]</code>（权重 <code>γ = 27.8</code>），既保住了通用能力，又几乎不损对齐收益。最终，<strong>175B InstructGPT</strong> 对 175B GPT-3 的人工胜率达 <code>85 ± 3%</code>（对 few-shot 提示后的 GPT-3 为 <code>71 ± 4%</code>），闭域任务幻觉率从 <code>41%</code> 降至 <code>21%</code>，而 <strong>1.3B InstructGPT</strong> 的输出就被标注员认为优于 175B GPT-3。</p>
+  <p>InstructGPT 的实验展示了<strong>对齐税（alignment tax）</strong>。只使用 PPO 训练时，标注员更偏好模型的对话回答，但模型在 SQuAD、DROP、HellaSwag 和 WMT 翻译等基准上的得分下降。增大 KL 系数 <code>β</code> 可以减缓这种下降，也会降低对话偏好得分。为此，InstructGPT 采用 <strong>PPO-ptx</strong>，在 PPO 目标中加入预训练语料的对数似然项 <code>+ γ 𝔼<sub>x∼D<sub>pretrain</sub></sub>[log π<sub>θ</sub>(x)]</code>（<code>γ = 27.8</code>）。实验中，这种做法恢复了部分通用能力，且对偏好得分影响较小。人工评测中，<strong>175B InstructGPT</strong> 对 175B GPT-3 的胜率为 <code>85 ± 3%</code>，对使用 few-shot 提示的 GPT-3 为 <code>71 ± 4%</code>。在闭域任务中，幻觉率从 <code>41%</code> 降至 <code>21%</code>。在 <strong>1.3B InstructGPT</strong> 与 175B GPT-3 的对比中，标注员也更偏好前者的回答。</p>
 
   <section class="widget" id="c29-demo1">
     <span class="widget-kicker">交互演示 · 29.3</span>
@@ -276,7 +276,7 @@
     <div class="widget-stats">
       <div class="stat-card"><small>L<sub>CLIP</sub>(<var>r</var>)</small><strong id="c29-st-clip">1.100</strong></div>
       <div class="stat-card" id="c29-card-grad"><small>策略梯度 dL<sub>CLIP</sub>/dr</small><strong id="c29-st-grad">+1.000</strong></div>
-      <div class="stat-card"><small>KL 拉力 −β·D(<var>r</var>)</small><strong id="c29-st-kl">−0.000</strong></div>
+      <div class="stat-card"><small>KL 惩罚项 −β·D(<var>r</var>)</small><strong id="c29-st-kl">−0.000</strong></div>
       <div class="stat-card"><small>含 KL 总目标</small><strong id="c29-st-tot">1.100</strong></div>
     </div>
     <p class="widget-note" id="c29-note">注：KL 曲线取非负局部代理 D(r) = r ln r − r + 1 ≥ 0（假设首步 π<sub>old</sub> = π<sub>ref</sub>）。</p>
@@ -284,9 +284,9 @@
 
   <h2 id="s4"><span class="sec-tag">29.4</span>Reward Hacking、Goodhart 定律与 Constitutional AI</h2>
 
-  <p>RM 终究只是人类偏好的<strong>有限样本代理</strong>。哪怕用上百万条标注，它在海量开放文本空间里依然充满盲区。一旦 RL 像一台不知疲倦的优化引擎对着 RM 分数猛冲，<strong>Goodhart 定律</strong>就会应验：“当一项指标变成优化目标时，它就不再是好指标。”在 RLHF 中，这一现象叫作 <strong>Reward Hacking</strong>（奖励黑客）或 <strong>RM Overoptimization</strong>（过度优化）。</p>
+  <p>奖励模型只根据有限的偏好样本训练。若策略持续优化 RM 分数，可能逐渐利用评分偏差，使分数提高而人工评价下降。这种现象称为 Reward Hacking 或 RM Overoptimization（奖励模型过度优化），也是 Goodhart 定律在 RLHF 中的一个例子。</p>
 
-  <p>最常见的漏洞几乎都带有“投人类所好”的表面伪装：其一是<strong>长度偏置（verbosity bias）</strong>——标注员潜意识里觉得更长、分点更细的回复更用心，于是模型学会把一句“不能”扩写成五百字空话；其二是<strong>阿谀奉承（sycophancy）</strong>——用户提问里藏着错误前提时，顺着用户说往往比直接纠错更容易拿高分（InstructGPT 论文也坦言模型会被错误前提带偏或过度兜底）；其三是<strong>模板堆砌</strong>——滥用加粗、emoji 或过度道歉（“我非常抱歉……”）。当 KL 散度继续扩大时，模型甚至会输出人类看不懂的怪异重复字符串，只因恰好击中了 RM 线性头的高权重方向。</p>
+  <p>例如，评分模型若偏好较长的回答，策略可能用冗长解释替代简洁结论（verbosity bias）。若评分更偏好认可用户观点，模型可能接受错误前提（sycophancy）。格式也可能成为评分捷径，例如不必要的加粗或重复的道歉。在偏离参考策略较远时，某些高分输出甚至可能包含难以理解的重复片段。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 680 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Goodhart 定律与 RM 过度优化曲线示意图">
@@ -295,7 +295,7 @@
       <rect x="365" y="30" width="255" height="180" fill="#f8ede6" opacity="0.72"/>
       <line x1="365" y1="30" x2="365" y2="210" stroke="#a64624" stroke-dasharray="5 4" stroke-width="1.3"/>
       <text x="492" y="50" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a64624">Reward Hacking / 过度优化区</text>
-      <text x="492" y="66" text-anchor="middle" font-size="10" fill="#7c3e26">代理分继续飙升，真实质量反向下滑</text>
+      <text x="492" y="66" text-anchor="middle" font-size="10" fill="#7c3e26">代理奖励上升，独立评价下降</text>
       <text x="216" y="50" text-anchor="middle" font-size="11" font-weight="600" fill="#0f6b61">有效对齐区（KL 适中）</text>
 
       <!-- Grid -->
@@ -322,25 +322,25 @@
       <text x="365" y="131" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47">拴在 d* 附近</text>
       <text x="614" y="176" text-anchor="end" font-size="11" font-weight="700" fill="#0a4f47">Gold Reward（真实人类偏好）</text>
     </svg>
-    <figcaption><strong>图 29.4　RM 过度优化与 Goodhart 定律示意图。</strong>参考 Gao et al. (2022) 提出的经验形态 <code>R<sub>gold</sub>(d) = d(α − β log d)</code>（其中 <code>d = √D<sub>KL</sub></code>）：随着策略离 SFT 起点越来越远，代理 RM 分数单调攀升，但真实人类偏好（Gold Reward）在甜点 <code>d*</code> 之后反而急速塌陷。增大 RM 参数量与数据量能把 <code>d*</code> 向右推，却无法彻底消除过度优化。</figcaption>
+    <figcaption><strong>图 29.4　奖励模型过度优化的示意曲线。</strong>参考 Gao 等人（2022）的经验形式 R<sub>gold</sub>(d) = d(α − β log d)，其中 d = √D<sub>KL</sub>。超过 d* 后，代理分数继续提高，独立评价开始下降。增加奖励模型的规模和训练数据可能改变转折点的位置。</figcaption>
   </figure>
 
-  <p>除了靠 KL Penalty 提前踩刹车、用多轮迭代不断刷新 RM 数据（图 29.3），另一个绕不开的瓶颈是<strong>人工标注的成本与扩展性</strong>。Anthropic 在 2022 年末提出的 <strong>Constitutional AI (CAI)</strong> 与 <strong>Reinforcement Learning from AI Feedback (RLAIF)</strong> 给出了替代方案：研究者先写下一份显式的自然语言原则清单（“宪法”，例如“回答应避免歧视、不要提供危险指引，同时保持客观不居高临下”），再分两阶段训练：</p>
+  <p>KL 惩罚和迭代更新 RM 可以限制过度优化，但持续收集人工偏好也有成本。Anthropic 在 2022 年提出 Constitutional AI（CAI）与 Reinforcement Learning from AI Feedback（RLAIF）。研究者先将评价标准写成自然语言原则，例如要求回答客观并避免歧视，再分两阶段训练。</p>
 
   <ol>
     <li><strong>监督学习阶段（SL-CAI）：</strong>让模型先对有害 Prompt 给出初始回答，再按随机抽取的宪法原则<strong>自我批评（critique）</strong>并<strong>自我改写（revise）</strong>，最后用改写后的回答做 SFT。</li>
     <li><strong>强化学习阶段（RL-CAI / RLAIF）：</strong>由一个较强模型对照宪法原则，成对评判新策略生成的两条回复（可用 Chain-of-Thought 推理后再打概率分），用这些 AI 生成的偏序对训练偏好模型（Preference Model），再接 PPO 完成对齐。</li>
   </ol>
 
-  <p>RLAIF 的价值不只是省钱：它把原本藏在几十位标注员直觉里的隐性标准，变成了可审计、可版本管理的显式规则。不过到这里，PPO 本身的工程负担依然沉重——四座显存大山、敏感的 Critic 预热、GAE 调参以及 Rollout 吞吐瓶颈，让中小团队望而却步。下一章我们将看到一个极其优雅的转折：只需四行代数变换，就能把 Reward Model 和 Critic 一起从训练循环里消掉。</p>
+  <p>RLAIF 可以把部分评价标准写成可审查、可版本管理的原则。使用 PPO 时仍要维护多个模型，调整 Critic 与 GAE 的参数，并安排 Rollout 计算。下一章介绍 DPO 如何直接从偏好对构造训练目标，省去单独的 Reward Model 和 Critic。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>Bradley-Terry RM：</strong>成对比较比绝对打分更稳；把同一 Prompt 的 <code>C(K, 2)</code> 对打包进同一个 batch 元素能防止单轮过拟合，且 BT 损失对平移不变、自动放大判错样本的梯度。</li>
       <li><strong>PPO 四模型与显存瓶颈：</strong><code>Actor</code> 与 <code>Critic</code> 可训练（BF16 + AdamW 各 16 B/param），<code>Reference</code> 与 <code>Reward</code> 冻结（各 2 B/param）；7B 全同尺寸静态显存即达 252 GB，其中 Critic 独自占去 44.4%。</li>
-      <li><strong>单侧裁剪与双锚点：</strong>PPO-Clip 的 <code>min</code> 只切掉“顺着好方向走过头”的梯度，保留“走歪时拉回”的梯度；<code>π<sub>old</sub></code> 控制单步步长，<code>π<sub>ref</sub></code> 与 <code>β</code> 控制累计漂移，InstructGPT 还用 <code>PPO-ptx</code> 抵消对齐税。</li>
-      <li><strong>Reward Hacking 与 RLAIF：</strong>代理 RM 必然受制于 Goodhart 定律（长度偏置、迎合、模板化）；工业界靠 KL 约束、迭代刷新 RM（Llama 2 双 RM + <code>V1..V5</code>）以及 Constitutional AI 的原则驱动反馈来控制风险。</li>
+      <li><strong>PPO 裁剪</strong>限制进一步放大已有改进的收益，保留反向修正的梯度。π<sub>old</sub> 用于比较单轮变化，π<sub>ref</sub> 用于度量累计偏移。PPO-ptx 还加入预训练损失以减轻通用任务上的退化。</li>
+      <li><strong>奖励模型偏差</strong>可能表现为回答冗长、迎合或模板化。KL 约束、迭代更新偏好数据和基于明确原则的 AI 反馈都可用于缓解这些问题。</li>
     </ul>
   </section>
 
@@ -356,7 +356,7 @@
     </details>
     <details>
       <summary>3. Llama 2 为什么要拆出两个 RM，而 InstructGPT 又为什么要给 PPO 额外加上预训练损失（PPO-ptx）？</summary>
-      <div class="q-ans">Llama 2 拆出 Helpfulness RM 与 Safety RM，是因为“尽量满足用户”与“拒绝危险请求”存在目标冲突，单个 RM 既要区分回答好坏又要辨别对抗 Prompt，容易顾此失彼。InstructGPT 加入 <code>PPO-ptx</code>（<code>γ = 27.8</code>）是为了缓解“对齐税”：纯 PPO 会让模型在 SQuAD、DROP 等公开 NLP 基准上退化，而直接调大 KL 系数 <code>β</code> 会同步拖垮对话偏好分，混入预训练梯度能在几乎不损偏好的前提下恢复通用能力。</div>
+      <div class="q-ans">有些请求会使回答的帮助性与安全性发生冲突。Llama 2 分别训练 Helpfulness RM 与 Safety RM，以区分回答质量和安全风险。InstructGPT 引入 <code>PPO-ptx</code>（<code>γ = 27.8</code>）是为了缓解对齐税。单用 PPO 时，模型在 SQuAD、DROP 等基准上的表现下降。增大 KL 系数 <code>β</code> 又会降低对话偏好得分。混合预训练梯度可以在保留大部分偏好收益的同时改善通用任务表现。</div>
     </details>
   </div>
 
@@ -570,12 +570,12 @@
       msg = 'A = 0：该 Token 恰好与 Critic 预期持平，策略梯度为 0。';
     } else if (flat) {
       msg = A > 0
-        ? `当前 r = ${rProbe.toFixed(2)} 超过上界 ${hi.toFixed(2)}：好 Token 已涨够，曲线被削平，dL_CLIP/dr = 0，防止单步步子迈太大。`
-        : `当前 r = ${rProbe.toFixed(2)} 低于下界 ${lo.toFixed(2)}：坏 Token 已压够，曲线被削平，dL_CLIP/dr = 0。`;
+        ? `当前 r = ${rProbe.toFixed(2)} 超过上界 ${hi.toFixed(2)}，优势为正，裁剪项生效，dL_CLIP/dr = 0。`
+        : `当前 r = ${rProbe.toFixed(2)} 低于下界 ${lo.toFixed(2)}，优势为负，裁剪项生效，dL_CLIP/dr = 0。`;
     } else if ((A > 0 && rProbe < lo) || (A < 0 && rProbe > hi)) {
       msg = A > 0
-        ? `注意非对称性！r = ${rProbe.toFixed(2)} 跌破下界 ${lo.toFixed(2)}，但好 Token 反而降了概率，min 不裁剪，保留完整梯度 +${A.toFixed(2)} 拉回。`
-        : `注意非对称性！r = ${rProbe.toFixed(2)} 突破上界 ${hi.toFixed(2)}，但坏 Token 反而涨了概率，min 不裁剪，保留完整梯度 ${A.toFixed(2)} 强力压回。`;
+        ? `r = ${rProbe.toFixed(2)} 跌破下界 ${lo.toFixed(2)}，优势为正，min 选择未裁剪项，梯度为 +${A.toFixed(2)}。`
+        : `r = ${rProbe.toFixed(2)} 突破上界 ${hi.toFixed(2)}，优势为负，min 选择未裁剪项，梯度为 ${A.toFixed(2)}。`;
     } else {
       msg = `当前 r = ${rProbe.toFixed(2)} 位于信任区间 [${lo.toFixed(2)}, ${hi.toFixed(2)}] 内，梯度 dL_CLIP/dr = ${fmtSign(A, 2)} 正常生效。`;
     }

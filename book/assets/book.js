@@ -4,11 +4,11 @@
    ========================================================================== */
 (() => {
   const PARTS = [
-    [1, '从零搭起一台 GPT-2'],
+    [1, '从零实现 GPT-2'],
     [2, '现代 Transformer 架构升级'],
     [3, 'Scaling Laws 与预训练方法'],
     [4, 'MoE 与超大规模训练系统'],
-    [5, '突破长序列：线性、稀疏与混合 Attention'],
+    [5, '长序列建模：线性、稀疏与混合 Attention'],
     [6, 'Post-Training 与偏好对齐'],
     [7, '深度推理、RLVR 与现代蒸馏'],
     [8, '多模态、Tool Use 与 Agent'],
@@ -21,17 +21,17 @@
     [1, 1, '自回归语言模型与 Cross-Entropy'],
     [2, 1, 'Tokenizer 与 Embedding'],
     [3, 1, 'Self-Attention 与 Multi-Head'],
-    [4, 1, '组装 Transformer Block'],
+    [4, 1, 'Transformer Block 的组成'],
     [5, 1, '反向传播、AdamW 与 LR 调度'],
     [6, 1, 'Sampling 策略与 KV Cache'],
     [7, 2, 'RMSNorm、SwiGLU 与 QK-Norm'],
     [8, 2, '旋转位置编码 RoPE'],
-    [9, 2, '拉长 Context Window'],
+    [9, 2, 'Context Window 的扩展与评估'],
     [10, 2, 'MQA、GQA 与 MLA'],
     [11, 2, 'FlashAttention'],
     [12, 3, 'Scaling Laws'],
     [13, 3, '预训练数据工程'],
-    [14, 3, '预训练配方与 Mid-training'],
+    [14, 3, '分阶段预训练与 Mid-training'],
     [15, 3, '训练稳定性与 μP'],
     [16, 3, '矩阵级优化器 Muon'],
     [17, 4, 'MoE 架构演进'],
@@ -58,19 +58,19 @@
     [38, 8, 'RAG 与 Tool Use'],
     [39, 8, 'Agentic RL 与多智能体'],
     [40, 9, '推理引擎与缓存调度'],
-    [41, 9, '推理量化实战'],
+    [41, 9, '推理量化与 QAT'],
     [42, 9, 'Speculative Decoding 与 MTP'],
     [43, 10, 'mHC、AttnRes 与深度通路'],
     [44, 10, 'Engram 与 Conditional Memory'],
-    [45, 10, '2026 前沿架构全景拆解'],
-    [46, 10, '科学评测与技术报告拆读'],
+    [45, 10, '2026 年模型架构对比'],
+    [46, 10, '模型评测与技术报告分析'],
   ];
 
   const pad = n => String(n).padStart(2, '0');
   const chFile = n => `chapter-${pad(n)}.html`;
   const partFile = p => `part-${pad(p)}.html`;
   const FLOW = [
-    { type: 'preface', num: 0, href: 'preface.html', label: '全书导读 · 从 GPT-2 到前沿 LLM 的完整故事' },
+    { type: 'preface', num: 0, href: 'preface.html', label: '全书导读 · 从 GPT-2 到前沿 LLM 的技术演进' },
   ];
   PARTS.forEach(([pn, pt]) => {
     FLOW.push({ type: 'part', num: pn, href: partFile(pn), label: `第 ${pad(pn)} 篇导读 · ${pt}` });
@@ -210,7 +210,7 @@
         : '<p style="color:var(--muted);padding:0.4rem">本章暂无子目录</p>';
 
       const prefaceRow = `<a href="preface.html" class="ft-preface${isPreface ? ' is-current' : ''}">` +
-        `<span class="ft-num">序</span><span>全书导读：十篇的完整故事</span></a>`;
+        `<span class="ft-num">序</span><span>全书导读与阅读顺序</span></a>`;
       const fullTocHtml = prefaceRow + PARTS.map(([pn, pt]) => {
         const introRow = `<a href="${partFile(pn)}" class="ft-intro${isPart && pn === curPart ? ' is-current' : ''}">` +
           `<span class="ft-num">导</span><span>本篇导读</span></a>`;

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 01 章　自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss · 从 GPT-2 到前沿 LLM</title>
+<title>第 01 章　自回归语言模型与 Cross-Entropy Loss · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 01 scoped styles */
@@ -202,9 +202,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 01 章</div>
-    <h1>自回归语言模型：从“猜下一个词”到 Cross-Entropy Loss</h1>
-    <p class="lead-q"><strong>核心问题：</strong>模型怎么把“写文章”变成一道可以精确打分的数学题？</p>
-    <p class="ch-intro">无论是翻译合同、调试 Python 代码，还是陪你聊哲学，现代 Large Language Model (LLM) 最底层的动作其实只有一个：盯着前面已经出现的内容，猜测下一个最可能出现的符号。这一章我们先不碰任何神经网络，只用基础概率和对数，把“猜下一个词”翻译成一台机器可以精确求导、反复优化的数学目标——Cross-Entropy Loss。</p>
+    <h1>自回归语言模型与 Cross-Entropy Loss</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何预测下一个 Token？怎样衡量它给出的概率分布是否合理？</p>
+    <p class="ch-intro">翻译合同、补全 Python 代码或回答问题时，自回归大语言模型（Large Language Model，LLM）都要根据上文预测下一个 Token。本章从条件概率和对数出发，推导训练时使用的 Cross-Entropy Loss，并说明如何在一次前向传播中计算整段文本的损失。</p>
     <div class="meta-strip">
       <span>阅读约 <b>18 min</b></span>
       <span>前置：<b>无（基础概率与对数）</b></span>
@@ -213,15 +213,15 @@
     </div>
   </div>
 
-  <p>如果让你给一位刚学编程的朋友解释“什么是大语言模型”，最容易让人误解的说法是“它把维基百科背下来了，里面装了一套复杂的逻辑推理规则”。更贴近真相的描述反倒朴素得惊人：<strong>它是一台被训练来不断做“完形填空最后一空”的概率机器</strong>。</p>
+  <p>给定“今天下雨，出门记得带”，你可能先想到“伞”，也可能想到“雨衣”。这两种续写都合理。语言模型要做的第一件事，是<strong>给每个可能的下一个 Token 分配概率</strong>。</p>
 
-  <p>2019 年 OpenAI 发表 GPT-2 时，论文标题直接点破了这套范式的野心：<em>Language Models are Unsupervised Multitask Learners</em>（语言模型是无监督的多任务学习者）。作者意识到，传统做法需要为翻译、摘要、问答分别标注几十万条数据集、训练不同模型；但如果把“任务要求”和“输入内容”直接写成同一段自然语言前缀，例如 <code>(translate to french, english text, french text)</code>，再让模型去预测接下来的词，那么<strong>几乎所有语言任务都统一成了同一个条件概率分布</strong>。</p>
+  <p>OpenAI 在 2019 年的 GPT-2 论文 <em>Language Models are Unsupervised Multitask Learners</em> 中探讨了如何用同一个语言模型完成翻译、摘要和问答。以翻译为例，训练文本可能包含 <code>(translate to french, english text, french text)</code> 这样的序列。给出任务要求与英文原文，模型就可以通过预测后续 Token 生成法语译文。不同任务由此可以用<strong>给定前缀后的条件概率</strong>统一描述。</p>
 
   <h2 id="s1"><span class="sec-tag">01.1</span>Autoregressive 与条件概率</h2>
 
-  <p>假设我们把一段文本切成一串离散的符号 <var>x</var> = (<var>x</var><sub>1</sub>, <var>x</var><sub>2</sub>, …, <var>x</var><sub><var>T</var></sub>)，每个符号叫做一个 <strong>Token</strong>。语言模型想回答的根本问题是：<em>这整段文本在人类语言中自然出现的联合概率 <var>P</var>(<var>x</var>) 有多大？</em> 显然，“今天天气很好”的概率应该远高于“很好天今气天”。</p>
+  <p>假设我们把一段文本切成一串离散的符号 <var>x</var> = (<var>x</var><sub>1</sub>, <var>x</var><sub>2</sub>, …, <var>x</var><sub><var>T</var></sub>)，每个符号叫做一个 <strong>Token</strong>。我们希望估计<em>整段序列的联合概率 <var>P</var>(<var>x</var>)</em>。例如，在常见的中文语境下，“今天天气很好”的概率应该远高于“很好天今气天”。</p>
 
-  <p>直接去估计一整段 1,000 个 Token 的联合概率是不可能的——就算词表只有 50,257 个词，长度为 1,000 的组合数也有 50,257<sup>1000</sup> 种，远超宇宙中的原子总数。好在概率论的<strong>链式法则 (Chain Rule of Probability)</strong> 给了我们一个<strong>完全精确、不做任何独立性假设</strong>的拆解方式：</p>
+  <p>如果词表有 50,257 个 Token，长度为 1,000 的序列就有 50,257<sup>1000</sup> 种。逐一统计这些序列的出现频率并不可行。利用概率的<strong>链式法则（Chain Rule of Probability）</strong>，可以把联合概率写成条件概率的乘积，<strong>无需假设各位置相互独立</strong>。</p>
 
   <div class="eq">
     <var>P</var>(<var>x</var><sub>1</sub>, <var>x</var><sub>2</sub>, …, <var>x</var><sub><var>T</var></sub>)
@@ -232,7 +232,7 @@
     <span class="eq-note">其中 <var>θ</var> 表示模型的所有可学习参数；当 <var>t</var> = 1 时，上文 <var>x</var><sub>&lt;1</sub> 为空（工程上常放一个起始或文档分隔符）。</span>
   </div>
 
-  <p>这种“把第 <var>t</var> 步的预测建立在自己前面 <var>t</var> − 1 步内容之上”的结构，在统计学和机器学习中叫做 <strong>Autoregressive (AR，自回归)</strong>。“自”指依赖序列自身的历史，“回归”指用过去预测当前。图 1.1 展示了“今天 天气 很 好”这句话如何被逐步拆成 4 次条件概率预测。</p>
+  <p>用前 <var>t</var> − 1 个位置的内容预测第 <var>t</var> 个 Token，称为<strong>自回归建模（Autoregressive Modeling）</strong>。图 1.1 以“今天 天气 很 好”为例，将整句话的概率分解为 4 个条件概率的乘积。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 246" role="img" aria-label="自回归语言模型的概率链式法则展开图">
@@ -320,29 +320,29 @@
       <rect x="398" y="198" width="342" height="34" rx="6" fill="#eaf2ee" stroke="#c5dbd1"/>
       <text x="569" y="219" text-anchor="middle" font-size="11.5" fill="#162425">取负对数求和：−∑ ln pᵢ ≈ <tspan font-weight="700" fill="#0a4f47">8.79</tspan>（均摊 2.20 / Token）</text>
     </svg>
-    <figcaption><strong>图 1.1　自回归链式法则与对数空间转换。</strong>每一步都把截至当前的全部上文喂给模型，预测下一个 Token 的概率分布（图中概率为教学示意值，精确和 −ln(1.518 × 10⁻⁴) ≈ 8.79）。随着上文越充分，不确定性往往迅速下降；将连乘取负对数后变成连加，既避免了浮点下溢，也把“最大化概率”变成了“最小化损失”。</figcaption>
+    <figcaption><strong>图 1.1　自回归分解与对数变换。</strong>每一步都根据已有前缀预测下一个 Token。图中的示例概率相乘得到 1.518 × 10⁻⁴，对应的负对数为 −ln(1.518 × 10⁻⁴) ≈ 8.79。取负对数可以将连乘转为求和，使最大化概率的问题转化为最小化损失。</figcaption>
   </figure>
 
-  <h3>为什么要取对数？连乘的数值灾难</h3>
-  <p>在纸面上，训练目标叫做 <strong>Maximum Likelihood Estimation (MLE，极大似然估计)</strong>：调整参数 <var>θ</var>，让真实语料的总概率 ∏ <var>P</var><sub><var>θ</var></sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>) 尽可能大。但只要写进计算机，直接连乘会立刻翻车。</p>
+  <h3>为什么用对数计算长序列的概率？</h3>
+  <p>训练时可以采用 <strong>Maximum Likelihood Estimation (MLE，极大似然估计)</strong>，调整参数 <var>θ</var>，让真实语料的总概率 ∏ <var>P</var><sub><var>θ</var></sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>) 尽可能大。直接在计算机中连乘许多小于 1 的数，可能产生数值下溢。</p>
 
-  <p>不妨算一笔账：假设模型已经相当聪明，平均每一步给正确 Token 分配的概率高达 <code>0.10</code>（在五万多词的词表里已经非常精准）。对于一条长度为 <code>1,000</code> 的 GPT-2 训练样本，整句话的联合概率是 0.1<sup>1000</sup> = 10<sup>−1000</sup>。而 IEEE 754 单精度浮点数 FP32 能表示的最小正规正数大约只有 1.18 × 10<sup>−38</sup>，连双精度 FP64 也只能到 2.23 × 10<sup>−308</sup>。在硬件眼里，10<sup>−1000</sup> 会直接<strong>下溢 (Underflow)</strong> 成精确的 <code>0.0</code>——哪怕你把模型改得好了一万倍，损失看起来还是 0，梯度彻底消失。</p>
+  <p>假设模型在每一步给实际出现的 Token 分配的概率都是 <code>0.10</code>。对于一条长度为 <code>1,000</code> 的 GPT-2 训练样本，整句话的联合概率是 0.1<sup>1000</sup> = 10<sup>−1000</sup>。IEEE 754 单精度浮点数 FP32 能表示的最小正规正数大约只有 1.18 × 10<sup>−38</sup>，双精度 FP64 的相应数值约为 2.23 × 10<sup>−308</sup>。在这两种精度下，10<sup>−1000</sup> 都会发生<strong>下溢（Underflow）</strong>，结果被表示为 <code>0.0</code>。这时再取对数，就无法得到原本有限的对数概率。</p>
 
-  <p>对乘积取自然对数 <code>ln</code> 一次性解决了三个问题：</p>
+  <p>改用自然对数 <code>ln</code> 有三个好处。</p>
   <ol>
-    <li><strong>消除下溢：</strong>因为 ln(<var>a</var> · <var>b</var>) = ln <var>a</var> + ln <var>b</var>，刚才的 10<sup>−1000</sup> 变成了 1000 × ln(0.1) ≈ <code>−2302.59</code>，稳稳落在普通浮点数的舒适区里。</li>
-    <li><strong>求导更干净：</strong>连乘求导要套一长串乘法法则，连加求导直接等于各项导数之和，反向传播的数值和实现都清爽得多。</li>
-    <li><strong>不改变最优解：</strong><code>ln</code> 是严格单调递增函数，让 <var>P</var>(<var>x</var>) 最大的 <var>θ</var>，与让 ln <var>P</var>(<var>x</var>) 最大的 <var>θ</var> 完全一致。前面再添一个负号，并除以序列长度 <var>T</var> 取平均（防止长句子梯度天然压过短句子），就得到了我们习惯“最小化”的损失函数。</li>
+    <li><strong>避免连乘下溢。</strong>因为 ln(<var>a</var> · <var>b</var>) = ln <var>a</var> + ln <var>b</var>，刚才的 10<sup>−1000</sup> 变成了 1000 × ln(0.1) ≈ <code>−2302.59</code>，可以用 FP32 表示。</li>
+    <li><strong>简化求导。</strong>对数概率之和的导数等于各项导数之和，省去了对长串乘积应用乘法法则的步骤。</li>
+    <li><strong>保留最优解。</strong><code>ln</code> 是严格单调递增函数，让 <var>P</var>(<var>x</var>) 最大的 <var>θ</var>，与让 ln <var>P</var>(<var>x</var>) 最大的 <var>θ</var> 完全一致。对数概率取负后，再除以序列长度 <var>T</var>，就得到每个 Token 的平均损失，便于比较不同长度的序列。</li>
   </ol>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉卡片：为什么“猜下一个词”能逼出推理能力？</div>
-    <p>听起来“预测下一个词”像在背诵高频搭配，怎么会学会写代码和做逻辑题？关键在于<strong>语料足够难、容量足够大</strong>。想在侦探小说倒数第二页猜中“真凶正是___”，光靠统计词频毫无胜算，模型必须在内部隐式追踪不在场证明、人物动机和前后矛盾；想在 Python 函数里猜中下一行是 <code>return left</code> 还是 <code>return left - 1</code>，最省参数的办法就是真正学会二分查找的循环不变量。从信息论看，<strong>精准预测等价于极致压缩</strong>，而理解世界规律正是压缩人类文本的终极捷径。</p>
+    <div class="callout-title">预测下一个 Token 为什么需要利用上下文？</div>
+    <p>填入侦探小说结尾的人名时，前文中的人物关系和时间线可能比某个人名的出现次数更有用。补全二分查找代码时，要判断下一行应为 <code>return left</code> 还是 <code>return left - 1</code>，就需要考虑循环结束时的边界条件。这些例子说明，学习上下文中的规律有助于降低预测误差。从信息论的角度看，给实际文本分配更高的概率，也意味着可以用更短的编码表示它。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">01.2</span>Token 是什么</h2>
 
-  <p>上面公式里的 <var>x</var><sub><var>t</var></sub> 到底代表一个字、一个词，还是别的什么？在下一章动手拆解 Tokenizer 之前，我们先建立对最小预测单位 <strong>Token</strong> 的粒度直觉。把文本切块有三种直觉路线，但两个极端都会碰壁：</p>
+  <p>公式中的 <var>x</var><sub><var>t</var></sub> 可以代表一个词、一个字符或更小的片段。切分粒度会影响词表大小和序列长度。下面用同一个英文单词比较三种切分方式。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -352,50 +352,50 @@
           <th>示例（“unbelievable!”）</th>
           <th>词表规模</th>
           <th>序列长度</th>
-          <th>核心痛点 / 优势</th>
+          <th>特点与限制</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>Word-level</strong><br>按整词切分</td>
           <td><code>unbelievable</code> <code>!</code></td>
-          <td>极庞大（数十万～百万）</td>
+          <td>较大（数十万至百万）</td>
           <td>最短</td>
           <td>词形变化（<code>run/runs/running</code>）、拼写错误、URL 和新词会制造大量 Out-of-Vocabulary (OOV) 未知词 <code>&lt;UNK&gt;</code>；中文也没有天然空格。</td>
         </tr>
         <tr>
           <td><strong>Character-level</strong><br>按单字符切分</td>
           <td><code>u</code> <code>n</code> <code>b</code> <code>e</code> <code>l</code> <code>i</code> <code>e</code> <code>v</code> <code>a</code> <code>b</code> <code>l</code> <code>e</code> <code>!</code></td>
-          <td>英文极小（~100）；全 Unicode &gt;13 万</td>
-          <td>暴涨 4–5×</td>
-          <td>Transformer 的 Self-Attention 计算量随长度平方 <var>O</var>(<var>T</var><sup>2</sup>) 增长，序列长 4 倍算力就是 16 倍；模型还要额外花层数把字母重新拼成词。</td>
+          <td>英文约 100，Unicode 超过 13 万</td>
+          <td>约为整词的 4–5 倍</td>
+          <td>Transformer 的 Self-Attention 计算量随长度平方 <var>O</var>(<var>T</var><sup>2</sup>) 增长，长度增至 4 倍时，相关计算量约增至 16 倍。模型还需从字符组合中学习词义。</td>
         </tr>
         <tr>
           <td><strong>Subword / Byte-level</strong><br>子词切分（主流）</td>
           <td><code>un</code> <code>believ</code> <code>able</code> <code>!</code></td>
           <td>适中（32K～200K）</td>
           <td>适中</td>
-          <td>高频词整块保留，生僻词拆成常见词根或原始字节；在词表大小、序列长度和覆盖任意文本之间取得最佳平衡。</td>
+          <td>常用词可以保留为一个单元，低频词可以拆为较小的片段或原始字节，兼顾词表规模、序列长度和文本覆盖率。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
-  <p>因此，GPT-2 没有按整词也没有按单字母，而是选择了基于 UTF-8 字节的 <strong>Byte-Pair Encoding (BPE)</strong>，得到一张大小恰好为 <strong><code>50,257</code></strong> 的词表（256 个基础字节 + 50,000 次合并规则 + 1 个文档分隔符 <code>&lt;|endoftext|&gt;</code>）。在本章接下来的讨论里，你只需记住：<strong>词表是一份从 <code>0</code> 到 <var>V</var> − 1 编号的固定字典，模型在每一步输出的，都是这 <var>V</var> 个编号上的概率分布。</strong></p>
+  <p>GPT-2 使用基于 UTF-8 字节的 <strong>Byte-Pair Encoding (BPE)</strong>，词表大小为 <strong><code>50,257</code></strong>（256 个基础字节 + 50,000 次合并规则 + 1 个文档分隔符 <code>&lt;|endoftext|&gt;</code>）。<strong>词表中的 Token 从 <code>0</code> 到 <var>V</var> − 1 编号。模型每一步输出这 <var>V</var> 个编号上的概率分布。</strong></p>
 
   <h2 id="s3"><span class="sec-tag">01.3</span>Cross-Entropy Loss 与 Perplexity</h2>
 
-  <p>现在把镜头放大到某一个具体的时间步 <var>t</var>。假设上文是：<strong>“今天下雨，出门记得带___”</strong>，真实标签是 <code>伞</code>。为了便于手算，我们先把词表缩小到只有 4 个候选词：<code>[伞, 钥匙, 手机, 电脑]</code>。</p>
+  <p>考虑序列中的位置 <var>t</var>。假设上文是<strong>“今天下雨，出门记得带___”</strong>，真实标签是 <code>伞</code>。为了便于手算，我们先把词表缩小到只有 4 个候选词：<code>[伞, 钥匙, 手机, 电脑]</code>。</p>
 
-  <p>如果只用“猜中得 1 分、猜错得 0 分”的准确率 (Accuracy) 来当损失函数，会遇到两个致命问题：第一，它是阶梯函数，几乎处处导数为 0，梯度下降根本推不动；第二，它<strong>过于粗暴</strong>。对比下面两个同样“第一名猜错”的模型：</p>
+  <p>如果只用 Top-1 准确率（Accuracy）衡量预测，得分只有 0 和 1。它对 Logits 的导数几乎处处为 0，无法直接为梯度下降提供有效信号。两个模型即使给真实标签分配了不同的概率，也可能得到相同的分数。</p>
   <ul>
     <li><strong>模型 A：</strong><code>伞: 0.30</code>，<code>钥匙: 0.40</code>，<code>手机: 0.20</code>，<code>电脑: 0.10</code></li>
     <li><strong>模型 B：</strong><code>伞: 0.01</code>，<code>钥匙: 0.80</code>，<code>手机: 0.10</code>，<code>电脑: 0.09</code></li>
   </ul>
-  <p>两个模型的 Top-1 预测都是 <code>钥匙</code>，准确率都是 <code>0%</code>。但任何正常人都会觉得模型 A 比模型 B 靠谱得多——至少它给正确答案留了 30% 的机会，而模型 B 却自信满满地几乎把正确答案判了死刑。我们需要一把<strong>能精确惩罚“过度自信的错误”</strong>的尺子。</p>
+  <p>两个模型都把“钥匙”排在第一位，因此这次预测的准确率都是 0%。但模型 A 给真实标签“伞”的概率为 0.30，模型 B 只给了 0.01。训练目标需要体现这一区别，让真实标签的概率越低，损失越大。</p>
 
   <h3>从 Logits 到 Cross-Entropy Loss</h3>
-  <p>神经网络在位置 <var>t</var> 的最后一层输出的并不是概率，而是一组无界实数向量 <var>z</var> ∈ ℝ<sup><var>V</var></sup>，叫做 <strong>Logits</strong>（比如 <code>[1.2, 1.5, 0.8, 0.1]</code>）。我们通过 <strong>Softmax</strong> 把它变成非负且总和为 1 的概率分布 <var>p</var>：</p>
+  <p>神经网络在位置 <var>t</var> 的输出是一组实数，组成向量 <var>z</var> ∈ ℝ<sup><var>V</var></sup>，叫做 <strong>Logits</strong>（比如 <code>[1.2, 1.5, 0.8, 0.1]</code>）。我们通过 <strong>Softmax</strong> 把它变成非负且总和为 1 的概率分布 <var>p</var>。</p>
 
   <div class="eq">
     <var>p</var><sub><var>i</var></sub> =
@@ -406,7 +406,7 @@
     <span class="eq-note">指数函数确保每个 <var>p</var><sub><var>i</var></sub> &gt; 0；除以总和确保 ∑ <var>p</var><sub><var>i</var></sub> = 1。</span>
   </div>
 
-  <p>在信息论中，度量两个概率分布“真实分布 <var>q</var>”与“预测分布 <var>p</var>”差异的标准工具是 <strong>Cross-Entropy（交叉熵）</strong>：<var>H</var>(<var>q</var>, <var>p</var>) = −∑<sub><var>i</var></sub> <var>q</var><sub><var>i</var></sub> ln <var>p</var><sub><var>i</var></sub>。在语言模型训练中，第 <var>t</var> 步只有一个真实答案 <var>y</var> = <var>x</var><sub><var>t</var></sub>，因此 <var>q</var> 是一个 One-Hot 分布（<var>q</var><sub><var>y</var></sub> = 1，其余全为 0）。于是整条求和瞬间坍缩成只剩一项——也就是 <strong>Negative Log-Likelihood (NLL，负对数似然)</strong>：</p>
+  <p>在信息论中，度量两个概率分布“真实分布 <var>q</var>”与“预测分布 <var>p</var>”差异的标准工具是 <strong>Cross-Entropy（交叉熵）</strong>为 <var>H</var>(<var>q</var>, <var>p</var>) = −∑<sub><var>i</var></sub> <var>q</var><sub><var>i</var></sub> ln <var>p</var><sub><var>i</var></sub>。在语言模型训练中，第 <var>t</var> 步只有一个真实答案 <var>y</var> = <var>x</var><sub><var>t</var></sub>，因此 <var>q</var> 是一个 One-Hot 分布（<var>q</var><sub><var>y</var></sub> = 1，其余全为 0）。因此求和中只剩一个非零项，对应于 <strong>Negative Log-Likelihood (NLL，负对数似然)</strong>。</p>
 
   <div class="eq">
     <var>L</var><sub><var>t</var></sub> = −ln <var>p</var><sub><var>y</var></sub> = −ln <var>P</var><sub><var>θ</var></sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>)
@@ -416,24 +416,24 @@
     <span class="eq-note">PyTorch 默认用自然对数 <code>ln</code>（以 <var>e</var> 为底），单位叫 <strong>nats</strong>；若换算成信息论的 <strong>bits</strong>，只需除以 ln 2 ≈ 0.6931。</span>
   </div>
 
-  <p>现在回头给刚才的模型手算一遍分数：</p>
+  <p>将示例中的真实标签概率代入公式，可以比较不同预测的损失。</p>
   <ul>
     <li><strong>模型 A</strong>（<var>p</var><sub>伞</sub> = 0.30）：<var>L</var><sub>A</sub> = −ln(0.30) ≈ <strong><code>1.2040</code></strong> nats（≈ 1.737 bits）。</li>
-    <li><strong>模型 B</strong>（<var>p</var><sub>伞</sub> = 0.01）：<var>L</var><sub>B</sub> = −ln(0.01) ≈ <strong><code>4.6052</code></strong> nats（≈ 6.644 bits），罚分是模型 A 的 <strong>3.8 倍</strong>！</li>
-    <li><strong>模型 C</strong>（稳稳猜中，<var>p</var><sub>伞</sub> = 0.90）：<var>L</var><sub>C</sub> = −ln(0.90) ≈ <strong><code>0.1054</code></strong> nats，几乎不扣分。</li>
-    <li><strong>刚初始化的 GPT-2</strong>（50,257 个词近似均匀瞎猜，<var>p</var> ≈ 1 / 50,257）：<var>L</var><sub>init</sub> = ln(50,257) ≈ <strong><code>10.8249</code></strong> nats。这是每个训练 GPT-2 的工程师跑起第 0 步时必看的第一条健康检查——如果初始 Loss 明显偏离 <code>10.82</code>（比如变成 <code>18.0</code>），通常说明初始化方差太大，Logits 还没训就自信过度了。</li>
+    <li><strong>模型 B</strong>（<var>p</var><sub>伞</sub> = 0.01）：<var>L</var><sub>B</sub> = −ln(0.01) ≈ <strong><code>4.6052</code></strong> nats（≈ 6.644 bits），损失约为模型 A 的 <strong>3.8 倍</strong>。</li>
+    <li><strong>模型 C</strong>（预测正确，<var>p</var><sub>伞</sub> = 0.90）：<var>L</var><sub>C</sub> = −ln(0.90) ≈ <strong><code>0.1054</code></strong> nats。</li>
+    <li><strong>刚初始化的 GPT-2</strong>（50,257 个 Token 近似等概率，<var>p</var> ≈ 1 / 50,257）：<var>L</var><sub>init</sub> = ln(50,257) ≈ <strong><code>10.8249</code></strong> nats。这个值可用作初始化检查的参考。如果初始 Loss 明显偏离 <code>10.82</code>（比如变成 <code>18.0</code>），可以检查初始 Logits 的方差是否过大，导致概率集中在少数随机位置。</li>
   </ul>
 
-  <p>顺手看一眼 <var>L</var><sub><var>t</var></sub> 对 Logits <var>z</var><sub><var>i</var></sub> 的梯度（链式法则两行即可算出）：</p>
+  <p>将损失 <var>L</var><sub><var>t</var></sub> 对 Logits <var>z</var><sub><var>i</var></sub> 求导，可得到训练时使用的梯度。</p>
   <div class="eq">
     <span class="frac"><span>∂<var>L</var><sub><var>t</var></sub></span><span>∂<var>z</var><sub><var>i</var></sub></span></span>
     = <var>p</var><sub><var>i</var></sub> − <var>q</var><sub><var>i</var></sub>
-    <span class="eq-note">对正确选项 <var>y</var>：梯度为 <var>p</var><sub><var>y</var></sub> − 1 ∈ (−1, 0]，梯度下降把 <var>z</var><sub><var>y</var></sub> 往上拉；对错误选项：梯度为 <var>p</var><sub><var>i</var></sub> &gt; 0，把 <var>z</var><sub><var>i</var></sub> 往下压。</span>
+    <span class="eq-note">对正确选项 <var>y</var>：梯度为 <var>p</var><sub><var>y</var></sub> − 1 ∈ (−1, 0]，梯度下降会增大 <var>z</var><sub><var>y</var></sub>。对错误选项，梯度为 <var>p</var><sub><var>i</var></sub> &gt; 0，梯度下降会减小 <var>z</var><sub><var>i</var></sub>。</span>
   </div>
-  <p>这个梯度形式极其优雅：<strong>你越自信地猜错（<var>p</var><sub><var>y</var></sub> → 0），拉回来的梯度就越接近 −1，毫不手软；一旦猜得八九不离十（<var>p</var><sub><var>y</var></sub> → 1），梯度自动柔和地趋近 0。</strong></p>
+  <p>当真实标签的概率 <var>p</var><sub><var>y</var></sub> 接近 0 时，对应 Logit 的梯度接近 −1。当概率接近 1 时，梯度接近 0。也就是说，<strong>模型赋给真实标签的概率越低，推动该 Logit 增大的梯度幅度就越大</strong>。</p>
 
-  <h3>Perplexity（困惑度）：把 Loss 翻译成人话</h3>
-  <p>同事跟你说“我把验证集 Loss 从 <code>4.605</code> 降到了 <code>1.204</code>”，听起来像降了 3.4 分；但因为是对数刻度，真实差距大得多。把平均 Loss 重新取指数，就得到 <strong>Perplexity (PPL，困惑度)</strong>：</p>
+  <h3>如何解释 Perplexity（困惑度）？</h3>
+  <p>平均 Loss 采用对数刻度。例如，从 4.605 降至 1.204，意味着实际 Token 的预测概率在几何平均意义上提高了约 30 倍。将平均 Loss 取指数，就得到 Perplexity（PPL，困惑度）。</p>
 
   <div class="eq">
     PPL = exp(<var>L</var>)
@@ -442,17 +442,17 @@
     <span class="eq-note">等价于“每步真实 Token 概率倒数的几何平均”。</span>
   </div>
 
-  <p>PPL 的物理直觉叫<strong>有效分支因子 (Effective Branching Factor)</strong>：它告诉你，模型在预测下一个 Token 时，困惑程度大约相当于<em>“在多少个完全等概率的候选词里盲抽”</em>。模型 B 的 PPL = exp(4.6052) = <strong>100</strong>（相当于 100 选 1 瞎蒙），模型 A 的 PPL = exp(1.2040) ≈ <strong>3.33</strong>（只需在 3 个词里纠结），模型 C 的 PPL ≈ <strong>1.11</strong>（几乎笃定），而刚初始化的 GPT-2 的 PPL 正好是 <strong>50,257</strong>（全词表盲猜）。显然，PPL 越接近 1，模型越强。</p>
+  <p>PPL 可以理解为<strong>有效分支因子（Effective Branching Factor）</strong>。如果从 100 个等概率候选中预测一个，真实标签的概率为 0.01，对应的 PPL 就是 100。上面的模型 B、A、C 在这个位置的 PPL 分别为 <strong>100</strong>、<strong>3.33</strong> 和 <strong>1.11</strong>。若在 GPT-2 的整个词表上均匀预测，PPL 则为 <strong>50,257</strong>。在相同数据和切分方式下，PPL 越低，模型给实际文本分配的概率越高。</p>
 
   <!-- Interactive Widget 1 -->
   <section class="widget" id="c01-demo1">
-    <span class="widget-kicker">交互演示 01 · 打分板与损失曲线</span>
-    <h3>拖动概率滑块，观察 −ln(p) 如何在 p → 0 时飙升</h3>
-    <p class="widget-desc">调整 4 个候选 Token 的相对权重（自动归一化为总和 1 的概率分布）。点击左侧词牌可切换<strong>真实标签</strong>；重点试试“模型 A”与“模型 B”——两者 Top-1 都猜错了，但 Loss 和 Perplexity 截然不同。</p>
+    <span class="widget-kicker">交互演示 01 · 预测概率与损失曲线</span>
+    <h3>当 p 接近 0 时，−ln(p) 如何变化？</h3>
+    <p class="widget-desc">调整四个候选 Token 的权重，程序会将它们归一化为概率。点击候选词可以切换真实标签。比较模型 A 和 B，观察 Top-1 预测相同时，真实标签的概率如何影响 Loss 和 Perplexity。</p>
     <div class="widget-controls">
-      <button type="button" class="btn-w is-active" id="c01-pre-a">模型 A（靠谱但错）</button>
-      <button type="button" class="btn-w" id="c01-pre-b">模型 B（自信猜错）</button>
-      <button type="button" class="btn-w" id="c01-pre-c">模型 C（稳稳猜中）</button>
+      <button type="button" class="btn-w is-active" id="c01-pre-a">模型 A（目标概率 0.30）</button>
+      <button type="button" class="btn-w" id="c01-pre-b">模型 B（目标概率 0.01）</button>
+      <button type="button" class="btn-w" id="c01-pre-c">模型 C（目标概率 0.90）</button>
       <button type="button" class="btn-w" id="c01-pre-u">完全均匀</button>
     </div>
     <div class="widget-stage">
@@ -550,30 +550,30 @@
         <strong id="c01-st-hit">未命中</strong>
       </div>
     </div>
-    <p class="widget-note">提示：试着把真实标签的滑块拖到 <code>0</code>，你会看到 Loss 趋近 <code>+∞</code>（纵轴封顶在 <code>5.0</code>，相当于 <var>p</var> ≈ 0.0067）。也可以注意一个细节：只要 <var>p</var>(<var>y</var>) 保持不变，不管剩下三个错误选项之间怎么互换权重，当前的 Cross-Entropy Loss 完全不变——不过它们的梯度 <var>p</var><sub><var>i</var></sub> 会不同，错得最离谱的那个会被压得最狠。</p>
+    <p class="widget-note">将真实标签的滑块拖到 <code>0</code>，可以看到 Loss 趋近 <code>+∞</code>（纵轴上限为 <code>5.0</code>，相当于 <var>p</var> ≈ 0.0067）。只要 <var>p</var>(<var>y</var>) 保持不变，重新分配其他选项的权重不会改变当前的 Cross-Entropy Loss。不过，其他选项的梯度 <var>p</var><sub><var>i</var></sub> 会随各自的概率变化。</p>
   </section>
 
   <div class="callout warn">
-    <div class="callout-title">避坑提醒：Perplexity 不能跨 Tokenizer 直接比较！</div>
-    <p>假如模型甲用 50K 词表把一句英文切成 12 个 Token，平均 PPL = 10；模型乙用 150K 词表把同一句话切成 8 个 Token，平均 PPL = 15。谁更强？<strong>绝对不能说甲更强！</strong>因为乙每一步面对的选择空间更大，但整句的总信息量是 8 × log<sub>2</sub> 15 ≈ 31.3 bits，反而比甲的 12 × log<sub>2</sub> 10 ≈ 39.9 bits 低得多！GPT-2 论文第 3.1 节专门指出，跨模型比较语言建模能力时，必须把整篇文本的总负对数似然除以原始字符数或字节数，换算成 <strong>Bits Per Character (BPC)</strong> 或 <strong>Bits Per Byte (BPB)</strong>：<code>BPB = (∑ −log₂ pₜ) / N_bytes</code>。</p>
+    <div class="callout-title">为什么不同 Tokenizer 的 Perplexity 不能直接比较？</div>
+    <p>假如模型甲用 50K 词表把一句英文切成 12 个 Token，平均 PPL = 10。模型乙用 150K 词表把同一句话切成 8 个 Token，平均 PPL = 15。<strong>两者的预测单位不同。</strong>按整句计算，乙的总信息量是 8 × log<sub>2</sub> 15 ≈ 31.3 bits，低于甲的 12 × log<sub>2</sub> 10 ≈ 39.9 bits。GPT-2 论文第 3.1 节专门指出，跨模型比较语言建模能力时，必须把整篇文本的总负对数似然除以原始字符数或字节数，换算成 <strong>Bits Per Character (BPC)</strong> 或 <strong>Bits Per Byte (BPB)</strong>：<code>BPB = (∑ −log₂ pₜ) / N_bytes</code>。</p>
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节：永远不要手写 −log(softmax(logits))</div>
-    <p>如果某个 Logit 恰好是 <code>1000</code>，直接算 <code>exp(1000)</code> 会立刻溢出成 <code>inf</code>，除法变成 <code>NaN</code>；如果 <code>softmax</code> 输出小到 <code>0.0</code>，<code>log(0)</code> 又会炸出 <code>-inf</code>。PyTorch 的 <code>F.cross_entropy</code>（内部调用 <code>log_softmax</code> + <code>nll_loss</code>）在计算前会把整行 Logits 减去最大值 <var>m</var> = max<sub><var>j</var></sub> <var>z</var><sub><var>j</var></sub>（LogSumExp 技巧），数学上完全等价，却把指数上界锁死在 <code>exp(0) = 1</code>，彻底杜绝上下溢。</p>
+    <div class="callout-title">数值稳定的 Cross-Entropy 实现</div>
+    <p>如果某个 Logit 恰好是 <code>1000</code>，直接算 <code>exp(1000)</code> 可能上溢为 <code>inf</code>，后续除法可能得到 <code>NaN</code>。如果 <code>softmax</code> 输出小到 <code>0.0</code>，<code>log(0)</code> 则为 <code>-inf</code>。PyTorch 的 <code>F.cross_entropy</code>（内部调用 <code>log_softmax</code> + <code>nll_loss</code>）在计算前会把整行 Logits 减去最大值 <var>m</var> = max<sub><var>j</var></sub> <var>z</var><sub><var>j</var></sub>（LogSumExp 技巧），这一等价变换使指数项的上界为 <code>exp(0) = 1</code>，避免指数上溢，并减小先求概率再取对数导致的数值误差。</p>
   </div>
 
   <h2 id="s4"><span class="sec-tag">01.4</span>输入与标签的错位对齐（Teacher Forcing）</h2>
 
-  <p>现在把整句话串起来看。生成文本时，模型必须像打字机一样一个字一个字地吐（生成第 4 个词之前，必须先拿到第 3 个词）。如果<strong>训练时</strong>也这么做，一条长度 1,024 的句子就得跑 1,024 次前向传播——昂贵的 GPU 会闲得发慌。</p>
+  <p>自回归生成时，第 4 个 Token 的分布依赖已生成的前 3 个 Token。如果训练时也逐个位置计算，长度为 1,024 的样本就需要 1,024 次前向传播。</p>
 
-  <p>训练的绝妙之处在于：<strong>整条真实句子我们早就拿在手里了！</strong>只要拿一条长度为 <var>T</var> + 1 的 Token 序列 <code>seq</code>，往左和往右各切一刀——<strong>错位 1 位</strong>：</p>
+  <p>训练时已知完整的目标序列，因此可以并行处理各个位置。对长度为 <var>T</var> + 1 的序列 <code>seq</code>，分别取前 <var>T</var> 项和后 <var>T</var> 项，构造相差一个位置的输入与标签。</p>
   <ul>
     <li><strong>输入序列 <code>X = seq[:, :-1]</code></strong>（下标 <code>0</code> 到 <code>T − 1</code>，长度 <var>T</var>）</li>
     <li><strong>目标序列 <code>Y = seq[:, 1:]</code></strong>（下标 <code>1</code> 到 <code>T</code>，长度 <var>T</var>）</li>
   </ul>
 
-  <p>于是，这短短一条序列同时打包了 <strong><var>T</var> 道相互独立的预测题</strong>：第 0 题看 <code>X[0]</code> 猜 <code>Y[0]</code>，第 1 题看 <code>X[0..1]</code> 猜 <code>Y[1]</code>，……，第 <var>T</var>−1 题看 <code>X[0..T−1]</code> 猜 <code>Y[T−1]</code>。我们在网络内部加上一道“单向挡板”——<strong>Causal Mask</strong>（第 03 章揭晓细节），保证位置 <var>t</var> 只能看见 ≤ <var>t</var> 的输入、绝不偷看未来。这样，GPU 只需<strong>一次前向传播</strong>，就能并行吐出全部 <var>T</var> 个位置的 Logits，一次性算出整条序列的平均 Loss！</p>
+  <p>这就得到 <strong><var>T</var> 个预测目标</strong>。第 0 个位置根据 <code>X[0]</code> 预测 <code>Y[0]</code>，第 1 个位置根据 <code>X[0..1]</code> 预测 <code>Y[1]</code>，依此类推。网络内部的 <strong>Causal Mask</strong>（见第 03 章）保证位置 <var>t</var> 只能访问不晚于 <var>t</var> 的输入。这样，GPU 在<strong>一次前向传播</strong>中就能并行计算全部位置的 Logits 和平均 Loss。</p>
 
   <!-- Interactive Widget 2 -->
   <section class="widget" id="c01-demo2">
@@ -609,10 +609,10 @@
         <strong id="c01-tf-st-avg">1.47 nats</strong>
       </div>
     </div>
-    <p class="widget-note">注：图中各位置概率 <code>pₜ</code> 为教学示意值，用于展示 <code>L = (L₀ + L₁ + … + L₆) / 7</code> 的并行汇总方式。真实训练中，这一整排 7 个 Loss 是在一次矩阵乘法中同时算出的。</p>
+    <p class="widget-note">注：图中各位置概率 <code>pₜ</code> 为教学示意值，用于展示 <code>L = (L₀ + L₁ + … + L₆) / 7</code> 的并行汇总方式。真实训练中，这一整排 7 个 Loss 是在一次前向传播中并行计算的。</p>
   </section>
 
-  <p>把刚才的错位对齐和 <code>F.cross_entropy</code> 落成 PyTorch 代码，只需短短几行（注意每一步的张量形状）：</p>
+  <p>下面的 PyTorch 示例用错位切片构造输入与标签，再调用 <code>F.cross_entropy</code>。注意各步的张量形状。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
@@ -638,18 +638,18 @@ print(f"loss = {loss.item():.4f}, ppl = {ppl.item():.1f}")
 # 预期输出：loss ≈ 10.8249 (= ln 50257), ppl ≈ 50257.0</pre>
   </div>
 
-  <p>这种“训练时无论模型上一秒猜得多离谱，下一步都坚持把<strong>真实标准答案</strong>喂给它当上文”的策略，叫做 <strong>Teacher Forcing（教师强制）</strong>。它既带来了全序列并行，又避免训练初期模型一步错、步步错，滚雪球滚到无法收敛。</p>
+  <p>训练时，每一步都以样本中的真实前缀为条件，即使上一步的预测有误，下一步的输入也不会改变。这称为 <strong>Teacher Forcing（教师强制）</strong>。它支持并行训练，也能避免早期预测错误影响后续位置的输入。</p>
 
-  <p>但 Teacher Forcing 也有一个微妙的副作用，叫做 <strong>Exposure Bias（曝光偏差）</strong>：训练时模型永远活在“老师给的完美前缀”里，从未见过自己犯错后的残局；到了真正推理时，它只能一口口吃下自己生成的 Token，一旦前文冒出一个小错，分布就可能偏离训练轨迹，越写越偏。在第 06 篇和第 07 篇探讨 Post-Training 与 On-Policy Distillation (OPD) 时，我们还会专门回来解决这个老朋友。</p>
+  <p>推理时，模型要依据自己生成的前缀继续预测。如果前缀中出现了训练时较少见的错误，后续预测也可能受到影响。训练与推理时前缀分布的差异称为 <strong>Exposure Bias（暴露偏差）</strong>。第 06、07 篇讨论后训练和 On-Policy Distillation（OPD）时还会用到这个概念。</p>
 
-  <p>到此为止，我们已经把“写文章”彻底变成了一道可微、可并行、有清晰评分标准的数学题。不过本章偷了一个小懒——我们一直把 <code>“小猫”</code>、<code>“天气”</code> 直接当成现成的 Token 来用。真实世界里有中文、英文、缩进空格、数字和 Emoji，它们是怎么变成 <code>0</code> 到 <code>50,256</code> 的整数编号，又怎么变成神经网络能做矩阵乘法的向量的？下一章，我们一起拆开 GPT-2 的 Tokenizer 与 Embedding。</p>
+  <p>本章暂时把“小猫”“天气”等片段当作 Token。真实输入中还包含英文、缩进、数字和 Emoji。下一章将介绍 GPT-2 的 Tokenizer 如何将它们编码为 0 到 50,256 的整数，以及 Embedding 如何把编号映射为向量。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>自回归建模：</strong>利用概率链式法则，任何长度的文本概率都可精确拆解为 ∏ <var>P</var><sub><var>θ</var></sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>)。取负对数将连乘变连加，既避免浮点下溢，又不改变最优解。</li>
-      <li><strong>Token 粒度：</strong>Subword / Byte-level 切分在 Word-level（词表爆炸、OOV）和 Character-level（序列过长、<var>O</var>(<var>T</var><sup>2</sup>) 算力飙升）之间取得折中；GPT-2 的词表大小为 <code>50,257</code>。</li>
-      <li><strong>Cross-Entropy Loss 与 Perplexity：</strong>One-Hot 目标下，Cross-Entropy 退化为 −ln <var>p</var><sub><var>y</var></sub>，能严厉惩罚“自信地猜错”；其对 Logits 的梯度是简洁的 <var>p</var><sub><var>i</var></sub> − <var>q</var><sub><var>i</var></sub>。Perplexity = exp(<var>L</var>) 表示有效分支因子，但<strong>不可跨 Tokenizer 直接比较</strong>（需换算 BPC / BPB）。</li>
+      <li><strong>Token 粒度：</strong>Subword / Byte-level 切分在 Word-level（词表较大、OOV）和 Character-level（序列过长、<var>O</var>(<var>T</var><sup>2</sup>) 计算量较高）之间取得折中。GPT-2 的词表大小为 <code>50,257</code>。</li>
+      <li><strong>Cross-Entropy Loss 与 Perplexity：</strong>One-Hot 目标下，Cross-Entropy 退化为 −ln <var>p</var><sub><var>y</var></sub>，真实标签的概率越小，损失越大。对 Logits 的梯度为 <var>p</var><sub><var>i</var></sub> − <var>q</var><sub><var>i</var></sub>。Perplexity = exp(<var>L</var>) 表示有效分支因子，但<strong>不可跨 Tokenizer 直接比较</strong>（需换算 BPC / BPB）。</li>
       <li><strong>错位对齐与 Teacher Forcing：</strong>从长度 <var>T</var> + 1 的序列切出 <code>X = seq[:, :-1]</code> 与 <code>Y = seq[:, 1:]</code>，配合 Causal Mask 即可一次前向传播并行计算全部 <var>T</var> 个位置的平均 Loss。</li>
     </ul>
   </section>
@@ -658,7 +658,7 @@ print(f"loss = {loss.item():.4f}, ppl = {ppl.item():.1f}")
   <div class="quiz">
     <details>
       <summary>1. 你正在从零训练一个词表大小为 50,257 的微型 GPT-2，第 0 步（尚未更新权重）打印出的 Cross-Entropy Loss 是 18.6，正常吗？可能哪里出了问题？</summary>
-      <div class="q-ans">不正常。完全随机均匀猜测时，预期初始 Loss 应接近 <code>ln(50257) ≈ 10.82</code>。如果一上来就高达 <code>18.6</code>，说明输出层的 Logits 初始方差过大（或者最后一层的权重没有按小标准差如 <code>0.02</code> 初始化），导致 Softmax 在还没学到任何东西时就把概率过度集中在某些随机错误 Token 上，被 −ln(<var>p</var>) 严厉惩罚。应重点排查输出层 <code>lm_head</code> 初始化与是否遗漏了 <code>LayerNorm</code>。</div>
+      <div class="q-ans">初始值 18.6 值得排查。如果预测分布接近均匀分布，Loss 应接近 <code>ln(50257) ≈ 10.82</code>。偏大的初始方差会使 Softmax 把概率集中在少数 Token 上，从而增加其他标签的损失。可以检查输出层 <code>lm_head</code> 的权重初始化（如标准差是否符合 0.02 的配置），并确认没有遗漏 <code>LayerNorm</code>。</div>
     </details>
     <details>
       <summary>2. 如果某篇包含 1,000 个 UTF-8 字节的测试文档，被 GPT-2 切成 260 个 Token，测得每 Token 平均 Cross-Entropy Loss 为 2.10 nats，那么它的 Bits Per Byte (BPB) 是多少？</summary>
@@ -666,7 +666,7 @@ print(f"loss = {loss.item():.4f}, ppl = {ppl.item():.1f}")
     </details>
     <details>
       <summary>3. 在 <code>F.cross_entropy</code> 里，如果把 <code>ignore_index=-100</code> 设在一段样本的前半段标签上（例如对话里的用户提问），只对后半段（助手回答）计算 Loss，请问梯度还会反向传播到前半段对应的模型层吗？</summary>
-      <div class="q-ans"><strong>会！</strong>虽然前半段位置本身不直接产生 Loss（梯度项为 0），但后半段助手回答的每一个 Token 都通过 Self-Attention 依赖前半段用户提问的隐藏状态，因此后半段的 Loss 梯度会顺着 Attention 路径一路回传，更新处理前半段上下文的 Embedding 和网络权重。这正是第 27 章指令微调 SFT (Supervised Fine-Tuning) 的标准做法。</div>
+      <div class="q-ans"><strong>会。</strong>虽然前半段位置本身不直接产生 Loss（梯度项为 0），但后半段助手回答的每一个 Token 都通过 Self-Attention 依赖前半段用户提问的隐藏状态，因此后半段的 Loss 梯度会沿 Attention 路径回传，更新处理前半段上下文的 Embedding 和网络权重。这正是第 27 章指令微调 SFT (Supervised Fine-Tuning) 的标准做法。</div>
     </details>
   </div>
 
@@ -786,7 +786,7 @@ print(f"loss = {loss.item():.4f}, ppl = {ppl.item():.1f}")
       elDot.setAttribute('cx', cx); elDot.setAttribute('cy', cy);
       elDotLbl.setAttribute('x', cx + 10); elDotLbl.setAttribute('y', cy + 4);
       elDotLbl.setAttribute('text-anchor', 'start');
-      elDotLbl.textContent = '(0, +∞) 爆炸!';
+      elDotLbl.textContent = 'p → 0，Loss → +∞';
     } else {
       const ce = -Math.log(pt);
       const bits = ce / LN2;
@@ -943,7 +943,7 @@ print(f"loss = {loss.item():.4f}, ppl = {ppl.item():.1f}")
     const sumExpr = losses.map((l, i) => (i === tfStep ? '<strong style="color:var(--warm)">' + l.toFixed(2) + '</strong>' : l.toFixed(2))).join(' + ');
 
     elTfReadout.innerHTML =
-      '<strong>第 ' + tfStep + ' 道子题：</strong>给定可见前缀 ' + prefix +
+      '<strong>第 ' + tfStep + ' 个位置。</strong>给定可见前缀 ' + prefix +
       '，预测下一个 Token ' + target + ' ' + maskNote + '。<br>' +
       '<strong>并行总损失：</strong><code>L = (' + sumExpr + ') / ' + T + ' = ' + avgLoss.toFixed(2) + ' nats</code>';
 

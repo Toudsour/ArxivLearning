@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>全书导读：从 GPT-2 到前沿 LLM 的八年故事 · 从 GPT-2 到前沿 LLM</title>
+<title>全书导读 · 从 GPT-2 到前沿 LLM 的技术演进</title>
 <link rel="stylesheet" href="assets/book.css">
 </head>
 <body data-preface="1">
 <article class="chapter-article essay-article">
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">序 · 全书导读</div>
-    <h1>从 GPT-2 到前沿 LLM 的八年故事</h1>
-    <p class="essay-sub">在翻开第一章、碰触任何公式之前，我们先泡一杯茶，花十分钟把 2019 到 2026 年底发生的事完整讲一遍——不急着记缩写，先看清这十篇各自站在哪里，又为什么一定要接在上一篇的后面。</p>
+    <h1>从 GPT-2 到前沿 LLM 的技术演进</h1>
+    <p class="essay-sub">从 2019 年的 GPT-2 到 2026 年的多模态与推理模型，研究者如何在训练预算、显存容量和响应时间的限制下改进模型？本书从一次 Token 预测开始，逐步分析这些设计选择。</p>
     <div class="meta-strip">
       <span>阅读约 <b>10 min</b></span>
       <span>全书共 <b>10 篇 · 46 章</b></span>
@@ -19,14 +19,14 @@
     </div>
   </div>
 
-  <p>如果你最近打开过几篇大模型技术报告，大概率会有一种熟悉的眩晕感：页面上密密麻麻飘着 <code>RoPE</code>、<code>MLA</code>、<code>MoE</code>、<code>DualPipe</code>、<code>Gated DeltaNet</code>、<code>GRPO</code>、<code>mHC</code>、<code>Engram</code>。它们看起来像是从天上掉下来的几十种互不相干的魔法，谁也没告诉你，哪一个应该先学，哪一个其实是另一个闯出来的祸。</p>
+  <p>阅读一份大模型技术报告时，经常会在同一页遇到 <code>RoPE</code>、<code>MLA</code>、<code>MoE</code> 和 <code>DualPipe</code>。它们分别处理位置表示、注意力缓存、参数激活和训练调度。要看懂它们如何配合，可以先问一个具体问题。模型读完一份合同、开始回答用户时，GPU 需要做哪些计算？</p>
 
-  <p>可如果你把时间线退回到 2019 年初，站在 GPT-2 刚刚问世的那天往后走，整件事会突然变得非常朴素，甚至有点像一部连载八年的工程日记。研究者们从来不是为了“炫技”去发明新名词的；每一次转向，背后都站着一堵极其具体、躲不过去的墙——模型跑不动了、显存爆了、训练到一半炸了、生成太慢了、或者开始学会敷衍人类了。于是有人掏出一把梯子翻过去，松了口气，没走多远，又撞上下一堵更高的墙。</p>
+  <p>以 GPT-2 为例，模型会把输入切分成 Token，通过 Attention 汇总上文信息，再预测下一个 Token。合同越长，需要处理的位置就越多。即使已经缓存了历史计算结果，每生成一个 Token 仍要读取缓存。于是，位置编码能覆盖多长的文本、缓存占用多少显存、读取速度有多快，就成为三个相互关联的问题。</p>
 
-  <p>这本书的十篇，就是沿着这十堵墙一堵一堵翻过来的。读懂了墙在哪，那些晦涩的缩写自然会乖乖落回属于自己的位置。</p>
+  <p>全书十篇沿着这样的思路展开。先理解已有方法的计算过程，再明确它在什么条件下受到限制，最后比较不同方案的效果与代价。读到 <code>Gated DeltaNet</code>、<code>GRPO</code>、<code>mHC</code> 或 <code>Engram</code> 时，也可以用同样的顺序分析。</p>
 
   <figure class="svg-fig">
-    <svg viewBox="0 0 760 250" role="img" aria-label="全书四个阶段与十篇的演进路线图：打好地基、做大做强、思考与行动、落地与前沿">
+    <svg viewBox="0 0 760 250" role="img" aria-label="全书十篇分为架构基础、规模扩展、模型应用、部署与评测四个阶段">
       <defs>
         <marker id="pf-arr" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
           <path d="M0,0 L8,3.5 L0,7 Z" fill="#8b9694"/>
@@ -36,20 +36,20 @@
 
       <!-- Stage 1 -->
       <rect x="24" y="34" width="156" height="178" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
-      <text x="40" y="58" font-size="11" font-weight="700" fill="#0f6b61">一 · 打好地基</text>
-      <text x="40" y="76" font-size="10.5" fill="#5e6b6c">造出来，再修结实</text>
+      <text x="40" y="58" font-size="11" font-weight="700" fill="#0f6b61">一 · 架构基础</text>
+      <text x="40" y="76" font-size="10.5" fill="#5e6b6c">从预测到生成</text>
       <line x1="40" y1="88" x2="164" y2="88" stroke="#dce7e1"/>
       <text x="40" y="114" font-size="12.5" font-weight="700" fill="#162425">第 01 篇　GPT-2</text>
-      <text x="40" y="131" font-size="10" fill="#5e6b6c">从猜下一个词跑通全流程</text>
-      <text x="40" y="164" font-size="12.5" font-weight="700" fill="#162425">第 02 篇　现代升级</text>
-      <text x="40" y="181" font-size="10" fill="#5e6b6c">换上更稳更省的零件</text>
+      <text x="40" y="131" font-size="10" fill="#5e6b6c">预测、训练与推理</text>
+      <text x="40" y="164" font-size="12.5" font-weight="700" fill="#162425">第 02 篇　现代架构</text>
+      <text x="40" y="181" font-size="10" fill="#5e6b6c">模型规模与上下文长度</text>
 
       <line x1="184" y1="123" x2="203" y2="123" stroke="#8b9694" stroke-width="1.5" marker-end="url(#pf-arr)"/>
 
       <!-- Stage 2 -->
       <rect x="208" y="34" width="166" height="178" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
-      <text x="224" y="58" font-size="11" font-weight="700" fill="#0f6b61">二 · 做大做强</text>
-      <text x="224" y="76" font-size="10.5" fill="#5e6b6c">更大、更省、读得更长</text>
+      <text x="224" y="58" font-size="11" font-weight="700" fill="#0f6b61">二 · 规模扩展</text>
+      <text x="224" y="76" font-size="10.5" fill="#5e6b6c">训练预算与长序列</text>
       <line x1="224" y1="88" x2="358" y2="88" stroke="#dce7e1"/>
       <text x="224" y="110" font-size="12.5" font-weight="700" fill="#162425">第 03 篇　预训练</text>
       <text x="224" y="126" font-size="10" fill="#5e6b6c">算力、数据、稳定与优化器</text>
@@ -62,139 +62,139 @@
 
       <!-- Stage 3 -->
       <rect x="402" y="34" width="166" height="178" rx="8" fill="#fbf5f1" stroke="#ebd3c5"/>
-      <text x="418" y="58" font-size="11" font-weight="700" fill="#a64624">三 · 思考与行动</text>
-      <text x="418" y="76" font-size="10.5" fill="#5e6b6c">会聊天、会想、会干活</text>
+      <text x="418" y="58" font-size="11" font-weight="700" fill="#a64624">三 · 模型应用</text>
+      <text x="418" y="76" font-size="10.5" fill="#5e6b6c">对齐、推理与交互</text>
       <line x1="418" y1="88" x2="552" y2="88" stroke="#efe0d6"/>
       <text x="418" y="110" font-size="12.5" font-weight="700" fill="#162425">第 06 篇　偏好对齐</text>
-      <text x="418" y="126" font-size="10" fill="#5e6b6c">从续写器变成懂事助手</text>
+      <text x="418" y="126" font-size="10" fill="#5e6b6c">指令微调与偏好学习</text>
       <text x="418" y="150" font-size="12.5" font-weight="700" fill="#162425">第 07 篇　深度推理</text>
       <text x="418" y="166" font-size="10" fill="#5e6b6c">RLVR、异步 RL 与蒸馏</text>
       <text x="418" y="190" font-size="12.5" font-weight="700" fill="#162425">第 08 篇　多模态与 Agent</text>
-      <text x="418" y="204" font-size="10" fill="#5e6b6c">装上感官、工具与环境</text>
+      <text x="418" y="204" font-size="10" fill="#5e6b6c">感知、工具与环境交互</text>
 
       <line x1="572" y1="123" x2="591" y2="123" stroke="#8b9694" stroke-width="1.5" marker-end="url(#pf-arr)"/>
 
       <!-- Stage 4 -->
       <rect x="596" y="34" width="140" height="178" rx="8" fill="#fbf5f1" stroke="#ebd3c5"/>
-      <text x="612" y="58" font-size="11" font-weight="700" fill="#a64624">四 · 落地与前沿</text>
-      <text x="612" y="76" font-size="10.5" fill="#5e6b6c">跑得起，看得懂未来</text>
+      <text x="612" y="58" font-size="11" font-weight="700" fill="#a64624">四 · 部署与评测</text>
+      <text x="612" y="76" font-size="10.5" fill="#5e6b6c">服务效率与模型比较</text>
       <line x1="612" y1="88" x2="720" y2="88" stroke="#efe0d6"/>
       <text x="612" y="114" font-size="12.5" font-weight="700" fill="#162425">第 09 篇　推理加速</text>
       <text x="612" y="131" font-size="10" fill="#5e6b6c">调度、量化与投机解码</text>
       <text x="612" y="164" font-size="12.5" font-weight="700" fill="#162425">第 10 篇　2026 前沿</text>
-      <text x="612" y="181" font-size="10" fill="#5e6b6c">新范式、拆解与评测</text>
+      <text x="612" y="181" font-size="10" fill="#5e6b6c">架构分析与评测方法</text>
 
-      <text x="380" y="233" text-anchor="middle" font-size="10.5" fill="#6f7c7d">2019（GPT-2） ································ 2023–2024（LLaMA / V3 / o1 / R1） ································ 2026 年底（K3 / Qwen3.8 / V4.1）</text>
+      <text x="380" y="233" text-anchor="middle" font-size="10.5" fill="#6f7c7d">2019（GPT-2） ································ 2023–2025（LLaMA / V3 / o1 / R1） ································ 2026（K3 / Qwen3.8 / V4.1）</text>
     </svg>
-    <figcaption>全书十篇可以自然分成四大段：前半本造出一台强悍的 Base Model，后半本教它沟通、思考、行动、高效上线，最后站上 2026 年底眺望未来。</figcaption>
+    <figcaption>四个阶段对应模型开发中的不同问题。前两阶段讨论基础模型的结构和训练，后两阶段讨论如何适配任务、部署服务和评估结果。</figcaption>
   </figure>
 
-  <h2 id="s1">先造一台能转的小机器，再把它改结实（第 01–02 篇）</h2>
+  <h2 id="s1">架构基础（第 01–02 篇）</h2>
 
-  <p>很多人学大模型时容易被“上万亿参数”吓住，其实不管今天多么庞大的 Large Language Model (LLM)，剥掉外壳之后，它在做的最底层的动作出奇简单：<strong>盯着前面已经出现的文字，猜下一个最可能出现的词</strong>。翻译是这样，写代码是这样，和你聊一整晚也是这样。</p>
+  <p>翻译、代码生成和对话的任务形式不同，但自回归大语言模型（Large Language Model，LLM）在每一步都要计算同一个量，即给定上文时下一个 Token 的概率分布。模型如何从样本中学到这个分布？</p>
 
-  <p>所以<strong><a href="part-01.html">第 01 篇《从零搭起一台 GPT-2》</a></strong>完全不碰什么前沿大词。我们就像修表匠一样，只用最基础的编程和微积分，从“怎么给猜词打分”起步，慢慢把文字切碎变成数字，让词与词之间学会回头互相照看（Self-Attention），把一层层神经网络稳稳叠起来，跑通训练，最后让它一个词一个词地吐出句子，并记下算过的历史（KV Cache）省得反复重算。读完这一篇，你手里就有了一台麻雀虽小、五脏俱全的 2019 年微型 GPT-2。</p>
+  <p><strong><a href="part-01.html">第 01 篇《从零实现 GPT-2》</a></strong>从训练目标开始。我们先用 Cross-Entropy Loss 衡量预测误差，再把文本转换为向量，通过 Self-Attention 建立 Token 之间的联系。将这些计算组织成多层 Transformer，完成反向传播和参数更新后，就可以用训练好的小型 GPT-2 生成文本，并用 KV Cache 避免重复计算。</p>
 
-  <p>可这台小机器毕竟诞生于 2019 年。当人们试图把它放大到几百亿参数、丢进去几万字的长文章时，老零件一个接一个开始嘎吱作响：归一化层和激活函数拖慢了脚步；写死 1024 行的位置表根本装不下第 1025 个词；哪怕用旋转位置编码（RoPE）把窗口拉长到了十万字，每吐一个新词都得把前面所有字的 KV Cache 从显存里搬出来读一遍，GPU 算力闲得发慌，显存带宽却堵得水泄不通；至于把巨大的注意力矩阵在芯片内外来回倒腾，更是白白浪费了大量时间。<strong><a href="part-02.html">第 02 篇《现代 Transformer 架构升级》</a></strong>就是一次温和而彻底的“零件换代”——骨架几乎没动，但我们把这五个短板逐一换掉，稳稳走到了 LLaMA、Mistral 和 DeepSeek-V2 确立的现代标准架构。</p>
+  <p>随着模型规模增大和上下文变长，GPT-2 的一些设计需要重新评估。如何让更深的网络保持训练稳定？如何为第 1025 个 Token 编码位置？处理长文时，哪些数据需要保存在显存中，又有哪些需要反复读取？<strong><a href="part-02.html">第 02 篇《现代 Transformer 架构升级》</a></strong>以 LLaMA、Mistral 和 DeepSeek-V2 等模型为例，介绍它们如何调整归一化和 FFN、表示相对位置、扩展上下文，并降低显存占用和读写开销。</p>
 
-  <h2 id="s2">花真金白银做大它：预训练、集群与超长记忆（第 03–05 篇）</h2>
+  <h2 id="s2">预训练、分布式系统与长序列（第 03–05 篇）</h2>
 
-  <p>图纸画好了，接下来是最烧钱的一步：用海量文本把它真正训出来。可上千张 GPU 一开动就是几十上百万美元，容不得拍脑袋。<strong><a href="part-03.html">第 03 篇《Scaling Laws 与预训练方法》</a></strong>回答的正是这笔账：手里有一笔固定算力，该训一个大而吃不饱的模型，还是一个刚好吃饱、甚至故意“喂撑”的小模型？互联网爬下来的网页脏乱不堪，怎么清洗、去重、搭配比例，才能让每一分算力都不白花？为什么现代模型不再一成不变地训到底，而是分成“粗粮打底、精粮退火”的几个阶段？如果训到第六十天 Loss 突然冲天飙升，怎么排查救火？甚至，连统治了深度学习十年的 AdamW 优化器，在 2025–2026 年都开始被新的矩阵级优化器 Muon 挑战——这一篇会把“炼丹”背后的科学讲透。</p>
+  <p>给定一笔 GPU 预算，应该增加参数量，还是让模型学习更多 Token？<strong><a href="part-03.html">第 03 篇《Scaling Laws 与预训练方法》</a></strong>从这个选择出发，分析预训练成本与推理需求如何影响模型规模。然后讨论网页清洗、去重、语料配比和分阶段训练，介绍如何排查 Loss Spike，并比较 AdamW 与矩阵级优化器 Muon。</p>
 
-  <p>然而就算配方再精妙，传统的 Dense 模型很快会撞上一堵物理墙：参数翻一倍，每次算一个词的花销也跟着翻一倍，根本撑不到万亿规模。<strong><a href="part-04.html">第 04 篇《MoE 与超大规模训练系统》</a></strong>于是兵分两路。先是在架构上做“稀疏”——Mixture-of-Experts (MoE) 不再让整个大脑每次倾巢出动，而是像一家大医院，前台分诊员每次只叫最对口的几位专家出诊；接着又顺手解决“大家全挤去挂同一个热门专家号”的冷热不均难题。随后在系统上做“拆解”——单张 80GB 显卡根本装不下几千亿参数，我们看它怎样被切到成千上万张卡上协同工作，怎样用 DualPipe 把慢吞吞的网络通信藏进矩阵计算的缝隙里，怎样把 16 比特压到只有 256 个离散值的 FP8 还不掉点。</p>
+  <p>在 Dense 模型中，增加参数量通常也会增加每个 Token 的计算量。<strong><a href="part-04.html">第 04 篇《MoE 与超大规模训练系统》</a></strong>介绍混合专家模型（Mixture-of-Experts，MoE）如何通过路由，只为每个 Token 选择部分专家参与计算。专家之间的负载如何平衡？参数和训练状态如何分配到多张 GPU？我们会结合分布式并行、DualPipe 与 FP8，分析通信、显存和数值精度之间的取舍。</p>
 
-  <p>模型终于足够大了，可另一个方向的瓶颈又冒了出来。到了 2024–2026 年，人们不再只问它一两句话，而是把整个代码仓库、整本财报、或者长达几百轮的交互日志一股脑塞进去，上下文迅速冲向一百万 Token。哪怕有了第 02 篇的优化，标准 Attention 的计算量依然随着长度平方暴涨，一百万字根本算不起也存不下。<strong><a href="part-05.html">第 05 篇《突破长序列：线性、稀疏与混合 Attention》</a></strong>记录了这场精彩的长上下文大战：有人决定只看最近的窗口（却意外发现不能丢掉最开头的几个词）；有人干脆像老式 RNN 一样把历史压进一张固定大小的草稿纸，甚至教会这张草稿纸“擦掉旧值写新值”；有人怕压缩丢细节，改给历史装上一个轻量级“搜索引擎”，每次只挑最相关的 5% 来细读；到了 2026 年的 DeepSeek-V4.1-Flash，大家甚至把相邻词先压缩，再让不同层共享同一份缓存，把每 Token 的显存硬生生压到不足一千字节。</p>
+  <p>输入可能是一整个代码仓库、一份财报或数百轮交互记录。序列增长到百万 Token 时，即使使用 FlashAttention，全量 Attention 的计算量仍随长度平方增长。<strong><a href="part-05.html">第 05 篇《长序列建模：线性、稀疏与混合 Attention》</a></strong>比较几种方法。滑动窗口限制直接访问的范围，状态空间模型和线性 Attention 持续更新固定大小的状态，稀疏 Attention 先检索再计算。我们还会分析相邻 Token 压缩和跨层复用如何让 DeepSeek-V4.1-Flash 的每 Token 缓存降至一千字节以内。</p>
 
-  <h2 id="s3">让它像人一样沟通、思考和干活（第 06–08 篇）</h2>
+  <h2 id="s3">对话、推理与环境交互（第 06–08 篇）</h2>
 
-  <p>走到第 05 篇末尾，你手里已经握有一台博览群书的 Base Model。但它还远远不是你平时用的那个助手——它更像一个读完图书馆所有书、却完全不懂社交的怪才。你问它“法国首都是哪里？”，它很可能会顺着试卷的语气帮你接着出下一道题：“2. 德国首都是哪里？”。</p>
+  <p>假设给预训练后的 Base Model 一行文字“1. 法国的首都是哪里？”它可能回答“巴黎”，也可能沿用试卷格式，续写“2. 德国的首都是哪里？”两种续写都符合部分训练文本的规律，但只有前者直接回答了用户的问题。</p>
 
-  <p><strong><a href="part-06.html">第 06 篇《Post-Training 与偏好对齐》</a></strong>就是把它驯化成助手的过程。先用高质量的对话示例做微调（SFT），教它分清谁在提问、该怎么作答、什么时候闭嘴；再介绍 LoRA 与 QLoRA，让普通显卡也能只改一小撮参数就完成定制。接着更进一步：两份回答语法都对，哪一份更诚实、更靠谱？人类偏好对齐（RLHF 与 PPO）登场了，随后更简洁的 DPO 试着省掉单独的打分模型，又顺带引出了“离线数据越走越偏”的新困惑。</p>
+  <p><strong><a href="part-06.html">第 06 篇《Post-Training 与偏好对齐》</a></strong>先介绍如何用监督微调（SFT）示范对话格式、回答内容和停止位置，再讨论如何用 LoRA 和 QLoRA 减少微调所需的显存。即使两份回答都符合格式，用户仍可能更偏好其中一份。RLHF 与 PPO、DPO 等方法利用这种偏好改进模型，所需的训练数据和计算资源各有不同。</p>
 
-  <p>真正让 2024–2026 年整个行业沸腾的转折，发生在<strong><a href="part-07.html">第 07 篇《深度推理、RLVR 与现代蒸馏》</a></strong>。人们突然意识到，对于数学题和编程题，根本不需要找人类去主观打分——答案对不对、单元测试过没过，机器一秒钟就能判出来。再加上让模型多打草稿（Chain-of-Thought）和在客观反馈下反复试错（RLVR 与 GRPO），以 OpenAI o1 和 DeepSeek-R1 为代表的推理模型，竟自己在试错里学会了“等等，我再检查一下”。当然，随之而来的麻烦也接踵而至：长思维链越写越啰嗦怎么办？一条思考了六万字的样本把其他九十九张卡拖着干等怎么办？用户问个“1+1”它也默念半页纸怎么办？最后，大教师好不容易学会的思考能力，怎样用新一代在线蒸馏（On-Policy Distillation）干净地传给更小的模型？这一篇一气呵成。</p>
+  <p>有些任务可以直接验证结果。例如，数学题可以核对答案，代码可以运行单元测试。<strong><a href="part-07.html">第 07 篇《深度推理、RLVR 与现代蒸馏》</a></strong>以 OpenAI o1 和 DeepSeek-R1 等推理模型为例，分析中间推理步骤、可验证奖励和 GRPO 的作用。随后讨论如何控制回答长度、减少异步训练中的等待、按问题难度分配推理预算，以及如何通过 On-Policy Distillation 将能力迁移到较小的模型。</p>
 
-  <p>现在它既懂事又聪明，可说到底，还是一个被关在纯文字盒子里的“缸中之脑”。<strong><a href="part-08.html">第 08 篇《多模态、Tool Use 与 Agent》</a></strong>一步步把盒子打开：先装上眼睛，让它能看懂图片和高清表格；再装上耳朵和嘴巴，让它能边听边看边实时回话、随时被打断，甚至塞进手机里运行；接着接上外部知识库（RAG）和各种工具，查不到就去搜，算不清就去跑代码；最后，把它直接放进真实的 Linux 终端和代码仓库里做端到端强化学习，甚至让一个主控模型同时派出一群子 Agent 并行协作。</p>
+  <p><strong><a href="part-08.html">第 08 篇《多模态、Tool Use 与 Agent》</a></strong>从图像、表格和语音如何进入模型讲起，再讨论实时对话和端侧部署。面对需要查询资料或执行计算的任务，模型可以通过 RAG 检索文档，也可以调用工具运行代码。最后以代码仓库中的任务为例，分析 Agent 如何根据环境反馈调整下一步操作，以及多个 Agent 如何分工。</p>
 
-  <h2 id="s4">算清线上账本，再看清 2026 年的前沿与未来（第 09–10 篇）</h2>
+  <h2 id="s4">推理部署与模型评测（第 09–10 篇）</h2>
 
-  <p>实验室里再惊艳的模型，如果一上线就要让用户等十秒才蹦出第一个字，或者算力账单贵到公司赔钱，就只能躺在论文里。<strong><a href="part-09.html">第 09 篇《推理加速与部署优化》</a></strong>把镜头拉到真实的生产机房，讲透线上推理引擎最核心的三板斧：怎么像操作系统管内存一样把碎片显存和并发请求调度得严丝合缝；怎么把 16 比特的权重和缓存压到 4 比特却几乎不让模型变傻；以及怎么利用算力空余，让一个小助手先一口气猜出几个词、大模型一次并行批改，在数学严格等价的前提下打破“一次只能吐一个词”的串行魔咒。</p>
+  <p>在线服务要同时考虑用户等待首个 Token 的时间、后续生成速度和单位请求成本。<strong><a href="part-09.html">第 09 篇《推理加速与部署优化》</a></strong>介绍如何管理缓存并调度并发请求，如何在降低权重和缓存精度后评估质量变化，以及如何让较小的模型提出多个候选 Token，再由目标模型并行验证，保持原有的采样分布。</p>
 
-  <p>到这里，现代大模型的几乎全部积木都已经摆在桌上了。最后一篇<strong><a href="part-10.html">第 10 篇《2026 前沿架构与科学评测》</a></strong>，我们站上 2026 年底的时间点往最前面看。先看两个正在动摇 Transformer 底层习惯的新动向：一是重塑层与层之间的残差通路（连最基础的 <code>x + f(x)</code> 都开始被改写）；二是把“死记硬背”的静态知识搬出 GPU 计算层，塞进便宜的主机内存里提前异步预取。随后，我们把全书所有积木拼在一起，并排拆开 2026 年下半年三款代表性的开源旗舰架构——Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1-Flash，看看顶尖团队在哪里殊途同归、又在哪里分道扬镳。全书的最后，没有停在某个具体模型上，而是交给你一把不容易过时的尺子：当 2027 年的新模型带着满屏“SOTA”发布时，怎么剥掉测试条件的干扰，分辨哪些是真正写进论文的事实，哪些只是还没披露的未知。</p>
+  <p><strong><a href="part-10.html">第 10 篇《2026 前沿架构与科学评测》</a></strong>先讨论两类架构变化。第一类调整层间的残差连接，让不同深度的信息参与当前层的计算。第二类把部分固定模式交给可检索的记忆模块，并利用主机内存和异步预取减少计算开销。随后比较 Kimi K3、Qwen3.8-Flash-Next 和 DeepSeek-V4.1-Flash 的设计。最后一章回到技术报告，说明如何核对评测设置、分析消融实验，并区分已披露的事实与仍待验证的推测。</p>
 
   <figure class="svg-fig">
-    <svg viewBox="0 0 760 220" role="img" aria-label="从 Base Model 到智能体：一条贯穿全书的能力演进与反哺关系">
+    <svg viewBox="0 0 760 220" role="img" aria-label="基础模型、后训练、推理与评测的联系">
       <rect x="0" y="0" width="760" height="220" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">如果把全书压成一句话：一个模型是怎样一步步“长大”的？</text>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">从 Token 预测到模型服务，各阶段分别解决哪些问题？</text>
 
       <!-- Clean vertical timeline / ladder -->
       <line x1="76" y1="68" x2="684" y2="68" stroke="#cfe0d8" stroke-width="3" stroke-linecap="round"/>
 
       <circle cx="96" cy="68" r="7" fill="#0f6b61"/>
       <text x="96" y="52" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">01–02 篇</text>
-      <text x="96" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">会续写</text>
-      <text x="96" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">搭出骨架</text>
-      <text x="96" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">换上现代零件</text>
+      <text x="96" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">文本生成</text>
+      <text x="96" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">实现 GPT-2</text>
+      <text x="96" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">比较架构选择</text>
 
       <circle cx="238" cy="68" r="7" fill="#0f6b61"/>
       <text x="238" y="52" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">03–05 篇</text>
-      <text x="238" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">博览群书</text>
-      <text x="238" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">万亿语料与 MoE</text>
-      <text x="238" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">读得下百万长文</text>
+      <text x="238" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">规模扩展</text>
+      <text x="238" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">大规模语料与 MoE</text>
+      <text x="238" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">百万 Token 上下文</text>
 
       <circle cx="380" cy="68" r="7" fill="#a64624"/>
       <text x="380" y="52" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">06 篇</text>
-      <text x="380" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">懂对话</text>
-      <text x="380" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">分清提问与回答</text>
+      <text x="380" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">指令微调</text>
+      <text x="380" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">对话格式与训练目标</text>
       <text x="380" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">对齐人类偏好</text>
 
       <circle cx="522" cy="68" r="7" fill="#a64624"/>
       <text x="522" y="52" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">07–08 篇</text>
-      <text x="522" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">能想会做</text>
-      <text x="522" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">草稿反思与验证</text>
-      <text x="522" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">看听读写调工具</text>
+      <text x="522" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">推理与交互</text>
+      <text x="522" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">推理、验证与蒸馏</text>
+      <text x="522" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">多模态与工具调用</text>
 
       <circle cx="664" cy="68" r="7" fill="#162425"/>
       <text x="664" y="52" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">09–10 篇</text>
-      <text x="664" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">快且前沿</text>
-      <text x="664" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">低成本高并发上线</text>
-      <text x="664" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">看穿 2026+ 演进</text>
+      <text x="664" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">部署与评测</text>
+      <text x="664" y="114" text-anchor="middle" font-size="10" fill="#5e6b6c">延迟、吞吐与成本</text>
+      <text x="664" y="129" text-anchor="middle" font-size="10" fill="#5e6b6c">架构对比与实验分析</text>
 
       <!-- Gentle bracket underneath -->
       <rect x="44" y="156" width="268" height="36" rx="6" fill="#f2f7f4" stroke="#d3e3da"/>
-      <text x="178" y="178" text-anchor="middle" font-size="11" fill="#0f6b61">Pre-training：把世界的知识装进权重</text>
+      <text x="178" y="178" text-anchor="middle" font-size="11" fill="#0f6b61">Pre-training · 学习文本分布</text>
 
       <rect x="330" y="156" width="254" height="36" rx="6" fill="#fbf3ee" stroke="#ebd1c2"/>
-      <text x="457" y="178" text-anchor="middle" font-size="11" fill="#a64624">Post-training：学会把知识用出来</text>
+      <text x="457" y="178" text-anchor="middle" font-size="11" fill="#a64624">Post-training · 适配任务与偏好</text>
 
       <rect x="602" y="156" width="124" height="36" rx="6" fill="#f3f4f4" stroke="#d5dada"/>
-      <text x="664" y="178" text-anchor="middle" font-size="11" fill="#162425">Inference 与未来</text>
+      <text x="664" y="178" text-anchor="middle" font-size="11" fill="#162425">Inference 与评测</text>
     </svg>
-    <figcaption>前五篇打造底座，中间三篇释放能力，最后两篇把能力搬上生产环境并衔接到 2026 年底的新问题。</figcaption>
+    <figcaption>前五篇讨论基础模型的结构与训练，第 06–08 篇讨论任务适配和环境交互，最后两篇讨论部署与评测。线上成本和评测结果也会影响下一轮的模型设计。</figcaption>
   </figure>
 
-  <h2 id="how">怎么读这本书最舒服？</h2>
+  <h2 id="how">如何选择阅读顺序？</h2>
 
-  <p>你完全不需要一口气把四十六章背下来。每一篇的开头都放了一篇像现在这样轻松的<strong>篇导读</strong>——没有公式，不考推导，只是先帮你回忆一下上一篇走到哪了，再把本篇几章的来龙去脉慢慢串起来。哪怕你隔了两个星期才重新翻开书，也可以先花五分钟读一遍篇导读，顺顺当当地接上思路。</p>
+  <p>每篇开头都有一篇导读，先回顾所需的前置知识，再说明本篇各章要解决的问题。中断一段时间后，可以先读导读，找回上次学到的概念，再回到具体推导。</p>
 
-  <p>在语言上，本书有一个坚持：行业里大家天天挂在嘴边的英文术语，比如 <code>Token</code>、<code>Embedding</code>、<code>KV Cache</code>、<code>Prefill</code>、<code>Decode</code>、<code>Loss Spike</code>、<code>Rollout</code>，都不硬翻译成别扭的中文；缩写第一次出现时会附上英文全称。这样做一方面读起来更利索，另一方面以后你直接去翻原始论文或源码时，不用再在脑子里“二次翻译”。</p>
+  <p>为了方便对照论文和源码，正文保留 <code>Token</code>、<code>Embedding</code>、<code>KV Cache</code>、<code>Prefill</code>、<code>Decode</code>、<code>Loss Spike</code>、<code>Rollout</code> 等常用英文术语，并在首次引入重要缩写时说明其含义。</p>
 
   <blockquote class="essay-quote">
-    <p>如果你是第一次系统学 LLM，顺着从第 01 篇往后读是最省力的。如果你已经熟悉 LLaMA、DPO 这些经典概念，只想补齐 2025–2026 年的新变化，可以先扫一遍各篇导读，再跳进感兴趣的章节——或者去<a href="outline.html">交互式大纲</a>里挑一条现成的选读路线。</p>
+    <p>初次系统学习 LLM，建议从第 01 篇开始，按顺序阅读。已经熟悉 LLaMA、DPO 等概念的读者，可以先浏览各篇导读，再从<a href="outline.html">交互式大纲</a>中选择架构、训练或部署等专题。</p>
   </blockquote>
 
   <div class="essay-index">
     <h3>全书十篇导航</h3>
     <ul>
-      <li><span class="ei-num">01</span><a href="part-01.html">从零搭起一台 GPT-2</a><span class="ei-hint">第 01–06 章 · 猜词、Attention、训练与生成</span></li>
+      <li><span class="ei-num">01</span><a href="part-01.html">从零实现 GPT-2</a><span class="ei-hint">第 01–06 章 · Token 预测、Attention、训练与生成</span></li>
       <li><span class="ei-num">02</span><a href="part-02.html">现代 Transformer 架构升级</a><span class="ei-hint">第 07–11 章 · RMSNorm、RoPE、MLA 与 FlashAttention</span></li>
-      <li><span class="ei-num">03</span><a href="part-03.html">Scaling Laws 与预训练方法</a><span class="ei-hint">第 12–16 章 · 算力账、数据、配方、稳定性与 Muon</span></li>
+      <li><span class="ei-num">03</span><a href="part-03.html">Scaling Laws 与预训练方法</a><span class="ei-hint">第 12–16 章 · 算力分配、语料、训练稳定性与 Muon</span></li>
       <li><span class="ei-num">04</span><a href="part-04.html">MoE 与超大规模训练系统</a><span class="ei-hint">第 17–21 章 · 专家路由、并行训练、DualPipe 与 FP8</span></li>
-      <li><span class="ei-num">05</span><a href="part-05.html">突破长序列：线性、稀疏与混合 Attention</a><span class="ei-hint">第 22–26 章 · 滑窗、线性状态、稀疏检索与极简 KV</span></li>
+      <li><span class="ei-num">05</span><a href="part-05.html">长序列建模：线性、稀疏与混合 Attention</a><span class="ei-hint">第 22–26 章 · 滑窗、线性状态、稀疏检索与缓存压缩</span></li>
       <li><span class="ei-num">06</span><a href="part-06.html">Post-Training 与偏好对齐</a><span class="ei-hint">第 27–30 章 · SFT、LoRA、RLHF/PPO 与 DPO</span></li>
       <li><span class="ei-num">07</span><a href="part-07.html">深度推理、RLVR 与现代蒸馏</a><span class="ei-hint">第 31–35 章 · CoT、GRPO、长链 RL、异步与 OPD</span></li>
       <li><span class="ei-num">08</span><a href="part-08.html">多模态、Tool Use 与 Agent</a><span class="ei-hint">第 36–39 章 · 视觉、全模态、工具调用与 Agentic RL</span></li>
       <li><span class="ei-num">09</span><a href="part-09.html">推理加速与部署优化</a><span class="ei-hint">第 40–42 章 · 推理引擎、低比特量化与投机解码</span></li>
-      <li><span class="ei-num">10</span><a href="part-10.html">2026 前沿架构与科学评测</a><span class="ei-hint">第 43–46 章 · mHC、Engram、旗舰拆解与评测</span></li>
+      <li><span class="ei-num">10</span><a href="part-10.html">2026 前沿架构与科学评测</a><span class="ei-hint">第 43–46 章 · mHC、Engram、模型对比与评测</span></li>
     </ul>
   </div>
 

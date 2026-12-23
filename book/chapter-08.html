@@ -51,8 +51,8 @@
   <div class="ch-hero">
     <div class="ch-eyebrow">第 02 篇 · 第 08 章</div>
     <h1>旋转位置编码 RoPE：用二维旋转表达相对距离</h1>
-    <p class="lead-q"><strong>核心问题：</strong>如何不用固定长度的位置表，还能让 Attention 只关心两个词“隔了多远”？</p>
-    <p class="ch-intro">Self-Attention 本身像一只“词袋搅拌机”：如果不注入位置信息，打乱输入 Token 的顺序，输出只是跟着同样打乱。GPT-2 的做法是在最底层加一张 1024 行的绝对位置表，第 1025 个词直接无表可查，而且模型很难天然知道“位置 5 和 6 的距离”等同于“位置 500 和 501 的距离”。<strong>Rotary Position Embedding (RoPE)</strong> 用一个极其优雅的几何动作——把向量两两配对做二维旋转——用绝对位置的操作，精确算出了只依赖相对距离的点积。</p>
+    <p class="lead-q"><strong>核心问题：</strong>如何让 Q 和 K 的点积反映两个 Token 的相对位置，又无需固定长度的位置表？</p>
+    <p class="ch-intro">位置 5 和 6 相邻，位置 500 和 501 也相邻。如何让同一对 Token 在这两处得到相同的位置关系？GPT-2 为每个位置单独学习一个向量，位置表一共只有 1024 行。<strong>Rotary Position Embedding (RoPE)</strong> 按绝对位置分别旋转 Q 和 K 的各对分量。做点积时，两次旋转的角度相减，位置差就直接进入了 Attention 分数。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 03、07 章</b></span>
@@ -61,26 +61,30 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">08.1</span>绝对位置 vs 相对位置</h2>
-  <p>思考一句很普通的话：<em>“昨天我买了苹果。”</em> 无论这句话出现在文章开头（位置 0–4），还是出现在长报告的中间（位置 500–504），“我”与“买”、“买”与“苹果”之间的语法和语义关系都完全一致。换句话说，我们希望语言模型的 Attention 具备<strong>平移不变性（Translation Invariance）</strong>：决定两个 Token 之间亲疏程度的，应当是它们的<strong>相对距离 <var>m</var> − <var>n</var></strong>，而不是它们各自坐在文档的第几行。</p>
+  <h2 id="s1"><span class="sec-tag">08.1</span>绝对位置与相对位置</h2>
+  <p>在没有位置编码和掩码的 Self-Attention 中，打乱输入 Token 的顺序，输出也会按相同方式重排。为了利用语序信息，模型需要某种位置标记。以<em>“昨天我买了苹果。”</em>为例，把这句话从文章开头（位置 0–4）移到中间（位置 500–504），“我”和“买”、“买”和“苹果”的相对位置都没有变化。</p>
 
-  <p>在 RoPE 流行之前，社区尝试过三类思路，各自都有明显短板：</p>
+  <p>如果固定 Q 和 K 的内容，同时将两个位置移动相同的距离，我们希望位置编码对点积的影响保持不变。这种性质称为<strong>平移不变性（Translation Invariance）</strong>。满足这一条件时，位置的影响可以用<strong>相对位移 <var>m</var> − <var>n</var></strong> 表示。</p>
+
+  <p>先比较三种常见的位置编码方法，看看它们如何影响 Attention 分数。</p>
   <ul>
-    <li><strong>可学习绝对位置表（GPT-2 / BERT）：</strong>为每个位置分配一行向量 <var>W</var><sub>pos</sub> ∈ ℝ<sup><var>L</var><sub>max</sub> × <var>d</var></sup>，在输入层直接加到 Token Embedding 上。缺点是存在硬上限（GPT-2 固定为 1024），且模型必须靠海量数据自己学会“把 5→6 的规律迁移到 500→501”。</li>
-    <li><strong>正余弦绝对位置编码（原始 Transformer）：</strong>用固定三角函数公式算位置向量，同样<strong>加</strong>在输入端。展开点积 (<var>x<sub>m</sub></var> + <var>p<sub>m</sub></var>)<sup>⊤</sup>(<var>x<sub>n</sub></var> + <var>p<sub>n</sub></var>) 时，虽然 <var>p<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 只依赖 <var>m</var> − <var>n</var>，但交叉项 <var>x<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 和 <var>p<sub>m</sub></var><sup>⊤</sup><var>x<sub>n</sub></var> 仍然把内容和绝对位置混在一起，且经过 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 投影后相对性进一步被破坏。</li>
-    <li><strong>线性相对位置偏置 ALiBi（Attention with Linear Biases，Press et al., 2021）：</strong>干脆不在 Embedding 上动手脚，而是在每个头的 Attention Logits 进入 Softmax 之前，直接减去一个与距离成正比的固定惩罚项：<code>score(m, n) = q<sub>m</sub><sup>⊤</sup> k<sub>n</sub> / √d<sub>head</sub> − λ<sub>h</sub> · |m − n|</code>（其中斜率 <code>λ<sub>h</sub></code> 是按几何级数预设的常数，零可学习参数）。ALiBi 在长度外推上表现惊艳，但代价是强制施加单调递减的局部偏置——如果想从几万 Token 外精准检索一个孤立事实，内容点积必须硬生生盖过巨大的负惩罚。</li>
+    <li><strong>可学习的绝对位置表（GPT-2 / BERT）</strong> 为每个位置分配一个向量。模型从 <var>W</var><sub>pos</sub> ∈ ℝ<sup><var>L</var><sub>max</sub> × <var>d</var></sup> 中取出对应行，加到 Token Embedding 上。表的行数限制了可用位置的数量（GPT-2 为 1024）。模型还需要从数据中学到不同位置对之间的共同规律，例如 5→6 和 500→501 都表示相邻。</li>
+    <li><strong>正余弦绝对位置编码（原始 Transformer）</strong> 用固定的三角函数计算位置向量，同样在输入端<strong>相加</strong>。展开点积 (<var>x<sub>m</sub></var> + <var>p<sub>m</sub></var>)<sup>⊤</sup>(<var>x<sub>n</sub></var> + <var>p<sub>n</sub></var>) 时，虽然 <var>p<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 只依赖 <var>m</var> − <var>n</var>，但交叉项 <var>x<sub>m</sub></var><sup>⊤</sup><var>p<sub>n</sub></var> 和 <var>p<sub>m</sub></var><sup>⊤</sup><var>x<sub>n</sub></var> 仍同时依赖内容和绝对位置。经过 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 投影后，位置项也未必只取决于位置差。</li>
+    <li><strong>线性相对位置偏置 ALiBi（Attention with Linear Biases，Press et al., 2021）</strong> 在 Softmax 前从每个头的 Attention Logits 中减去一项与距离成正比的偏置，即 <code>score(m, n) = q<sub>m</sub><sup>⊤</sup> k<sub>n</sub> / √d<sub>head</sub> − λ<sub>h</sub> · |m − n|</code>。各头的斜率 <code>λ<sub>h</sub></code> 按几何级数预设，无需学习。ALiBi 有利于长度外推，但距离越远，分数扣减越多。检索远处的某条信息时，内容点积需要足够大才能抵消这项偏置。</li>
   </ul>
 
-  <p>有没有一种方法，既像绝对位置那样<strong>只需在各自的 Q、K 上独立计算</strong>（方便与 KV Cache 和 Linear Attention 兼容），又像相对位置那样<strong>让点积结果严格只取决于 <var>m</var> − <var>n</var></strong>？更进一步，它最好还不引入任何需要额外学习的参数，也不会像 ALiBi 那样粗暴地扼杀远距离检索。2021 年苏剑林等人在 RoFormer 中给出了答案：用<strong>乘法旋转</strong>替代<strong>加法偏置</strong>。有趣的是，与 GPT-2 只在输入端注入一次位置不同，RoPE 会在<strong>每一层</strong>的 Self-Attention 中、计算点积之前重新施加到 <code>Q</code> 和 <code>K</code> 上——哪怕经过几十层残差叠加与 FFN 非线性变换，位置信号也绝不会在深层被稀释或遗忘。</p>
+  <p>能否<strong>对 Q、K 分别计算位置编码</strong>，同时让<strong>点积中的位置项只依赖 <var>m</var> − <var>n</var></strong>？独立计算便于配合 KV Cache 和 Linear Attention。我们还希望避免额外的可学习参数，并保留模型关注远处信息的能力。</p>
+
+  <p>苏剑林等人 (2021) 在 RoFormer 中提出用<strong>旋转矩阵</strong>编码位置。GPT-2 在输入层加一次位置向量，RoPE 则在<strong>每一层</strong> Self-Attention 计算点积之前旋转 <code>Q</code> 和 <code>K</code>。这样，即使经过多层残差连接和 FFN 变换，各层仍能直接使用相对位置信息。</p>
 
   <h2 id="s2"><span class="sec-tag">08.2</span>RoPE 的二维旋转推导</h2>
-  <p>我们的数学目标非常明确：寻找两个变换函数 <var>f<sub>q</sub></var>(<var>q</var>, <var>m</var>) 和 <var>f<sub>k</sub></var>(<var>k</var>, <var>n</var>)，使得位置 <var>m</var> 的 Query 与位置 <var>n</var> 的 Key 做内积后，只与 <var>q</var>、<var>k</var> 和相对距离 <var>m</var> − <var>n</var> 有关：</p>
+  <p>设两个位置变换函数为 <var>f<sub>q</sub></var>(<var>q</var>, <var>m</var>) 和 <var>f<sub>k</sub></var>(<var>k</var>, <var>n</var>)。我们希望位置 <var>m</var> 的 Query 与位置 <var>n</var> 的 Key 做内积后，只与 <var>q</var>、<var>k</var> 和相对距离 <var>m</var> − <var>n</var> 有关。</p>
 
   <div class="eq">
     ⟨<var>f<sub>q</sub></var>(<var>q</var>, <var>m</var>), &nbsp; <var>f<sub>k</sub></var>(<var>k</var>, <var>n</var>)⟩ = <var>g</var>(<var>q</var>, <var>k</var>, <span class="hl-a"><var>m</var> − <var>n</var></span>)
   </div>
 
-  <p>先看最简单的二维情形：<var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>)<sup>⊤</sup>、<var>k</var> = (<var>k</var><sub>0</sub>, <var>k</var><sub>1</sub>)<sup>⊤</sup> ∈ ℝ<sup>2</sup>。回想高中几何——<strong>把平面上两个向量同时绕原点逆时针旋转相同角度，它们的长度不变，夹角也不变，所以点积完全不变！</strong>如果把位置 <var>m</var> 的向量旋转 <var>mθ</var>，位置 <var>n</var> 的向量旋转 <var>nθ</var>（其中 <var>θ</var> 是一个预设的基础角速度，单位为弧度/Token），写成 2 × 2 旋转矩阵就是：</p>
+  <p>先考虑二维向量 <var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>)<sup>⊤</sup> 和 <var>k</var> = (<var>k</var><sub>0</sub>, <var>k</var><sub>1</sub>)<sup>⊤</sup> ∈ ℝ<sup>2</sup>。<strong>将两个向量绕原点旋转相同角度，它们的长度和夹角都不变，点积也就不变。</strong>利用这一性质，我们把位置 <var>m</var> 的向量旋转 <var>mθ</var>，把位置 <var>n</var> 的向量旋转 <var>nθ</var>。其中 <var>θ</var> 是预设的角速度，单位为弧度/Token。下面用 2 × 2 旋转矩阵表示这两个变换。</p>
 
   <div class="eq">
     <var>R</var>(<var>mθ</var>) =
@@ -90,42 +94,44 @@
     </span>, &nbsp;&nbsp;
     <var>q̃<sub>m</sub></var> = <var>R</var>(<var>mθ</var>) <var>q</var>, &nbsp;&nbsp;
     <var>k̃<sub>n</sub></var> = <var>R</var>(<var>nθ</var>) <var>k</var>
-    <span class="eq-note">等价于复数乘法：把 (q₀, q₁) 视为复数 q₀ + i q₁，乘以单位复数 e<sup>i mθ</sup>。</span>
+    <span class="eq-note">也可以把 (q₀, q₁) 视为复数 q₀ + i q₁，旋转相当于乘以单位复数 e<sup>i mθ</sup>。</span>
   </div>
 
-  <p>现在把旋转后的点积展开，利用正交旋转矩阵的恒等式 <var>R</var>(<var>mθ</var>)<sup>⊤</sup> = <var>R</var>(−<var>mθ</var>) 以及旋转加法性质 <var>R</var>(<var>α</var>)<var>R</var>(<var>β</var>) = <var>R</var>(<var>α</var> + <var>β</var>)（本质上是两角差公式 cos <var>mθ</var> cos <var>nθ</var> + sin <var>mθ</var> sin <var>nθ</var> = cos((<var>m</var> − <var>n</var>)<var>θ</var>)）：</p>
+  <p>展开点积时，用到旋转矩阵的两个性质。首先， <var>R</var>(<var>mθ</var>)<sup>⊤</sup> = <var>R</var>(−<var>mθ</var>)，即转置对应反向旋转。其次，连续旋转时角度相加，<var>R</var>(<var>α</var>)<var>R</var>(<var>β</var>) = <var>R</var>(<var>α</var> + <var>β</var>)。这也可以用两角差公式 cos <var>mθ</var> cos <var>nθ</var> + sin <var>mθ</var> sin <var>nθ</var> = cos((<var>m</var> − <var>n</var>)<var>θ</var>) 验证。</p>
 
   <div class="eq">
     <var>q̃<sub>m</sub></var><sup>⊤</sup> <var>k̃<sub>n</sub></var>
     = <span style="font-size:1.05em">(</span><var>R</var>(<var>mθ</var>) <var>q</var><span style="font-size:1.05em">)</span><sup>⊤</sup> <span style="font-size:1.05em">(</span><var>R</var>(<var>nθ</var>) <var>k</var><span style="font-size:1.05em">)</span>
     = <var>q</var><sup>⊤</sup> <var>R</var>(−<var>mθ</var>) <var>R</var>(<var>nθ</var>) <var>k</var>
     = <var>q</var><sup>⊤</sup> <span class="hl-a"><var>R</var>((<var>n</var> − <var>m</var>)<var>θ</var>)</span> <var>k</var>
-    <span class="eq-note">当 q = k = (1, 0)<sup>⊤</sup> 时，结果直接化简为 cos((m − n)θ)。绝对位置 m 和 n 在乘法中自动抵消，只留下相对位移！</span>
+    <span class="eq-note">当 q = k = (1, 0)<sup>⊤</sup> 时，点积为 cos((m − n)θ)。只要 m 和 n 的差保持不变，点积就相同。</span>
   </div>
 
-  <p>顺带用<strong>复数</strong>来验证这个结论会更加痛快：把二维实向量 <var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>) 写成复数 <var>z<sub>q</sub></var> = <var>q</var><sub>0</sub> + i<var>q</var><sub>1</sub>，把 <var>k</var> 写成 <var>z<sub>k</sub></var> = <var>k</var><sub>0</sub> + i<var>k</var><sub>1</sub>。二维实向量的内积恰好等于 <code>Re[z<sub>q</sub> · z̄<sub>k</sub>]</code>（其中一个取共轭后相乘再取实部）。旋转后 <var>z̃<sub>q</sub></var> = <var>z<sub>q</sub></var> e<sup>i<var>mθ</var></sup>、<var>z̃<sub>k</sub></var> = <var>z<sub>k</sub></var> e<sup>i<var>nθ</var></sup>，于是共轭乘积直接变成 <code>Re[z<sub>q</sub> z̄<sub>k</sub> · e<sup>i(m − n)θ</sup>]</code>——绝对位置在指数相减的那一瞬间灰飞烟灭！同时注意，如果 <code>q</code> 和 <code>k</code> 原本并不平行（例如 <code>q = (1, 0), k = (0, 1)</code> 夹角 90°），当 <code>(m − n)θ = −90°</code> 时旋转恰好把两者对齐到同一方向，点积从 <code>0</code> 升到 <code>1</code>。也就是说，RoPE 并没有强迫模型“只看相邻词”，而是允许某对通道通过调整 <code>q</code> 与 <code>k</code> 的初始夹角，专门在<strong>特定相对距离</strong>上产生共振。</p>
+  <p>也可以用<strong>复数</strong>验证这一结论。将二维实向量 <var>q</var> = (<var>q</var><sub>0</sub>, <var>q</var><sub>1</sub>) 写成复数 <var>z<sub>q</sub></var> = <var>q</var><sub>0</sub> + i<var>q</var><sub>1</sub>，把 <var>k</var> 写成 <var>z<sub>k</sub></var> = <var>k</var><sub>0</sub> + i<var>k</var><sub>1</sub>。二维实向量的内积恰好等于 <code>Re[z<sub>q</sub> · z̄<sub>k</sub>]</code>（其中一个取共轭后相乘再取实部）。旋转后 <var>z̃<sub>q</sub></var> = <var>z<sub>q</sub></var> e<sup>i<var>mθ</var></sup>、<var>z̃<sub>k</sub></var> = <var>z<sub>k</sub></var> e<sup>i<var>nθ</var></sup>，旋转后的点积为 <code>Re[z<sub>q</sub> z̄<sub>k</sub> · e<sup>i(m − n)θ</sup>]</code>。可见，位置只通过指数中的差值出现。</p>
 
-  <p><strong>手算验证（固定 <code>q = k = (1, 0)</code>，角速度 <code>θ = π/4</code> 即每步 45°）：</strong></p>
+  <p>当 <code>q</code> 和 <code>k</code> 有初始夹角时，点积还取决于这个夹角。例如， <code>q = (1, 0), k = (0, 1)</code> 的夹角是 90°。当 q 相对 k 逆时针多转 90° 时，两者方向一致，点积从 <code>0</code> 升到 <code>1</code>。这说明模型可以通过学习 <code>q</code> 和 <code>k</code> 的初始方向，让某对通道在<strong>特定相对位置</strong>上产生更大的点积。</p>
+
+  <p><strong>取 <code>q = k = (1, 0)</code>，角速度 <code>θ = π/4</code>（每步 45°），比较整体平移前后的点积。</strong></p>
   <ul>
-    <li><strong>情形 A（<code>m = 3, n = 2</code>，相对距离 +1）：</strong><code>q̃₃</code> 转 135° 得 <code>(−√2/2, √2/2)</code>；<code>k̃₂</code> 转 90° 得 <code>(0, 1)</code>。点积为 <code>(−√2/2)·0 + (√2/2)·1 = √2/2 ≈ 0.7071 = cos(45°)</code>。</li>
-    <li><strong>情形 B（整体右移 +10：<code>m = 13, n = 12</code>，相对距离仍为 +1）：</strong><code>q̃₁₃</code> 转 585°（等价于 225°）得 <code>(−√2/2, −√2/2)</code>；<code>k̃₁₂</code> 转 540°（等价于 180°）得 <code>(−1, 0)</code>。点积为 <code>(−√2/2)·(−1) + (−√2/2)·0 = +√2/2 ≈ 0.7071</code>——一模一样！</li>
-    <li><strong>范数不变性：</strong>无论转到第几万个位置，<code>‖q̃<sub>m</sub>‖ = √(cos² + sin²) · ‖q‖ = ‖q‖</code>。旋转从不放大或缩小向量长度，因此与上一章的 <strong>QK-Norm</strong> 天然配合：先对 <code>q</code>、<code>k</code> 做 RMSNorm 锁住模长，再施加 RoPE，模长依然精确受控。</li>
+    <li><strong>平移前（<code>m = 3, n = 2</code>，相对位移 +1）</strong>，<code>q̃₃</code> 转 135° 得 <code>(−√2/2, √2/2)</code>，<code>k̃₂</code> 转 90° 得 <code>(0, 1)</code>。点积为 <code>(−√2/2)·0 + (√2/2)·1 = √2/2 ≈ 0.7071 = cos(45°)</code>。</li>
+    <li><strong>整体右移 10 个位置后（<code>m = 13, n = 12</code>，相对位移仍为 +1）</strong>，<code>q̃₁₃</code> 转 585°（等价于 225°）得 <code>(−√2/2, −√2/2)</code>，<code>k̃₁₂</code> 转 540°（等价于 180°）得 <code>(−1, 0)</code>。点积为 <code>(−√2/2)·(−1) + (−√2/2)·0 = +√2/2 ≈ 0.7071</code>，与平移前相同。</li>
+    <li><strong>旋转还保持向量的范数。</strong>对于任意位置，都有 <code>‖q̃<sub>m</sub>‖ = √(cos² + sin²) · ‖q‖ = ‖q‖</code>。因此可以先用上一章的 <strong>QK-Norm</strong> 调整 <code>q</code> 和 <code>k</code> 的尺度，再应用 RoPE，归一化后的向量长度保持不变。</li>
   </ul>
 
-  <p>从 2 维推广到任意偶数头维度 <var>d</var><sub>head</sub> 非常直接：把向量两两配对成 <code>d<sub>head</sub> / 2</code> 个互不干扰的二维子空间，组成一个块对角旋转矩阵，各自用自己的角速度 <var>θ<sub>i</sub></var> 旋转即可：</p>
+  <p>若每个头的维度 <var>d</var><sub>head</sub> 为偶数，可将分量两两配对，得到 <code>d<sub>head</sub> / 2</code> 个二维子空间。在每个子空间中选用各自的角速度 <var>θ<sub>i</sub></var> 独立旋转。把这些二维旋转写在一起，就得到一个分块对角矩阵。</p>
 
   <div class="eq">
     <span style="font-size:0.95em">(</span><var>x</var><sub>2<var>i</var></sub>, &nbsp; <var>x</var><sub>2<var>i</var>+1</sub><span style="font-size:0.95em">)</span>
     &nbsp; → &nbsp;
     <span style="font-size:0.95em">(</span><var>x</var><sub>2<var>i</var></sub> cos <var>mθ<sub>i</sub></var> − <var>x</var><sub>2<var>i</var>+1</sub> sin <var>mθ<sub>i</sub></var>, &nbsp;&nbsp; <var>x</var><sub>2<var>i</var></sub> sin <var>mθ<sub>i</sub></var> + <var>x</var><sub>2<var>i</var>+1</sub> cos <var>mθ<sub>i</sub></var><span style="font-size:0.95em">)</span>
-    <span class="eq-note">其中 i = 0, 1, …, d_head/2 − 1。展开后无需真的构造 d_head × d_head 稀疏矩阵，只需两次逐元素乘法和一次加减。</span>
+    <span class="eq-note">其中 i = 0, 1, …, d_head/2 − 1。实际计算用两次逐元素乘法和一次加减即可，无需构造 d_head × d_head 的稀疏矩阵。</span>
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节：三个必须记牢的 RoPE 实现坑</div>
-    <p><strong>① 只转 Q 和 K，不转 V：</strong>位置只决定“看谁”（Attention 权重），不该扭曲“搬什么内容”（Value 向量）；同时 KV Cache 中直接缓存<strong>旋转后的 <code>k̃<sub>n</sub></code></strong>，这样 Decode 每步只需旋转新来的那 1 个 <code>q</code> 和 1 个 <code>k</code>。<br>
-    <strong>② 交错配对 vs 前后折半：</strong>RoFormer 论文和 Meta LLaMA 官方代码采用相邻交错配对 <code>(2i, 2i+1)</code>；HuggingFace Transformers（<code>rotate_half</code>）采用前后折半配对 <code>(i, i + d<sub>head</sub>/2)</code>。两者仅差一次通道排列，从头训练完全等价，但转换 Checkpoint 权重时必须把 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 的输出行跟着重排！<br>
-    <strong>③ 用 FP32 计算逆频与三角函数：</strong><strong>Qwen (2023)</strong> 技术报告明确指出，他们刻意用 <strong>FP32</strong>（而非 BF16/FP16）存储 RoPE 逆频矩阵 <code>θ<sub>i</sub></code>。因为在 BF16 下，当位置 <code>m</code> 很大时，<code>m · θ<sub>i</sub></code> 的 7 位尾数根本装不下小数部分，会导致高频通道的 <code>cos/sin</code> 相位严重量化漂移。</p>
+    <div class="callout-title">实现 RoPE 时的缓存、分量配对与数值精度</div>
+    <p><strong>① 缓存旋转后的 K。</strong>标准 RoPE 通过旋转 Q 和 K 影响 Attention 权重，V 保留原有表示。KV Cache 直接保存<strong>旋转后的 <code>k̃<sub>n</sub></code></strong>，每步 Decode 只需旋转当前 Token 的 <code>q</code> 和 <code>k</code>。<br>
+    <strong>② 检查分量的配对方式。</strong>RoFormer 论文和 Meta LLaMA 官方代码采用相邻交错配对 <code>(2i, 2i+1)</code>。Hugging Face Transformers（<code>rotate_half</code>）采用前后折半配对 <code>(i, i + d<sub>head</sub>/2)</code>。这两种布局在数学上只差一次通道置换。转换 Checkpoint 时，需要相应地重排 <code>W<sub>Q</sub></code>、<code>W<sub>K</sub></code> 的输出行。<br>
+    <strong>③ 用 FP32 计算逆频和三角函数。</strong><strong>Qwen (2023)</strong> 技术报告提到使用 <strong>FP32</strong> 存储 RoPE 逆频 <code>θ<sub>i</sub></code>。BF16 的尾数只有 7 位。当位置 <code>m</code> 很大时，<code>m · θ<sub>i</sub></code> 的舍入误差可能使相邻位置的相位难以区分，进而影响高频通道的 <code>cos/sin</code> 计算。</p>
   </div>
 
   <div class="code-wrap">
@@ -152,21 +158,23 @@ def apply_rotary_emb(q, k, cos, sin):
     return q_rot.type_as(q), k_rot.type_as(k)</pre>
   </div>
 
-  <h2 id="s3"><span class="sec-tag">08.3</span>多频率通道：像时钟的时针和分针</h2>
-  <p>如果所有 <code>d<sub>head</sub> / 2</code> 个二维平面都用同一个角速度 <var>θ</var>，就会立刻出现“混叠”——一旦转满一整圈 <code>2π</code>，模型就分不清相距 1 个词和相距 7 个词。怎么在几万个 Token 的跨度里同时分辨近距离和远距离？就像一块机械表同时装上<strong>秒针、分针和时针</strong>！RoPE 为第 <var>i</var> 对维度分配按几何级数递减的频率（沿用原始 Transformer 的设计）：</p>
+  <h2 id="s3"><span class="sec-tag">08.3</span>不同频率如何表示不同尺度的距离？</h2>
+  <p>如果所有 <code>d<sub>head</sub> / 2</code> 个二维平面都使用相同的角速度 <var>θ</var>，相位每隔 <code>2π</code> 就会重复。相差约一个周期的两个距离可能产生相近的旋转角度，因而难以区分。为了同时表示局部语序和长距离关系，RoPE 沿用原始 Transformer 的频率设计，为第 <var>i</var> 对分量分配按几何级数递减的角速度。</p>
 
   <div class="eq">
     <var>θ<sub>i</sub></var> = <var>b</var><sup>−2<var>i</var> / <var>d</var><sub>head</sub></sup>, &nbsp;&nbsp;
     <var>λ<sub>i</sub></var> = <span class="frac"><span>2π</span><span><var>θ<sub>i</sub></var></span></span> = 2π · <var>b</var><sup>2<var>i</var> / <var>d</var><sub>head</sub></sup>
-    <span class="eq-note">λ_i 是第 i 个通道的“波长”——即指针完整旋转 360° 所需的 Token 数。b 称为 RoPE base（常写作 θ_base 或 10,000）。</span>
+    <span class="eq-note">波长 λ_i 表示第 i 个通道旋转一整圈所需的 Token 数。b 是 RoPE base（也记作 θ_base），常用初始值为 10,000。</span>
   </div>
 
-  <p>当 <var>i</var> = 0 时，<var>θ</var><sub>0</sub> = 1 rad/Token，每前进 1 个词就狂转 <strong>57.3°</strong>，每 <code>2π ≈ 6.28</code> 个词转满一圈。这根“秒针”对相邻 1–2 个词的语序极其敏感，专门捕捉局部语法（如“狗咬人” vs “人咬狗”）。随着 <var>i</var> 增大，指针越走越慢：到了最高维的 <var>i</var> = <var>d</var><sub>head</sub>/2 − 1，指针像极慢的“时针”，走完几万甚至几百万个词才勉强转一圈，专门用来区分“刚才那段话”还是“三万字前的开头”。</p>
+  <p>当 <var>i</var> = 0 时，<var>θ</var><sub>0</sub> = 1 rad/Token。位置每增加 1，向量就旋转约 <strong>57.3°</strong>，周期约为 <code>2π ≈ 6.28</code> 个 Token。这种高频通道对相邻位置的变化较敏感，有助于区分“狗咬人”和“人咬狗”这样的局部语序。</p>
+
+  <p>随着 <var>i</var> 增大，角速度逐渐减小。频率最低的通道位于 <var>i</var> = <var>d</var><sub>head</sub>/2 − 1，其周期可以达到数万甚至数百万个 Token。两个位置在高频通道上的相位可能接近，在低频通道上仍有明显差异。结合不同频率，就能在更大的范围内区分距离。</p>
 
   <figure class="svg-fig">
-    <svg viewBox="0 0 740 235" role="img" aria-label="RoPE 多频率通道时钟指针示意">
+    <svg viewBox="0 0 740 235" role="img" aria-label="RoPE 四个频率通道在位置 100 的旋转角度">
       <!-- Title bar & legend -->
-      <text x="20" y="24" font-size="12.5" font-weight="700" fill="#162425">d_head = 64, base = 10,000 下的 4 根典型“指针”</text>
+      <text x="20" y="24" font-size="12.5" font-weight="700" fill="#162425">d_head = 64，base = 10,000 时四个通道的旋转角度</text>
       <line x1="405" y1="20" x2="430" y2="20" stroke="#9aa8a6" stroke-width="1.8" stroke-dasharray="3 2"/>
       <text x="435" y="24" font-size="11" fill="#526365">m = 0</text>
       <line x1="485" y1="20" x2="510" y2="20" stroke="#0f6b61" stroke-width="2.6"/>
@@ -187,7 +195,7 @@ def apply_rotary_emb(q, k, cos, sin):
         <circle cx="53" cy="141" r="3.5" fill="#0f6b61"/>
         <line x1="98" y1="112" x2="144" y2="139" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
         <circle cx="144" cy="139" r="3.5" fill="#a64624"/>
-        <text x="98" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 0（秒针）</text>
+        <text x="98" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 0（高频）</text>
         <text x="98" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 1.0 · λ ≈ 6.28</text>
         <text x="98" y="219" text-anchor="middle" font-size="9.8" fill="#0a4f47">m=100 已转 15.9 圈</text>
       </g>
@@ -222,9 +230,9 @@ def apply_rotary_emb(q, k, cos, sin):
         <line x1="460" y1="112" x2="512" y2="106.7" stroke="#0f6b61" stroke-width="2.6" stroke-linecap="round"/>
         <line x1="460" y1="112" x2="488" y2="68" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
         <circle cx="488" cy="68" r="3.5" fill="#a64624"/>
-        <text x="460" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 16（分针）</text>
+        <text x="460" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 16（中低频）</text>
         <text x="460" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 0.01 · λ ≈ 628</text>
-        <text x="460" y="219" text-anchor="middle" font-size="9.8" fill="#526365">m=100 仅转 57.3°</text>
+        <text x="460" y="219" text-anchor="middle" font-size="9.8" fill="#526365">m=100 转 57.3°</text>
       </g>
 
       <!-- Clock 4: i=24, theta=0.001, lam=6283; cx=641, cy=112 -->
@@ -238,15 +246,15 @@ def apply_rotary_emb(q, k, cos, sin):
         <line x1="641" y1="112" x2="693" y2="112" stroke="#9aa8a6" stroke-width="1.6" stroke-dasharray="3 2"/>
         <line x1="641" y1="112" x2="692.5" y2="106.8" stroke="#a64624" stroke-width="2.8" stroke-linecap="round"/>
         <circle cx="692.5" cy="106.8" r="3.5" fill="#a64624"/>
-        <text x="641" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 24（时针）</text>
+        <text x="641" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">i = 24（低频）</text>
         <text x="641" y="204" text-anchor="middle" font-size="10.2" fill="#526365">θ = 0.001 · λ ≈ 6,283</text>
-        <text x="641" y="219" text-anchor="middle" font-size="9.8" fill="#a64624">m=100 才挪动 5.7°</text>
+        <text x="641" y="219" text-anchor="middle" font-size="9.8" fill="#a64624">m=100 转 5.7°</text>
       </g>
     </svg>
-    <figcaption><strong>图 8.1　RoPE 的多频率“时钟表盘”（<code>d<sub>head</sub> = 64, base = 10,000</code>）。</strong>所有指针都从 <code>m = 0</code> 的水平方向（0°）出发逆时针旋转。高频通道 <code>i = 0</code> 像秒针一样飞转，低频通道 <code>i = 24</code> 像时针一样在 100 个 Token 内几乎纹丝不动——两者叠加组成了高精度的多尺度位置坐标。</figcaption>
+    <figcaption><strong>图 8.1　四个频率通道的相位变化（<code>d<sub>head</sub> = 64, base = 10,000</code>）。</strong>各向量在 <code>m = 0</code> 时均沿水平正方向，随后按各自的角速度逆时针旋转。到位置 100 时，高频通道 <code>i = 0</code> 已转过约 15.9 圈，低频通道 <code>i = 24</code> 转过约 5.7°。</figcaption>
   </figure>
 
-  <p>由此也能一眼看懂近年来各家旗舰模型为什么纷纷把 <strong>RoPE <code>base</code> 从 10,000 飙升到 500,000、1,000,000 甚至 10,000,000</strong>：调大 <code>base</code> 对最快的 <code>i = 0</code> 毫无影响（<code>b⁰ = 1</code>），却能把慢速通道的波长指数级拉长，为超长上下文腾出“转不完一圈”的宽广相位空间。下表列出 <code>d<sub>head</sub> = 128</code> 时（共 64 对维度，<code>i = 0…63</code>）的精确波长对比：</p>
+  <p>调整 <strong>RoPE <code>base</code></strong> 会改变各通道的波长。把 <code>base</code> 从 10,000 提高到 500,000、1,000,000 或 10,000,000 时，<code>i = 0</code> 的角速度保持不变（<code>b⁰ = 1</code>）。其余通道的波长随之增加，索引越大，增幅越大。因此，低频通道可以在更长的序列内保持小于一整圈的相位变化。下表以 <code>d<sub>head</sub> = 128</code>（64 对分量，<code>i = 0…63</code>）为例，对比最高频和最低频通道的波长。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -267,13 +275,13 @@ def apply_rotary_emb(q, k, cos, sin):
       </tbody>
     </table>
   </div>
-  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">*注：Gemma 3 (2025) 采用了非常巧妙的混合策略——仅将全局 Attention 层的 RoPE base 从 10K 提到 1M，而局部 Sliding Window Attention (SWA) 层仍保留 10K，从而在局部分辨率与全局跨度之间各取所长。</p>
+  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">* Gemma 3 (2025) 为不同的 Attention 层设置不同的 RoPE base。全局层使用 1M，以覆盖更大的距离范围。局部 Sliding Window Attention (SWA) 层保留 10K，以维持局部分辨率。</p>
 
   <!-- Interactive Widget -->
   <section class="widget" id="c08-demo1">
     <div class="widget-kicker">交互演示 · 08</div>
-    <h3>2D RoPE 旋转时钟与相对距离不变性</h3>
-    <p class="widget-desc">假设初始向量 <code>q = k = (1, 0)</code>，<code>d<sub>head</sub> = 64</code>（共 32 对维度）。拖动 <code>m</code>、<code>n</code> 和维度对 <code>i</code>，或点击<strong>“+10 同移”</strong>，亲眼验证两个指针剧烈旋转后，夹角与点积 <code>cos((m − n)θ<sub>i</sub>)</code> 丝毫不变！右侧曲线展示全部 32 个通道平均后的长期衰减特性。</p>
+    <h3>二维旋转与点积的平移不变性</h3>
+    <p class="widget-desc">设初始向量 <code>q = k = (1, 0)</code>，<code>d<sub>head</sub> = 64</code>（32 对分量）。分别调整位置 <code>m</code>、<code>n</code> 和维度对索引 <code>i</code>，再点击<strong>“+10 同移”</strong>，比较平移前后的夹角和点积 <code>cos((m − n)θ<sub>i</sub>)</code>。右图显示 32 个通道的平均点积随相对距离的变化。</p>
 
     <div class="widget-controls">
       <label>
@@ -328,28 +336,28 @@ def apply_rotary_emb(q, k, cos, sin):
         <strong id="c08-st-dot">—</strong>
       </div>
     </div>
-    <p class="widget-note">提示：把 <code>i</code> 调到 <code>0</code>（高速）并反复点击 <strong>+10 同移</strong>，注意 <code>q<sub>m</sub></code>（青绿）与 <code>k<sub>n</sub></code>（砖红）在圆周上狂转，但它们之间的扇形夹角和 <code>cos</code> 点积始终锁定在同一数值；再切换到 <code>i = 20</code> 并对比 <code>base = 10,000</code> 与 <code>500,000</code>，可以看到指针转速骤降，右侧衰减曲线也明显更平缓。</p>
+    <p class="widget-note">把 <code>i</code> 设为 <code>0</code>，点击 <strong>+10 同移</strong>。<code>q<sub>m</sub></code>（青绿）和 <code>k<sub>n</sub></code>（砖红）的方向都会变化，夹角和点积保持不变。再把 <code>i</code> 设为 <code>20</code>，比较 <code>base = 10,000</code> 和 <code>500,000</code>。观察同样的位置变化对应多大的转角，以及右图中平均点积的衰减趋势。</p>
   </section>
 
-  <h2 id="s4"><span class="sec-tag">08.4</span>长距离外推为什么还是会崩？</h2>
-  <p>既然 RoPE 不需要固定长度的位置表，理论上输入任意长度 <var>m</var> = 100,000 都能算出旋转角度，为什么把一个在 4K 长度上训练好的 LLaMA 直接喂入 16K 文本时，Perplexity 还是会像坐火箭一样飙升？答案恰恰藏在刚才的<strong>多频率表盘</strong>里：</p>
+  <h2 id="s4"><span class="sec-tag">08.4</span>为什么 RoPE 仍有长度外推的限制？</h2>
+  <p>即使 <var>m</var> = 100,000，RoPE 也可以按公式计算旋转角度。为什么给只在 4K 长度上训练过的 LLaMA 输入 16K 文本，Perplexity 仍可能明显上升？需要分别考察<strong>各通道的相位范围</strong>和注意力权重的分布。</p>
 
   <ol>
-    <li><strong>低频通道遇到了从未见过的“分布外角度（OOD Angles）”。</strong>拿 <code>L<sub>train</sub> = 4096, base = 10,000, d<sub>head</sub> = 128</code> 举例：高频通道 <code>i = 0</code> 波长只有 6.28，训练时早已转过 <strong>650 多整圈</strong>，0° 到 360° 的每一个角度它都滚瓜烂熟；但最慢的通道 <code>i = 63</code> 波长高达 54,410，整个 4096 训练窗口内它只从 <code>0°</code> 挪到了约 <strong>27°</strong>！一旦推理时出现 <code>m − n = 16,384</code>，这根时针突然被拧到 <code>108°</code>——一个训练期间从未出现过的角度区间，余弦值甚至从正翻成负，直接打乱该通道原本学好的点积匹配。</li>
-    <li><strong>长程衰减的非单调振荡与 Softmax 熵稀释。</strong>在 RoFormer 论文中，苏剑林等人用 Abel 变换证明：当 <code>q</code>、<code>k</code> 分量有界时，多频率叠加的点积上界总体随相对距离增大而衰减（这也是你在上方右侧曲线看到的趋势）。但这种衰减带有<strong>明显振荡</strong>，并非像 ALiBi 那样严格单调下降；超过训练窗口后，各频率之间原本维持的相消干涉关系会失衡。同时，候选 Key 数量从 4K 暴涨到 16K，即使没有 OOD 角度，Softmax 分母变大也会把注意力权重稀释得更平（熵增大），削弱模型对关键 Token 的聚焦能力。</li>
+    <li><strong>低频通道可能出现分布外角度（OOD Angles）。</strong>以 <code>L<sub>train</sub> = 4096, base = 10,000, d<sub>head</sub> = 128</code> 为例。高频通道 <code>i = 0</code> 的波长约为 6.28，在训练窗口内旋转了 <strong>650 多圈</strong>，覆盖了较完整的相位范围。最低频通道 <code>i = 63</code> 的波长约为 54,410，同一窗口内的旋转角度仅从 <code>0°</code> 增至约 <strong>27°</strong>。当相对位移达到 <code>m − n = 16,384</code> 时，角度约为 <code>108°</code>，超出了训练范围。此时余弦值由正变负，可能改变该通道对点积的贡献。</li>
+    <li><strong>多频率叠加会产生振荡，候选 Key 增多也会影响 Softmax。</strong>苏剑林等人在 RoFormer 中用 Abel 变换分析了多频率叠加后的长程衰减。在 <code>q</code>、<code>k</code> 分量有界等条件下，点积上界呈现随相对距离增大而衰减的趋势。上方演示中的平均点积也呈现类似趋势，局部存在<strong>明显振荡</strong>。超出训练窗口后，各频率之间的相消关系可能改变。此外，候选 Key 从 4K 增至 16K 时，如果其他位置的分数与原来相近，Softmax 分母会增大，关键 Token 获得的权重可能下降，分布的熵也可能上升。</li>
   </ol>
 
   <div class="callout intuition">
-    <div class="callout-title">直观对比：为什么 500,000 的 base 并不能免费“白嫖” 250 万长度？</div>
-    <p>把 <code>base</code> 从 10,000 调到 500,000，确实能把 <code>λ₆₃</code> 推到 256 万，但这并没有消除“低频通道训练时没走完一圈”的事实——相反，如果在 4K 短文本上直接用 <code>base = 500,000</code> 训练，低频通道转过的角度更小（几乎像常数）。真正的作用是：当你后续进行<strong>长文继续预训练</strong>（例如 Llama 3 从 8K 扩到 128K）时，更高的 <code>base</code> 确保这 128K 之内不会发生过多低频混叠，并且中低频通道具备平滑的距离区分度。</p>
+    <div class="callout-title">最低频通道的波长能代表模型的有效上下文长度吗？</div>
+    <p>当 <code>base</code> 从 10,000 增至 500,000 时，<code>λ₆₃</code> 约为 256 万个 Token。但如果只用 4K 序列训练，模型接触到的低频相位范围反而更小，部分通道的角度几乎不变。较大的 <code>base</code> 可以减少低频通道在长序列中的相位重复。要让模型学会利用更远的位置信息，通常还需要<strong>长文继续预训练</strong>，例如 Llama 3 系列从 8K 扩展到 128K 的训练过程。</p>
   </div>
 
   <div class="callout warn">
-    <div class="callout-title">延伸思考：那完全不加位置编码（NoPE）行不行？</div>
-    <p>读者可能会好奇：既然 Causal Mask 已经把“位置 0 只能看 1 个词、位置 5 能看 6 个词”的非对称性写进了图结构里，能不能干脆连 RoPE 也删掉？这就是 <strong>NoPE（No Positional Embedding）</strong>。理论与实验确实表明，纯因果 Transformer 靠统计被掩码后剩余 Token 的方差，能隐式还原绝对位置，甚至在零样本外推上意外稳定；但在实际长文检索与精确语序建模中，NoPE 收敛更慢、局部定位精度不如 RoPE。因此截至 2025–2026 年，绝大多数主力架构仍以 RoPE 为底座（少数前沿混合架构会在部分全局层尝试 NoPE 与 RoPE 混搭，我们将在第 22、45 章继续追踪）。</p>
+    <div class="callout-title">仅靠 Causal Mask 能否表示位置？</div>
+    <p>位置 0 只能看到 1 个 Token，位置 5 则能看到 6 个。Causal Mask 带来的这种不对称性，使模型即使没有显式位置编码（<strong>NoPE，No Positional Embedding</strong>），也可能从可见 Token 的统计特征（如方差）中推断位置。部分实验显示，NoPE 有一定的零样本外推能力。不过，在长文检索和精确语序建模任务中，它可能收敛较慢，局部定位精度也可能低于 RoPE。许多模型仍以 RoPE 为主，部分混合架构会在一些全局层采用 NoPE。第 22、45 章将继续讨论这类设计。</p>
   </div>
 
-  <p>把四种经典位置编码放在一起总结对比：</p>
+  <p>下表比较四种位置编码的实现方式和常见表现。长度外推与检索效果还取决于训练数据和具体任务。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -360,42 +368,42 @@ def apply_rotary_emb(q, k, cos, sin):
           <th>严格相对性</th>
           <th>零样本外推</th>
           <th>远距离精准检索</th>
-          <th>KV Cache 友好</th>
+          <th>KV Cache 支持</th>
           <th>代表模型</th>
         </tr>
       </thead>
       <tbody>
         <tr><td>可学习绝对位置</td><td>输入端相加</td><td>无</td><td>不能（硬上限）</td><td>良好（窗内）</td><td>是</td><td>GPT-2</td></tr>
-        <tr><td>正余弦绝对位置</td><td>输入端相加</td><td>弱（交叉项破坏）</td><td>差</td><td>良好（窗内）</td><td>是</td><td>原始 Transformer</td></tr>
-        <tr><td>ALiBi</td><td>Logits 加负偏置</td><td>是</td><td>极强</td><td>偏弱（强局部惩罚）</td><td>是</td><td>BLOOM / MPT</td></tr>
-        <tr><td>RoPE</td><td>Q/K 乘法旋转</td><td>是</td><td>原生差，扩窗后强</td><td>极强</td><td>是（存旋转后 K）</td><td>LLaMA / Qwen / Gemma</td></tr>
+        <tr><td>正余弦绝对位置</td><td>输入端相加</td><td>受交叉项影响</td><td>有限</td><td>良好（窗内）</td><td>是</td><td>原始 Transformer</td></tr>
+        <tr><td>ALiBi</td><td>Logits 加负偏置</td><td>是</td><td>较好</td><td>受距离惩罚影响</td><td>是</td><td>BLOOM / MPT</td></tr>
+        <tr><td>RoPE</td><td>Q/K 乘法旋转</td><td>是</td><td>直接外推有限，扩窗可改善</td><td>较好</td><td>是（存旋转后 K）</td><td>LLaMA / Qwen / Gemma</td></tr>
       </tbody>
     </table>
   </div>
 
-  <p>另外还有一点容易被忽视：在 <strong>Causal Mask</strong> 的约束下，序列最开头的几个 Token（如 <code>&lt;bos&gt;</code>）因为几乎对所有后续位置都可见，模型常常把多余的注意力质量“倾倒”在它们身上以维持 Softmax 归一化，形成著名的 <strong>Attention Sink</strong> 现象（详见第 22 章）。当序列被拉长到超出训练窗口时，RoPE 的低频相位偏移会破坏原本稳定的注意力分配，使 Attention Sink 与正常语义检索之间的平衡崩溃，最终在输出端表现为不断复读、丢失主题或吐出无意义乱码。</p>
+  <p>序列变长还可能影响 <strong>Attention Sink</strong>（见第 22 章）。在 <strong>Causal Mask</strong> 下，几乎所有后续位置都能看到序列开头的几个 Token（如 <code>&lt;bos&gt;</code>）。由于 Softmax 要求每行权重之和为 1，即使开头的 Token 与当前内容关系较弱，也可能持续获得较高权重。超出训练窗口后，低频相位的变化可能改变这些位置与语义相关位置之间的权重分配，生成结果可能出现重复或偏离主题。</p>
 
-  <p>现在，一个诱人的想法自然浮出水面：既然 RoPE 原生外推崩溃的罪魁祸首是<strong>低频通道跨入了未见过的角度区间</strong>，而高频通道早就见遍了 360°，那我们能不能在推理或少量微调时，<strong>人为把低频指针“拉慢”、把高频指针“留住”</strong>，用极低的算力把 4K 模型扩到 128K 甚至 1M？这就是下一章的主题——拉长 Context Window。</p>
+  <p>在同一个训练窗口中，高频通道已覆盖多个周期，低频通道可能只覆盖一小段相位。那么，能否<strong>让低频通道的相位变化更慢，同时保留高频通道的局部分辨率</strong>？下一章将讨论如何调整 RoPE 并配合长文训练，将 Context Window 从 4K 或 8K 扩展到 128K 甚至 1M。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>核心巧思：</strong>RoPE 将 <code>Q</code>、<code>K</code> 向量两两配对成二维平面，按绝对位置 <var>m</var>、<var>n</var> 分别逆时针旋转 <var>mθ<sub>i</sub></var> 与 <var>nθ<sub>i</sub></var>；展开点积后绝对位置自动抵消，严格只依赖相对距离 <var>m</var> − <var>n</var>。</li>
-      <li><strong>几何优势与实现要点：</strong>旋转保持向量欧氏范数不变（与 QK-Norm 完美兼容）；只旋转 <code>Q</code> 和 <code>K</code>、不旋转 <code>V</code>；KV Cache 存储旋转后的 <code>K</code>；工程上必须用 <strong>FP32</strong> 计算逆频与 <code>cos/sin</code> 以免长序列相位漂移。</li>
-      <li><strong>多频率时钟：</strong><var>θ<sub>i</sub></var> = <var>b</var><sup>−2<var>i</var>/<var>d</var><sub>head</sub></sup> 让低维通道像秒针（<code>λ₀ ≈ 6.28</code>，分辨局部语序），高维通道像时针（感知远距离）。调大 <code>base</code>（<code>10K → 500K → 1M → 10M</code>）拉长低频波长，为超长窗口训练留出相位空间。</li>
-      <li><strong>外推失效原因：</strong>超越训练窗口时，原本只转过一小段弧角的低频通道闯入从未见过的分布外角度区间，叠加多频振荡与 Softmax 熵稀释，导致 Perplexity 骤升。</li>
+      <li><strong>RoPE</strong> 将 <code>Q</code> 和 <code>K</code> 各自的分量两两配对，按绝对位置 <var>m</var>、<var>n</var> 分别旋转 <var>mθ<sub>i</sub></var> 和 <var>nθ<sub>i</sub></var>。给定旋转前的向量，点积中的位置项只取决于相对位移 <var>m</var> − <var>n</var>。</li>
+      <li><strong>旋转保持向量范数不变</strong>，可以接在 QK-Norm 之后。标准实现只旋转 <code>Q</code> 和 <code>K</code>，保留原始 <code>V</code>，并缓存旋转后的 <code>K</code>。使用 <strong>FP32</strong> 计算逆频和 <code>cos/sin</code> 可以减小长序列中的相位误差。</li>
+      <li><strong>多频率通道</strong>采用 <var>θ<sub>i</sub></var> = <var>b</var><sup>−2<var>i</var>/<var>d</var><sub>head</sub></sup>。高频通道（如 <code>λ₀ ≈ 6.28</code>）有助于区分相邻位置，低频通道有助于表示较大距离。增大 <code>base</code>（<code>10K → 500K → 1M → 10M</code>）可以延长低频通道的波长。</li>
+      <li><strong>长度外推</strong>受训练时相位覆盖范围的限制。低频通道出现分布外角度、多频率叠加产生振荡，以及更多 Key 分散注意力权重，都可能使 Perplexity 上升。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 为什么 KV Cache 应该缓存“旋转之后”的 K，而不是“旋转之前”的 K？</summary>
-      <div class="q-ans">因为每个历史 Token <var>n</var> 在整个自回归生成过程中的绝对位置 <var>n</var> 是固定不变的，所以它对应的 <code>k̃<sub>n</sub> = R(nθ) k<sub>n</sub></code> 永远不会改变。在 Decode 阶段第 <var>m</var> 步，我们只需把新生成的 <code>q<sub>m</sub></code> 旋转 <code>R(mθ)</code>，再与缓存里的 <code>k̃<sub>n</sub></code> 点积，就能自动得到 <code>R((n − m)θ)</code>。如果存旋转前的 <code>k</code>，每一步都得把整个历史缓存重新旋转一遍，白白浪费算力。（注：仅在少数需要动态重算位置编码的缓存裁剪场景下才会存旋转前的 <code>k</code>。）</div>
+      <summary>1. 为什么 KV Cache 通常保存旋转后的 K？</summary>
+      <div class="q-ans">在位置和 RoPE 频率固定时，历史 Token <var>n</var> 对应的 <code>k̃<sub>n</sub> = R(nθ) k<sub>n</sub></code> 保持不变。生成到位置 <var>m</var> 时，将 <code>q<sub>m</sub></code> 按 <code>R(mθ)</code> 旋转，再与缓存的 <code>k̃<sub>n</sub></code> 做点积，结果就包含相对旋转 <code>R((n − m)θ)</code>。这样可以避免每步重新旋转所有历史 <code>k</code>。需要动态重算位置的缓存裁剪方案也可能保留旋转前的 <code>k</code>。</div>
     </details>
     <details>
-      <summary>2. 如果某人把 HuggingFace 格式（rotate_half 前后折半）的 Q/K 权重，直接加载到 Meta 官方格式（相邻交错 2i, 2i+1）的 RoPE 代码里推理，会发生什么？</summary>
-      <div class="q-ans">模型输出会立刻变成乱码。虽然两种布局从头训练在数学上完全等价（只是通道顺序的置换），但训练好的 <code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 已经学好了“哪两维应该配成一对旋转”以及“每一对对应哪个频率 <code>θ<sub>i</sub></code>”。一旦加载到错误的配对代码，原本属于不同频率、不同平面的维度被硬凑在一起旋转，位置几何关系彻底错乱。</div>
+      <summary>2. 将 Hugging Face 格式（rotate_half 前后折半）的 Q/K 权重直接用于 Meta 的相邻交错配对实现（2i, 2i+1），会有什么影响？</summary>
+      <div class="q-ans">如果没有重排权重，Attention 分数可能出现较大偏差，导致生成质量下降。两种布局在数学上只差一次通道置换，但训练好的 <code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 已经对应特定的维度配对和频率 <code>θ<sub>i</sub></code>。直接切换实现会把原本分属不同平面的分量配在一起，改变位置编码对点积的影响。</div>
     </details>
     <details>
       <summary>3. 在 d<sub>head</sub> = 64、base = 10,000 时，维度对 i = 16 的波长 λ₁₆ 是多少？在 L = 4096 的序列中它大约转了几圈？</summary>
@@ -623,7 +631,7 @@ def apply_rotary_emb(q, k, cos, sin):
     elN.value = n + delta;
     const th = theta(Number(elI.value), base);
     const dot = Math.cos((m - n) * th).toFixed(6);
-    elMsg.textContent = `✓ 已同移 ${delta > 0 ? '+' : ''}${delta}：(${m}, ${n}) → (${m + delta}, ${n + delta})，相对距离仍为 ${m - n}，点积精确保持 ${dot}！`;
+    elMsg.textContent = `✓ 已同移 ${delta > 0 ? '+' : ''}${delta}：(${m}, ${n}) → (${m + delta}, ${n + delta})，相对位移仍为 ${m - n}，点积仍为 ${dot}。`;
     render(true);
   }
   elShiftP.addEventListener('click', () => shift(10));

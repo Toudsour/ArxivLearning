@@ -185,8 +185,8 @@
   <div class="ch-hero">
     <div class="ch-eyebrow">第 06 篇 · 第 28 章</div>
     <h1>参数高效微调：LoRA 与 QLoRA 的原理与取舍</h1>
-    <p class="lead-q"><strong>核心问题：</strong>全量微调一个 70B 模型要上千 GiB 显存，普通显卡能不能只改不到 1% 的参数？</p>
-    <p class="ch-intro">上一章我们走通了 SFT 的全部配方，但绝大多数团队并没有动辄上百张 H100 的算力集群。以标准 AdamW 混合精度全量微调计算，每 10 亿参数仅静态显存（权重、梯度与优化器状态）就要占掉约 16 GB——一台 70B 模型直接突破 1,000 GiB。Parameter-Efficient Fine-Tuning (PEFT) 的明星方案 <strong>Low-Rank Adaptation (LoRA)</strong> 与 <strong>Quantized Low-Rank Adaptation (QLoRA)</strong> 彻底改变了游戏规则：冻结庞大的基座权重，只在旁边挂上极窄的低秩分支，甚至把基座压缩到 4-bit，让单张 48 GB 显卡也能微调 65B 模型。</p>
+    <p class="lead-q"><strong>核心问题：</strong>全量微调 70B 模型需要数百 GB 显存。只训练少量新增参数能节省多少显存？</p>
+    <p class="ch-intro">用 AdamW 全量微调 70B 模型时，静态模型状态就可能超过 1 TiB。参数高效微调（Parameter-Efficient Fine-Tuning，PEFT）只更新部分参数。本章推导低秩适配（LoRA）如何减少梯度和优化器状态，再分析 QLoRA 如何通过 4 位存储降低冻结权重的显存需求。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 5、27 章</b></span>
@@ -195,15 +195,15 @@
     </div>
   </div>
 
-  <p>先算一笔冷酷的显存账。用第 5 章介绍的 AdamW 混合精度训练（Brain Float 16, BF16 前向/反向 + FP32 主权重与动量），每一个<strong>可训练参数</strong>需要占用 <strong>16 bytes</strong> 静态显存：2 bytes BF16 权重 + 2 bytes BF16 梯度 + 4 bytes FP32 master weight + 4 bytes 一阶矩 <var>m</var> + 4 bytes 二阶矩 <var>v</var>。对于 70B 模型，光是把这些张量放进 HBM 就需要超过 1 TiB，还不算激活值！</p>
+  <p>按第 05 章的混合精度 AdamW 配置，每个可训练参数占 16 字节。BF16 权重和梯度各占 2 字节，FP32 主权重、一阶矩 m 和二阶矩 v 各占 4 字节。70B 参数合计约 1,120 GB，超过 1 TiB。实际训练还需要为激活分配空间。</p>
 
-  <p>但仔细回想上一章 LIMA 的“表面对齐假说”：既然预训练已经把绝大部分知识刻进了基座权重 <var>W</var><sub>0</sub> 里，SFT 主要只是调整风格、格式与任务映射，那么<strong>全量更新 700 亿个数字是不是太浪费了？</strong>能不能让 99% 的参数彻底冻结（从而彻底免掉它们的梯度、FP32 master weight 与 AdamW 状态），只训练极少数的“增量补丁”？这就是 LoRA 的出发点。</p>
+  <p>上一章的 LIMA 实验表明，部分任务可以通过少量示范调整模型的回答方式。这引出一个问题。能否固定已有权重，只训练表示任务差异的新增参数，从而省去大部分梯度和优化器状态？</p>
 
   <h2 id="s1"><span class="sec-tag">28.1</span>LoRA 原理：W<sub>0</sub> + (α / r) · BA</h2>
 
-  <p>2021 年，微软研究院提出 <strong>LoRA</strong> (Hu et al., 2021)。它建立在一个深刻的几何洞察之上：虽然预训练权重矩阵 <var>W</var><sub>0</sub> ∈ ℝ<sup><var>d</var><sub>out</sub>×<var>d</var><sub>in</sub></sup> 本身维度极高，但在适配某个下游任务时，真正发生的<strong>权重变化量</strong> Δ<var>W</var> 具有极低的<strong>内在秩（Intrinsic Rank）</strong>——也就是说，Δ<var>W</var> 的有效信息都集中在一个很小的子空间里。</p>
+  <p>Hu 等人（2021）提出的<strong>Low-Rank Adaptation（LoRA）</strong>基于一个假设。预训练权重 W₀ 的维度可能很高，但适配某个下游任务所需的更新 ΔW，可能集中在较低维的子空间中，即有效秩较低。</p>
 
-  <p>既然 Δ<var>W</var> 是低秩的，我们就不必直接优化包含 <var>d</var><sub>out</sub> × <var>d</var><sub>in</sub> 个元素的 Δ<var>W</var>，而是冻结 <var>W</var><sub>0</sub>，在它旁边并联一条由两个极瘦矩阵 <var>A</var> 和 <var>B</var> 组成的<strong>低秩旁路</strong>（Adapter）：</p>
+  <p>在这个假设下，可以冻结 W₀，用两个较小的矩阵 A 和 B 表示 ΔW。与直接训练 d<sub>out</sub> × d<sub>in</sub> 个参数相比，训练低秩分支所需的参数量由秩 r 决定。</p>
 
   <div class="eq">
     <var>h</var> = <var>W</var><sub>0</sub><var>x</var> + Δ<var>W</var><var>x</var> = <var>W</var><sub>0</sub><var>x</var> +
@@ -211,12 +211,12 @@
     <span class="eq-note">其中 <var>W</var><sub>0</sub> ∈ ℝ<sup><var>d</var><sub>out</sub>×<var>d</var><sub>in</sub></sup>（冻结），<var>A</var> ∈ ℝ<sup><var>r</var>×<var>d</var><sub>in</sub></sup>（降维），<var>B</var> ∈ ℝ<sup><var>d</var><sub>out</sub>×<var>r</var></sup>（升维），秩 <var>r</var> ≪ min(<var>d</var><sub>in</sub>, <var>d</var><sub>out</sub>)，<var>α</var> 为常数缩放因子。</span>
   </div>
 
-  <p>这里有一个非常精巧的<strong>初始化细节</strong>：训练第 0 步时，我们希望微调前的模型输出与原始 Base Model <strong>严格完全一致</strong>（即 Δ<var>W</var> = 0），否则一开始的随机噪声会瞬间打乱预训练表征。但如果我们把 <var>A</var> 和 <var>B</var> <strong>同时</strong>初始化为全零，反向传播时 ∂<var>L</var>/∂<var>A</var> ∝ <var>B</var><sup>⊤</sup> = 0 且 ∂<var>L</var>/∂<var>B</var> ∝ (<var>Ax</var>)<sup>⊤</sup> = 0，两个矩阵都会死锁在零梯度鞍点上，永远学不动！</p>
+  <p>初始时希望 ΔW = 0，使模型输出与微调前一致。如果 A、B 都初始化为零，∂L/∂A 中的 B<sup>⊤</sup> 和 ∂L/∂B 中的 (Ax)<sup>⊤</sup> 就同时为零，两个矩阵都无法从梯度更新中获得非零初值。</p>
 
   <p>因此，LoRA 采用<strong>非对称初始化</strong>：</p>
   <ul>
     <li><strong><var>B</var> 初始化为全零</strong>（<code>zeros</code>）：确保第 0 步 <var>BAx</var> = 0，对基座输出零扰动。</li>
-    <li><strong><var>A</var> 采用随机高斯初始化</strong>（原论文写作 𝒩(0, <var>σ</var><sup>2</sup>)；官方 PyTorch <code>loralib</code> 与 HuggingFace PEFT 实际使用 <code>kaiming_uniform_(a=√5)</code>，按输入维度自动缩放方差）：这样第 0 步 <var>Ax</var> ≠ 0，于是 <var>B</var> 立刻获得非零梯度 ∂<var>L</var>/∂<var>B</var> = (<var>α</var>/<var>r</var>)(∂<var>L</var>/∂<var>h</var>)(<var>Ax</var>)<sup>⊤</sup> ≠ 0；从第 1 步开始，<var>B</var> 变为非零，<var>A</var> 的梯度也随之激活！</li>
+    <li><strong><var>A</var> 采用随机高斯初始化</strong>（原论文写作 𝒩(0, <var>σ</var><sup>2</sup>)；官方 PyTorch <code>loralib</code> 与 HuggingFace PEFT 实际使用 <code>kaiming_uniform_(a=√5)</code>，按输入维度自动缩放方差）：这样第 0 步 <var>Ax</var> ≠ 0，于是 <var>B</var> 可以获得非零梯度 ∂<var>L</var>/∂<var>B</var> = (<var>α</var>/<var>r</var>)(∂<var>L</var>/∂<var>h</var>)(<var>Ax</var>)<sup>⊤</sup> ≠ 0；从第 1 步开始，<var>B</var> 变为非零，<var>A</var> 也可以获得非零梯度。</li>
   </ul>
 
   <figure class="svg-fig">
@@ -280,7 +280,7 @@
 
       <!-- Right panel: Inference -->
       <rect x="486" y="14" width="260" height="222" rx="8" fill="#eaf2ee" stroke="#c5dbd1"/>
-      <text x="616" y="37" font-size="13" font-weight="700" fill="#0a4f47" text-anchor="middle">推理阶段：零额外延迟！</text>
+      <text x="616" y="37" font-size="13" font-weight="700" fill="#0a4f47" text-anchor="middle">合并后使用原线性层</text>
 
       <rect x="561" y="196" width="110" height="28" rx="5" fill="#ffffff" stroke="#235789"/>
       <text x="616" y="214" font-size="11.5" font-weight="700" fill="#162425" text-anchor="middle" font-family="ui-monospace, monospace">x ∈ ℝ^(d_in)</text>
@@ -296,10 +296,10 @@
       <path d="M616,196 L616,167" stroke="#0a4f47" stroke-width="1.6" fill="none" marker-end="url(#c28-arr-a)"/>
       <path d="M616,96 L616,81" stroke="#0a4f47" stroke-width="1.6" fill="none" marker-end="url(#c28-arr-a)"/>
     </svg>
-    <figcaption><strong>图 28-1　LoRA 的训练态与推理合并态。</strong>因为矩阵乘法对加法满足分配律，训练完成后只需离线算一次 <code>W_merged = W_0 + (α/r) · B @ A</code>，就能把 LoRA 彻底融入原权重，不增加任何推理算力或延迟（注意：若基座为 4-bit 量化态，直接合并会损失精度，通常反量化到 BF16 后再合并，或在推理期保持动态旁路）。</figcaption>
+    <figcaption><strong>图 28-1　LoRA 训练与合并后的推理。</strong>训练时两条分支的输出相加。部署前可计算 <code>W_merged = W_0 + (α/r) · B @ A</code>，合并后的线性层可以直接使用原有的矩阵乘法。</figcaption>
   </figure>
 
-  <p>下面是一段极简但生产可用的 PyTorch <code>LoRALinear</code> 实现，清晰展示了初始化、缩放与零开销合并：</p>
+  <p>下面用 PyTorch 实现 <code>LoRALinear</code>，展示两个矩阵的初始化、前向计算与部署时的权重合并。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
@@ -336,37 +336,37 @@ class LoRALinear(nn.Module):
             self.merged = True</pre>
   </div>
 
-  <p>留意 <code>forward</code> 里的括号顺序：<strong>必须先算 <code>x @ A.t()</code></strong>（把维度从 <var>d</var><sub>in</sub> 压缩到 <var>r</var>，计算量 𝒪(<var>Nrd</var><sub>in</sub>)），再乘 <code>B.t()</code>，千万不要在每一步先算 <code>B @ A</code> 再乘 <code>x</code>——后者不仅多出一次 𝒪(<var>rd</var><sub>in</sub><var>d</var><sub>out</sub>) 矩阵乘，还会把巨大的 Δ<var>W</var> 留在反向传播的计算图里，直接吃光显存！另外，借助 <code>merge()</code> 的逆操作（减去 <code>B₁ @ A₁</code> 再加上 <code>B₂ @ A₂</code>），同一台部署的 70B 基座还能在毫秒级切换不同客户或不同任务的轻量级 Adapter。</p>
+  <p>前向计算先执行 <code>x @ A.t()</code>，将输入维度降至 r，计算量约为 O(Nrd<sub>in</sub>)，然后再乘 <code>B.t()</code>。若每步都先算 <code>B @ A</code>，就要额外构造与 W₀ 等大的更新矩阵。对于需要在多个任务间切换的部署，可以共享基座权重，按需加载 Adapter。若已合并适配器，切换前要先撤销原来的增量，再加入新的增量。</p>
 
-  <h2 id="s2"><span class="sec-tag">28.2</span>超参数实战：秩 r、α 与挂载位置</h2>
+  <h2 id="s2"><span class="sec-tag">28.2</span>秩 r、缩放系数 α 与目标层</h2>
 
-  <p>在实践中配置 LoRA，核心只有三个旋钮：<strong>秩 <var>r</var></strong>、<strong>缩放系数 <var>α</var></strong>，以及<strong>挂载哪些线性层（target modules）</strong>。</p>
+  <p>选择 LoRA 配置时，需要一起考虑秩 r、缩放系数 α 和使用低秩分支的线性层（target modules）。</p>
 
-  <h3 id="s2-calc">手算一个真实模型：Llama-style 7B</h3>
+  <h3 id="s2-calc">以 Llama 2 7B 为例计算可训练参数量</h3>
   <p>以经典的 Llama 2 7B 架构为例：<var>L</var> = 32 层，<var>d</var> = 4,096，SwiGLU FFN 隐藏维 <var>d</var><sub>ff</sub> = 11,008，MHA 32 头（<var>d</var><sub>kv</sub> = 4,096），词表 <var>V</var> = 32,000（Embedding 与 LM Head 不共享权重）。全模型总参数量为 <strong>6,738,415,616（约 6.74B）</strong>。</p>
   <ul>
     <li>单个注意力投影矩阵 <var>W</var><sub>q</sub> ∈ ℝ<sup>4096×4096</sup> 有 16,777,216（16.78M）个参数。挂上 <var>r</var> = 16 的 LoRA 后，只需要 <var>A</var>（16 × 4,096 = 65,536）+ <var>B</var>（4,096 × 16 = 65,536）= <strong>131,072</strong> 个参数，仅占原矩阵的 <strong>0.78%</strong>。</li>
-    <li><strong>只挂 Q、V</strong>：32 × 2 × 131,072 = <strong>8.39M</strong>（占总参数 <strong>0.124%</strong>）。（在 2021 年原论文的 GPT-3 175B 上，仅挂 Q、V 且 <var>r</var> = 4 更是将可训练参数压缩到约 <strong>18.9M</strong>，约为总参数的<strong>万分之一</strong>！）</li>
-    <li><strong>全挂 7 个线性层（Q、K、V、O + SwiGLU 的 gate、up、down）</strong>：
+    <li><strong>只适配 Q、V</strong>：32 × 2 × 131,072 = <strong>8.39M</strong>（占总参数 <strong>0.124%</strong>）。（在 2021 年原论文的 GPT-3 175B 上，只适配 Q、V 且 <var>r</var> = 4 时，可训练参数为约 <strong>18.9M</strong>，约为总参数的<strong>万分之一</strong>）</li>
+    <li><strong>适配全部 7 个线性层（Q、K、V、O + SwiGLU 的 gate、up、down）</strong>：
       <ul>
         <li>Attention 四矩阵：4 × 131,072 = 524,288；</li>
         <li>FFN 三矩阵（每个 4,096 × 11,008）：3 × 16 × (4,096 + 11,008) = 724,992；</li>
-        <li>每层合计 1,249,280，32 层总计 <strong>39.98M</strong>，仍只占总参数的 <strong>0.593%</strong>！</li>
+        <li>每层合计 1,249,280，32 层总计 <strong>39.98M</strong>，仍只占总参数的 <strong>0.593%</strong>。</li>
       </ul>
     </li>
-    <li><strong>显存对比（AdamW 混合精度）</strong>：全量 BF16 静态显存为 6.74B × 16 B ≈ <strong>100.4 GiB</strong>；全挂 LoRA 只需 6.74B × 2 B（冻结基座，12.55 GiB）+ 39.98M × 16 B（Adapter + 梯度 + AdamW，0.60 GiB）≈ <strong>13.1 GiB</strong>，直接压低了 <strong>7.6 倍</strong>！</li>
+    <li><strong>静态显存对比。</strong>全量微调需要约 6.74B × 16 B ≈ 100.4 GiB。适配全部 7 个线性层时，冻结基座占 12.55 GiB，39.98M 个 LoRA 参数及其训练状态占约 0.60 GiB，合计约 13.1 GiB。前者约为后者的 7.6 倍。</li>
   </ul>
 
-  <p>这组数字引出了三条经过大量实证验证的调参铁律：</p>
+  <p>以下三项配置可以通过小规模对照实验确定。</p>
   <ol>
-    <li><strong>挂载位置比盲目调大 <var>r</var> 更重要</strong>：2021 年 LoRA 原论文为了极简只挂了 Q、V；但 2023 年 QLoRA 论文做了系统消融实验后发现，在复杂指令遵循任务上，只挂 Q、V 往往与全量微调存在明显差距，<strong>把 LoRA 挂到所有 Transformer 线性层（Q、K、V、O 加全部 FFN 投影）才是逼近全量微调的关键</strong>。一个直觉解释是：Attention 主要负责搬运与路由信息，而大量事实与模式变换存储在 FFN 里；且在采用 Grouped-Query Attention (GQA) 的现代模型（如 Llama 3 70B，<var>n</var><sub>h</sub> = 64, <var>n</var><sub>kv</sub> = 8）中，K/V 维度本身已被压小 8 倍，FFN 才是参数和表达力的绝对大头。</li>
-    <li><strong>秩 <var>r</var> 怎么选？</strong>当全部线性层都挂上 LoRA 后，<var>r</var> 在 <strong>8–64</strong> 区间内对最终效果通常不太敏感。经验起点：简单风格/格式对齐选 <code>r = 8</code> 或 <code>16</code>；较复杂的领域任务、代码或长指令集选 <code>r = 32</code> 或 <code>64</code>。增大 <var>r</var> 到 128 甚至 256 会显著增加 Adapter 与优化器显存，但在常规 SFT 上边际收益递减。</li>
+    <li><strong>先比较目标层的覆盖范围。</strong>LoRA 原论文重点研究 Q 和 V。QLoRA 的消融实验显示，在复杂的指令遵循任务中，同时适配 Q、K、V、O 和 FFN 的三个投影可以缩小与全量微调的差距。对于使用 GQA 的模型，如 Llama 3 70B（64 个 Query 头、8 个 KV 头），K 和 V 投影较窄，更需要注意 FFN 的参数占比。</li>
+    <li><strong>再选择秩 r。</strong>适配所有线性层时，可以从 r = 8–64 开始比较。格式或风格调整可先试 8 或 16，代码、领域任务和长指令可先试 32 或 64。增加到 128 或 256 会增加适配器及其优化器状态的显存占用，应结合验证集评估收益。</li>
     <li><strong><var>α</var> / <var>r</var> 缩放与 <code>rsLoRA</code></strong>：除以 <var>r</var> 的目的是在你改变 <var>r</var> 时，让旁路输出的量级大致保持不变，从而<strong>不必每次改 <var>r</var> 都重新搜索学习率</strong>。实践中通常固定 <code>α = r</code>（缩放 1.0）或 <code>α = 2r</code>（缩放 2.0，也是最常见默认值），然后直接调学习率（LoRA 的学习率一般比全量 SFT 高 5–10 倍，常见 <strong>1×10<sup>−4</sup> ~ 2×10<sup>−4</sup></strong>，因为只更新极窄的随机初始化分支）。若确实需要用到很大的秩（如 <var>r</var> ≥ 128），后续工作 <strong>rsLoRA</strong> (Kalajdzievski, 2023) 指出除以 <var>r</var> 会导致大秩下梯度衰减，改用 <code>α / √r</code> 缩放能更稳定地释放高秩容量。</li>
   </ol>
 
-  <h2 id="s3"><span class="sec-tag">28.3</span>QLoRA：把基座压到 4-bit 再挂 LoRA</h2>
+  <h2 id="s3"><span class="sec-tag">28.3</span>QLoRA 的 4 位基座与低秩更新</h2>
 
-  <p>标准 LoRA 虽把优化器状态压缩了上百倍，但面对 65B/70B 模型时，<strong>光是以 BF16（2 bytes/param）静态存放冻结基座 <var>W</var><sub>0</sub> 就要占掉 120–131 GiB</strong>——单张 48 GB 或 80 GB 显卡依然装不下。2023 年，Dettmers 等人提出 <strong>QLoRA</strong>，给出了极其干净的破局思路：既然 <var>W</var><sub>0</sub> <strong>只读不写</strong>，我们干脆把它的<strong>存储精度</strong>压到 4-bit，只在每次矩阵乘的瞬间按块<strong>反量化回 BF16 进行计算</strong>，而可训练的 LoRA 分支 <var>A</var>、<var>B</var> 依然保持高精度 BF16/FP32！</p>
+  <p>即使冻结基座，按 BF16 保存 65B 或 70B 权重仍分别需要约 130 GB 或 140 GB。Dettmers 等人（2023）提出<strong>Quantized Low-Rank Adaptation（QLoRA）</strong>。基座权重以 4 位格式存储，计算时按需反量化到 BF16，LoRA 的 A、B 矩阵仍以 BF16 或 FP32 更新。</p>
 
   <div class="eq">
     <var>Y</var><sup>BF16</sup> = <var>X</var><sup>BF16</sup> ·
@@ -375,7 +375,7 @@ class LoRALinear(nn.Module):
     <span class="eq-note">核心思想：<strong>存储数据类型 = NF4（省显存），计算数据类型 = BF16（保精度）</strong>。反向传播时只对 <var>A</var>、<var>B</var> 求梯度并更新，永远不对量化后的 <var>W</var><sub>0</sub> 写入梯度。</span>
   </div>
 
-  <p>为了让 4-bit 量化既不掉点、又能在<strong>单张 48 GB 显卡上稳定微调 65B 模型</strong>，QLoRA 引入了三根缺一不可的技术支柱：</p>
+  <p>QLoRA 论文在单张 48 GB 显卡上微调了 65B 模型。理解这一配置需要分别计算基座权重、缩放因子和优化器状态的存储成本。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 226" width="760" height="226" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="QLoRA 三大核心支柱：NF4、Double Quantization 与 Paged Optimizers">
@@ -442,20 +442,20 @@ class LoRALinear(nn.Module):
       <text x="629" y="150" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">CPU RAM（AdamW 状态页）</text>
 
       <text x="629" y="180" font-size="10.2" fill="#162425" text-anchor="middle">遇超长样本引发显存尖峰时</text>
-      <text x="629" y="196" font-size="9.6" fill="#526365" text-anchor="middle">自动分页卸载，避免半夜训练崩溃</text>
+      <text x="629" y="196" font-size="9.6" fill="#526365" text-anchor="middle">按需换页，缓解显存峰值</text>
     </svg>
-    <figcaption><strong>图 28-2　QLoRA 的三大核心技术支柱（Dettmers et al., 2023）。</strong>NF4 保证 4-bit 表示精度，Double Quantization 挤干缩放因子的元数据开销（使每参数均摊开销从 4.50 bits 降至约 4.127 bits），Paged Optimizers 则兜底长序列梯度检查点时的突发显存峰值。</figcaption>
+    <figcaption><strong>图 28-2　QLoRA 的存储与计算（Dettmers et al., 2023）。</strong>NF4 表示冻结权重，双重量化将平均存储开销从每参数 4.50 位降至约 4.127 位，分页优化器则在显存紧张时将部分状态移至主机内存。</figcaption>
   </figure>
 
   <ul>
-    <li><strong>NF4（4-bit NormalFloat）</strong>：传统的 INT4 把量化刻度均匀地铺在区间上，但预训练 Transformer 的权重高度服从零均值正态分布——绝大部分权重挤在 0 附近，极端大值极少。均匀量化等于把大量宝贵刻度浪费在空荡荡的两端！NF4 利用<strong>分位量化</strong>，让 16 个离散值各自覆盖完全相等的概率质量（中间密集、两端稀疏），因此从信息论上对正态分布权重是最优的。同时，为了让矩阵稀疏值与 Padding 能被精确表示，NF4 通过非对称分位（7 个负值 + 精确的 <code>0.0</code> + 8 个正值）构造出 16 个固定映射点，并采用块大小 <var>B</var><sub>1</sub> = 64 的分块 absmax 归一化，以防个别离群大权重（Outlier）拖垮整张矩阵的量化精度。</li>
-    <li><strong>Double Quantization（双重量化，DQ）</strong>：为了抗离群值，NF4 把块大小设得很小（<var>B</var><sub>1</sub> = 64），代价是每 64 个权重就要额外存一个 32-bit 的 FP32 缩放因子，平摊到每个参数上多出 32 / 64 = <strong>0.5 bits/param</strong>。DQ 的想法非常机智：把这些缩放因子每 <var>B</var><sub>2</sub> = 256 个打包成一组，再量化成 8-bit 浮点数（FP8），只配一个二阶 FP32 缩放因子！额外开销骤降至 8/64 + 32/(64×256) = 0.125 + 0.00195 ≈ <strong>0.127 bits/param</strong>，每个参数净省 0.373 bits——在 65B 模型上相当于直接白捡回 <strong>3.0 GB</strong> 显存。</li>
-    <li><strong>Paged Optimizers（分页优化器）</strong>：即便静态显存塞进了 48 GB，训练中一旦抽到一条特别长的文档，激活值瞬时尖峰仍可能触发 Out of Memory (OOM)。QLoRA 借助 NVIDIA Unified Memory（类似操作系统的虚拟内存分页），在显存告急时自动把 AdamW 的优化器状态从 GPU HBM 换出到 CPU 内存，等到 <code>optimizer.step()</code> 时再按页拉回，稳稳度过峰值。</li>
+    <li><strong>NF4（4-bit NormalFloat）</strong>根据近似正态分布的权重设计非均匀量化刻度。靠近零的刻度较密，两端较疏。为精确表示零，16 个映射点包括 7 个负值、0 和 8 个正值。以 64 个权重为一块做 absmax 归一化，可以将离群值的影响限制在本块内。</li>
+    <li><strong>双重量化（Double Quantization）</strong>进一步压缩缩放因子。每 64 个权重保存一个 FP32 缩放因子，平均开销为 32/64 = 0.5 位。若先将这些因子量化到 8 位，再为每 256 个因子保存一个 FP32 二级因子，开销降至 8/64 + 32/(64×256) ≈ 0.127 位。每个参数节省约 0.373 位，对 65B 模型约为 3.0 GB。</li>
+    <li><strong>分页优化器（Paged Optimizers）</strong>利用 NVIDIA Unified Memory，在长序列导致激活显存增加时，将部分 AdamW 状态从 HBM 换出至主机内存。这样可以降低显存峰值，但换页也会增加数据传输。</li>
   </ul>
 
   <div class="callout detail">
-    <div class="callout-title">速度的代价：QLoRA 省显存，但不一定省时间</div>
-    <p>因为每一次前向和反向矩阵乘都需要实时把 NF4 权重反量化成 BF16，QLoRA 的训练吞吐通常会比同等配置下的 BF16 LoRA 慢约 <strong>30%–40%</strong>（具体取决于 kernel 优化与 batch size）。此外，在实际工程（如 <code>bitsandbytes</code>）中，Embedding 层、LM Head 与 RMSNorm 通常仍保留在 BF16/FP16 以避免首尾精度损失——当词表很大时（如 Llama 3 的 128K 词表），这两层会额外占掉近 4 GiB，在下面的交互器里你可以直接看到这一项的贡献。</p>
+    <div class="callout-title">QLoRA 的显存收益与反量化开销</div>
+    <p>QLoRA 的矩阵乘法需要把 NF4 权重反量化到 BF16。在一些配置中，训练吞吐量比同条件下的 BF16 LoRA 低约 30%–40%，差异取决于内核和批大小。bitsandbytes 等实现通常保留 BF16 或 FP16 的 Embedding、LM Head 和 RMSNorm。对于 Llama 3 这类词表为 128K 的模型，输入、输出层仍可能占用接近 4 GiB。</p>
   </div>
 
   <!-- Interactive Widget: LoRA & QLoRA Parameter + Memory Comparator -->
@@ -524,11 +524,11 @@ class LoRALinear(nn.Module):
     <p class="widget-note">注：此处计算<strong>静态显存</strong>（不含前向激活值、KV Cache 与 CUDA 框架开销；实际训练需按序列长度预留约 5–15 GiB，并配合 Gradient Checkpointing）。QLoRA 按工程惯例仅将 Transformer 线性层量化为 NF4（含/不含 DQ），Embedding、LM Head 与 RMSNorm 保留 BF16。1 GiB = 2<sup>30</sup> bytes。</p>
   </section>
 
-  <h2 id="s4"><span class="sec-tag">28.4</span>LoRA vs 全量微调：什么时候不该省？</h2>
+  <h2 id="s4"><span class="sec-tag">28.4</span>LoRA 与全量微调的适用条件</h2>
 
-  <p>看到这里，你可能会想：“既然全挂 LoRA 效果逼近全量微调、显存还省了十几倍，以后是不是再也不需要全量微调了？”答案同样是否定的。2024 年 Biderman 等人的系统研究（<em>LoRA Learns Less and Forgets Less</em>）给出了最精辟的一句话总结：<strong>LoRA 学得更少，但也忘得更少。</strong></p>
+  <p>增加 LoRA 覆盖的线性层后，部分任务的表现可以接近全量微调。选择时还应比较模型学习新任务和保留原有能力的表现。Biderman 等人（2024）在 <em>LoRA Learns Less and Forgets Less</em> 中分析了这两方面的差异。</p>
 
-  <p>原因并不神秘：低秩约束 Δ<var>W</var> = <var>BA</var> 相当于一种极强的<strong>结构正则化</strong>。当你想大幅改写模型的内部知识或同时教会它全新的复杂推理技能时，这种正则化会成为容量瓶颈（“学得更少”）；但当你的数据量不大、又害怕微调把模型原有的通用能力洗掉时，这种正则化反而成了天然护盾（“忘得更少”，极大缓解灾难性遗忘）。</p>
+  <p>低秩分解 ΔW = BA 限制了更新矩阵的秩。需要学习大量新知识或复杂技能时，这种约束可能限制任务适配。在数据量较少、希望保留通用能力时，同样的约束又可能减轻灾难性遗忘。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -567,9 +567,9 @@ class LoRALinear(nn.Module):
         </tr>
         <tr>
           <td><strong>Checkpoint 体积</strong></td>
-          <td>极大（~140 GB）</td>
-          <td>极小（几十至几百 MB）</td>
-          <td>极小（几十至几百 MB）</td>
+          <td>约 140 GB</td>
+          <td>几十到几百 MB</td>
+          <td>几十到几百 MB</td>
         </tr>
         <tr>
           <td><strong>抗遗忘能力</strong></td>
@@ -587,27 +587,27 @@ class LoRALinear(nn.Module):
     </table>
   </div>
 
-  <p>因此，工程选型可以归结为一条清晰的边界：</p>
+  <p>可以结合任务类型、数据量和部署方式选择微调方案。</p>
   <ul>
-    <li><strong>大胆用 LoRA / QLoRA 的场景</strong>：指令格式对齐（如严格 JSON 输出）、垂直行业语气与风格迁移、基于少量私域数据（几千到几万条）的轻量 SFT、以及需要在一个共享基座上同时服务几十个定制客户的<strong>多租户推理</strong>（只需把几十个几十 MB 的小 Adapter 留在显存里动态挂载，不必复制几十份 140 GB 的完整权重）。</li>
-    <li><strong>不该省、应上全量微调的场景</strong>：<strong>Continued Pre-training</strong>（如给英文基座灌入百亿级新语种或私有代码库）、规模高达数百万条的多领域复杂 SFT、以及需要彻底重塑模型推理行为的大规模 Post-Training（例如深度 CoT、复杂多轮 Agent 规划）。此时若强行只用低秩 <var>r</var> = 16，模型容量会被卡死在瓶颈上，即便训更多步也难以追平全量微调。</li>
+    <li><strong>适合优先评估 LoRA 或 QLoRA 的情形</strong>包括 JSON 等输出格式约束、领域用语和风格调整、几千到几万条私有样本的 SFT，以及多个租户共享同一基座的服务。不同租户可以分别保存和加载适配器。</li>
+    <li><strong>值得对照全量微调的情形</strong>包括用大规模新语种或代码语料继续预训练、数百万条样本的多领域 SFT，以及需要改变长链推理或多轮规划行为的后训练。此时 r = 16 的低秩更新可能不足以支持所需变化。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">别误会：LoRA 并不会缩小激活值显存！</div>
-    <p>新手常以为挂了 LoRA 就能把 <code>seq_len</code> 和 <code>batch_size</code> 无脑拉大 10 倍。错！为了计算 Adapter 的梯度 ∂<var>L</var>/∂<var>A</var>，反向传播依然必须穿过整个 Transformer，因此前向保存的<strong>激活值（Activations）规模与全量微调几乎完全相同</strong>——它只取决于 batch size、序列长度、隐藏维 <var>d</var> 和层数 <var>L</var>。用 QLoRA 在单卡跑长上下文微调时，<strong>Gradient Checkpointing（激活重计算）</strong> 与 <strong>FlashAttention</strong> 依然是保命标配。</p>
+    <div class="callout-title">为什么仍要单独估算激活显存？</div>
+    <p>冻结基座主要减少了需要保存的参数梯度和优化器状态。计算适配器梯度时，反向传播通常仍要经过多个 Transformer 层并读取相应激活，因此可用的序列长度和批大小未必同比增加。长上下文微调仍可使用 Gradient Checkpointing 和 FlashAttention 降低峰值显存。</p>
   </div>
 
-  <p>至此，我们已经掌握了如何用 SFT（无论是全量还是 LoRA/QLoRA）把 Base Model 变成一个听得懂指令、守规矩停嘴的对话助手。然而，SFT 有一个根本局限：它只做最大似然模仿，把每条回答里的每个 Token 都一视同仁地拉高，却<strong>无法告诉模型“A 回答比 B 回答更安全、更严谨、更符合人类偏好”</strong>，也无法主动惩罚模型生成幻觉或有害内容。下一章，我们将迈入偏好对齐时代——<strong>RLHF、Reward Model 与 PPO</strong>。</p>
+  <p>无论使用全量微调还是低秩适配，SFT 都以示范回答为学习目标。如果同一问题有两份回答，怎样利用人类对它们的相对评价来改进模型？下一章介绍 RLHF、Reward Model 与 PPO。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>低秩假设</strong>：LoRA 冻结预训练权重 <var>W</var><sub>0</sub>，将权重更新分解为 <var>h</var> = <var>W</var><sub>0</sub><var>x</var> + (<var>α</var>/<var>r</var>)<var>BAx</var>，把梯度与 AdamW 优化器状态从全部参数缩减到极窄旁路（典型 &lt; 1%）。</li>
-      <li><strong>非对称初始化与零延迟合并</strong>：<var>A</var> 随机初始化、<var>B</var> 全零初始化，确保第 0 步 Δ<var>W</var> = 0 且 <var>B</var> 有非零梯度；部署前将 (<var>α</var>/<var>r</var>)<var>BA</var> 加回 <var>W</var><sub>0</sub>，零额外推理延迟。</li>
-      <li><strong>挂载位置优先于盲目扩秩</strong>：将 LoRA 挂载到<strong>全部线性层（含 FFN）</strong>是逼近全量微调的关键；<code>r = 8–64</code>、<code>α = 2r</code> 是稳健起点，学习率通常比全量 SFT 高 5–10 倍。</li>
+      <li><strong>初始化与合并。</strong>A 随机初始化、B 初始化为零，使初始增量为零，并允许 B 首先获得梯度。部署前可把 (α/r)BA 合并到原权重中，省去独立的适配器计算。</li>
+      <li><strong>配置选择。</strong>先比较只适配 Q、V 和覆盖全部线性层的效果，再试验 r = 8–64、α = 2r 等设置。学习率可从全量微调的 5–10 倍开始搜索。</li>
       <li><strong>QLoRA 的三根支柱</strong>：用 <strong>NF4</strong>（等概率分位 4-bit 浮点）+ <strong>Double Quantization</strong>（元数据从 0.5 压到 ≈ 0.127 bits/param）+ <strong>Paged Optimizers</strong>（CPU/GPU 自动分页防 OOM），以“NF4 存储 + BF16 计算”在单张 48 GB 显卡上微调 65B 模型。</li>
-      <li><strong>取舍原则</strong>：LoRA“学得更少，忘得也更少”，极适合格式/风格对齐与多租户部署；但在海量新知识注入与超大规模多阶段 Post-Training 中，全量微调仍不可替代。</li>
+      <li><strong>方案取舍。</strong>LoRA 适合格式与风格适配及共享基座部署。若需要学习大量新知识，应与全量微调对照验证。</li>
     </ul>
   </section>
 
@@ -623,7 +623,7 @@ class LoRALinear(nn.Module):
     </details>
     <details>
       <summary>3. 为什么 QLoRA 训练完成后，通常不建议直接把 <code>(α/r) · BA</code> 合并进 4-bit 的 NF4 权重里，而是先反量化到 BF16 再合并？</summary>
-      <div class="q-ans">因为 NF4 每个权重只有 16 个离散取值，微调学到的 <code>(α/r) · BA</code> 通常是幅度很小的精细增量。如果强行把高精度 Δ<var>W</var> 加到反量化权重上后再<strong>重新量化回 4-bit</strong>，大量细微更新会被四舍五入抹平甚至引发跨档位跳变，产生明显的舍入误差（尤其是对 <code>r</code> 较小、增量精细的任务）。更稳妥的做法是：加载原始干净的 BF16 Base Model，把高精度 LoRA 合并进去后再统一部署（或若需 4-bit 推理，合并完再用 AWQ/GPTQ 等校准量化，或直接在推理引擎中动态挂载 LoRA 旁路）。</div>
+      <div class="q-ans">NF4 每个权重只有 16 个可选值。将较小的 LoRA 更新加到反量化后的权重再量化，更新可能被舍入或使权重跨越量化边界。可以先在 BF16 权重上合并适配器。若推理仍需要 4 位权重，再用 AWQ、GPTQ 等方法重新量化，并验证合并后的任务表现。</div>
     </details>
   </div>
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 24 章　会“改写”的记忆：Gated DeltaNet 与 KDA · 从 GPT-2 到前沿 LLM</title>
+<title>第 24 章　Gated DeltaNet 与 KDA 的状态更新 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c24-log {
@@ -104,9 +104,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 05 篇 · 第 24 章</div>
-    <h1>会“改写”的记忆：Gated DeltaNet 与 KDA</h1>
-    <p class="lead-q"><strong>核心问题：</strong>如果旧消息说“教室在 201”，新消息说“改到 302”，线性注意力为什么会把两个混成一团？</p>
-    <p class="ch-intro">上一章的 Linear Attention 与 Mamba-2 用固定大小的状态矩阵打破了 <var>O</var>(<var>N</var><sup>2</sup>)，但它们本质上都只会做加法或整体缩放：<var>S</var><sub>new</sub> = <var>α</var><var>S</var><sub>old</sub> + <var>k</var><var>v</var><sup>⊤</sup>。当你给同一个键连续写入两个值，旧值根本擦不掉，取出来的是 201 与 302 的糊状叠加。Gated DeltaNet (GDN) 与 Kimi Delta Attention (KDA) 引入经典的 <strong>Delta Rule</strong>：写入前先读出旧值，只把差值写回去。</p>
+    <h1>Gated DeltaNet 与 KDA 的状态更新</h1>
+    <p class="lead-q"><strong>核心问题：</strong>教室从 201 改为 302 后，怎样更新状态，减少旧信息对新答案的干扰？</p>
+    <p class="ch-intro">固定大小的状态矩阵可以汇总历史信息，但同一个键对应的值发生变化时，简单累加会保留旧值。Gated DeltaNet（GDN）和 Kimi Delta Attention（KDA）使用 Delta Rule。每次更新前先读出旧值，再根据目标值与旧值的差异修正状态。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 23 章</b></span>
@@ -115,9 +115,9 @@
     </div>
   </div>
 
-  <p>在真实世界的长对话与 Agent 任务里，状态不断被<strong>更新</strong>：变量值被重新赋值、会议室从 201 改到 302 又改到 405、代码里的 <code>status</code> 从 <code>pending</code> 变成 <code>done</code>。如果一个固定大小的状态矩阵只能不停往上“叠罗汉”，那哪怕里面总共只存了 5 个键，也会迅速被历史残影污染。</p>
+  <p>对话和 Agent 任务经常需要更新已有记录。例如，教室从 201 改到 302，后来又改到 405，代码里的 <code>status</code> 从 <code>pending</code> 变成 <code>done</code>。查询当前状态时，我们希望读到最近一次更新的内容，同时保留没有改变的记录。</p>
 
-  <h2 id="s1"><span class="sec-tag">24.1</span>从加法累积到 Delta Rule（纠错写回）</h2>
+  <h2 id="s1"><span class="sec-tag">24.1</span>累加更新与 Delta Rule</h2>
 
   <p>沿用第 23 章与 Kimi Linear 的列向量约定：设 <var>q</var><sub><var>t</var></sub>, <var>k</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var><sub><var>k</var></sub></sup>，<var>v</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var><sub><var>v</var></sub></sup>，记忆状态矩阵为 <var>S</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var><sub><var>k</var></sub> × <var>d</var><sub><var>v</var></sub></sup>，查询操作为 <var>o</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var></sub><sup>⊤</sup><var>q</var><sub><var>t</var></sub>（部分论文使用等价转置 <var>S</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var><sub><var>v</var></sub> × <var>d</var><sub><var>k</var></sub></sup>，此时查询写为 <var>S</var><sub><var>t</var></sub><var>q</var><sub><var>t</var></sub>，数学完全一致）。</p>
 
@@ -127,48 +127,48 @@
     <var>S</var><sub>3</sub> = <var>k</var><sub>教室</sub>(<var>v</var><sub>201</sub> + <var>v</var><sub>302</sub>)<sup>⊤</sup> + <var>k</var><sub>日期</sub><var>v</var><sub>周五</sub><sup>⊤</sup>
     &ensp;⇒&ensp;
     <var>S</var><sub>3</sub><sup>⊤</sup><var>k</var><sub>教室</sub> = <span class="hl-w"><var>v</var><sub>201</sub> + <var>v</var><sub>302</sub></span>
-    <div class="eq-note">哪怕 <var>k</var><sub>教室</sub> 与 <var>k</var><sub>日期</sub> 完美正交，只要对同一个键重复写入，旧值 201 就会永远黏在新值 302 上！如果加上标量衰减 <var>α</var> = 0.85，也只是变成 0.85<sup>2</sup><var>v</var><sub>201</sub> + <var>v</var><sub>302</sub>，不仅擦不干净，还会把不想忘的“日期 → 周五”顺带削弱成 0.85<var>v</var><sub>周五</sub>。</div>
+    <div class="eq-note">即使教室和日期的键相互正交，再次查询教室时仍会同时读到 v₂₀₁ 和 v₃₀₂。加入标量衰减 α = 0.85 后，结果变为 0.85²v₂₀₁ + v₃₀₂，日期对应的值也会衰减为 0.85v<sub>周五</sub>。</div>
   </div>
 
-  <p><strong>Delta Rule</strong>（最早可追溯到 1960 年的 Widrow-Hoff 规则，2024 年 <strong>DeltaNet</strong> 将其高效并行化到长序列 Transformer）的解决思路极其优雅：<strong>别盲目写入新值 <var>v</var><sub><var>t</var></sub>；先用 <var>k</var><sub><var>t</var></sub> 读出自己当前记得的旧值 <var>v̂</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub>，只把“差值（误差）”写回去！</strong></p>
+  <p><strong>Delta Rule</strong>可以追溯到 1960 年的 Widrow-Hoff 规则。DeltaNet（2024）将它用于可分块并行的长序列计算。先用 kₜ 从上一时刻的状态读出 v̂ₜ = Sₜ₋₁<sup>⊤</sup>kₜ，再把目标值与读出值的差写回状态。</p>
 
   <div class="eq">
     <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub> <var>k</var><sub><var>t</var></sub> (<var>v</var><sub><var>t</var></sub> − <var>S</var><sub><var>t</var>−1</sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub>)<sup>⊤</sup>
     = <span class="hl-a">(<var>I</var> − <var>β</var><sub><var>t</var></sub> <var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup>)</span> <var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub> <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>
-    <div class="eq-note">其中 <var>β</var><sub><var>t</var></sub> ∈ [0, 1]（有时扩展到 (0, 2)）是输入相关的写入率（学习率）。当 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> = 1 且 <var>β</var><sub><var>t</var></sub> = 1 时，算子 (<var>I</var> − <var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup>) 会<strong>精准投影抹除</strong> <var>S</var><sub><var>t</var>−1</sub> 在 <var>k</var><sub><var>t</var></sub> 方向上的旧分量，同时对所有与 <var>k</var><sub><var>t</var></sub> 正交的方向（如“日期 → 周五”）<strong>秋毫无犯</strong>！</div>
+    <div class="eq-note">其中 <var>β</var><sub><var>t</var></sub> ∈ [0, 1]（有时扩展到 (0, 2)）是输入相关的写入率（学习率）。当 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> = 1 且 <var>β</var><sub><var>t</var></sub> = 1 时，算子 (<var>I</var> − <var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup>) 会<strong>通过投影去除</strong> <var>S</var><sub><var>t</var>−1</sub> 在 <var>k</var><sub><var>t</var></sub> 方向上的旧分量，同时保持所有与 <var>k</var><sub><var>t</var></sub> 正交的方向（如“日期 → 周五”）<strong>不变</strong>。</div>
   </div>
 
-  <p>拿刚才的例子手算一下第 3 步（取 <var>β</var><sub>3</sub> = 1）：先读旧值 <var>v̂</var><sub>3</sub> = <var>S</var><sub>2</sub><sup>⊤</sup><var>k</var><sub>教室</sub> = <var>v</var><sub>201</sub>；算误差 <var>v</var><sub>302</sub> − <var>v</var><sub>201</sub>；写回 <var>S</var><sub>3</sub> = <var>S</var><sub>2</sub> + <var>k</var><sub>教室</sub>(<var>v</var><sub>302</sub> − <var>v</var><sub>201</sub>)<sup>⊤</sup> = <var>k</var><sub>教室</sub><var>v</var><sub>302</sub><sup>⊤</sup> + <var>k</var><sub>日期</sub><var>v</var><sub>周五</sub><sup>⊤</sup>。此时再查“教室”，得到<strong>干干净净的 1.0 × <var>v</var><sub>302</sub></strong>，误差 0.000；再查“日期”，依然是<strong>1.0 × <var>v</var><sub>周五</sub></strong>！</p>
+  <p>回到上例的第 3 步（取 <var>β</var><sub>3</sub> = 1）：先读旧值 <var>v̂</var><sub>3</sub> = <var>S</var><sub>2</sub><sup>⊤</sup><var>k</var><sub>教室</sub> = <var>v</var><sub>201</sub>；算误差 <var>v</var><sub>302</sub> − <var>v</var><sub>201</sub>；写回 <var>S</var><sub>3</sub> = <var>S</var><sub>2</sub> + <var>k</var><sub>教室</sub>(<var>v</var><sub>302</sub> − <var>v</var><sub>201</sub>)<sup>⊤</sup> = <var>k</var><sub>教室</sub><var>v</var><sub>302</sub><sup>⊤</sup> + <var>k</var><sub>日期</sub><var>v</var><sub>周五</sub><sup>⊤</sup>。此时再查“教室”，得到<strong>1.0 × <var>v</var><sub>302</sub></strong>，误差 0.000；再查“日期”，依然是<strong>1.0 × <var>v</var><sub>周五</sub></strong>。</p>
 
-  <p>更进一步，如果两个键并不完全正交呢？设 <var>k</var><sub>教室</sub><sup>⊤</sup><var>k</var><sub>日期</sub> = 0.40（这在语义相近的高维向量里非常常见）。第 3 步先读出 <var>v̂</var><sub>3</sub> = <var>v</var><sub>201</sub> + 0.40<var>v</var><sub>周五</sub>，写回后查“教室”依然严格等于 <strong>1.0 × <var>v</var><sub>302</sub></strong>（因为 Delta Rule 专门把刚写入的键的误差归零了！），但代价是会把一份极小的反向修正 −0.40<var>v</var><sub>周五</sub> 投射到 <var>k</var><sub>教室</sub> 方向上，导致回头查“日期”时略微缩水并混入少量串扰。你可以在下面的交互沙盒里亲手切换“相关键”验证这一现象。</p>
+  <p>如果键之间存在相关性，结果会怎样？设两个单位键的点积为 0.40。第三步读出的旧值为 v₂₀₁ + 0.40v<sub>周五</sub>。当 β₃ = 1 时，更新后查询“教室”仍得到 v₃₀₂，但修正量也会影响“日期”方向的读出结果。在下方演示中切换到“相关键”，可以观察这种串扰。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">本质洞察：在推理时做在线梯度下降（Test-Time Training）</div>
-    把记忆矩阵 <var>S</var> 看作一个微型线性神经网络，定义当前键值对 (<var>k</var><sub><var>t</var></sub>, <var>v</var><sub><var>t</var></sub>) 的均方误差损失 <var>L</var>(<var>S</var>) = ½ ‖<var>S</var><sup>⊤</sup><var>k</var><sub><var>t</var></sub> − <var>v</var><sub><var>t</var></sub>‖<sub>2</sub><sup>2</sup>。对 <var>S</var> 求梯度得 ∇<sub><var>S</var></sub><var>L</var> = <var>k</var><sub><var>t</var></sub>(<var>S</var><sup>⊤</sup><var>k</var><sub><var>t</var></sub> − <var>v</var><sub><var>t</var></sub>)<sup>⊤</sup>。以学习率 <var>β</var><sub><var>t</var></sub> 走一步随机梯度下降 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> − <var>β</var><sub><var>t</var></sub>∇<sub><var>S</var></sub><var>L</var>，得到的<strong>正是 Delta Rule</strong>！即使两个键并不完全正交，多步纠错也能把串扰自动压低。
+    <div class="callout-title">将 Delta Rule 理解为在线梯度下降</div>
+    把记忆矩阵 <var>S</var> 看作一个微型线性神经网络，定义当前键值对 (<var>k</var><sub><var>t</var></sub>, <var>v</var><sub><var>t</var></sub>) 的均方误差损失 <var>L</var>(<var>S</var>) = ½ ‖<var>S</var><sup>⊤</sup><var>k</var><sub><var>t</var></sub> − <var>v</var><sub><var>t</var></sub>‖<sub>2</sub><sup>2</sup>。对 <var>S</var> 求梯度得 ∇<sub><var>S</var></sub><var>L</var> = <var>k</var><sub><var>t</var></sub>(<var>S</var><sup>⊤</sup><var>k</var><sub><var>t</var></sub> − <var>v</var><sub><var>t</var></sub>)<sup>⊤</sup>。以学习率 <var>β</var><sub><var>t</var></sub> 走一步随机梯度下降 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> − <var>β</var><sub><var>t</var></sub>∇<sub><var>S</var></sub><var>L</var>，得到的<strong>正是 Delta Rule</strong>。即使两个键并不完全正交，多步修正也可能减小串扰。
   </div>
 
   <div class="callout warn">
-    <div class="callout-title">两个决定成败的工程细节：L2Norm 与 WY 表示</div>
-    <strong>1. 为什么必须对 <var>k</var><sub><var>t</var></sub> 做 L2 归一化？</strong>转移矩阵 <var>I</var> − <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup> 是一个广义 Householder 变换，它的特征值是 1（<var>d</var><sub><var>k</var></sub> − 1 重）与 1 − <var>β</var><sub><var>t</var></sub>‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub><sup>2</sup>。如果 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> 失控变大，这个特征值就会跌破 −1，长序列连乘后状态矩阵会瞬间指数爆炸！做 L2Norm 使 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> = 1 后，只要 <var>β</var><sub><var>t</var></sub> ∈ (0, 2)，谱半径就严格 ≤ 1。<br>
-    <strong>2. 矩阵连乘怎么并行？</strong>DeltaNet 的转移矩阵是数据相关的 <var>d</var>×<var>d</var> 秩 1 修正，不再像 Mamba-2 那样只是标量。Yang et al. (2024) 借用数值线性代数经典的 <strong>WY Representation</strong>（Bischof &amp; Van Loan, 1987），把一个长度为 <var>C</var> 的 Chunk 内连续 <var>C</var> 个 Householder 变换压缩打包成两个紧凑的 <var>C</var> × <var>d</var> 矩阵，从而重新用 Chunkwise 矩阵乘法吃满 GPU Tensor Core！
+    <div class="callout-title">L2 归一化与 WY 表示</div>
+    <strong>1. 为什么必须对 <var>k</var><sub><var>t</var></sub> 做 L2 归一化？</strong>转移矩阵 <var>I</var> − <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup> 是一个广义 Householder 变换，它的特征值是 1（<var>d</var><sub><var>k</var></sub> − 1 重）与 1 − <var>β</var><sub><var>t</var></sub>‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub><sup>2</sup>。如果 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> 过大，该特征值可能小于 −1，多次连乘后会放大相应方向上的状态。做 L2Norm 使 ‖<var>k</var><sub><var>t</var></sub>‖<sub>2</sub> = 1 后，只要 <var>β</var><sub><var>t</var></sub> ∈ (0, 2)，谱半径就严格 ≤ 1。<br>
+    <strong>2. 矩阵连乘怎么并行？</strong>DeltaNet 的转移矩阵是数据相关的 <var>d</var>×<var>d</var> 秩 1 修正，不再像 Mamba-2 那样只是标量。Yang et al. (2024) 借用数值线性代数经典的 <strong>WY Representation</strong>（Bischof &amp; Van Loan, 1987），把一个长度为 <var>C</var> 的 Chunk 内连续 <var>C</var> 个 Householder 变换压缩打包成两个紧凑的 <var>C</var> × <var>d</var> 矩阵，从而重新用 Chunkwise 矩阵乘法提高 GPU Tensor Core 的利用率。
   </div>
 
-  <h2 id="s2"><span class="sec-tag">24.2</span>Gated DeltaNet (GDN)：加上快速清屏门</h2>
+  <h2 id="s2"><span class="sec-tag">24.2</span>Gated DeltaNet 的标量遗忘门</h2>
 
-  <p>Delta Rule 擅长像手术刀一样精准擦除单个键，但它有一个弱点：<strong>清屏太慢</strong>。每次更新只抹掉 1 个秩（Rank-1）方向。如果对话从“写一段 Python 爬虫”突然切换到“帮我规划去京都的五天旅游”，或者拼接了两条毫无关系的训练文档，记忆矩阵里装满了上百个已经过时的键值对，Delta Rule 得花上百步才能把旧记忆慢慢冲淡，期间很容易引发串扰。</p>
+  <p>Delta Rule 更新的是与当前键对应的方向。如果对话从编写 Python 代码转向规划京都行程，或者一条训练序列拼接了多篇无关文档，可能有许多记录需要同时降低权重。逐键修正需要多步才能覆盖这些方向。</p>
 
-  <p>相反，Mamba-2 的标量遗忘门 <var>α</var><sub><var>t</var></sub> 非常擅长“一键清屏”，却无法在保住其他键的同时只改写一个键。<strong>Gated DeltaNet (GDN)</strong>（Yang et al., 2024）把两者的优势合二为一：<strong>先用标量遗忘门 <var>α</var><sub><var>t</var></sub> ∈ [0, 1] 对整张旧白板做整体衰减 <var>S̃</var><sub><var>t</var>−1</sub> = <var>α</var><sub><var>t</var></sub><var>S</var><sub><var>t</var>−1</sub>，再在 <var>S̃</var><sub><var>t</var>−1</sub> 上执行 Delta Rule！</strong></p>
+  <p>Mamba-2 的标量遗忘门可以同时衰减整个状态。Gated DeltaNet（GDN，Yang et al., 2024）将它与 Delta Rule 结合。先用 αₜ ∈ [0, 1] 缩放旧状态，再针对当前键修正读出误差。</p>
 
   <div class="eq">
     <var>S</var><sub><var>t</var></sub> = <span class="hl-w"><var>α</var><sub><var>t</var></sub></span> <span class="hl-a">(<var>I</var> − <var>β</var><sub><var>t</var></sub> <var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup>)</span> <var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub> <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>
-    <div class="eq-note">展开验证：<var>S</var><sub><var>t</var></sub> = <var>α</var><sub><var>t</var></sub><var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub>(<var>v</var><sub><var>t</var></sub> − <var>α</var><sub><var>t</var></sub><var>S</var><sub><var>t</var>−1</sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub>)<sup>⊤</sup>。注意 <var>α</var><sub><var>t</var></sub> 必须乘在旧读出值上，这样当 ‖<var>k</var><sub><var>t</var></sub>‖ = 1 且 <var>β</var><sub><var>t</var></sub> = 1 时，无论 <var>α</var><sub><var>t</var></sub> 取多少，写入后立刻查询 <var>S</var><sub><var>t</var></sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub> 依然<strong>严格等于 <var>v</var><sub><var>t</var></sub></strong>！遇到话题切换时设 <var>α</var><sub><var>t</var></sub> → 0 一键清屏；日常微调时设 <var>α</var><sub><var>t</var></sub> ≈ 1 退化为精准 Delta Rule。</div>
+    <div class="eq-note">展开验证：<var>S</var><sub><var>t</var></sub> = <var>α</var><sub><var>t</var></sub><var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub>(<var>v</var><sub><var>t</var></sub> − <var>α</var><sub><var>t</var></sub><var>S</var><sub><var>t</var>−1</sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub>)<sup>⊤</sup>。注意 <var>α</var><sub><var>t</var></sub> 必须乘在旧读出值上，这样当 ‖<var>k</var><sub><var>t</var></sub>‖ = 1 且 <var>β</var><sub><var>t</var></sub> = 1 时，无论 <var>α</var><sub><var>t</var></sub> 取多少，写入后立刻查询 <var>S</var><sub><var>t</var></sub><sup>⊤</sup><var>k</var><sub><var>t</var></sub> 依然<strong>严格等于 <var>v</var><sub><var>t</var></sub></strong>。话题切换时可令 <var>α</var><sub><var>t</var></sub> → 0，减小旧状态的影响。当 <var>α</var><sub><var>t</var></sub> ≈ 1 时，更新接近原始 Delta Rule。</div>
   </div>
 
-  <p>GDN 很快成为阿里 Qwen 新一代高效架构的核心底座。2025 年 9 月的 <strong>Qwen3-Next-80B-A3B</strong>（80B 总参数、仅 3B 激活，512 专家每次激活 10 + 1 共享专家）共 48 层、隐藏维度 2048，采用规整的 <strong>3:1</strong> 交替排布：<code>12 × (3 × (GDN → MoE) + 1 × (Gated Attention → MoE))</code>。其中 GDN 使用 32 个 V 头与 16 个 QK 头（<code>head_dim = 128</code>）——之所以给 V 配两倍于 QK 的头数，是因为多一组独立的 Value 槽位能以很小的额外参数直接把状态矩阵容量翻倍；穿插的 12 层 Gated Attention 使用 16 Q / 2 KV 头（<code>head_dim = 256</code>，仅对前 64 维施加 RoPE，并在输出端加入头级门控消除 Attention Sink），原生支持 <strong>262,144 (256K)</strong> 上下文并可扩展至约 <strong>1M (1,010,000)</strong>。2026 年 8 月的 <strong>Qwen3.8-Flash-Next</strong>（125B 总参数 MoE / 6B 激活，另配 51B 位于加速器外的 n-gram 嵌入表）继续沿用这一 3:1 GDN + 全局 Attention 骨干（并在继续预训练阶段将每 4 层中的 1 层全局 Attention 替换为 Qwen Sparse Attention, QSA）；其消融显示，GDN 混合架构在 9 项基准中有 8 项胜过纯 Full Attention，有 7 项胜过 SWA 混合架构。</p>
+  <p>Qwen 系列在部分模型中采用 GDN。2025 年 9 月的 <strong>Qwen3-Next-80B-A3B</strong>（80B 总参数、仅 3B 激活，512 专家每次激活 10 + 1 共享专家）共 48 层、隐藏维度 2048，采用规整的 <strong>3:1</strong> 交替排布：<code>12 × (3 × (GDN → MoE) + 1 × (Gated Attention → MoE))</code>。其中 GDN 使用 32 个 V 头与 16 个 QK 头（<code>head_dim = 128</code>）。增加独立的 Value 头可以扩大状态容量。穿插的 12 层 Gated Attention 使用 16 Q / 2 KV 头（<code>head_dim = 256</code>，仅对前 64 维施加 RoPE，并在输出端加入头级门控缓解 Attention Sink），原生支持 <strong>262,144 (256K)</strong> 上下文并可扩展至约 <strong>1M (1,010,000)</strong>。2026 年 8 月的 <strong>Qwen3.8-Flash-Next</strong>（125B 总参数 MoE / 6B 激活，另配 51B 位于加速器外的 n-gram 嵌入表）继续沿用这一 3:1 GDN + 全局 Attention 骨干（并在继续预训练阶段将每 4 层中的 1 层全局 Attention 替换为 Qwen Sparse Attention, QSA）；其消融显示，GDN 混合架构在 9 项基准中有 8 项胜过纯 Full Attention，有 7 项胜过 SWA 混合架构。</p>
 
   <h2 id="s3"><span class="sec-tag">24.3</span>Kimi Delta Attention (KDA)：更细粒度的通道门控</h2>
 
-  <p>GDN 已经很强了，但 2025 年 10 月的 <strong>Kimi Linear</strong>（<code>Kimi-Linear-48B-A3B</code>）指出了它还可以再进一步的地方：GDN 的遗忘门 <var>α</var><sub><var>t</var></sub> 是一个<strong>标量</strong>——同一个注意力头里全部 128 个通道必须以完全相同的速度一起遗忘。如果某些通道负责记录短期局部词法（该快速衰减），另一些通道负责记录长期全局实体或位置信息（该缓慢衰减），标量门控就会顾此失彼。</p>
+  <p>GDN 的单个标量门对所有通道使用相同的衰减率。短距离的词法特征可能需要较快更新，而跨段落的实体信息可能需要保留更久。Kimi Linear（2025）提出按通道控制衰减。</p>
 
   <p>于是 Kimi Linear 提出了 <strong>Kimi Delta Attention (KDA)</strong>，把标量 <var>α</var><sub><var>t</var></sub> 升级为按通道独立的向量 <var>α</var><sub><var>t</var></sub> ∈ [0, 1]<sup><var>d</var><sub><var>k</var></sub></sup>（即对角门控矩阵 Diag(<var>α</var><sub><var>t</var></sub>)）：</p>
 
@@ -178,10 +178,10 @@
     <div class="eq-note">其中 <var>q</var><sub><var>t</var></sub>, <var>k</var><sub><var>t</var></sub>, <var>v</var><sub><var>t</var></sub> 均先经过短因果卷积 <code>ShortConv</code> 与 <code>Swish</code> 激活，<var>q</var><sub><var>t</var></sub>, <var>k</var><sub><var>t</var></sub> 再做 <code>L2Norm</code>（<var>d</var><sub><var>k</var></sub> = <var>d</var><sub><var>v</var></sub> = 128）；通道衰减门 <var>α</var><sub><var>t</var></sub> 与输出端的 <code>Sigmoid</code> 门控均采用低秩投影以控制参数量（输出门控同时也有效缓解了 Attention Sink）。</div>
   </div>
 
-  <p>这里同样藏着一条与第 22 章遥相呼应的细粒度直觉：如果我们把 KDA 的通道级衰减 <var>α</var><sub><var>t</var></sub> 与 RoPE 做个类比，就会发现 RoPE 是靠<strong>固定频率</strong>的旋转角来区分远近位置（高频通道看近邻、低频通道看远距），而 KDA 则是靠<strong>输入相关的通道衰减率</strong>让模型自己决定哪些维度扮演“短距高频”、哪些维度扮演“长距低频”。另外，为什么 KDA 的 <var>q</var>, <var>k</var>, <var>v</var> 前面都要加一层极窄的 <code>ShortConv</code>（短因果卷积）？因为在单步递推里，相邻 2–4 个 Token 组成的固定搭配（如多词实体或代码关键字 <code>async def</code>）如果能先在局部窗口里混合成完整表征，再交给 Delta Rule 写入状态，就不需要白白消耗好几个宝贵的正交键槽位。</p>
+  <p>第 08 章的 RoPE 用不同的固定频率表示不同距离。KDA 则根据输入调整<strong>各通道的衰减率</strong>，让某些通道更多地保留近邻信息，另一些通道保留更久。KDA 还在 Q、K、V 上使用短因果卷积（<code>ShortConv</code>），先组合相邻 2–4 个 Token 的特征。例如，代码中的 <code>async def</code> 可以先形成局部表示，再由 Delta Rule 写入状态。</p>
 
-  <h3>为什么 KDA 能跑得比一般 DPLR 快一倍？</h3>
-  <p>从表达能力上看，KDA 属于广义的 <strong>Diagonal-Plus-Low-Rank (DPLR)</strong> 状态转移形式：<var>S</var><sub><var>t</var></sub> = (<var>D</var><sub><var>t</var></sub> − <var>a</var><sub><var>t</var></sub><var>b</var><sub><var>t</var></sub><sup>⊤</sup>)<var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>。一般的 DPLR 允许 <var>a</var><sub><var>t</var></sub> 和 <var>b</var><sub><var>t</var></sub> 各自独立，但在写 Chunkwise 并行 Kernel 时计算极其昂贵且难以充分利用半精度 Tensor Core。KDA 巧妙地把 <var>a</var><sub><var>t</var></sub> 与 <var>b</var><sub><var>t</var></sub> <strong>同时绑定到 <var>k</var><sub><var>t</var></sub></strong>（即 <var>a</var><sub><var>t</var></sub> = <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub>、<var>b</var><sub><var>t</var></sub> = Diag(<var>α</var><sub><var>t</var></sub>)<var>k</var><sub><var>t</var></sub>），配合 WY 表示的定制分块算法，直接将二级 Chunk 矩阵计算量从 4 项减半为 2 项，并额外省掉 3 次矩阵乘法——算子效率相比一般 DPLR 提升了约 <strong>100%（近 2×）</strong>！</p>
+  <h3>KDA 如何减少 DPLR 的分块计算量？</h3>
+  <p>从表达能力上看，KDA 属于广义的 <strong>Diagonal-Plus-Low-Rank (DPLR)</strong> 状态转移形式：<var>S</var><sub><var>t</var></sub> = (<var>D</var><sub><var>t</var></sub> − <var>a</var><sub><var>t</var></sub><var>b</var><sub><var>t</var></sub><sup>⊤</sup>)<var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>。一般的 DPLR 允许 <var>a</var><sub><var>t</var></sub> 和 <var>b</var><sub><var>t</var></sub> 各自独立，但在写 Chunkwise 并行 Kernel 时需要额外矩阵运算，较难充分利用半精度 Tensor Core。KDA 将 <var>a</var><sub><var>t</var></sub> 与 <var>b</var><sub><var>t</var></sub> <strong>同时绑定到 <var>k</var><sub><var>t</var></sub></strong>（即 <var>a</var><sub><var>t</var></sub> = <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub>、<var>b</var><sub><var>t</var></sub> = Diag(<var>α</var><sub><var>t</var></sub>)<var>k</var><sub><var>t</var></sub>），配合 WY 表示的定制分块算法，直接将二级 Chunk 矩阵计算量从 4 项减半为 2 项，并额外省掉 3 次矩阵乘法。在论文的测试配置下，算子效率比一般 DPLR 提高约 <strong>100%（近 2×）</strong>。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 860 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Additive vs GDN vs KDA 状态更新对比">
@@ -208,7 +208,7 @@
       <text x="430" y="70" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11.2" fill="#162425">α(I − β k k⊤)S + β k v⊤</text>
       <circle cx="342" cy="118" r="18" fill="#a64624"/>
       <text x="342" y="122" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">α</text>
-      <text x="342" y="149" text-anchor="middle" font-size="9.5" fill="#7c2f15">标量清屏</text>
+      <text x="342" y="149" text-anchor="middle" font-size="9.5" fill="#7c2f15">标量衰减</text>
       <text x="370" y="122" text-anchor="middle" font-size="13" fill="#162425">·</text>
       <rect x="380" y="88" width="76" height="60" rx="6" fill="#0f6b61"/>
       <text x="418" y="113" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">I − βkk⊤</text>
@@ -240,17 +240,17 @@
       <text x="710" y="180" text-anchor="middle" font-size="11.5" fill="#162425">短记忆通道快忘、长记忆通道慢忘</text>
       <text x="710" y="198" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f6b61">绑定 k 后比一般 DPLR 快约 100%</text>
     </svg>
-    <figcaption><strong>图 24.1</strong>　三代线性状态更新机制的演进：从只会叠加的 <var>S + kv</var><sup>⊤</sup>，到引入标量清屏门与单键改写的 GDN，再到为每个通道配备独立衰减率且保持特化 DPLR 高效性的 KDA。参考模块图：<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/Qwen4Exp_GDN.drawio.pdf" target="_blank" rel="noopener">Qwen3.8-Flash-Next GDN 模块图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 24.1　三种线性状态更新方式。</strong>基础线性注意力累加键值外积，GDN 使用标量衰减和按键修正，KDA 进一步允许各通道独立衰减。<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/Qwen4Exp_GDN.drawio.pdf" target="_blank" rel="noopener">Qwen3.8-Flash-Next GDN 模块图 PDF ↗</a></figcaption>
   </figure>
 
   <section class="widget" id="c24-demo1">
     <div class="widget-kicker">交互演示 · 24.1</div>
-    <h3>键值对覆盖沙盒（真实 4D 矩阵模拟）</h3>
-    <p class="widget-desc">在真实的 4×4 状态矩阵 <var>S</var> ∈ ℝ<sup>4×4</sup> 上依次写入消息（<code>201</code>, <code>302</code>, <code>405</code>, <code>周五</code> 对应 4 个正交基向量），实时对比四种更新规则用查询键 <var>q</var> 读回 <var>v̂</var> = <var>S</var><sup>⊤</sup><var>q</var> 的分解权重、余弦相似度与 L2 误差。试试切换“相关键”和调节 <var>α</var> / <var>β</var>！</p>
+    <h3>四种状态更新规则的读写对比</h3>
+    <p class="widget-desc">在 4×4 状态矩阵中依次写入记录。201、302、405 和周五分别对应四个正交基向量。改变键之间的相关性和 α、β，比较四种更新规则对同一个查询的输出。</p>
     <div class="widget-controls">
       <button type="button" class="btn-w is-active" id="c24-pre-1">预设：201→周五→302</button>
       <button type="button" class="btn-w" id="c24-pre-2">预设：教室 3 连改</button>
-      <button type="button" class="btn-w" id="c24-pre-3">预设：话题切换清屏</button>
+      <button type="button" class="btn-w" id="c24-pre-3">预设：切换话题</button>
       <button type="button" class="btn-w" id="c24-add-201">+ 教室→201</button>
       <button type="button" class="btn-w" id="c24-add-fri">+ 日期→周五</button>
       <button type="button" class="btn-w" id="c24-add-302">+ 教室→302</button>
@@ -273,7 +273,7 @@
       <div class="c24-log" id="c24-log"></div>
       <div class="c24-cards" id="c24-cards"></div>
     </div>
-    <p class="widget-note" id="c24-note">提示：正交键下，Delta Rule 与 GDN（β=1）能把旧值 201 精确清零，同时完全不伤及“日期→周五”；切换到“相关键 (cos=0.40)”即可观察真实高维空间里的轻微串扰。</p>
+    <p class="widget-note" id="c24-note">键正交、β = 1 时，Delta Rule 可以把教室从 201 更新到 302，同时保留日期。GDN 还会按 α 衰减历史状态。切换到“相关键（cos = 0.40）”，观察教室变化如何影响日期的读出。</p>
   </section>
 
   <div class="code-wrap">
@@ -298,20 +298,20 @@ def step_memory(S, q, k, v, alpha=0.9, beta=1.0, mode="gdn"):
     return S.T @ q, S</pre>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">24.4</span>Hybrid 混合架构成为新主流</h2>
+  <h2 id="s4"><span class="sec-tag">24.4</span>线性层与全局注意力层的组合</h2>
 
-  <p>有了 GDN 和 KDA 这样会精准改写的记忆矩阵，是不是就可以彻底告别 Softmax Attention 了？先看 Kimi Linear 的实证答案：<strong>3:1 层间混合（每 3 层 KDA 穿插 1 层全局 MLA）</strong>取得了质量与吞吐的最佳平衡。</p>
+  <p>状态更新改善后，精确检索仍然受状态容量的限制。在 Kimi Linear 的对照实验中，每 3 层 KDA 配 1 层全局 MLA，在质量和吞吐量之间取得了较好的平衡。</p>
 
-  <p>在 <strong>1.4T Token</strong> 的严格公平对比（相同参数量 <code>48B/3B</code>、256 专家激活 8 个含 1 共享专家、首层稠密、相同训练配方与数据）下，Kimi Linear 在短文通用、数学代码、RL 风格推理以及 128K 长上下文任务上<strong>全面追平甚至超越了纯 Full Attention (MLA) 与 GDN 混合基线</strong>——例如 128K 下在 RULER 拿到 <strong>84.3</strong>、在 RepoQA 拿到 <strong>68.5</strong>，Scaling Laws 计算效率提升约 <strong>1.16×</strong>；最终开源版本进一步训练至 <strong>5.7T Token</strong> 并支持 <strong>1M 上下文</strong>。在推理效率上，因为 75% 的层被替换成固定大小的 KDA 状态，它把长序列 KV Cache 削减了最高 <strong>75%</strong>，并在 1M 上下文下实现了最高 <strong>6×</strong> 的 Decode 吞吐提升。</p>
+  <p>在 <strong>1.4T Token</strong> 的对照实验（相同参数量 <code>48B/3B</code>、256 专家激活 8 个含 1 共享专家、首层稠密、相同训练配方与数据）下，Kimi Linear 在短文通用、数学代码、RL 风格推理以及 128K 长上下文任务上<strong>表现接近或超过全量 MLA 和 GDN 混合基线</strong>。例如，在 128K 下，RULER 得分为 <strong>84.3</strong>，RepoQA 得分为 <strong>68.5</strong>，Scaling Laws 计算效率提升约 <strong>1.16×</strong>；最终开源版本进一步训练至 <strong>5.7T Token</strong> 并支持 <strong>1M 上下文</strong>。在推理效率上，因为 75% 的层被替换成固定大小的 KDA 状态，它把长序列 KV Cache 削减了最高 <strong>75%</strong>，并在 1M 上下文下实现了最高 <strong>6×</strong> 的 Decode 吞吐提升。</p>
 
   <div class="callout paper">
-    <div class="callout-title">神来之笔：给全局 MLA 层用 NoPE（去掉位置编码）</div>
-    Kimi Linear 在那 25% 的全局 MLA 层里<strong>彻底去掉了 RoPE，改用 No Position Encoding (NoPE)</strong>！为什么？因为 KDA 的通道级衰减门 Diag(<var>α</var><sub><var>t</var></sub>) 与短卷积天然就能动态编码相对距离与近因偏置，已经完美充当了主干里的“位置编码器”。让全局 MLA 专注做“纯内容检索”，带来两大额外工程红利：<br>
-    1. MLA 不再需要为 RoPE 单独拆分一支带旋转位置的 <var>k</var><sub><var>R</var></sub>，推理时可以干净利落地等价折叠为极其高效的纯 <strong>Multi-Query Attention (MQA)</strong>；<br>
-    2. 省去了复杂的 RoPE 基频调整，超长上下文的外推能力反而更稳健！
+    <div class="callout-title">全局 MLA 层使用 NoPE 的原因</div>
+    Kimi Linear 在 25% 的全局 MLA 层中省去 RoPE，采用 No Position Encoding（NoPE）。KDA 的通道衰减和短卷积已经在隐藏状态中引入顺序信息，全局层可以据此进行内容匹配。这种设计还会影响推理实现。<br>
+    1. MLA 无需单独缓存旋转位置键 kᴿ，推理时可以用矩阵吸收改写成共享 KV 的 Multi-Query Attention（MQA）形式。<br>
+    2. 这些全局层不需要为上下文扩展单独调整 RoPE 基频。
   </div>
 
-  <p>为什么工业界不约而同地选择了<strong>层间混合（Inter-layer Hybrid）</strong>而非层内混合头（Intra-layer Hybrid）？原因很现实：在分布式训练与推理（Tensor Parallelism / Pipeline Parallelism / vLLM）中，不同头混在同一层里意味着两条截然不同的计算路径与通信边界；而把整层按规整的 <strong>3:1</strong> 交替堆叠，基础设施极其简洁、训练更稳，又能让 25% 的全局层兜底精确复制（例如一字不差背出 50 万字前的一段 SHA-256 哈希）。</p>
+  <p>层内混合头（Intra-layer Hybrid）要在同一层处理不同的计算路径和通信边界。按层交替（Inter-layer Hybrid）则便于复用现有的张量并行、流水线并行和推理内核。在 3∶1 的配置下，四分之一的全局层可以直接访问较远的原始位置，支持精确复制等任务。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -363,15 +363,15 @@ def step_memory(S, q, k, v, alpha=0.9, beta=1.0, mode="gdn"):
     <p class="widget-note" style="margin-top:6px;">* Qwen3.8-Flash-Next 另含 51B 存放于加速器外的 n-gram 嵌入表；其 25% 的全局层在继续预训练阶段进一步替换为 Qwen Sparse Attention (QSA)。</p>
   </div>
 
-  <p>注意到表格最后一行的小伏笔了吗？即便采用 3:1 Hybrid，剩下那 <strong>25%</strong> 的全局 Attention 层在百万 Token 场景下依然是 <var>O</var>(<var>N</var><sup>2</sup>) 计算与 <var>O</var>(<var>N</var>) KV Cache。如果你既不想把历史压进有损的固定状态，又不想每步扫描全部 100 万个 Token，能不能保留完整原文，只在需要时挑出最相关的 1%–5% 来细读？这就是下一章 <strong>Sparse Attention</strong> 要回答的问题。</p>
+  <p>在 3∶1 混合结构中，剩余 25% 的全局层仍有 O(N²) 的计算量和 O(N) 的缓存需求。若保留历史位置但每次只选取其中相关的 1%–5% 参与计算，能节省多少开销？下一章讨论<strong>Sparse Attention</strong>。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>Delta Rule</strong>：通过 <var>S</var><sub><var>t</var></sub> = (<var>I</var> − <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><sup>⊤</sup>)<var>S</var><sub><var>t</var>−1</sub> + <var>β</var><sub><var>t</var></sub><var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup> 先读旧值再写差值，等价于推理时对均方误差做一步在线 SGD；需配合 <code>L2Norm</code> 保稳定与 WY 表示实现 Chunkwise 并行。</li>
-      <li><strong>Gated DeltaNet (GDN)</strong>：加入标量遗忘门 <var>α</var><sub><var>t</var></sub>，先整体衰减清屏、再单键精准改写，成为 Qwen3-Next（80B-A3B，3:1）与 Qwen3.8-Flash-Next（125B-A6B，3:1）的核心线性层。</li>
-      <li><strong>Kimi Delta Attention (KDA)</strong>：将标量门升级为通道级对角门 Diag(<var>α</var><sub><var>t</var></sub>)，并将 DPLR 的低秩向量同时绑定到 <var>k</var><sub><var>t</var></sub>，比一般 DPLR 提速约 100%；在 Kimi-Linear-48B-A3B 上搭配 3:1 NoPE MLA，首次在公平对比中全面超越纯 MLA，省最高 75% KV Cache 并实现 1M 下最高 6× 解码吞吐。</li>
-      <li><strong>3:1 层间混合</strong>：线性层负责高效状态追踪与位置感，25% 的全局层兜底精确无损检索，两者优势互补且工程实现最简洁。</li>
+      <li><strong>Gated DeltaNet (GDN)</strong>：加入标量遗忘门 <var>α</var><sub><var>t</var></sub>，先衰减旧状态，再修正当前键对应的值，成为 Qwen3-Next（80B-A3B，3:1）与 Qwen3.8-Flash-Next（125B-A6B，3:1）的核心线性层。</li>
+      <li><strong>KDA</strong>用通道级对角门 Diag(αₜ) 控制衰减，将 DPLR 的低秩向量与键关联，减少分块计算。论文中的混合模型在 1M 长度下报告了最高 6 倍的 Decode 吞吐提升。</li>
+      <li><strong>3∶1 层间混合</strong>让多数层用固定大小的状态追踪历史，同时保留部分全局层用于远距离检索。</li>
     </ul>
   </section>
 
@@ -379,15 +379,15 @@ def step_memory(S, q, k, v, alpha=0.9, beta=1.0, mode="gdn"):
   <div class="quiz">
     <details>
       <summary>1. 在 GDN 中，为什么必须写成 <code>α_t (I − β_t k_t k_t⊤) S_{t-1} + β_t k_t v_t⊤</code>（先衰减再做 Delta Rule），而不是 <code>α_t S_{t-1} + β_t k_t (v_t − S_{t-1}⊤ k_t)⊤</code>？</summary>
-      <div class="q-ans">假设 <code>‖k_t‖ = 1</code> 且 <code>β_t = 1</code>（完全覆盖）。<br>• <strong>正确写法</strong>：写入后立刻用 <code>k_t</code> 查询得 <code>S_t⊤ k_t = α_t (1 − 1) S_{t-1}⊤ k_t + 1 · v_t = v_t</code>，旧值被彻底清零，精准覆写。<br>• <strong>错误写法</strong>：展开得 <code>S_t⊤ k_t = (α_t − 1) S_{t-1}⊤ k_t + v_t</code>。只要 <code>α_t &lt; 1</code>，不仅旧值没擦干净，还会倒扣出一份<strong>负的</strong>旧值残影！</div>
+      <div class="q-ans">假设 <code>‖k_t‖ = 1</code> 且 <code>β_t = 1</code>（完全覆盖）。<br>• <strong>正确写法</strong>：写入后立刻用 <code>k_t</code> 查询得 <code>S_t⊤ k_t = α_t (1 − 1) S_{t-1}⊤ k_t + 1 · v_t = v_t</code>，读出值等于新值。<br>• <strong>错误写法</strong>：展开得 <code>S_t⊤ k_t = (α_t − 1) S_{t-1}⊤ k_t + v_t</code>。只要 <code>α_t &lt; 1</code>，旧值的系数就是<strong>负数</strong>，读出结果仍受旧值影响。</div>
     </details>
     <details>
       <summary>2. 如果把 DeltaNet 的学习率 <var>β</var><sub><var>t</var></sub> 设为 2（且 ‖<var>k</var><sub><var>t</var></sub>‖ = 1），转移矩阵 <var>I − 2 k_t k_t⊤</var> 几何上是什么？它能用来做什么？</summary>
       <div class="q-ans">几何上它是一个标准的 <strong>Householder 镜像反射矩阵</strong>，特征值为 <code>−1</code>（沿 <code>k_t</code> 方向）和 <code>+1</code>（其余正交方向），依然保持数值稳定（谱半径为 1）。当 <code>β_t ∈ (1, 2]</code> 时，它可以翻转旧记忆的符号，这让 DeltaNet 甚至具备追踪状态机奇偶性（如 Parity 任务）的表达能力——而只能做正衰减 <code>α_t ∈ (0, 1)</code> 的 Mamba-2/SWA 很难做到这一点。</div>
     </details>
     <details>
-      <summary>3. 为什么 Kimi Linear 敢把全局 MLA 层的 RoPE 完全去掉（NoPE），却不会像纯 NoPE Transformer 那样丧失位置感？</summary>
-      <div class="q-ans">因为在 3:1 架构中，75% 的 KDA 层自带 <code>ShortConv</code> 与按通道独立的数据相关衰减门 <code>Diag(α_t)</code>，每一层都在根据距离和内容给历史打上不同频率的衰减印记，相当于把“位置编码与近因偏置”内化进了主干特征流。等特征传到 MLA 层时，隐状态里已经携带了丰富的顺序信息，MLA 只需专注做跨百万 Token 的无偏内容匹配，同时还能顺带在推理时无损折叠成纯 MQA。</div>
+      <summary>3. Kimi Linear 的全局 MLA 层省去 RoPE 后，模型还能从哪些计算中获得顺序信息？</summary>
+      <div class="q-ans">在 3∶1 的结构中，75% 的层使用 KDA。短卷积组合相邻 Token 的特征，通道级衰减门则让历史信息的权重随距离和输入变化。因此全局 MLA 的输入已经包含部分顺序信息，推理时还可以利用矩阵吸收复用低维表示。</div>
     </details>
   </div>
 
@@ -527,7 +527,7 @@ def step_memory(S, q, k, v, alpha=0.9, beta=1.0, mode="gdn"):
     } else {
       const chips = ops.map((op, i) => {
         const kn = op.key === 'room' ? '教室' : '日期';
-        const tag = op.reset ? ' [清屏]' : '';
+        const tag = op.reset ? ' [衰减旧状态]' : '';
         return `<span class="c24-chip ${op.key === 'date' ? 'is-date' : ''}">#${i + 1} ${kn}→${op.val}${tag}</span>`;
       }).join('<span>→</span>');
       logEl.innerHTML = `<strong>写入流：</strong>${chips}<span class="c24-truth">当前真值 ${qName} = ${expected || '未写入'}</span>`;
@@ -589,13 +589,13 @@ def step_memory(S, q, k, v, alpha=0.9, beta=1.0, mode="gdn"):
     if (ops.length === 0) {
       noteEl.textContent = '空矩阵状态：点击“预设”或任意“+”按钮开始写入。';
     } else if (activePreset === 3 && queryKey === 'date') {
-      noteEl.textContent = `注意对比 #3 与 #4：在“话题切换”时（前两步保持 α=0.95，第 3 步触发清屏 α=${alpha.toFixed(2)}），Delta Rule 因为只擦除了 k_教室 方向，把过时的“日期→周五”留在 ${results[2].out[3].toFixed(2)}；而 GDN 用清屏门把旧话题的“周五”压低到 ${results[3].out[3].toFixed(2)}！拖动 α 滑块可实时调节清屏力度。`;
+      noteEl.textContent = `比较第 3 和第 4 种更新方式。前两步 α=0.95，第 3 步 α=${alpha.toFixed(2)}。Delta Rule 只修正教室对应的方向，“周五”的读出值为 ${results[2].out[3].toFixed(2)}。GDN 同时衰减旧状态，读出值为 ${results[3].out[3].toFixed(2)}。调节 α 可比较两者的差异。`;
     } else if (correlated) {
-      noteEl.textContent = '相关键模式 (cos = 0.40)：因为 k_教室 与 k_日期 不再完全垂直，修改教室会在日期方向上投下少量串扰（紫色条表示反向负分量），这正是高维真实空间里为什么需要周期全局层兜底的原因。';
+      noteEl.textContent = '相关键模式下，k_教室 与 k_日期 的余弦相似度为 0.40。两键不正交，更新教室也会影响日期的读出值。紫色条表示负分量。周期性加入全局注意力层有助于缓解这类干扰。';
     } else if (queryKey === 'room' && expected) {
-      noteEl.textContent = `查询“教室”（真值 ${expected}）：简单累加把历史上写过的所有教室权重直接叠加；Delta Rule 与 GDN（β=${beta.toFixed(2)}）先读旧值再写差值，把过期教室精准擦除。`;
+      noteEl.textContent = `查询“教室”时，目标值为 ${expected}。简单累加保留各次写入的权重。Delta Rule 与 GDN（β=${beta.toFixed(2)}）先读出旧值，再按新旧值之差更新，减少旧记录对结果的影响。`;
     } else {
-      noteEl.textContent = `查询“日期”（真值 ${expected || '无'}）：注意“带衰减累加”与 GDN 在 α < 1 时会随时间平滑淡化未触碰的旧键，而 Delta Rule (α=1) 完整保留正交键。`;
+      noteEl.textContent = `查询“日期”（真值 ${expected || '无'}）。当 α < 1 时，带衰减的累加与 GDN 会逐步减弱未更新的旧记录。Delta Rule（α=1）保留与更新方向正交的记录。`;
     }
   }
 

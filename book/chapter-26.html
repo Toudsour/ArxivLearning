@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 26 章　极致 KV Cache 压缩：CSA、HCA 与跨层复用 · 从 GPT-2 到前沿 LLM</title>
+<title>第 26 章　KV Cache 压缩与跨层复用：CSA 和 HCA · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c26-chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; margin-bottom: 0.85rem; }
@@ -66,9 +66,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 05 篇 · 第 26 章</div>
-    <h1>极致 KV Cache 压缩：CSA、HCA 与跨层复用</h1>
-    <p class="lead-q"><strong>核心问题：</strong>哪怕只算 Top-k，100 万 Token 的 KV Cache 依然得存着占满显存——还能怎么压？</p>
-    <p class="ch-intro">上一章的 Sparse Attention 解决了“算得多”的问题，却没完全解决“存得多”的问题：所有 100 万个原始 Token 的 Key-Value Cache (KV Cache) 依然得躺在显存里等 Indexer 来挑。2026 年的 DeepSeek-V4 与 V4.1-Flash 沿着“条目大小 × 序列长度 × 层数”三个相乘维度同时下手——先合并相邻 Token，再让不同层直接共用同一份 KV 与 Top-k 索引，最后叠加 FP4 量化，把百万上下文的显存门槛打穿了一个数量级。</p>
+    <h1>KV Cache 压缩与跨层复用：CSA 和 HCA</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Top-k 检索减少了参与计算的位置。面对百万 Token 的上下文，如何进一步减少缓存占用？</p>
+    <p class="ch-intro">稀疏注意力减少了每个 Query 访问的位置，但索引器仍可能需要保留全部历史 KV。本章从单条记录的字节数、序列中的记录数和独立缓存的层数三个方面，分析 DeepSeek-V4 与 V4.1-Flash 如何组合序列压缩、跨层复用和 FP4 量化。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 12 章、第 22 章、第 25 章</b></span>
@@ -78,8 +78,8 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">26.1</span>DeepSeek-V4：CSA 与 HCA 的混合压缩</h2>
-  <p>回顾一个大模型常驻 High Bandwidth Memory (HBM) 的 KV Cache 体积，它等于三个因子的乘积：<strong>单条 KV 字节数 × 序列条目数 × 独立层数</strong>。Grouped-Query Attention (GQA) 与 Multi-Head Latent Attention (MLA) 把第一个因子压缩到了极致——在 DeepSeek-V3.2 上，每 Token 全局 KV 仍需 <strong>48,068 字节</strong>（61 层 × 788 字节），一条 1M（10<sup>6</sup>）Token 的请求仍要吃掉约 <strong>48 GB</strong> 显存。到了需要高并发、长周期记忆的 Agent 时代，光压第一个因子已经不够了。</p>
-  <p>2026 年 4 月发布的 <strong>DeepSeek-V4</strong>（包含 43 层、284B 总参 / 13B 激活的 <strong>V4-Flash</strong> 与 61 层、1.6T 总参 / 49B 激活的 <strong>V4-Pro</strong>）把刀挥向了<strong>第二个因子——序列维度</strong>。它设计了两种压缩注意力并交替排布：<strong>Compressed Sparse Attention (CSA)</strong> 与 <strong>Heavily Compressed Attention (HCA)</strong>。</p>
+  <p>对于各层配置相同的模型，常驻显存（HBM）的全局 KV Cache 大小等于<strong>单条 KV 的字节数 × 序列条目数 × 独立保存的层数</strong>。GQA 和 MLA 主要减少第一项。以 DeepSeek-V3.2 为例，每个 Token 仍需 61 × 788 = 48,068 字节，一条含 100 万 Token 的请求约需 48 GB。并发请求较多时，还需考虑另外两项。</p>
+  <p>2026 年 4 月发布的 <strong>DeepSeek-V4</strong> 通过压缩<strong>序列维度</strong>减少 KV 条目数。<strong>V4-Flash</strong> 有 43 层，总参数量为 284B，每个 Token 激活 13B。<strong>V4-Pro</strong> 有 61 层，总参数量为 1.6T，每个 Token 激活 49B。两种模型都交替使用 <strong>Compressed Sparse Attention（CSA）</strong>和 <strong>Heavily Compressed Attention（HCA）</strong>。</p>
 
   <h3 id="s1-csa">CSA：重叠门控压缩 + 稀疏检索</h3>
   <p>设输入隐藏状态为 <var>H</var> ∈ ℝ<sup><var>n</var>×<var>d</var></sup>，单头压缩维度为 <var>c</var> = 512。CSA 先用两组独立投影算出两条 KV 序列 <var>C<sup>a</sup></var>, <var>C<sup>b</sup></var> ∈ ℝ<sup><var>n</var>×<var>c</var></sup> 及对应的压缩权重打分 <var>Z<sup>a</sup></var>, <var>Z<sup>b</sup></var> ∈ ℝ<sup><var>n</var>×<var>c</var></sup>。生成第 <var>i</var> 条压缩条目 <var>C<sub>i</sub></var><sup>Comp</sup> ∈ ℝ<sup><var>c</var></sup> 时，它会同时观察当前块 <var>m</var> 个 Token（来自 <var>C<sup>a</sup></var>）与前一块 <var>m</var> 个 Token（来自 <var>C<sup>b</sup></var>），加上可学习位置偏置 <var>B<sup>a</sup></var>, <var>B<sup>b</sup></var> ∈ ℝ<sup><var>m</var>×<var>c</var></sup> 后沿这 2<var>m</var> 个位置做逐通道 Softmax 加权求和：</p>
@@ -87,19 +87,19 @@
     [<var>S</var><sup><var>a</var></sup>; <var>S</var><sup><var>b</var></sup>] = Softmax<sub>row</sub>([<var>Z</var><sup><var>a</var></sup><sub><var>mi</var>:<var>m</var>(<var>i</var>+1)−1</sub> + <var>B<sup>a</sup></var>; &nbsp;<var>Z</var><sup><var>b</var></sup><sub><var>m</var>(<var>i</var>−1):<var>mi</var>−1</sub> + <var>B<sup>b</sup></var>]),
     &emsp;&emsp;
     <var>C<sub>i</sub></var><sup>Comp</sup> = ∑ <var>S<sub>j</sub><sup>a</sup></var> ⊙ <var>C<sub>j</sub><sup>a</sup></var> + ∑ <var>S<sub>j</sub><sup>b</sup></var> ⊙ <var>C<sub>j</sub><sup>b</sup></var>
-    <span class="eq-note">虽然每条压缩条目融合了 2m 个原始 Token（缓解块边界语义撕裂），但滑动步长仍为 m，因此总 KV 条目数严格缩减为 n / m。</span>
+    <span class="eq-note">每条压缩记录融合相邻两块共 2m 个 Token 的信息，减少块边界处的信息损失。滑动步长仍为 m，因此 n 个 Token 可形成约 n / m 条 KV 记录。</span>
   </div>
   <p>随后，CSA 对压缩后的索引 Key <var>K</var><sup>IComp</sup> ∈ ℝ<sup>(<var>n</var>/<var>m</var>)×<var>c<sup>I</sup></var></sup>（<var>c<sup>I</sup></var>=128，<var>n<sub>h</sub><sup>I</sup></var>=64，且索引器注意力的 QK 乘法直接在 <strong>FP4</strong> 精度下执行）运行第 25 章的 Lightning Indexer，挑出 Top-<var>k</var> 条压缩条目。在 V4 中，CSA 压缩率统一取 <strong><var>m</var> = 4</strong>，V4-Flash 选 <strong><var>k</var> = 512</strong>（覆盖约 2,048 个原始 Token），V4-Pro 选 <strong><var>k</var> = 1,024</strong>。</p>
-  <p>核心注意力采用 <strong>共享 KV 的 Multi-Query Attention (MQA)</strong>：同一条压缩条目 <var>C<sub>s</sub></var><sup>Comp</sup> <strong>同时充当 Key 和 Value</strong>（相当于把 MLA 的 K/V 彻底合一，再省一半），并在前向末尾配以分组输出投影（Grouped Output Projection，V4-Flash 取 <var>g</var>=8、V4-Pro 取 <var>g</var>=16，<var>d<sub>g</sub></var>=1,024）以控制大头数拼接后的矩阵乘开销。</p>
+  <p>主注意力采用 <strong>Multi-Query Attention（MQA）</strong>，各 Query 头共享 KV。同一条压缩记录 <var>C<sub>s</sub></var><sup>Comp</sup> <strong>同时充当 Key 和 Value</strong>。与分别保存同维度的 K 和 V 相比，所需空间减半。前向计算的最后一步采用分组输出投影（Grouped Output Projection，V4-Flash 取 <var>g</var>=8、V4-Pro 取 <var>g</var>=16，<var>d<sub>g</sub></var>=1,024），以控制多头拼接后的矩阵乘法开销。</p>
 
   <div class="callout detail">
-    <div class="callout-title">精巧细节：K 与 V 合一时，如何消除绝对位置泄漏？</div>
-    CSA/HCA 对 Query 和压缩 KV 的最后 64 维施加了 Partial Rotary Position Embedding (RoPE)。由于这条 KV 同时也充当 <strong>Value</strong>，加权求和得到的输出 <var>o<sub>t,i</sub></var> 会意外沾染历史位置 <var>j</var> 的绝对旋转相位。DeepSeek-V4 的解法非常优雅：对每个输出 <var>o<sub>t,i</sub></var> 的最后 64 维再乘一次<strong>位置为 −<var>i</var> 的反向 RoPE</strong>，把绝对相位 <var>j</var> 变回相对距离 <var>j</var> − <var>i</var>！此外，核心注意力还加入了 Q/KV 独立 RMSNorm 与每头可学习的 Attention Sink 标量 <var>z′<sub>h</sub></var>（把 exp(<var>z′<sub>h</sub></var>) 直接加到 Softmax 分母上，允许注意力总权重小于 1 甚至趋近 0）。
+    <div class="callout-title">共享 K 和 V 后，如何处理旋转相位？</div>
+    CSA 和 HCA 在 Query 与压缩 KV 的最后 64 维应用 Partial RoPE。由于 KV 也用作 Value，输出会带有历史位置 j 的旋转相位。DeepSeek-V4 对位置 i 的输出在这 64 维上再做一次 −i 的旋转，将相位改为与 j − i 对应的相对相位。主注意力还对 Q 和 KV 分别做 RMSNorm，并向各头的 Softmax 分母加入可学习的 Sink 项 exp(z′ₕ)，使真实位置的权重之和可以小于 1。
   </div>
 
-  <h3 id="s1-hca">HCA 与局部滑窗：粗细互补，压到约 2%</h3>
-  <p><strong>HCA (Heavily Compressed Attention)</strong> 则走了更激进的压缩路线：不做重叠，直接把每 <strong><var>m′</var> = 128</strong> 个连续 Token 合并成 1 条 KV，然后<strong>不做稀疏筛选，直接全读</strong>。算一下就很直观：即便在 1M 上下文下，1M / 128 也不过约 7,812 条压缩条目，全读的算力与显存都微乎其微，却能为网络提供零漏检的全局低频视野。</p>
-  <p>不过，压缩带来一个天然的因果盲区：为了不偷看未来，当前 Token 只能看到“已经凑满 <var>m</var> 或 <var>m′</var> 个 Token 的完整历史块”，而看不到同一块内刚刚生成的前几个 Token。因此，DeepSeek-V4 在<strong>每一层 CSA 与 HCA 中都额外挂了一条 Sliding Window Attention (SWA) 局部支路</strong>，窗口大小 <strong><var>n</var><sub>win</sub> = 128</strong>，保留最近 128 个未压缩的原始 Token KV，并与压缩全局 KV 拼在一起做 Softmax。排布上，V4-Flash 前 2 层为纯 SWA，后 41 层 CSA/HCA 交替；V4-Pro 前 2 层为 HCA，后 59 层 CSA/HCA 交替。</p>
+  <h3 id="s1-hca">HCA 的全局压缩与滑动窗口的局部信息</h3>
+  <p><strong>HCA（Heavily Compressed Attention）</strong>把每 128 个连续 Token 合成一条 KV，各块之间不重叠。对于 100 万 Token，完整块约有 7,812 个。HCA 直接访问全部已完成的压缩块，省去稀疏筛选，但每个块保留的细节也更少。</p>
+  <p>为了满足因果约束，当前位置只能访问已经完成的压缩块。同一块中刚出现的几个 Token 还没有写入全局缓存。因此，DeepSeek-V4 的 CSA 和 HCA 层都保留一个宽度为 128 的滑动窗口，把局部原始 KV 和压缩后的全局 KV 合并计算 Softmax。V4-Flash 前两层为纯 SWA，后 41 层交替使用 CSA 与 HCA。V4-Pro 前两层为 HCA，后 59 层交替安排。</p>
   <p>再叠上混合精度存储——压缩 KV 的 64 维 RoPE 部分留 BF16（防相位误差），其余 448 维压到 FP8——在 1M 上下文下，DeepSeek-V4 系列的全局 KV Cache 相对同等深度的 <strong>BF16 GQA-8（<var>d<sub>h</sub></var>=128）</strong>基线被压到了<strong>约 2%</strong>（以 43 层 V4-Flash 为例：3,514 ÷ (43 × 4,096) ≈ <strong>1.995%</strong>）。</p>
 
   <figure class="svg-fig">
@@ -150,11 +150,11 @@
       <rect x="454" y="191" width="372" height="30" rx="5" fill="#a64624"/>
       <text x="640" y="210" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Shared-KV MQA（全部 n/128 重压缩 ∪ SWA 局部 128）+ Sink</text>
     </svg>
-    <figcaption>CSA 负责“高保真按需检索”，HCA 负责“低开销全局俯瞰”，二者共同挂载 <var>n</var><sub>win</sub>=128 的未压缩 SWA 局部支路。查看 DeepSeek-V4 原图：<a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/CSA.pdf" target="_blank" rel="noopener">CSA.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/HCA.pdf" target="_blank" rel="noopener">HCA.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/kv_cache.pdf" target="_blank" rel="noopener">kv_cache.pdf ↗</a></figcaption>
+    <figcaption>CSA 在较细的压缩粒度上检索候选，HCA 读取压缩程度更高的全部历史块。两者都通过宽度为 128 的 SWA 分支保留近期细节。<a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/CSA.pdf" target="_blank" rel="noopener">CSA.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/HCA.pdf" target="_blank" rel="noopener">HCA.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/kv_cache.pdf" target="_blank" rel="noopener">kv_cache.pdf ↗</a></figcaption>
   </figure>
 
-  <h2 id="s2"><span class="sec-tag">26.2</span>跨层复用思想：CLA 与 IndexCache</h2>
-  <p>条目大小压了、序列长度也压了，现在只剩第三个乘数——<strong>层数</strong>。在标准 40–80 层的 Transformer 中，每一层都会老老实实保存自己独立的一份 KV Cache；但大量可视化研究表明，相邻几层关注的往往是高度重合的历史位置，KV 语义也高度相似。由此催生了两条经典的跨层复用路线：</p>
+  <h2 id="s2"><span class="sec-tag">26.2</span>跨层复用 KV 与索引</h2>
+  <p>即使每层保存的条目已经很少，40–80 层各自保留一份缓存仍有相当的开销。相邻层有时会关注重叠的历史位置，KV 表示也可能相近。这给跨层复用提供了两个选择。</p>
   <div class="tbl-wrap">
     <table class="book-tbl">
       <thead>
@@ -185,32 +185,32 @@
           <td><strong>CSA2</strong> (DeepSeek-V4.1-Flash, 2026)</td>
           <td>按模式静态复用</td>
           <td>按模式解耦复用</td>
-          <td>同时砍掉 <strong>HBM 显存 + 索引算力</strong></td>
+          <td>降低缓存需求与索引计算量</td>
           <td>需静态排布模式并做跨层状态管理</td>
         </tr>
       </tbody>
     </table>
   </div>
-  <p>简单来说，CLA 省的是<strong>显存</strong>，IndexCache 省的是<strong>索引算力</strong>。如果像早期的全网共享路由那样让所有层一刀切共用同一份 KV 与索引，模型表达力又会掉点。真正的突破在于<strong>把“复用 KV”与“复用索引”解耦</strong>——这正是 CSA2 的出发点。与此同时，DeepSeek-V4.1-Flash 还借鉴 YOCO 引入了 <strong>Causal Encoder-Decoder (CED)</strong>：把 40 层对半拆成 20 层 Causal Encoder 与 20 层 Decoder，Decoder 的全局 KV 不再由各层隐藏状态算出，而是直接从 Encoder 最后一层 <var>H</var><sub>20</sub> 投影生成。这样在 Prefill 阶段，绝大多数 Prompt Token 只需跑完前 20 层即可，把 Prefill 计算量砍掉将近一半（Prefill 仅激活 8B 参数，Decode 激活 16B 参数）。</p>
+  <p>CLA 复用 KV，主要减少存储。IndexCache 复用候选索引，主要减少打分开销。CSA2 允许分别决定哪些层复用 KV、哪些层重新选择候选。DeepSeek-V4.1-Flash 还借鉴 YOCO 的设计，使用<strong>因果编解码结构（CED）</strong>。40 层分成 20 层 Encoder 和 20 层 Decoder，Decoder 的全局 KV 来自第 20 层的输出 H₂₀。Prefill 时大部分 Prompt Token 只需经过前 20 层，激活参数约为 8B，Decode 时约为 16B。</p>
 
   <h2 id="s3"><span class="sec-tag">26.3</span>DeepSeek-V4.1-Flash 的 CSA2：Full / Reindex / Reuse</h2>
-  <p>2026 年 9 月发布的 <strong>DeepSeek-V4.1-Flash</strong>（552B 主干参数 + 196B Engram 条件记忆，40 层，<var>d</var>=5,120，支持 1M 原生多模态上下文）彻底取消了 HCA，全网改用单一的 <strong>Compressed Sparse Attention 2 (CSA2)</strong>，并顺手做了两处简化：压缩时<strong>去掉 2<var>m</var> 重叠与位置偏置</strong>；索引 Key 不再走独立压缩支路，而是直接从主 KV 线性投影出来。</p>
+  <p>DeepSeek-V4.1-Flash（2026 年 9 月）包含 552B 主干参数和 196B Engram 条件记忆，隐藏维度为 5,120，支持 1M 多模态上下文。它采用 Compressed Sparse Attention 2（CSA2）替代原来的 CSA/HCA 交替方案。压缩时去掉 2m 重叠和位置偏置，索引 Key 由主 KV 直接线性投影得到。</p>
   <p>CSA2 把每一层静态分配为三种工作模式（注意：<strong>无论哪种模式，每一层都始终计算自己独立的 Main Q 与 <var>n</var><sub>win</sub>=128 的本地 SWA KV</strong>）：</p>
   <ul>
-    <li><strong>Full Mode（全量层）</strong>：计算本层新的 Main KV，投影出 Indexer K，并运行索引器选出新的 Top-k 索引。它是上游 KV 的“生产源头”。</li>
-    <li><strong>Reindex Mode（重索引层）</strong>：直接指针复用最近一个 Full 层的 Main KV 与 Indexer K，<strong>只用自己的 Indexer Q 重新打分</strong>，挑出更符合当前层语义的新 Top-k 索引。不增显存，却允许各层“换个角度看同一份历史”。</li>
-    <li><strong>Reuse Mode（全复用层）</strong>：连最近一次的 Main KV 和 Top-k 索引<strong>一并沿用</strong>，完全跳过索引器计算！在高度融合的推理实现中，每一层 Reuse Mode 在 Prefill 仅需 <strong>15 个 CUDA 算子</strong>，Decode 仅需 <strong>11 个算子</strong>。</li>
+    <li><strong>Full 层</strong>计算新的 Main KV，投影出 Indexer K，再运行索引器选出 Top-k。后续层可以复用这份缓存。</li>
+    <li><strong>Reindex 层</strong>复用最近一个 Full 层的 Main KV 和 Indexer K，用本层的 Indexer Q 重新选择候选。它可以改变访问的位置，无需新增全局 KV。</li>
+    <li><strong>Reuse 层</strong>同时沿用 Main KV 与最近一次生成的 Top-k 索引，跳过索引器。在报告的融合实现中，这类层的 Prefill 使用 15 个 CUDA 算子，Decode 使用 11 个。</li>
   </ul>
-  <p>在 DeepSeek-V4.1-Flash 的真实 40 层网络中（<var>n<sub>h</sub></var>=64，<var>c</var>=512，<var>n<sub>h</sub><sup>I</sup></var>=32，<var>c<sup>I</sup></var>=128，<var>k</var>=512），三种模式的精确排布堪称精打细算：</p>
+  <p>DeepSeek-V4.1-Flash 的网络共 40 层（<var>n<sub>h</sub></var>=64，<var>c</var>=512，<var>n<sub>h</sub><sup>I</sup></var>=32，<var>c<sup>I</sup></var>=128，<var>k</var>=512）。三种模式在各层的分布如下。</p>
   <ul>
     <li><strong>Encoder（L1–L20）</strong>：L1–L2 为纯 SWA；L3–L20 采用压缩率 <strong><var>m</var> = 2</strong>，分为 3 组，每组 6 层 <code>[Full, Reuse×5]</code> → 整个 Encoder 只有 <strong>3 个 Full 层</strong>。</li>
-    <li><strong>Decoder（L21–L40）</strong>：采用压缩率 <strong><var>m</var> = 1</strong>（不压序列，保住精读精度！），分为 5 组，每组 4 层：第 1 组 <code>[Full, Reuse×3]</code>（由 <var>H</var><sub>20</sub> 投影生成全局 KV），其余 4 组均为 <code>[Reindex, Reuse×3]</code> → 整个 Decoder 只有 <strong>1 个 Full 层</strong> + <strong>4 个 Reindex 层</strong>。</li>
+    <li><strong>Decoder（L21–L40）</strong>：采用压缩率 <strong><var>m</var> = 1</strong>（保留原始序列粒度），分为 5 组，每组 4 层：第 1 组 <code>[Full, Reuse×3]</code>（由 <var>H</var><sub>20</sub> 投影生成全局 KV），其余 4 组均为 <code>[Reindex, Reuse×3]</code> → 整个 Decoder 只有 <strong>1 个 Full 层</strong> + <strong>4 个 Reindex 层</strong>。</li>
   </ul>
-  <p>放眼整整 40 层，真正往 HBM 里写全局 KV 的只有 <strong>4 个 Full 层</strong>，其余 34 层全部是零额外 KV 显存的指针复用！更妙的是，在 Decoder 的后训练阶段，团队还叠加了 <strong>Hierarchical Sparse Indexer（分层稀疏索引器）</strong>：L21（Decoder 唯一 Full 层）扫完整个历史后，顺手按块最大分选出最多 <strong>2,048 块 × 8 位置 = 16,384 个候选位置</strong>；后续的 L25、L29、L33、L37 四个 Reindex 层只需在这 16,384 个固定候选中重挑 Top-512，把更深层索引器的单步开销从 <var>O</var>(<var>L</var>) 彻底压成了 <strong><var>O</var>(1)</strong>！</p>
+  <p>40 层中有 2 个纯 SWA 层，4 个 Full 层写入全局 KV，其余 34 层复用已有全局 KV。Decoder 在后训练阶段还引入了<strong>分层稀疏索引器（Hierarchical Sparse Indexer）</strong>。L21 扫描完整历史后，按块最大分数保留最多 2,048 块，每块 8 个位置，共 16,384 个候选。L25、L29、L33、L37 只在候选集中重新选择 Top-512。候选上限固定后，这四层的单步打分开销相对序列长度可视为 O(1)。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/decode_flops_curves.png" alt="DeepSeek 四代模型单 Token Decode FLOPs 随上下文长度从 4K 到 1024K 的变化曲线" loading="lazy">
-    <figcaption>DeepSeek 各代模型单 Token Decode FLOPs（按精度加权：BF16=1、FP8=0.5、FP4=0.25，纵轴对数坐标）。当上下文从 4K 暴涨 256 倍至 1M（1024K）时，DeepSeek-V4.1-Flash 的单 Token Decode FLOPs 仅增加约 <strong>1/4</strong>，几乎拉成一条水平线。查看 CSA2 与分层索引器原图：<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_csa2.pdf" target="_blank" rel="noopener">arch_csa2.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_hsi.pdf" target="_blank" rel="noopener">arch_hsi.pdf ↗</a></figcaption>
+    <figcaption><strong>DeepSeek 各代模型单个 Token 的 Decode FLOPs。</strong>纵轴为对数刻度，精度权重分别取 BF16 = 1、FP8 = 0.5、FP4 = 0.25。当上下文从 4K 增至 1M（1024K）时，DeepSeek-V4.1-Flash 的加权计算量增加约四分之一。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_csa2.pdf" target="_blank" rel="noopener">arch_csa2.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_hsi.pdf" target="_blank" rel="noopener">arch_hsi.pdf ↗</a></figcaption>
   </figure>
 
   <section class="widget" id="c26-demo1">
@@ -256,22 +256,22 @@
     <p class="widget-note" id="c26-mem-note"></p>
   </section>
 
-  <h2 id="s4"><span class="sec-tag">26.4</span>叠加 FP4 KV Cache 与 SWA Bounded Replay：压到 890 字节</h2>
-  <p>有了 CSA2 把 40 层砍成 4 个 Full 层，DeepSeek-V4.1-Flash 在后训练阶段通过 Quantization-Aware Training (QAT) 补上了最后一块拼图——<strong>FP4 主 KV Cache</strong>。不同于需要原生 FP4 Tensor Core 矩阵乘的权重加速，主 KV Cache 在核心注意力前会<strong>先反量化再计算</strong>，目的是纯粹节省存储与搬运带宽，从而兼容更多硬件平台。</p>
-  <p>格式上，主 KV 采用 <strong>E2M1（4-bit）+ 每 16 通道 1 个 E4M3 缩放因子</strong>（类似 NVFP4，但省去了第二级全局缩放因子）。为什么敢省？因为 E2M1 × E4M3 的最大可表示幅值高达 448 × 6 = <strong>2,688</strong>；而在 V4.1-Flash 中，512 维 KV 经 RMSNorm（最大权重约 1）后 L2 范数不超过 √512 ≈ <strong>22.6</strong>，且 RoPE 是正交旋转、严格保范数（训练中实测最大绝对值仅约 10），动态范围绰绰有余！团队在 <strong>RoPE 之后</strong>直接统一量化 RoPE 与非 RoPE 维度，避免 Decode 时额外旋转开销。索引 Key 沿用 OCP 标准的 <strong>MXFP4</strong>（E2M1 + 每 32 通道 1 个 8-bit 缩放因子）；而对量化更敏感的 <strong>SWA 局部 KV 仍保留 FP8</strong>。</p>
+  <h2 id="s4"><span class="sec-tag">26.4</span>FP4 KV Cache 与 SWA Bounded Replay</h2>
+  <p>DeepSeek-V4.1-Flash 只在 4 个 Full 层独立保存全局 KV，并在后训练阶段通过量化感知训练（QAT）将主 KV 和索引 Key 压缩为 FP4。执行主注意力前会先反量化，因此这种做法主要节省缓存空间和读取带宽，也能用于不支持原生 FP4 矩阵乘法的硬件。</p>
+  <p>主 KV 使用 E2M1，每 16 个通道配一个 E4M3 缩放因子。两者组合的最大幅值为 448 × 6 = 2,688。对 512 维 KV，若 RMSNorm 的权重幅度约为 1，归一化后的 L2 范数约为 √512 ≈ 22.6。RoPE 保持范数，训练中观察到的最大绝对值约为 10，因此该设计省去了第二级全局缩放因子。主 KV 在 RoPE 后统一量化。索引 Key 采用 MXFP4，每 32 个通道使用一个 8 位缩放因子，SWA 局部 KV 则保留 FP8。</p>
 
   <div class="callout detail">
-    <div class="callout-title">严丝合缝的算术：890 bytes/token 是怎么一字节一字节算出来的？</div>
+    <div class="callout-title">每个 Token 的 890 字节如何计算？</div>
     <strong>① 计算每 Token 需要存储的独立全局 KV 条目数：</strong>
     <br>• Encoder 有 3 个 Full 层，压缩率 <code>m = 2</code> → <code>3 / 2 = 1.5</code> 条/Token。
     <br>• Decoder 有 1 个 Full 层，压缩率 <code>m = 1</code> → <code>1 / 1 = 1.0</code> 条/Token。
-    <br>• 全网 40 层合计仅需 <code>1.5 + 1.0 = <strong>2.5 条/Token</strong></code>！
+    <br>• 全网 40 层合计仅需 <code>1.5 + 1.0 = <strong>2.5 条/Token</strong></code>。
     <br><strong>② 计算单条全局 KV 条目的精确字节数：</strong>
     <br>• 主 KV（512 维，E2M1 + 每 16 维 1B E4M3 scale）：<code>512 × 0.5 + (512 / 16) × 1 = 256 + 32 = <strong>288 B</strong></code>。
     <br>• 索引 K（128 维，MXFP4：E2M1 + 每 32 维 1B E8M0 scale）：<code>128 × 0.5 + (128 / 32) × 1 = 64 + 4 = <strong>68 B</strong></code>。
     <br>• 单条合计：<code>288 + 68 = <strong>356 B/条</strong></code>。
-    <br><strong>③ 相乘：</strong><code>2.5 × 356 = <strong>890 B/tok</strong></code>！
-    <br>按十进制 1M（10<sup>6</sup>）Token 计：<strong>890 MB ≈ 848.8 MiB</strong>；按二进制 1M（2<sup>20</sup> = 1,048,576）Token 计：<strong>890 MiB ≈ 933.2 MB</strong>。哪怕扣除权重后单卡只剩 40 GB 给 KV 池，也能同时稳稳扛住四十多路 1M 并发请求！
+    <br><strong>③ 相乘：</strong><code>2.5 × 356 = <strong>890 B/tok</strong></code>。
+    100 万个 Token 的全局 KV 约占 890 MB（848.8 MiB）。若按 2²⁰ 个 Token 计算，则为 890 MiB（约 933.2 MB）。假设单卡有 40 GB 可分配给全局 KV，按前一种口径可容纳约 44 份缓存。实际并发还受局部状态、工作空间和调度策略限制。
   </div>
 
   <figure class="paper-fig">
@@ -279,21 +279,21 @@
     <figcaption>DeepSeek 四代模型每 Token 常驻 HBM 的全局 KV Cache 字节数演进：从 2023 年底 DeepSeek-V1（95 层 BF16 GQA-8）的 389,120 B，经 V3.2（48,068 B，缩小 8.1×）与 V4-Flash（3,514 B，再缩 13.7×），一路压到 2026 年 9 月 V4.1-Flash 的 890 B（再缩 3.9×，累计缩小约 437×）。</figcaption>
   </figure>
 
-  <h3 id="s4-replay">把“HBM 运行时 KV”与“SSD 持久化 KV”分开算：SWA Bounded Replay</h3>
-  <p>看到 890 B/tok 先别急着欢呼——在生产级 Prefix Caching（前缀缓存）里，KV Cache 其实有<strong>两本完全不同的账</strong>：</p>
+  <h3 id="s4-replay">HBM 运行时缓存与 SSD 持久化缓存</h3>
+  <p>890 B/Token 描述的是常驻 HBM 的全局 KV。设计前缀缓存（Prefix Caching）时，还要考虑请求结束后需要持久化哪些数据。</p>
   <ol>
-    <li><strong>运行时 KV（常驻 HBM）</strong>：由“随序列长度 <var>L</var> 线性增长的全局 KV”和“固定长度 <var>n</var><sub>win</sub>=128 的 SWA 局部 KV（加上未凑满压缩块的尾部缓冲）”组成。长上下文下 SWA 仅占几 MB，全局 KV 是绝对大头。</li>
-    <li><strong>持久化 KV（常驻 SSD / 主机内存）</strong>：为了在多轮对话中命中任意前缀位置，DeepSeek-V4 发现如果把每一层未压缩的 SWA KV 逐 Token 全存到磁盘，其总体积竟然是压缩后 CSA/HCA 全局 KV 的<strong>约 8 倍</strong>！而如果干脆不存 SWA，由于每层 SWA 依赖前一层最近 <var>n</var><sub>win</sub> 个 Token，想要<strong>数学精确地</strong>恢复 <var>L</var> 层的 SWA 状态，就必须重放最后 <strong><var>L</var> × <var>n</var><sub>win</sub></strong> 个 Token（40 × 128 = 5,120 Token）。</li>
+    <li><strong>运行时缓存。</strong>全局 KV 随序列长度 L 线性增长。每条活跃请求的局部状态包括最近 128 个 Token 的 SWA 缓存和未完成的压缩块，大小有固定上限。</li>
+    <li><strong>持久化缓存。</strong>若要求任意前缀均可直接恢复，就需要在 SSD 或主机内存中保存每个位置的局部 KV。DeepSeek-V4 的估算中，这部分约为压缩全局 KV 的 8 倍。若不保存局部 KV，又要求精确恢复 L 层 SWA 的状态，可能需要重放末尾 L × n<sub>win</sub> 个 Token。40 层、窗口为 128 时对应 5,120 个 Token。</li>
   </ol>
-  <p>DeepSeek-V4.1-Flash 给出了一个极其务实的部署招数——<strong>SWA Bounded Replay（有界重放）</strong>：实证表明 SWA 的实际有效感受野远小于理论的 <var>L</var> × <var>n</var><sub>win</sub>，因此在前缀缓存命中却缺失 SWA 时，<strong>只重放最后 <var>n</var><sub>win</sub> = 128 个 Token</strong> 即可近似重建全部层的 SWA 状态（精度损失微乎其微，Encoder 与 Decoder 路径均适用；Decoder 路径还借此把 Prefill 尾部前向严格截断在 128 Token 内，保住了 CED 的算力减半）。彻底把 SWA KV 踢出 SSD 后，V4.1-Flash 的<strong>持久化 KV 占用进一步降为 DeepSeek-V4-Flash 的约 1/8</strong>。</p>
+  <p>DeepSeek-V4.1-Flash 采用 <strong>SWA Bounded Replay（有界重放）</strong>。由于实测有效感受野小于理论上限，命中前缀但缺少局部 KV 时，只重放末尾 128 个 Token，近似恢复各层 SWA 状态。这也限制了 Decoder 在 Prefill 末尾需要执行的计算。报告中，省去 SWA 的持久化后，V4.1-Flash 的持久化 KV 约为 V4-Flash 的 1/8。</p>
 
   <div class="callout warn">
-    <div class="callout-title">避坑指南：核算长上下文内存时，三项绝对不能混为一谈</div>
-    评估任何混合/压缩架构时，务必分别列出：① <strong>常驻 HBM 全局 KV</strong>（随 <var>L</var> 增长，如 890 B/tok）；② <strong>常数级运行时状态</strong>（SWA 滑窗 <var>n</var><sub>win</sub> + 未凑满 <var>m</var> 的尾部未压缩缓冲，不随 <var>L</var> 增长，但在超高并发短请求下会累加）；③ <strong>SSD 持久化 Prefix Cache</strong>（取决于是否持久化 SWA 或像 V4.1-Flash 那样用有界重放换空间）。把这三者揉成一个“平均每 Token 字节数”往往会严重误导集群采购与缓存命中策略。
+    <div class="callout-title">估算缓存容量时如何区分三类开销？</div>
+    分别列出随序列长度增长的全局 KV、每条活跃请求的局部窗口和未完成块，以及 SSD 上的持久化前缀缓存。长请求需要重点核算全局 KV，短请求并发较高时还要累计每条请求的固定开销。持久化容量则取决于系统是否允许重放部分计算。
   </div>
 
-  <h2 id="s5"><span class="sec-tag">第 05 篇收官</span>长上下文方案决策矩阵</h2>
-  <p>至此，我们走完了第 05 篇《打破二次方：长上下文与非传统注意力》的全部旅程——从最朴素的截断滑窗，到线性化与 SSM 状态压缩，再到 Delta Rule 擦旧写新、Sparse Attention 两阶段检索，直至 CSA2 + FP4 的三维极限压缩。没有哪一种方案在所有维度都完胜；下面这张决策矩阵汇总了六大主流路线的核心取舍，可作为架构选型与系统设计的速查表：</p>
+  <h2 id="s5"><span class="sec-tag">第 05 篇收官</span>第 05 篇长上下文方案对比</h2>
+  <p>第 22–26 章依次讨论了滑动窗口、线性状态与 SSM、Delta Rule、稀疏检索和跨层缓存复用。下表从计算复杂度、状态大小、检索需求和实现条件等方面比较六种方案。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -313,21 +313,21 @@
           <td><var>O</var>(<var>Lw</var>) / <var>O</var>(<var>w</var>)</td>
           <td>常数 <var>O</var>(<var>w</var>)</td>
           <td>弱（超出窗口即遗忘）</td>
-          <td>极高</td>
-          <td>极高；适合短程局部特征提取，现多作混合架构底座</td>
+          <td>较高</td>
+          <td>较高，适合局部特征提取，也可用于混合架构</td>
         </tr>
         <tr>
           <td><strong>Hybrid SWA + Full</strong><br><small>Gemma / 交错全注意力</small></td>
           <td><var>O</var>(<var>αL</var><sup>2</sup>) / <var>O</var>(<var>αL</var>)</td>
           <td>线性，缩减为 <var>α</var> 倍</td>
-          <td>强（靠全注意力层兜底）</td>
-          <td>极高</td>
-          <td>极高（复用标准 FlashAttention）；适合 32K–256K 稳健部署</td>
+          <td>强（由全注意力层支持）</td>
+          <td>较高</td>
+          <td>较高，可复用 FlashAttention，适合 32K–256K 上下文</td>
         </tr>
         <tr>
           <td><strong>SSM / Linear Attn</strong><br><small>Mamba-2 / GLA</small></td>
           <td><var>O</var>(<var>L</var>) / <var>O</var>(1)</td>
-          <td>极小常数（矩阵状态）</td>
+          <td>固定大小的矩阵状态</td>
           <td>较弱（固定状态易串扰）</td>
           <td>高（Chunkwise）</td>
           <td>高（需定制 SSD/分块内核）；适合极长流式建模与高吞吐解码</td>
@@ -344,14 +344,14 @@
           <td><strong>Sparse Attention</strong><br><small>DSA / MSA / QSA</small></td>
           <td>主 <var>O</var>(<var>Lk</var>) + 索引 <var>O</var>(<var>L</var><sup>2</sup>/<var>r</var>)</td>
           <td>仍存全量原始 KV（<var>O</var>(<var>L</var>)）</td>
-          <td>极强（依赖 Indexer 召回）</td>
+          <td>取决于索引器召回率</td>
           <td>高（需 KL 对齐）</td>
           <td>中（需定制稀疏与排序内核）；适合 128K–1M 从稠密平滑升级</td>
         </tr>
         <tr>
           <td><strong>CSA2 + FP4 (+ CED)</strong><br><small>DeepSeek-V4.1-Flash</small></td>
           <td>近常数 Decode；<br>Prefill 减半</td>
-          <td>极低线性（<strong>890 B/tok</strong>）<br>+ 常数 SWA</td>
+          <td>线性（890 B/tok）及固定窗口</td>
           <td>强（Decoder 留 <var>m</var>=1）</td>
           <td>高（原生稀疏训练）</td>
           <td>中（需跨层共享与反量化内核）；百万上下文高并发 Agent 利器</td>
@@ -360,7 +360,7 @@
     </table>
   </div>
 
-  <p>到这里，我们已经把一个现代大语言模型 Base Model 的核心骨架——从最底层的 Attention、MoE，到撑起百万上下文的各类长序列引擎——全部拆解完毕。但预训练刚结束的 Base Model 还像一个博览群书却不懂对话规矩的续写机器。从下一篇（第 06 篇，第 27 章）开始，我们将进入 <strong>Post-Training 与偏好对齐</strong>的世界，看如何通过 SFT、LoRA、RLHF/PPO 与 DPO 把它驯化成真正听话、可靠的助手。</p>
+  <p>前五篇介绍了基础模型的架构、预训练和长序列计算。模型能根据长文预测后续文本，还需要学习如何遵循用户指令。第 06 篇从第 27 章开始，介绍 SFT、LoRA、RLHF、PPO 和 DPO 如何用于任务适配与偏好对齐。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
@@ -368,7 +368,7 @@
       <li>KV Cache 压缩可沿<strong>条目大小 × 序列长度 × 层数</strong>三个相乘维度同步推进：GQA/MLA 与 FP4 压第一维，CSA/HCA 压第二维，CSA2 跨层复用压第三维。</li>
       <li>DeepSeek-V4 将轻压缩检索的 <strong>CSA</strong>（<var>m</var>=4，Top-k）与重压缩全读的 <strong>HCA</strong>（<var>m′</var>=128，稠密）交替排布，每层补一条 <var>n</var><sub>win</sub>=128 的未压缩 SWA 支路，并借助反向 RoPE 解决 Shared-KV MQA 的绝对位置泄漏，1M 下将 KV 相对 BF16 GQA-8 压至约 2%。</li>
       <li>DeepSeek-V4.1-Flash 的 <strong>CSA2</strong> 解耦了 KV 复用与索引复用，将层静态分为 <strong>Full / Reindex / Reuse</strong> 三种模式（全网 40 层仅 4 个 Full 层，共 2.5 条/Token），再在 Decoder 叠加分层稀疏索引器，使 4K→1M 跨度下 Decode FLOPs 仅增约 1/4。</li>
-      <li>叠加后训练 QAT 的 <strong>FP4 主 KV</strong>（E2M1 + 每 16 通道 E4M3 scale，288 B）与 MXFP4 索引 K（68 B），全局常驻 HBM KV 精确落在 <code>2.5 × 356 = 890 B/tok</code>（约 V4-Flash 的 1/4）；配合 <strong>SWA Bounded Replay</strong> 仅重放 128 Token 免去磁盘持久化 SWA，SSD 持久化 KV 进一步降为 V4-Flash 的约 1/8。</li>
+      <li>经量化感知训练（QAT）后，<strong>FP4 主 KV</strong> 占 288 B（E2M1，每 16 个通道共享一个 E4M3 scale），MXFP4 索引 K 占 68 B。全局 KV 在 HBM 中占用 <code>2.5 × 356 = 890 B/tok</code>，约为 V4-Flash 的 1/4。<strong>SWA Bounded Replay</strong> 通过重放 128 个 Token 免去 SWA 的磁盘存储，使 SSD 上的持久化 KV 降至 V4-Flash 的约 1/8。</li>
     </ul>
   </section>
 
@@ -380,11 +380,11 @@
     </details>
     <details>
       <summary>2. 如果把 DeepSeek-V4.1-Flash Decoder 中的 4 个 Reindex 层全部改成 Reuse 层，会省多少 HBM 全局 KV 显存？又会带来什么代价？</summary>
-      <div class="q-ans"><strong>省下 0 字节的 HBM 全局 KV 显存！</strong>因为 Reindex 层本来就已经复用 L21（Decoder 唯一 Full 层）的 Main KV 与 Indexer K，它唯一多做的事是用自己的 Indexer Q 重新打分并挑选新的 Top-512 索引。把它改成 Reuse 层省下的只是<strong>索引器算力</strong>（而且在分层稀疏索引器下只需扫 16,384 个候选，本就很轻），代价则是整个 20 层 Decoder 被迫永远只看同一批 512 个历史 Token，丧失跨层切换检索视角的能力。</div>
+      <div class="q-ans">全局 KV 的显存占用不变。Reindex 已经复用了 L21 的 Main KV 和 Indexer K，额外计算的是本层 Query 对候选集的评分。改为 Reuse 可以减少这 4 次重新索引，但 20 个 Decoder 层将沿用同一组 512 个位置，无法按层调整候选。</div>
     </details>
     <details>
-      <summary>3. 为什么 SWA 局部 KV 在 HBM 中几乎可以忽略不计，在 SSD 持久化前缀缓存中却反而成了 DeepSeek-V4 的大头（约全局 KV 的 8 倍）？</summary>
-      <div class="q-ans">因为在 HBM 运行时，每条活跃请求只需保留<strong>最新的 128 个 Token</strong>，滑出窗口的旧 SWA KV 会立刻被覆盖释放，所以体积是常数。但在 SSD 持久化 Prefix Caching 中，系统不知道未来的多轮请求会恰好命中历史中的哪一个位置；若想对任意切分点实现零重算命中，就必须把历史中<strong>每一个 Token</strong> 对应全部层的未压缩 SWA KV 都存下来（与 <var>L</var> 成正比），由于 SWA 既未沿序列压缩也未跨层复用且保留 FP8，体积反而暴涨到全局压缩 KV 的约 8 倍。SWA Bounded Replay 通过在命中点只重放最后 128 Token 近似重建，巧妙化解了这一矛盾。</div>
+      <summary>3. 为什么 DeepSeek-V4 的局部 SWA KV 在 HBM 中占用较小，在 SSD 持久化前缀缓存中却需要约为全局 KV 8 倍的空间？</summary>
+      <div class="q-ans">在 HBM 中，每条活跃请求的 SWA 只需保留<strong>最近 128 个 Token</strong> 的 KV，窗口外的旧数据可以覆盖。SSD 上的前缀缓存需要考虑不同的命中位置。若要求从任意位置直接恢复，就要为<strong>每个 Token</strong> 保存各层的 SWA KV，存储量随序列长度 <var>L</var> 线性增长。这里的 SWA KV 保留 FP8 精度，既未沿序列压缩，也未跨层复用，所需空间约为压缩后全局 KV 的 8 倍。SWA Bounded Replay 只重放命中位置之前的 128 个 Token，近似恢复局部状态。</div>
     </details>
   </div>
 
@@ -450,7 +450,7 @@
       bpt: 389120,
       layers: 95,
       swa: '无（全层稠密）',
-      note: '95 层 × 2 (K+V) × 8 头 × 128 维 × 2B (BF16) = 389,120 B/tok（若换算为 40 层同规格亦需 163,840 B/tok）。单条 1M 请求需要约 389 GB，5 张 80 GB 显卡都装不下 1 路！',
+      note: '95 层 × 2 (K+V) × 8 头 × 128 维 × 2B (BF16) = 389,120 B/tok（若换算为 40 层同规格亦需 163,840 B/tok）。单条 1M 请求需要约 389 GB，接近 5 张 80 GB 显卡的总容量，尚未计入权重。',
       warn: true
     },
     v32: {
@@ -458,7 +458,7 @@
       bpt: 48068,
       layers: 61,
       swa: '无（全层 MLA+DSA）',
-      note: '61 层 × 788 B/tok/层（含 MLA 潜向量 + 索引 K）= 48,068 B/tok。虽然 DSA 砍掉了主注意力算力，但 1M 请求仍占约 48 GB，单张 80 GB 卡扣除权重后几乎无法容纳。',
+      note: '61 层 × 788 B/tok/层（含 MLA 潜向量 + 索引 K）= 48,068 B/tok。DSA 减少了主注意力计算量，但 1M 请求仍占约 48 GB，单张 80 GB 卡扣除权重后几乎无法容纳。',
       warn: true
     },
     v4f: {
@@ -474,7 +474,7 @@
       bpt: 890,
       layers: 40,
       swa: '常数 n_win=128（FP8）',
-      note: '40 层仅 4 个 Full 层（3×1/2 + 1×1 = 2.5 条/tok）× 356 B/条（288 B 主 KV + 68 B 索引 K）= 890 B/tok。按 2²⁰=1,048,576 计为 890 MiB（≈ 933 MB）；单卡留出 40 GB 给 KV 池即可并发约 44 路 1M 请求！',
+      note: '40 层仅 4 个 Full 层（3×1/2 + 1×1 = 2.5 条/tok）× 356 B/条（288 B 主 KV + 68 B 索引 K）= 890 B/tok。按 2²⁰=1,048,576 计为 890 MiB（≈ 933 MB）；若只计算全局 KV，40 GB 可容纳约 44 份百万 Token 的缓存。',
       warn: false
     }
   };
@@ -577,9 +577,9 @@
         { name: 'SWA KV (128)', st: 'st-new', tag: '新建计算', desc: 'FP8 局部滑窗，各层独立' },
         { name: 'Main KV (512d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外 HBM 存储' },
         { name: 'Indexer K (128d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外索引存储' },
-        { name: 'Top-k Indices', st: 'st-idx', tag: `沿用 ← ${cur.idxSrc}`, desc: '完全跳过索引器打分！' },
+        { name: 'Top-k Indices', st: 'st-idx', tag: `沿用 ← ${cur.idxSrc}`, desc: '沿用已有索引，无需重新打分。' },
       ];
-      elLNote.textContent = `${cur.id}（Reuse Mode）：Main KV 指针复用自 ${cur.kvSrc}，Top-512 索引直接沿用自 ${cur.idxSrc}，彻底跳过 Indexer 计算（新增全局 KV = 0 B/tok；Decode 仅需 11 个融合算子）。`;
+      elLNote.textContent = `${cur.id}（Reuse Mode）：Main KV 指针复用自 ${cur.kvSrc}，Top-512 索引直接沿用自 ${cur.idxSrc}，跳过 Indexer 计算（新增全局 KV = 0 B/tok；Decode 仅需 11 个融合算子）。`;
     }
     elTensors.innerHTML = cards.map(c =>
       `<div class="c26-tcard ${c.st}"><strong>${c.name}</strong><span>${c.tag}</span><small>${c.desc}</small></div>`

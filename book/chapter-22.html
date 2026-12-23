@@ -106,9 +106,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 05 篇 · 第 22 章</div>
-    <h1>Sliding Window 与 Attention Sink：只看最近的局部窗口够吗？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>如果每个词只看前面最近的 4096 个词，远处的信息会彻底丢失吗？</p>
-    <p class="ch-intro">哪怕用上了 FlashAttention 和 Multi-Head Latent Attention (MLA)，标准 Self-Attention 的计算量依然是 <var>O</var>(<var>N</var><sup>2</sup>)，KV Cache 显存依然随序列长度 <var>N</var> 线性膨胀。进入百万 Token 时代，打破瓶颈最朴素的思路就是“少看一点”：只保留一个固定宽度的滑动窗口。但工程上直接把窗口外最早的 Token 扔掉，模型却会在几步内瞬间崩溃——背后的原因非常反直觉。</p>
+    <h1>Sliding Window 与 Attention Sink</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如果每层只能访问最近的 4096 个 Token，更早的信息还能影响当前输出吗？</p>
+    <p class="ch-intro">FlashAttention 减少了中间矩阵的读写，MLA 减少了单个 Token 的缓存量。全量 Self-Attention 的计算量仍随序列长度平方增长。若把每层的访问范围限制在最近的 W 个 Token 内，计算和存储分别能减少多少？哪些信息可能因此丢失？</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 03、10、17 章</b></span>
@@ -117,35 +117,35 @@
     </div>
   </div>
 
-  <p>从本章开始，我们进入第 05 篇的超长序列演进路线：<strong>切窗口 → 压状态 → 改写记忆 → 动态稀疏</strong>。本章先看最直观、改动最小的“切窗口”方案。它几乎保留了标准 Transformer 与 Softmax Attention 的全部基础设施，只需要改一下掩码形状和 KV Cache 的淘汰策略——但也正因为保留了 Softmax，它撞上了一个藏在数学归一化里的幽灵。</p>
+  <p>本篇从滑动窗口开始，随后讨论固定大小的状态、状态更新和动态稀疏检索。滑动窗口沿用了 Softmax Attention 的计算方式，主要调整注意力掩码和 KV Cache 的保留策略，便于分析访问范围与生成质量之间的关系。</p>
 
   <h2 id="s1"><span class="sec-tag">22.1</span>Sliding Window Attention (SWA) 与感受野叠加</h2>
 
-  <p>自然语言和代码都具有强烈的局部性：代词通常指代前几句的名词，函数体的括号配对往往就在几十行之内。在标准因果注意力（Causal Mask）中，位置 <var>i</var> 要与前面全部 <var>j</var> ∈ [0, <var>i</var>] 做点积；而 <strong>Sliding Window Attention (SWA)</strong> 给每个位置加上了一条硬性边界：只允许关注距离自己不超过窗口宽度 <var>W</var> 的最近 Token（包含自身）：</p>
+  <p>自然语言和代码中的许多依赖集中在相近位置。例如，代词常指代前几句中的名词，括号也常在同一段代码中成对出现。滑动窗口注意力（Sliding Window Attention，SWA）利用这种局部性，允许每个位置访问包含自身在内的最近 W 个 Token。</p>
 
   <div class="eq">
     <var>j</var> ∈ [max(0, <var>i</var> − <var>W</var> + 1), <var>i</var>]，即 0 ≤ <var>i</var> − <var>j</var> &lt; <var>W</var>
     <div class="eq-note">注意 off-by-one：当 <var>W</var> = 3 且 <var>i</var> = 5 时，可见位置是 {3, 4, 5} 共 3 个 Token，最远只能回看 <var>W</var> − 1 = 2 步。</div>
   </div>
 
-  <p>把全下三角矩阵削成一条宽度为 <var>W</var> 的斜带状矩阵后，单层注意力的计算复杂度立刻从 <var>O</var>(<var>N</var><sup>2</sup><var>d</var>) 降为 <var>O</var>(<var>N</var><var>W</var><var>d</var>)。只要 <var>W</var> 固定为常数，计算量就只随序列长度 <var>N</var> 线性增长。2023 年的 <strong>Mistral 7B</strong> 率先把 SWA 与 Grouped-Query Attention (GQA) 组合推广到主流开源模型中：它共有 <var>L</var> = 32 层、隐藏维度 4096、32 个 Q 头与 8 个 KV 头（<code>head_dim = 128</code>），窗口宽度设为 <var>W</var> = 4096。</p>
+  <p>将下三角矩阵限制为宽度为 <var>W</var> 的斜带状矩阵后，单层注意力的计算复杂度从 <var>O</var>(<var>N</var><sup>2</sup><var>d</var>) 降为 <var>O</var>(<var>N</var><var>W</var><var>d</var>)。只要 <var>W</var> 固定为常数，计算量就只随序列长度 <var>N</var> 线性增长。2023 年的 <strong>Mistral 7B</strong> 将 SWA 与 Grouped-Query Attention (GQA) 结合使用：它共有 <var>L</var> = 32 层、隐藏维度 4096、32 个 Q 头与 8 个 KV 头（<code>head_dim = 128</code>），窗口宽度设为 <var>W</var> = 4096。</p>
 
-  <h3>像 CNN 一样逐层叠出远距感受野</h3>
-  <p>有人会立刻发问：只看 4096 个词，第 10,000 个词岂不是永远不知道第 1 个词写了什么？答案是<strong>单层看不到，但多层叠加看得到</strong>。假设第 1 层里，位置 <var>i</var> 读取了位置 <var>i</var> − <var>W</var> + 1 的信息；进入第 2 层时，位置 <var>i</var> 再次读取位置 <var>i</var> − <var>W</var> + 1 的隐藏状态，而后者已经混合了 <var>i</var> − 2(<var>W</var> − 1) 的信息。这与卷积神经网络（CNN）堆叠 3×3 卷积核扩大感受野（Receptive Field）完全同构。</p>
+  <h3>多层堆叠如何扩大感受野？</h3>
+  <p>设窗口宽度为 4096。单层中，第 10,000 个位置无法直接访问第 1 个位置。但位置 i 可以读取位置 i − W + 1 的上一层表示，其中又包含位置 i − 2(W − 1) 的信息。沿这条路径向前追溯，多层 SWA 就能间接利用更早的信息。卷积网络堆叠 3×3 卷积核时也有类似的感受野（Receptive Field）扩展。</p>
 
   <div class="eq">
     <span class="hl-a">第 <var>L</var> 层理论感受野</span> = <var>L</var> × (<var>W</var> − 1) + 1 ≈ <var>L</var> × <var>W</var>
     <div class="eq-note">当 <var>W</var> = 1 时，无论堆多少层感受野永远是 1（只能看自己）；代入 Mistral 7B 的 <var>L</var> = 32、<var>W</var> = 4096，顶层理论感受野为 32 × 4095 + 1 = 131,041 ≈ <strong>131K</strong> Token。</div>
   </div>
 
-  <h3>Rolling Buffer Cache：把 KV Cache 封死在常数大小</h3>
-  <p>SWA 在推理 Decode 阶段最大的红利来自显存。既然第 <var>l</var> 层在任何时刻都只会读取最近 <var>W</var> 个 Token 的 Key 和 Value，那么更早的 KV 就可以直接覆写。Mistral 7B 为每层分配了一块长度固定为 <var>W</var> 的环形缓冲区——<strong>Rolling Buffer Cache</strong>：时间步 <var>i</var> 的 K/V 向量直接写入槽位 <code>i mod W</code>。</p>
+  <h3>用环形缓冲区限制 KV Cache 大小</h3>
+  <p>如果一层只访问最近 W 个位置，就可以覆盖更早的 K 和 V。Mistral 7B 为每个 SWA 层维护一个长度为 W 的环形缓冲区（Rolling Buffer Cache），将位置 i 的 K 和 V 写入槽位 <code>i mod W</code>。</p>
 
-  <p>我们来算一笔具体的显存账（按 BF16，每个标量 2 字节）：Mistral 7B 单个 Token 在全部 32 层上的 KV Cache 大小为 2 × 32 × 8 × 128 × 2 = 131,072 字节 = <strong>128 KiB</strong>。如果上下文长到 <var>N</var> = 32K（32,768），标准 KV Cache 需要 32,768 × 128 KiB = <strong>4 GiB</strong>；而启用 <var>W</var> = 4096 的 Rolling Buffer 后，显存被永久封顶在 4,096 × 128 KiB = <strong>512 MiB</strong>，直接省下 <strong>8×</strong> 显存。在计算速度上，Mistral 7B 在 16K 序列长度下配合改造后的 FlashAttention 与 xFormers，也拿到了约 <strong>2×</strong> 的 Prefill 加速。</p>
+  <p>按 BF16 计算，Mistral 7B 每个 Token 在 32 层的 KV Cache 共占 2 × 32 × 8 × 128 × 2 = 131,072 字节，即 128 KiB。保存全部 32,768 个 Token 需要 4 GiB。窗口宽度取 4096 时，环形缓存只需 512 MiB，为原来的 1/8。报告还给出了配合 FlashAttention 和 xFormers 的测试结果，16K 序列的 Prefill 约加速 2 倍。</p>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节：Prefill 阶段也要“分块切窗”</div>
-    如果推理时一口气塞进 16K 的 Prompt，直接构造完整张量依然浪费算力。Mistral 7B 在 Prefill 时同样以 <var>W</var> 为块大小对 Prompt 分块（Chunking）：处理第 2 块（位置 4096..8191）时，每个查询 Token 既要看块内已经出现的自己与左侧 Token（因果下三角），也要看 Rolling Buffer 中保留的上一块末尾（上三角带），避免跨块丢失近邻。
+    <div class="callout-title">分块 Prefill 如何处理窗口边界？</div>
+    对于 16K 的 Prompt，Mistral 7B 可以按窗口宽度分块。处理第二块（位置 4096–8191）时，每个 Query 既要访问块内当前及更早的位置，也要访问环形缓冲区中仍在窗口内的上一块末尾。两个范围合起来才是完整的局部窗口。
   </div>
 
   <figure class="svg-fig">
@@ -243,39 +243,39 @@
 
       <!-- Callout pill -->
       <rect x="434" y="240" width="398" height="28" rx="6" fill="#eaf2ee" stroke="#b9d6cd"/>
-      <text x="633" y="258" text-anchor="middle" font-size="11.5" fill="#0f534b">当 N ≫ W（如 N = 128K, W = 128）时，KV 占比趋近 1/6（省近 6×）</text>
+      <text x="633" y="258" text-anchor="middle" font-size="11.5" fill="#0f534b">当 N ≫ W（如 N = 128K, W = 128）时，KV 占比趋近 1/6</text>
     </svg>
     <figcaption><strong>图 22.1</strong>　(a) Rolling Buffer Cache 利用取模覆写把 SWA 显存封顶在 <var>W</var>；(b) 5:1 Hybrid SWA 在每 5 层局部 SWA 后插入 1 层 Global Attention (GA)，长序列下将总 KV Cache 压低至接近原来的 1/6。参考原图：<a class="fig-src" href="../LLM/Mistral/2023-10-10.%20Mistral%207B/source/images/rolling_buffer.pdf" target="_blank" rel="noopener">Mistral Rolling Buffer PDF ↗</a> <a class="fig-src" href="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/local_global.pdf" target="_blank" rel="noopener">Gemma 3 Local:Global 消融 PDF ↗</a> <a class="fig-src" href="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/kv.pdf" target="_blank" rel="noopener">Gemma 3 KV 显存对比 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/mimo-v2-arch.pdf" target="_blank" rel="noopener">MiMo-V2-Flash 架构 PDF ↗</a></figcaption>
   </figure>
 
-  <h2 id="s2"><span class="sec-tag">22.2</span>Attention Sink 现象：为什么要留住开头几个词？</h2>
+  <h2 id="s2"><span class="sec-tag">22.2</span>Attention Sink 与序列开头的权重</h2>
 
-  <p>Rolling Buffer 听起来无懈可击。但如果把一个正常预训练好的 LLM（比如 Llama-2）拿来做流式推理，一旦生成长度超过窗口 <var>W</var> = 4096 并把第 0 个 Token 踢出缓存，就会出现匪夷所思的画面：模型的 Perplexity 会从正常的个位数瞬间飙升到上千，吐出完全失控的乱码。</p>
+  <p>直接将全量注意力模型用于滑动窗口推理，有时会显著降低生成质量。例如，在 Llama-2 的流式推理实验中，当序列超过 4096 个 Token 且第 0 个位置移出缓存后，Perplexity 可能从个位数上升到上千。</p>
 
-  <p>更奇怪的是，即便把第 0 个 Token 替换成一个毫无语义的换行符 <code>\n</code> 或句号 <code>.</code>，只要它留在缓存里，模型就能立刻恢复正常。2023 年 <strong>StreamingLLM</strong>（Xiao et al., 2023）揭开了这个现象的真相，并将其命名为 <strong>Attention Sink</strong>。</p>
+  <p>即使第 0 个位置换成换行符或句号，保留该位置也能改善生成表现。StreamingLLM（Xiao et al., 2023）研究了初始位置持续获得较高注意力权重的现象，称之为<strong>Attention Sink</strong>。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉：Softmax 没有“弃权票”</div>
-    Softmax 强迫所有位置的注意力权重严格非负且总和恒等于 1（∑<sub><var>j</var></sub> <var>s</var><sub><var>ij</var></sub> = 1）。但某个注意力头在当前这一步，可能根本不需要读取任何前文——它只想投一张“弃权票”。既然不允许弃权，模型只能把多余的注意力概率全都倾倒进一个<strong>几乎每个位置都能看到、且 Value 向量接近零</strong>的公共“垃圾桶”里。在自回归 Causal Mask 下，谁是唯一对所有后续 Token 都 100% 可见的位置？正是序列最开头的几个 Token（如 <code>&lt;bos&gt;</code>、第 0–3 个 Token）！
+    <div class="callout-title">Softmax 归一化如何影响权重分配？</div>
+    每个查询位置的 Softmax 权重非负，总和为 1。即使当前注意力头没有特别相关的历史内容，权重仍要分配给可见位置。序列开头的少数 Token（如 <code>&lt;bos&gt;</code> 或位置 0–3）几乎对所有后续位置可见，某些头会持续为它们分配较高的权重。
   </div>
 
-  <p>一旦滑动窗口把这几个充当垃圾桶的初始 Token 踢掉，所有原本应该“无害排泄”的注意力权重（有时高达 70%–90%）瞬间无处可去，被 Softmax 强行重新分摊到窗口内普通的局部 Token 上。本来只需要 1% 权重的词突然分到了 30%，注意力输出向量彻底畸变，层层放大后导致整个模型崩溃。</p>
+  <p>如果初始位置原本占 70%–90% 的注意力权重，将它们移出缓存后，窗口内的其他位置需要重新归一化。原本贡献较小的位置可能因此获得较大权重，改变加权输出。多层累积后，模型的预测分布可能明显偏离原来的分布。</p>
 
   <h3>StreamingLLM：4 个 Sink + 局部窗口</h3>
-  <p>看透原理后，StreamingLLM 给出的修复方案简单到令人拍案叫绝：在不重新训练的前提下，把 KV Cache 拆成两段——<strong>永远锁死在最前面的 4 个初始 Token（Attention Sink）</strong> + <strong>最近 <var>W</var> − 4 个滚动的局部 Token</strong>。只要这 4 个“泄洪阀”还在，哪怕已经连续生成了 400 万个 Token，Perplexity 也能稳如一条直线。</p>
+  <p>StreamingLLM 将缓存分成两部分。前一部分保留开头的 4 个 Token，后一部分滚动保存最近的上下文。论文报告，无需重新训练，这种方案在长达 400 万 Token 的流式实验中仍能保持较稳定的 Perplexity。这里衡量的是持续生成的稳定性，缓存以外的内容仍无法直接检索。</p>
 
-  <p>这里有一个极容易踩坑的位置编码细节：在计算 Rotary Positional Embedding (RoPE) 时，不能给滚动窗口里的 Token 保留它们在原始文本中的绝对索引（比如 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code>），否则第 3 个词与第 99997 个词之间会出现训练时从未见过的巨大相对距离，也会破坏 RoPE 外推。StreamingLLM 的做法是<strong>在缓存槽位上赋予连续的相对位置</strong>：先存未施加 RoPE 的 K，每次做注意力时按它们在当前缓存中的下标 <code>[0, 1, 2, ..., W − 1]</code> 重新赋予位置（这要求缓存内部保持相邻）。</p>
+  <p>计算 RoPE 时还需要处理位置编号。例如，原始位置 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code> 在缓存中相邻，原始位置差却可能超出训练范围。StreamingLLM 可以先缓存未旋转的 K，再按当前缓存中的连续下标 <code>[0, 1, …, W − 1]</code> 应用 RoPE。</p>
 
-  <h3>从“霸占开头词”到 Learnable Attention Sink Bias</h3>
-  <p>StreamingLLM 属于事后补救。如果我们要从头训练一个带极窄 SWA 窗口的模型，难道非得牺牲真正的第 0 个 Token 来当垃圾桶吗？2025–2026 年的新一代模型（如 <code>gpt-oss</code> 与 <strong>MiMo-V2-Flash</strong>）给出了一种更优雅的做法：直接在每个注意力头的 Softmax 分母里放一个<strong>可学习的标量偏置</strong> <var>sink</var> ∈ ℝ，正式给 Softmax 发一张“弃权票”：</p>
+  <h3>可学习的 Attention Sink 偏置</h3>
+  <p>如果模型从训练阶段就使用局部窗口，还可以为每个注意力头引入一个可学习的标量 sink。gpt-oss、MiMo-V2-Flash 等模型在 Softmax 分母中加入这一项对应的指数值，使实际 Token 的权重之和可以小于 1。</p>
 
   <div class="eq">
     <var>a</var><sub><var>ij</var></sub> = <span class="frac"><span><var>q</var><sub><var>i</var></sub><var>k</var><sub><var>j</var></sub><sup>⊤</sup></span><span>√<var>d</var></span></span>，&emsp;
     <var>s</var><sub><var>ij</var></sub> = <span class="frac"><span>exp(<var>a</var><sub><var>ij</var></sub> − <var>m</var><sub><var>i</var></sub>)</span><span><span class="hl-w">exp(<var>sink</var> − <var>m</var><sub><var>i</var></sub>)</span> + ∑<sub><var>j′</var></sub> exp(<var>a</var><sub><var>ij′</var></sub> − <var>m</var><sub><var>i</var></sub>)</span></span>
-    <div class="eq-note">其中 <var>m</var><sub><var>i</var></sub> = max(max<sub><var>j</var></sub> <var>a</var><sub><var>ij</var></sub>, <var>sink</var>) 用于数值稳定。最终输出仅对真实 Token 的 Value 求和：<var>o</var><sub><var>i</var></sub> = ∑<sub><var>j</var></sub> <var>s</var><sub><var>ij</var></sub> <var>v</var><sub><var>j</var></sub>。这等价于永久挂载了一个 Logit 为 <var>sink</var>、Value 为<strong>全零向量</strong>的虚拟 Token，彻底免去了在滚动缓存里特殊保留第 0 列的麻烦。</div>
+    <div class="eq-note">其中 <var>m</var><sub><var>i</var></sub> = max(max<sub><var>j</var></sub> <var>a</var><sub><var>ij</var></sub>, <var>sink</var>) 用于数值稳定。最终输出仅对真实 Token 的 Value 求和：<var>o</var><sub><var>i</var></sub> = ∑<sub><var>j</var></sub> <var>s</var><sub><var>ij</var></sub> <var>v</var><sub><var>j</var></sub>。这等价于永久挂载了一个 Logit 为 <var>sink</var>、Value 为<strong>全零向量</strong>的虚拟 Token，无需为这个虚拟位置实际保存一组 K 和 V。</div>
   </div>
 
-  <p>不过，现实中的神经网络总是比教科书更微妙。下图来自 MiniMax-M3 架构报告（2026）对 GPT-OSS 风格可学习 Sink 参数的实测诊断：即便显式加入了可学习 Sink，不同注意力头依然出现了明显分化——Head 8 与 Head 9 把大量权重（均值 0.43 与 0.76）转交给可学习 Sink，而 Head 4 与 Head 5 的 Sink 权重几乎为 0.00，依然坚持把 0.23 与 0.47 的权重投向真实的首个 Token。这也解释了为什么它在不同架构里收益不一：在 MiMo-V2-Flash 这种激进的极窄 SWA 架构中它至关重要，而在 MiniMax-M3 的稀疏注意力架构中反而因为未完全消除首词汇聚且缺乏稳定收益而被放弃。</p>
+  <p>MiniMax-M3 架构报告（2026）比较了不同头使用可学习 Sink 的方式。Head 8 和 Head 9 给它的平均权重分别为 0.43 和 0.76。Head 4 和 Head 5 的对应权重接近 0，真实首个 Token 仍获得 0.23 和 0.47 的平均权重。在该模型的稀疏注意力实验中，收益不够稳定，最终没有保留这一设计。下文还会对比 MiMo-V2-Flash 在窄窗口下的结果。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/source/figures/learnable_sink_vis.png" alt="MiniMax-M3 中加入可学习 Attention Sink 后 4 个注意力头的权重分布" loading="lazy">
@@ -284,8 +284,8 @@
 
   <section class="widget" id="c22-demo1">
     <div class="widget-kicker">交互演示 · 22.1</div>
-    <h3>窗口与感受野画板（含 Attention Sink 权重溢出）</h3>
-    <p class="widget-desc">观察 12×12 因果注意力矩阵（位置 0..11）。点击任意行号切换当前查询位置 <var>i</var>，拖动窗口宽度 <var>W</var> 与堆叠层数 <var>L</var>，观察直接可见带与跨层理论感受野如何扩张；右侧实时展示当窗口内没有强相关词时，是否保留 Attention Sink 如何剧烈改变 Softmax 权重分布。</p>
+    <h3>窗口范围、感受野与 Attention Sink</h3>
+    <p class="widget-desc">在 12×12 因果注意力矩阵中选择一行作为查询位置 i，再调整窗口宽度 W 与层数 L，比较直接可见范围和跨层感受野。右侧显示保留或移除初始 Token 后的 Softmax 权重分布。</p>
     <div class="widget-controls">
       <label>窗口宽度 W：<output id="c22-w-out">3</output>
         <input type="range" id="c22-w" min="1" max="8" step="1" value="3">
@@ -315,7 +315,7 @@
         </div>
         <div class="c22-panel">
           <p class="c22-panel-title" id="c22-bar-title">Softmax 权重分配（查询 i = 10）</p>
-          <p class="c22-sub" id="c22-bar-sub">假设当前头只想“弃权”：局部 Token 的 Logits 都很平庸（0.6–1.4），而首词 t₀/t₁ 的 Logits 为 7.2 / 4.1。</p>
+          <p class="c22-sub" id="c22-bar-sub">示例中局部 Token 的 Logits 为 0.6–1.4，初始位置 t₀ 和 t₁ 的 Logits 分别为 7.2 和 4.1。</p>
           <div class="c22-bars" id="c22-bars"></div>
         </div>
       </div>
@@ -338,25 +338,25 @@
       <div class="stat-card"><span>泄洪/Sink 吸收权重</span><strong id="c22-st-sink-mass">96.2%</strong></div>
       <div class="stat-card warn" id="c22-st-card-spill"><span>局部词获得总权重</span><strong id="c22-st-spill">3.8%</strong></div>
     </div>
-    <p class="widget-note" id="c22-note">提示：取消“保留 Attention Sink”按钮，立刻可以看到原本 96%+ 的多余概率如何瞬间涌入局部 Token。</p>
+    <p class="widget-note" id="c22-note">取消“保留 Attention Sink”，比较初始位置移出后窗口内各 Token 的权重如何变化。</p>
   </section>
 
   <h2 id="s3"><span class="sec-tag">22.3</span>Hybrid SWA：局部层与全局层交替</h2>
 
-  <p>解决了 Attention Sink 之后，纯 SWA 就能彻底替代 Full Attention 了吗？不能。还记得我们前面算出的“理论感受野 131K”吗？注意其中<strong>“理论”</strong>二字。</p>
+  <p>理论感受野约为 131K 时，纯 SWA 能否和全局注意力一样，准确提取文档开头的一段文字？</p>
 
-  <p>理论感受野只是说信息存在一条通往 131K 之外的路径，并不代表信息能<strong>无损</strong>走完这条路。每跨过一层，远处的精确细节（例如 10 万字前日志里的一个 UUID 密钥 <code>7f3a-91c2</code>）都要被挤压进一个有限维度的隐藏向量，再和沿途几千个词混合在一起，像玩“传话游戏”一样迅速模糊。实验表明，纯 SWA 的<em>有效感受野</em>远小于 <var>L</var> × <var>W</var>，在“大海捞针”（Needle-In-A-Haystack）这类需要精确复制的远距检索任务上会严重失分。</p>
+  <p>理论感受野只说明位置之间存在信息传递路径。例如，复制 10 万个 Token 之前的日志编号 <code>7f3a-91c2</code> 时，相关信息需要通过多个中间位置的有限维表示传递，期间还会与其他特征混合。在 Needle-in-a-Haystack 等精确检索任务中，模型能够可靠利用的范围可能明显小于 L × W。</p>
 
-  <p>在真实的代码仓库问答与多轮 Agent 工具调用中，这种衰减尤为致命：Agent 在第 1 轮读完一个接口定义或报错堆栈，经过 30 轮检索与试错之后再回头修改代码，如果底层全部是纯 SWA，关键字段早已在几十次跨层搬运中丢失殆尽。不仅如此，Mistral 7B 后续的开源迭代（例如 Mistral 7B v0.3）也在部分配置里关掉了默认纯 SWA 以便直接支持更长的全注意力上下文。既然大部分注意力头其实只关心邻近语义，只有少数头需要跨越大海精确捞针，那最聪明的折中就是<strong>Hybrid SWA：用大量极便宜的 SWA 层负责局部语法与短距理解，每隔几层穿插 1 层真正的 Global Attention (GA) 充当“远距高速公路”</strong>。</p>
+  <p>在代码仓库问答中，Agent 经过 30 轮工具调用后可能仍需引用第一轮读到的接口定义。Hybrid SWA 让多数层在局部窗口中处理相邻信息，并间隔设置全局注意力层，为远距离信息保留直接的访问路径。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文实证：5:1 成为 Hybrid SWA 的黄金比例</div>
-    在 Gemma 3 (2025) 的消融实验中，作者从 Gemma 2 的 1:1（<var>W</var> = 4096）一路拉大局部与全局层的比例，发现哪怕做到 5:1 甚至 7:1，验证集 Perplexity 也几乎没有上升；于是最终定型为 <strong>5:1（每 5 层 SWA + 1 层 GA）</strong>，且把窗口猛砍到 <strong><var>W</var> = 1024</strong>。更妙的是，Gemma 3 在两种层上采用了<strong>不同的 RoPE 基频</strong>：全局层从 10k 提到 1M 以支撑 128K 长上下文（1B 版为 32K），而局部层因为永远只看 1024 个词，直接保持 10k 基频获得更精细的近距分辨率。在 32K Prefill 的 2B 模型消融中，纯全局注意力的 KV Cache 显存开销高达 60%，而改为 3:1 且 <var>W</var> = 1024 后便已压到 15% 以下，5:1 更是进一步收窄。
+    <div class="callout-title">Gemma 3 如何选择局部层与全局层的比例？</div>
+    Gemma 3（2025）从 Gemma 2 的 1∶1 配置（W = 4096）出发，逐步增加局部层比例。在 5∶1 和 7∶1 配置下，验证集 Perplexity 的变化较小。最终采用每 5 层 SWA 配 1 层全局注意力（GA），W = 1024。全局层的 RoPE base 从 10K 提高至 1M，局部层保留 10K。全局上下文为 128K，1B 版本为 32K。在 2B 模型的 32K Prefill 消融中，全局注意力的 KV Cache 显存占比约为 60%，改为 3∶1、W = 1024 后低于 15%，继续增至 5∶1 时占比进一步下降。
   </div>
 
-  <p>到了 2026 年的 <strong>MiMo-V2-Flash</strong>（309B 总参数 MoE，每 Token 激活 15B），这一思路被推向了新的极致。它共有 48 层，由 8 个重复的 5:1 混合块组成（唯一例外是第 1 层为了稳定早期表征改成了带稠密 FFN 的 GA，因此全模型精确为 <strong>39 层 SWA + 9 层 GA</strong>），而每层 SWA 的窗口宽度被直接压缩到了惊人的 <strong><var>W</var> = 128 Token</strong>！同时它还在 GQA 上做了不对称设计：SWA 用 64 Q / 8 KV 头，而最吃显存的 GA 进一步压到 64 Q / 4 KV 头（QK 维度 192，V 维度 128）。</p>
+  <p>MiMo-V2-Flash 有 309B 总参数，每个 Token 激活 15B。48 层按 8 个 5∶1 混合块安排，其中第一层改用带 Dense FFN 的 GA，合计 39 层 SWA 和 9 层 GA。局部窗口宽度为 128 个 Token。两类层都用 64 个 Query 头，SWA 用 8 个 KV 头，GA 用 4 个 KV 头。Q、K 维度为 192，V 维度为 128。</p>
 
-  <p>窗口只有 128 个词，为什么模型没变傻？关键正是上一节提到的<strong>可学习 Attention Sink Bias</strong> 与 5:1 全局层的配合：MiMo-V2-Flash 的消融显示，若不加可学习 Sink，如此激进的 <var>W</var> = 128 确实会掉点；加上之后，它在 32K 到 256K 的长上下文检索任务中依然取得了接近 100% 的成功率，并在长序列下实现了接近 <strong>6×</strong> 的 KV Cache 与注意力计算量削减。</p>
+  <p>MiMo-V2-Flash 的消融显示，W = 128 时移除可学习 Sink 会降低评测表现。配合全局层和可学习 Sink 后，模型在报告的 32K–256K 检索任务中成功率接近 100%。在长序列设置下，KV Cache 和注意力计算量可降至对照方案的约 1/6。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -415,15 +415,15 @@
     </table>
   </div>
 
-  <p>Hybrid SWA 的思想极为实用，但它依然留着一条“尾巴”：如果把 5/6 的层变成了只能看 128 个词的 SWA，那么窗口之外的所有历史，在这 5/6 的层里就真的<strong>彻底丢弃</strong>了。有没有一种办法，让这占绝大多数的“便宜层”不再粗暴地丢掉过去，而是像 RNN 一样把前面 100 万字的历史<strong>持续压缩</strong>进一个固定大小的记忆矩阵里？下一章，我们来看 SSM 与 Linear Attention。</p>
+  <p>局部注意力层会丢弃窗口外的 K 和 V。如果希望在固定的存储空间中持续保留部分历史信息，还可以像 RNN 一样更新一个状态矩阵。下一章将比较 SSM 与 Linear Attention 如何实现这种计算。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>SWA 与感受野</strong>：每层只看 <var>0 ≤ i − j &lt; W</var> 的最近邻居，将复杂度降至 <var>O</var>(<var>NWd</var>)；经 <var>L</var> 层堆叠后理论感受野为 <var>L(W − 1) + 1 ≈ LW</var>，但受限于信息传话衰减，有效感受野远小于理论值。</li>
       <li><strong>Rolling Buffer Cache</strong>：按 <code>i mod W</code> 覆写旧 KV，将 SWA 层的 KV Cache 显存封顶在常数 <var>W</var>（如 Mistral 7B 在 32K 下省下 8× 显存）。</li>
-      <li><strong>Attention Sink</strong>：Softmax 强制权重之和为 1 导致模型把多余注意力倾倒在最开头的几个全局可见 Token 上；直接踢掉首词会让权重溢出到局部词并引发崩溃。StreamingLLM 靠锁定前 4 个初始 Token（配连续缓存相对位置）修复；MiMo-V2-Flash 等则采用每头可学习 Sink 标量偏置（等价于零值虚拟 Token）。</li>
-      <li><strong>Hybrid SWA</strong>：Gemma 3（5:1，<var>W</var> = 1024）与 MiMo-V2-Flash（39 SWA + 9 GA，<var>W</var> = 128 + 可学习 Sink）证明，用 5:1 的局部/全局交替即可在几乎不损长文检索的前提下把 KV 显存砍掉近 6×。</li>
+      <li><strong>Attention Sink</strong>指某些初始位置持续获得较高注意力权重的现象。StreamingLLM 保留开头 4 个 Token。MiMo-V2-Flash 等模型则额外设置可学习的标量偏置，相当于引入一个 Value 为零的虚拟 Token。</li>
+      <li><strong>Hybrid SWA</strong> 在局部窗口层之间插入全局层，以保留长距离检索能力。Gemma 3 采用 5:1 的层数比（<var>W</var> = 1024），MiMo-V2-Flash 使用 39 层 SWA 和 9 层 GA（<var>W</var> = 128，带可学习的 Sink）。按 5:1 估算，序列远长于窗口时，KV Cache 占用接近全局注意力方案的 1/6。</li>
     </ul>
   </section>
 
@@ -431,15 +431,15 @@
   <div class="quiz">
     <details>
       <summary>1. 为什么 StreamingLLM 保留 4 个初始 Token 后，还必须按“缓存下标”而不是“原始文本下标”重新分配 RoPE 位置？</summary>
-      <div class="q-ans">如果保留原始下标，缓存中的位置会变成 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code>。RoPE 依赖查询与键的相对距离 <code>i − j</code>，此时新词与 Sink 之间的距离会暴涨到训练时从未见过的数值，导致位置相位失真、注意力分布崩坏。将它们重新映射为连续的 <code>[0, 1, ..., W − 1]</code>，就能让所有相对距离永远落在预训练窗口内。</div>
+      <div class="q-ans">如果保留原始下标，缓存中的位置会变成 <code>[0, 1, 2, 3, 99997, 99998, 99999]</code>。RoPE 依赖查询与键的相对距离 <code>i − j</code>，此时新词与 Sink 之间的距离可能超出训练范围，影响位置相位与注意力分布。将它们重新映射为连续的 <code>[0, 1, ..., W − 1]</code>，就能让所有相对距离保持在预训练窗口内。</div>
     </details>
     <details>
       <summary>2. 把可学习标量 <code>sink</code> 加进 Softmax 分母，为什么等价于增加一个“Value 为全零向量”的虚拟 Token？</summary>
-      <div class="q-ans">设新虚拟 Token 的索引为 0，其点积 Logit 为 <code>a_{i,0} = sink</code>，Value 为 <code>v_0 = 0</code>。做标准 Softmax 后，分母正是 <code>exp(sink) + ∑ exp(a_{ij})</code>，真实 Token 的权重变成 <code>s_{ij}</code>（总和小于 1），剩余权重 <code>s_{i,0} = 1 − ∑ s_{ij}</code> 乘以 <code>v_0 = 0</code> 对输出贡献为零。这样当所有真实 Logits 都很小时，输出自然趋近于零，相当于安全地投出“弃权票”。</div>
+      <div class="q-ans">设新虚拟 Token 的索引为 0，其点积 Logit 为 <code>a_{i,0} = sink</code>，Value 为 <code>v_0 = 0</code>。做标准 Softmax 后，分母正是 <code>exp(sink) + ∑ exp(a_{ij})</code>，真实 Token 的权重变成 <code>s_{ij}</code>（总和小于 1），剩余权重 <code>s_{i,0} = 1 − ∑ s_{ij}</code> 乘以 <code>v_0 = 0</code> 对输出贡献为零。这样当所有真实 Logits 都很小时，输出自然趋近于零，该注意力头对残差流的贡献也随之减小。</div>
     </details>
     <details>
       <summary>3. 在 MiMo-V2-Flash 的配置（39 层 SWA <code>W=128</code>、8 KV 头；9 层 GA、4 KV 头；QK=192, V=128, BF16）中，当上下文 <var>N</var> = 256K 时，SWA 层和 GA 层的 KV Cache 分别占多大？</summary>
-      <div class="q-ans">单个 KV 对（1 个 K + 1 个 V）在单头上占 <code>(192 + 128) × 2 = 640</code> 字节。<br>• <strong>39 层 SWA</strong>（每层封顶 128 Token、8 KV 头）：<code>39 × 128 × 8 × 640 B = 25,559,040 B ≈ 24.4 MiB</code>（几乎可以忽略不计！）。<br>• <strong>9 层 GA</strong>（262,144 Token、4 KV 头）：<code>9 × 262,144 × 4 × 640 B = 6,039,797,760 B ≈ 5.625 GiB</code>。<br>相比 48 层全是 8 KV 头 GA 所需的 <code>60 GiB</code>，总 KV Cache 缩小了超过 <strong>10×</strong>！</div>
+      <div class="q-ans">单个 KV 对（1 个 K + 1 个 V）在单头上占 <code>(192 + 128) × 2 = 640</code> 字节。<br>• <strong>39 层 SWA</strong>（每层封顶 128 Token、8 KV 头）：<code>39 × 128 × 8 × 640 B = 25,559,040 B ≈ 24.4 MiB</code>（几乎可以忽略不计。）。<br>• <strong>9 层 GA</strong>（262,144 Token、4 KV 头）：<code>9 × 262,144 × 4 × 640 B = 6,039,797,760 B ≈ 5.625 GiB</code>。<br>相比 48 层全是 8 KV 头 GA 所需的 <code>60 GiB</code>，总 KV Cache 降至原来的不到 1/ <strong>10</strong>。</div>
     </details>
   </div>
 
@@ -601,7 +601,7 @@
     } else if (sinkMode === 'bias') {
       barSub.textContent = `使用可学习 Sink Bias（logit = ${LEARNABLE_SINK_LOGIT}，Value = 0），仅看窗口 [${winStart}..${qi}]。`;
     } else {
-      barSub.textContent = `未保留 Sink！Softmax 被迫只在窗口 [${winStart}..${qi}] 内凑齐 100%。`;
+      barSub.textContent = `移除 Sink 后，Softmax 在窗口 [${winStart}..${qi}] 内重新归一化。`;
     }
 
     // Show up to 10 visible bars + indicate evicted sink if dropped
@@ -627,7 +627,7 @@
     stCardSpill.classList.toggle('warn', isDanger);
 
     if (isDanger) {
-      noteEl.textContent = `警告：t0 已滑出窗口 [${winStart}..${qi}]！原本想投给 Sink 的多余概率全部溢出到平庸的局部词上（总计 ${(localMass * 100).toFixed(1)}%），这正是流式生成瞬间崩溃的根源。`;
+      noteEl.textContent = `t0 已移出窗口 [${winStart}..${qi}]。重新归一化后，局部 Token 的权重占比为 ${(localMass * 100).toFixed(1)}%。可以重新保留初始位置，对比两次分布。`;
     } else if (sinkMode === 'bias') {
       noteEl.textContent = `可学习 Sink Bias 吸收了 ${(sinkMass * 100).toFixed(1)}% 的多余权重并乘以零向量，局部词只收到 ${(localMass * 100).toFixed(1)}%，且无需在 Rolling Buffer 里特殊留出第 0 列。`;
     } else {

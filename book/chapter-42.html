@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 42 章　打破逐词串行：Speculative Decoding 与 MTP · 从 GPT-2 到前沿 LLM</title>
+<title>第 42 章　Speculative Decoding 与多 Token 预测（MTP） · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c42-sub { font: 700 0.86rem/1.4 var(--mono); color: var(--accent); margin: 0.9rem 0 0.45rem; letter-spacing: 0.02em; }
@@ -30,9 +30,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 09 篇 · 第 42 章</div>
-    <h1>打破逐词串行：Speculative Decoding 与 MTP</h1>
-    <p class="lead-q"><strong>核心问题：</strong>有没有办法让大模型一次吐出 3–5 个 Token，而且在数学上严格保证输出分布和原来一模一样？</p>
-    <p class="ch-intro">前两章我们分别用调度引擎压榨了并发、用 4-bit 量化缩小了权重货箱。但如果只剩单个用户（<code>B = 1</code>），传统自回归解码依然受制于“算完第 <var>t</var> 个词，才能把第 <var>t</var> 个词喂回去算第 <var>t</var>+1 个词”的串行铁律。Speculative Decoding（投机解码）把 Decode 阶段大量闲置的 Tensor Core 算力变成免费“批改额度”：先让便宜的小助手一口气猜几个词，再让大模型一次前向并行验收！</p>
+    <h1>Speculative Decoding 与多 Token 预测（MTP）</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何并行验证多个候选 Token，同时保持目标模型的采样分布？</p>
+    <p class="ch-intro">批处理和量化可以提高吞吐、减少权重读取，但单条请求仍需逐步生成。投机解码（Speculative Decoding）先用计算成本较低的模型提出多个候选 Token，再由目标模型并行验证。本章推导接受与重采样规则，分析什么时候能减少总耗时。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 6、14、40、41 章</b></span>
@@ -41,22 +41,22 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">42.1</span>Draft-then-Verify：数学严格无损的秘密</h2>
-  <p>回顾 40.1 节的 Roofline 结论：在低并发 Decode 时，GPU 绝大部分时间都花在把权重从 HBM 搬进 SRAM 上，算 1 个 Token 和<strong>用同一份权重同时算 5 个 Token</strong> 的耗时几乎完全一样。<strong>Speculative Decoding</strong>（Leviathan et al., 2022；Chen et al., 2023）正是瞄准这笔“免费算力”，把每一轮拆成两步：</p>
+  <h2 id="s1"><span class="sec-tag">42.1</span>生成草稿与并行验证如何保持目标分布？</h2>
+  <p>第 40 章的 Roofline 分析表明，低并发 Decode 可能主要受显存带宽限制。此时，复用一次权重读取来计算多个位置的分布，耗时可能接近只算一个位置。Leviathan 等人（2022）和 Chen 等人（2023）讨论的投机解码利用了这一条件。</p>
   <ol>
-    <li><strong>Draft（快速打草稿）</strong>：让一个极轻量的草稿模型 <var>p</var><sub>d</sub> 自回归连续生成 <var>γ</var> 个候选 Token：<code>x<sub>1</sub>, x<sub>2</sub>, …, x<sub>γ</sub></code>，并记下每一步的概率分布。</li>
-    <li><strong>Verify（一次并行批改）</strong>：把已知前缀与这 <var>γ</var> 个草稿 Token 拼在一起，用 Causal Mask 送进大模型 <var>p</var><sub>t</sub>（Target Model）做<strong>仅一次前向传播</strong>，同时得到 <var>γ</var> + 1 个位置的真实分布 <code>p<sub>t</sub>(· | x<sub>&lt;i</sub>)</code>（<code>i = 1 … γ + 1</code>）。</li>
+    <li><strong>Draft（生成草稿）。</strong>草稿模型 p<sub>d</sub> 自回归生成 γ 个候选 Token，记作 x₁, x₂, …, x<sub>γ</sub>，同时保存每步的概率分布。</li>
+    <li><strong>Verify（并行验证）。</strong>将候选接到已知前缀后，用带 Causal Mask 的目标模型 p<sub>t</sub> 做一次前向计算，同时得到各候选位置和下一位置的目标分布。</li>
   </ol>
 
-  <p>如果只是 Greedy Decoding（Temperature = 0），验收只需逐位比对草稿是否等于大模型的 <code>argmax</code>。但在真实线上采样（Temperature &gt; 0）下，该如何验收才能让<strong>最终采样分布与直接运行大模型一模一样</strong>？答案是<strong>改进拒绝采样（Modified Rejection Sampling）</strong>：从左到右依次检查每个草稿 Token <var>x</var><sub><var>i</var></sub> ∼ <var>p</var><sub>d</sub>：</p>
+  <p>贪心解码时，可以按顺序检查候选是否等于目标分布的 argmax。随机采样时，直接比较首选词会改变输出分布。为了保留目标模型的分布，可以使用<strong>改进拒绝采样（Modified Rejection Sampling）</strong>，从左向右检查草稿中的每个 Token。</p>
   <div class="eq">
     接受概率 = min(1, <span class="frac"><span><var>p</var><sub>t</sub>(<var>x</var>)</span><span><var>p</var><sub>d</sub>(<var>x</var>)</span></span>)；
     一旦拒收，立刻停止并从残差分布重采样：
     <var>p</var><sub>res</sub>(<var>x</var>) = norm(max(0, <var>p</var><sub>t</sub>(<var>x</var>) − <var>p</var><sub>d</sub>(<var>x</var>)))
-    <span class="eq-note">若 <var>γ</var> 个草稿全部通过，还额外白赚 1 个从 <var>p</var><sub>t</sub>(· | x<sub>≤γ</sub>) 采样的 Bonus Token——因此每轮稳定产出 1 到 γ + 1 个 Token！</span>
+    <span class="eq-note">若 γ 个草稿 Token 全部通过，目标模型还可以直接从下一位置的分布 p<sub>t</sub>(· | x<sub>≤γ</sub>) 采样一个额外 Token。因此，在未提前结束生成时，每轮可输出 1 到 γ + 1 个 Token。</span>
   </div>
 
-  <p>这个规则为什么<strong>数学严格无损</strong>？只需两行推导即可证毕。记单步总接受概率 <code>β = ∑<sub>y</sub> p<sub>d</sub>(y) · min(1, p<sub>t</sub>(y)/p<sub>d</sub>(y)) = ∑<sub>y</sub> min(p<sub>d</sub>(y), p<sub>t</sub>(y))</code>，则总拒收概率为 <code>1 − β = ∑<sub>y</sub> (p<sub>t</sub>(y) − min(p<sub>d</sub>(y), p<sub>t</sub>(y))) = ∑<sub>y</sub> max(0, p<sub>t</sub>(y) − p<sub>d</sub>(y))</code>——恰好就是残差分布 <var>p</var><sub>res</sub> 的归一化分母！因此，任意词 <var>x</var> 最终被输出的概率为“直接被接受”与“先拒收再被重抽中”之和：</p>
+  <p>为什么最终采样分布与目标分布相同？记单步总接受概率 <code>β = ∑<sub>y</sub> p<sub>d</sub>(y) · min(1, p<sub>t</sub>(y)/p<sub>d</sub>(y)) = ∑<sub>y</sub> min(p<sub>d</sub>(y), p<sub>t</sub>(y))</code>，则总拒收概率为 <code>1 − β = ∑<sub>y</sub> (p<sub>t</sub>(y) − min(p<sub>d</sub>(y), p<sub>t</sub>(y))) = ∑<sub>y</sub> max(0, p<sub>t</sub>(y) − p<sub>d</sub>(y))</code>——恰好就是残差分布 <var>p</var><sub>res</sub> 的归一化分母。因此，任意词 <var>x</var> 最终被输出的概率为“直接被接受”与“先拒收再被重抽中”之和：</p>
   <div class="eq">
     <var>P</var>(out = <var>x</var>)
     = <var>p</var><sub>d</sub>(<var>x</var>) · min(1, <span class="frac"><span><var>p</var><sub>t</sub>(<var>x</var>)</span><span><var>p</var><sub>d</sub>(<var>x</var>)</span></span>)
@@ -65,14 +65,14 @@
     = <span class="hl-a"><var>p</var><sub>t</sub>(<var>x</var>)</span>
   </div>
 
-  <p>不妨代入一组 4 词数值 <code>[the, a, that, some]</code> 验算（也可在下方<a href="#c42-demo1">交互演示</a>里任意拖动）：设 <code>p<sub>d</sub> = [0.60, 0.25, 0.10, 0.05]</code>，<code>p<sub>t</sub> = [0.45, 0.30, 0.20, 0.05]</code>。各词接受概率分别为 <code>[0.75, 1.00, 1.00, 1.00]</code>，总接受率 <code>β = 0.45 + 0.25 + 0.10 + 0.05 = 0.85</code>，总拒收率 <code>1 − β = 0.15</code>。残差 <code>max(0, p<sub>t</sub> − p<sub>d</sub>) = [0, 0.05, 0.10, 0]</code>，归一化得 <code>p<sub>res</sub> = [0, 1/3, 2/3, 0]</code>。于是对 <code>the</code>，最终输出概率为 <code>0.60 × 0.75 + 0.15 × 0 = 0.45</code>；对 <code>that</code>，为 <code>0.10 × 1.00 + 0.15 × (2/3) = 0.20</code>——与 <var>p</var><sub>t</sub> 精确到小数点后无穷位！</p>
+  <p>取四个候选 <code>[the, a, that, some]</code> 验算（也可在下方<a href="#c42-demo1">交互演示</a>里任意拖动）：设 <code>p<sub>d</sub> = [0.60, 0.25, 0.10, 0.05]</code>，<code>p<sub>t</sub> = [0.45, 0.30, 0.20, 0.05]</code>。各词接受概率分别为 <code>[0.75, 1.00, 1.00, 1.00]</code>，总接受率 <code>β = 0.45 + 0.25 + 0.10 + 0.05 = 0.85</code>，总拒收率 <code>1 − β = 0.15</code>。残差 <code>max(0, p<sub>t</sub> − p<sub>d</sub>) = [0, 0.05, 0.10, 0]</code>，归一化得 <code>p<sub>res</sub> = [0, 1/3, 2/3, 0]</code>。于是对 <code>the</code>，最终输出概率为 <code>0.60 × 0.75 + 0.15 × 0 = 0.45</code>；对 <code>that</code>，为 <code>0.10 × 1.00 + 0.15 × (2/3) = 0.20</code>，均与目标分布 <var>p</var><sub>t</sub> 相符。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉：把草稿“猜过头”的概率，精准补给它“猜太低”的词</div>
-    <p>上面例子里，草稿对 <code>the</code> 过于自信（0.60 &gt; 0.45），于是只放行它的 75%，砍下来的 0.15 概率质量并没有浪费，而是严格按 <code>1 : 2</code> 的缺口比例分给了被低估的 <code>a</code>（缺 0.05）和 <code>that</code>（缺 0.10）。一进一出，完美还原大模型原分布。</p>
+    <div class="callout-title">拒绝后怎样重新分配概率？</div>
+    <p>在上例中，草稿对 the 的概率为 0.60，目标模型为 0.45，因此接受率是 75%。剩余的 0.15 按照 a 和 that 各自的概率差 0.05 和 0.10 分配，即按 1∶2 重采样。这样就恢复了目标模型对四个候选的概率。</p>
   </div>
 
-  <p>工程实现上有一个必须留神的细节：当第 <var>k</var> 个草稿被拒收时（例如 <code>k = 2</code>），虽然大模型一次性把 <code>x<sub>1</sub>, x<sub>2</sub>, x<sub>3</sub>, x<sub>4</sub></code> 的 KV Cache 全算进了显存，引擎必须立刻<strong>截断回滚（KV Rollback）</strong>，把 <code>x<sub>2</sub>, x<sub>3</sub>, x<sub>4</sub></code> 对应的尾部 KV 槽位作废，只保留已接受的 <code>x<sub>1</sub></code> 以及从残差分布重抽出的修正词，确保下一次迭代的 KV Cache 干净无污染。</p>
+  <p>实现时还需处理<strong>缓存回滚（KV Rollback）</strong>。假设目标模型一次验证 x₁、x₂、x₃、x₄，而 x₂ 被拒绝。引擎应保留 x₁ 对应的缓存，作废 x₂ 至 x₄ 的 KV，并使用重采样得到的 Token 继续计算。下一轮的有效缓存必须与已接受的前缀一致。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
@@ -82,7 +82,7 @@
 def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
     draft_ids, q_probs = [], []
     cur = prefix_ids
-    # 1. Draft: 便宜小模型连续猜 gamma 个词
+    # 1. Draft: 草稿模型连续生成 gamma 个候选 Token
     for _ in range(gamma):
         p_d = torch.softmax(draft_model(cur)[:, -1, :], dim=-1)  # [1, V]
         tok = torch.multinomial(p_d, num_samples=1)              # [1, 1]
@@ -109,29 +109,29 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
             accepted.append(bonus)
             return torch.cat([prefix_ids, *accepted], dim=-1), len(accepted)
 
-    # 3b. 全部通过：白赚第 gamma+1 个位置的 Bonus Token
+    # 3b. 全部通过：在第 gamma+1 个位置额外采样一个 Token
     bonus = torch.multinomial(p_t_all[0, gamma], num_samples=1).view(1, 1)
     accepted.append(bonus)
     return torch.cat([prefix_ids, *accepted], dim=-1), len(accepted)</pre>
   </div>
 
-  <h2 id="s2"><span class="sec-tag">42.2</span>草稿模型从哪来？</h2>
-  <p>理论再美，落地时马上会遇到一个现实问题：<strong>去哪找一个又快（<code>c = T<sub>draft</sub> / T<sub>target</sub> ≪ 1</code>）、又和大模型“心有灵犀”（接受率 <var>α</var> 高）的草稿模型？</strong></p>
-  <p>第一代做法是找一个<strong>同系列小模型</strong>（例如 Llama-3 70B 配 1B/8B）。这在原理上最直接，但运维起来非常别扭：线上必须同时托管两套权重与两套 KV Cache，要求两者共用完全相同的 Tokenizer；更麻烦的是，每当主模型微调或 RL 对齐后，小模型的分布就会与主模型产生漂移，接受率立刻下滑，往往还得专门再做一轮蒸馏同步。</p>
-  <p>于是社区转向<strong>无独立草稿模型的自投机 / 特征级草稿头</strong>。早期的 <strong>Medusa</strong> 在大模型顶层并列挂出多个轻量 MLP 头，分别直接预测 <code>t+2, t+3, t+4</code>；它省掉了额外小模型，但因为几个头<strong>彼此独立、互不可见</strong>，预测 <code>t+3</code> 时根本不知道 <code>t+2</code> 猜了什么词，稍微多看一两步接受率就大幅滑坡。</p>
-  <p><strong>EAGLE</strong> 系列（尤其是 <strong>EAGLE-3</strong>, 2025）找到了更精妙的解法：在<strong>特征层（而非仅在离散 Token 层）</strong>做轻量自回归草稿。草稿头仅由单层轻量 Transformer 构成，直接读取大模型融合后的多深度隐藏特征与最新 Token 的 Embedding，既继承了大模型深厚的上下文表征（比从头看原始文本的独立 1B 模型懂得多得多！），又保留了逐步因果依赖；EAGLE-3 更引入<strong>Training-Time Test</strong>，在训练草稿头时喂入它<em>自己</em>前一步预测出的特征，彻底消除了多步草稿时的 Exposure Bias，并搭配 <strong>Tree Attention</strong> 一次并行验证一棵候选草稿树的多条分支。</p>
+  <h2 id="s2"><span class="sec-tag">42.2</span>怎样选择草稿模型？</h2>
+  <p>草稿模型的单步耗时与目标模型之比 c = T<sub>draft</sub>/T<sub>target</sub> 应当较小。同时，草稿分布与目标分布越接近，平均接受率 α 通常越高。</p>
+  <p>一种做法是选用同系列较小的模型，例如用 1B 或 8B 模型为 Llama 3 70B 生成草稿。常规实现需要两套权重和 KV Cache，并要求两者的 Tokenizer 兼容。若目标模型继续微调或做强化学习，两者的输出分布可能偏离，接受率也可能下降。此时可以再做蒸馏。</p>
+  <p>Medusa 在主模型顶层增加多个轻量 MLP 头，分别预测 t+2、t+3、t+4 等位置，省去独立的草稿模型。但各头独立预测，t+3 位置无法利用 t+2 的实际候选，因此较远位置的接受率可能降低。</p>
+  <p>EAGLE 系列在特征层进行自回归草稿生成。EAGLE-3（2025）的轻量 Transformer 草稿头同时读取目标模型不同深度的隐藏特征和最新 Token 的 Embedding。Training-Time Test 在训练时使用草稿头上一步预测的特征，减小多步生成的暴露偏差。Tree Attention 则允许目标模型在一次前向传播中验证多条候选分支。</p>
 
   <h2 id="s3"><span class="sec-tag">42.3</span>DeepSeek-V3 的串联 MTP 与 Gemma 4 Drafter</h2>
-  <p>既然特征级草稿头这么香，一个水到渠成的想法是：<strong>干脆把第 14 章预训练时为了增强表征而顺手训好的 Multi-Token Prediction (MTP) 模块，直接拿来做推理草稿！</strong>2024–2026 年三大开源旗舰分别交出了极具代表性的答卷：</p>
+  <p>第 14 章介绍了 Multi-Token Prediction（MTP）如何在预训练时增加预测目标。推理时，保留这些模块还可以生成候选 Token。以下三种实现对草稿层数、注意力范围和 KV Cache 复用做了不同选择。</p>
 
   <ul>
     <li><strong>DeepSeek-V3 串联 MTP (2024)</strong>：不同于早期 Meta MTP (Gloeckle et al., 2024) 用独立输出头<em>并行</em>预测未来 <var>D</var> 个 Token，DeepSeek-V3 采用<strong>串联式 MTP</strong>，在每一个预测深度都完整保留因果链。第 <var>k</var> 个 MTP 模块共享主模型的 <code>Emb(·)</code> 与 <code>OutHead(·)</code>，外加一个投影矩阵 <code>M<sub>k</sub> ∈ ℝ<sup>d×2d</sup></code> 和一个 Transformer Block <code>TRM<sub>k</sub></code>。对位置 <var>i</var>，它先把上一深度的隐藏表示与未来 Token <code>t<sub>i+k</sub></code> 的 Embedding 各自做 RMSNorm 后拼接投影：
       <div class="eq" style="margin:0.55rem 0;">
         <var>h</var>′<sub><var>i</var></sub><sup><var>k</var></sup> = <var>M</var><sub><var>k</var></sub> [ RMSNorm(<var>h</var><sub><var>i</var></sub><sup><var>k</var>−1</sup>) ; RMSNorm(Emb(<var>t</var><sub><var>i</var>+<var>k</var></sub>)) ]
       </div>
-      随后送入 <code>TRM<sub>k</sub></code> 与共享 <code>OutHead</code> 输出 <code>t<sub>i+k+1</sub></code> 的预测（当 <code>k = 1</code> 时，<code>h<sub>i</sub><sup>0</sup></code> 即主模型顶层表示；推理时只需把训练期的真值 <code>t<sub>i+k</sub></code> 换成刚刚生成的草稿词即可）。DeepSeek-V3（<code>671B</code> 总参 / <code>37B</code> 激活）仅设预测深度 <strong><code>D = 1</code></strong>，但在多类生成主题上第二个 Token 的接受率高达 <strong><code>85%–90%</code></strong>，单靠这一个轻量模块就把推理速度（TPS）直接推升至 <strong><code>1.8×</code></strong>！</li>
-    <li><strong>MiMo-V2-Flash 轻量 3 层 MTP (2026)</strong>：小米 MiMo-V2-Flash（<code>309B</code> 总参 / <code>15B</code> 激活）开源了 3 层 MTP 权重，专门为推理与 RL Rollout 提速减负——每个 MTP Block 用 <strong>Dense FFN + SWA（<code>W = 128</code>）</strong> 替代主干里的 MoE 与全局注意力，单块仅 <strong><code>0.33B</code></strong> 参数，避免草稿阶段触发昂贵的 All-to-All 专家通信与全序列 KV 读取。在 3 层 MTP 下，低熵代码任务（如 WebDev）的平均接受长度最高可达 <strong><code>3.6</code> Token</strong>（上限 4），带来最高 <strong><code>2.6×</code></strong> 解码加速。</li>
-    <li><strong>Gemma 4 Cross-Attention MTP Drafter (2026)</strong>：Gemma 4 走得更轻巧——它的自回归 MTP 同样接收主模型末层激活与 Token Embedding，但内部是一个<strong>4 层 Transformer Block</strong>（3 层局部 + 1 层全局注意力，宽度 <code>d = 256</code> 用于 E2B/E4B，<code>d = 1024</code> 用于 26B-A4B/31B），直接<strong>交叉注意（Cross-Attend）到主模型的 KV Cache 上</strong>！这一设计的妙处在于<strong>彻底省去了 MTP 自己的 Prefill 阶段</strong>，且支持任意草稿长度。面向端侧 E2B/E4B，Gemma 4 还用词表聚类 Top-k 投影把末层词表矩阵乘从 <code>d × 262,000</code> 压缩到 <strong><code>d × 4,096</code></strong>，大幅砍掉超大词表带来的草稿 Head 开销。</li>
+      随后送入 <code>TRM<sub>k</sub></code> 与共享 <code>OutHead</code> 输出 <code>t<sub>i+k+1</sub></code> 的预测（当 <code>k = 1</code> 时，<code>h<sub>i</sub><sup>0</sup></code> 即主模型顶层表示；推理时只需把训练期的真值 <code>t<sub>i+k</sub></code> 换成刚刚生成的草稿词即可）。DeepSeek-V3（<code>671B</code> 总参 / <code>37B</code> 激活）仅设预测深度 <strong><code>D = 1</code></strong>，但在多类生成主题上第二个 Token 的报告接受率为 <strong><code>85%–90%</code></strong>，相应测试中的推理加速比约为 <strong><code>1.8×</code></strong>。</li>
+    <li><strong>MiMo-V2-Flash 轻量 3 层 MTP (2026)</strong>：小米 MiMo-V2-Flash（<code>309B</code> 总参 / <code>15B</code> 激活）开源了 3 层 MTP 权重，用于加速推理与 RL Rollout。每个 MTP Block 用 <strong>Dense FFN + SWA（<code>W = 128</code>）</strong> 替代主干里的 MoE 与全局注意力，单块仅 <strong><code>0.33B</code></strong> 参数，避免草稿阶段触发昂贵的 All-to-All 专家通信与全序列 KV 读取。在 3 层 MTP 下，低熵代码任务（如 WebDev）的平均接受长度最高可达 <strong><code>3.6</code> Token</strong>（上限 4），带来最高 <strong><code>2.6×</code></strong> 解码加速。</li>
+    <li><strong>Gemma 4 的 Cross-Attention MTP Drafter（2026）</strong>接收主模型末层激活和 Token Embedding。草稿模块包含 4 层 Transformer，3 层局部注意力和 1 层全局注意力。E2B/E4B 的宽度为 256，26B-A4B/31B 为 1024。草稿模块通过交叉注意力复用主模型 KV Cache，省去单独的 Prefill，并支持不同草稿长度。E2B/E4B 还用词表聚类和 Top-k 选择将输出投影从 d × 262,000 缩小到 d × 4,096。</li>
   </ul>
 
   <figure class="svg-fig">
@@ -143,7 +143,7 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
 
       <!-- Step 1: Draft -->
       <rect x="28" y="48" width="228" height="76" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.4"/>
-      <text x="40" y="65" font-size="10.2" font-weight="700" fill="#a64624">1. Draft 串行猜 4 步（极快）</text>
+      <text x="40" y="65" font-size="10.2" font-weight="700" fill="#a64624">1. Draft 串行生成 4 个 Token</text>
       <rect x="40" y="75" width="44" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
       <text x="62" y="96" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">x₁: is</text>
       <rect x="92" y="75" width="44" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
@@ -245,7 +245,7 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
       <text x="849" y="260" text-anchor="middle" font-size="8.4" fill="#2b3c3e">d=256 / 1024</text>
       <text x="849" y="273" text-anchor="middle" font-size="8.2" fill="#526365">Top-k 4K 词表</text>
     </svg>
-    <figcaption><strong>图 42.1　投机解码与三种 MTP 草稿架构对比。</strong>(a) Draft-then-Verify 通过一次大模型前向并行批改并回滚被拒后缀的 KV；(b) 早期并行头缺少词间依赖；(c) DeepSeek-V3 串联 MTP 保留完整因果链（<code>D=1</code> 时接受率 85%–90%，提速 <code>1.8×</code>）；(d) Gemma 4 直接交叉注意主模型 KV Cache 免去草稿 Prefill。
+    <figcaption><strong>图 42.1　投机解码与三种 MTP 草稿架构对比。</strong>(a) Draft-then-Verify 在一次主模型前向计算中并行验证草稿，并回滚被拒绝后缀的 KV。(b) 早期并行头缺少 Token 间的依赖。(c) DeepSeek-V3 的串联 MTP 保留完整因果链（<code>D=1</code> 时接受率为 85%–90%，加速比为 <code>1.8×</code>）。(d) Gemma 4 通过交叉注意力访问主模型 KV Cache，省去草稿模型的 Prefill。
       <a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/nextn.pdf" target="_blank" rel="noopener">查看 DeepSeek-V3 原图 PDF ↗</a>
       <a class="fig-src" href="../LLM/Gemma/2026-07-02.%20Gemma%204/source/assets/mtp_gemma_4.pdf" target="_blank" rel="noopener">查看 Gemma 4 原图 PDF ↗</a>
     </figcaption>
@@ -261,8 +261,8 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
     <span class="eq-note">当 <var>α</var> = 1 时极限为 <var>E</var>[tokens] = <var>γ</var> + 1。代入 DeepSeek-V3（α ≈ 0.875, γ = 1, c ≈ 0.02）得 E = 1.875，S ≈ 1.84×，与实测 1.8× 高度吻合。</span>
   </div>
 
-  <p>从公式立刻能看出两条硬边界：</p>
-  <p><strong>第一条边界：任务本身的预测熵决定 <var>α</var>。</strong>如果草稿长度 <var>γ</var> 拉得太长，分子受限于 <code>1 / (1 − α)</code> 趋于饱和，分母 <code>γ·c + 1</code> 却继续线性增长，因此一定存在某个最优草稿长度 <var>γ</var>*。更重要的是，不同任务的固有不确定性（Next-Token Cross-Entropy <var>x</var>）截然不同：MiMo-V2-Flash 论文在 3 层 MTP 上统计了从代码到复杂推理的多类评测集，发现平均接受长度与交叉熵之间存在极强的负相关，拟合曲线为 <code>y = 4(1 − 0.58 x<sup>0.58</sup>)</code>（<strong><code>R<sup>2</sup> = 0.995</code></strong>）——模板化程度高、熵极低的 WebDev 接受长度接近 <code>3.6</code>，而高不确定性的 MMLU Pro 则明显更短。</p>
+  <p>评估这个估算式时，需要分别考虑接受率和验证成本。</p>
+  <p><strong>接受率与草稿长度。</strong>当 γ 增大时，预期输出数量逐渐接近 1/(1−α)，草稿耗时 γc 则继续增长，因此需要选择合适的 γ。MiMo-V2-Flash 报告在 3 层 MTP 的测试中，平均接受长度 y 与交叉熵 x 呈负相关，拟合为 y = 4(1 − 0.58x<sup>0.58</sup>)，R² = 0.995。WebDev 的平均接受长度接近 3.6，而不确定性较高的 MMLU Pro 更短。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 820 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="预测交叉熵与平均接受长度关系及 Batch Size Roofline 边界示意">
@@ -299,22 +299,22 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
       <text x="462" y="34" font-size="11.8" font-weight="700" fill="#162425">为什么大 Batch 下加速会衰减？</text>
       <rect x="462" y="48" width="330" height="58" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
       <text x="474" y="66" font-size="10.2" font-weight="700" fill="#0f6b61">低并发：B·(γ+1) &lt; I_ridge（Memory-Bound）</text>
-      <text x="474" y="83" font-size="9.5" fill="#2b3c3e">验证 γ+1 个词耗时 ≈ 1 步；投机几乎零额外算力成本，</text>
-      <text x="474" y="97" font-size="9.5" fill="#2b3c3e">单人 TPOT 实测可提速 1.8×–3×。</text>
+      <text x="474" y="83" font-size="9.5" fill="#2b3c3e">并行验证 γ+1 个位置的耗时接近单步 Decode。</text>
+      <text x="474" y="97" font-size="9.5" fill="#2b3c3e">单请求场景下，实测加速比为 1.8×–3×。</text>
       <rect x="462" y="116" width="330" height="62" rx="5" fill="#f8ede6" stroke="#a64624"/>
       <text x="474" y="134" font-size="10.2" font-weight="700" fill="#a64624">高并发：B·(γ+1) ≫ I_ridge（Compute-Bound）</text>
-      <text x="474" y="151" font-size="9.5" fill="#2b3c3e">验证时间随 γ+1 线性涨价，被拒草稿白白浪费 Tensor Core；</text>
-      <text x="474" y="165" font-size="9.5" fill="#2b3c3e">例外：长上下文下 Attention 仍受 KV 带宽制约，MTP 仍有效！</text>
+      <text x="474" y="151" font-size="9.5" fill="#2b3c3e">验证耗时随 γ+1 近似线性增加，被拒草稿也占用算力。</text>
+      <text x="474" y="165" font-size="9.5" fill="#2b3c3e">若长上下文受 KV 读取限制，MTP 仍可能加速。</text>
     </svg>
-    <figcaption><strong>图 42.2　预测熵与 Batch Size 对投机解码的双重约束。</strong>左图示意 MiMo-V2-Flash 在 3 层 MTP 下测得的交叉熵-接受长度负相关关系；右图说明 Roofline 脊点决定验证是否“免费”。
+    <figcaption><strong>图 42.2　预测熵与 Batch Size 对投机解码的双重约束。</strong>左图展示 MiMo-V2-Flash 在 3 层 MTP 下测得的交叉熵与接受长度之间的负相关关系。右图说明验证成本如何随批量和算术强度变化。
       <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/entropy_vs_accept_length.pdf" target="_blank" rel="noopener">查看 MiMo-V2-Flash 原图 PDF ↗</a>
     </figcaption>
   </figure>
 
-  <p><strong>第二条边界：Batch Size 与 Roofline 脊点。</strong>上面公式里分母的“<code>+ 1</code>”隐含了一个前提——验证 <code>γ + 1</code> 个词的耗时和算 1 个词一样。当 <code>B = 1</code> 时这完全成立；但如果集群并发极高、<code>B · (γ + 1)</code> 远超硬件脊点（如 H100 BF16 的 295），线性层就会跌入 Compute-Bound，验证耗时不再是 1，而是随 <code>γ + 1</code> 线性膨胀，此时所有被拒收的草稿都在白白燃烧宝贵的 FLOPs，吞吐反而可能下降！</p>
+  <p><strong>Batch Size 与 Roofline 脊点。</strong>分母中的“+1”假设同时验证 γ + 1 个位置与目标模型执行一次普通 Decode 的耗时近似。在小批量、带宽受限时，这一假设可能成立。如果 B · (γ + 1) 足够大，线性层开始受算力限制，例如跨过 H100 BF16 约 295 FLOPs/byte 的脊点，额外候选就会明显增加耗时。此时过长的草稿可能降低总吞吐。</p>
   <div class="callout paper">
-    <div class="callout-title">论文细节：为什么长上下文中大 Batch 也能吃上 MTP 红利？</div>
-    <p>MiMo-V2-Flash 论文指出了一个常被忽视的区分：增大 Batch Size 虽然能摊薄 FFN 权重的搬运、抬高 FFN 的 Arithmetic Intensity，但<strong>帮不了 Attention</strong>——因为每个请求都有各自独立的 KV Cache，Batch 翻倍 KV 读取量也翻倍。而 MTP 在单条序列内并行验证多个草稿 Token，<strong>同一份 KV Cache 只读一次就能同时服务 <code>γ + 1</code> 个 Query</strong>！因此，在 16K 输入、1K 输出的长上下文下，MiMo-V2-Flash 即使在单节点 <code>Batch Size = 32</code> 与 <code>48</code> 时，3 层 MTP 依然能在接受长度 2.8–3.8 区间内稳定录得约 <code>1.8×–2.5×</code> 的解码加速。</p>
+    <div class="callout-title">为什么长上下文中较大的 Batch 也可能受益？</div>
+    <p>增加 Batch 可以让多个请求共享 FFN 权重，但每条请求仍有各自的历史 KV。MTP 在同一条序列内并行验证多个候选时，多个 Query 可以复用同一次 KV 读取。MiMo-V2-Flash 报告，在 16K 输入、1K 输出、单节点 Batch Size 为 32 或 48 时，3 层 MTP 的平均接受长度为 2.8–3.8，解码加速比约为 1.8–2.5 倍。</p>
   </div>
 
   <section class="widget" id="c42-demo1">
@@ -354,8 +354,8 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
     <p class="widget-note">注：曲线假设低并发 Memory-Bound 区间（验证 γ+1 个 Token 耗时 ≈ 1 步 Target 前向）。当 <code>B·(γ+1)</code> 超过 GPU Roofline 脊点进入 Compute-Bound 时，实际加速比会低于此曲线，需通过压测调小 γ 或改用动态草稿长度。</p>
   </section>
 
-  <h2 id="capstone"><span class="sec-tag">本篇产出</span>线上服务 SLA 核算表</h2>
-  <p>把第 40–42 章的三板斧合在一起，面对任何新模型与 SLA 目标，我们都可以用一张一阶 Roofline 核算表快速拍板硬件规模与优化组合。下表以 <strong>H100 SXM 80 GB</strong>（<code>3.35 TB/s</code> HBM、<code>989 TFLOPS</code> BF16、<code>1,979 TFLOPS</code> FP8）为基准，设定 <code>S<sub>in</sub> = 8K</code>、<code>S<sub>out</sub> = 1K</code>，对比 <strong>Llama-3 70B（Dense, GQA, KV 320 KiB/tok）</strong> 与 <strong>DeepSeek-V3 风格 MoE（671B 总参 / 37B 激活, 61 层 MLA, <code>d<sub>c</sub>=512, d<sub>h</sub><sup>R</sup>=64</code>, KV ≈ 68.6 KiB/tok）</strong> 的一阶带宽/算力估算（Dense 按 65% 有效带宽、40%–50% MFU；MoE 按 55% 有效带宽、40% MFU）：</p>
+  <h2 id="capstone"><span class="sec-tag">本篇产出</span>第 09 篇小结与线上服务 SLA 核算表</h2>
+  <p>结合第 40–42 章的计算方法，可以用一阶 Roofline 模型初步估算硬件需求，再根据实测结果选择优化方案。下表以 <strong>H100 SXM 80 GB</strong>（<code>3.35 TB/s</code> HBM、<code>989 TFLOPS</code> BF16、<code>1,979 TFLOPS</code> FP8）为基准，设定 <code>S<sub>in</sub> = 8K</code>、<code>S<sub>out</sub> = 1K</code>，对比 <strong>Llama-3 70B（Dense, GQA, KV 320 KiB/tok）</strong> 与 <strong>DeepSeek-V3 风格 MoE（671B 总参 / 37B 激活, 61 层 MLA, <code>d<sub>c</sub>=512, d<sub>h</sub><sup>R</sup>=64</code>, KV ≈ 68.6 KiB/tok）</strong> 的一阶带宽/算力估算（Dense 按 65% 有效带宽、40%–50% MFU；MoE 按 55% 有效带宽、40% MFU）：</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -387,7 +387,7 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
           <td class="num">2.5 GiB</td>
           <td class="num">~1.45 s</td>
           <td class="num">~9 / 28 ms</td>
-          <td>B=32 时 KV (86 GB) 反超权重！需加 <strong>FP8/INT4 KV 量化</strong></td>
+          <td>B=32 时 KV (86 GB) 超过权重，可评估 <strong>FP8/INT4 KV 量化</strong></td>
         </tr>
         <tr>
           <td><strong>Llama-3 70B</strong> W4A16 + EAGLE/投机</td>
@@ -396,7 +396,7 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
           <td class="num">2.5 GiB</td>
           <td class="num">~1.45 s</td>
           <td class="num">~4–5 / 20–23 ms</td>
-          <td>低并发提速显著；若需压低 TTFT，切 PD 分离或回 4× 卡</td>
+          <td>低并发时加速较明显。若需降低 TTFT，可评估 PD 分离或 4 卡配置</td>
         </tr>
         <tr>
           <td><strong>DeepSeek-V3 类 MoE</strong> FP8</td>
@@ -422,16 +422,16 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
 
   <p style="font-size:0.86rem;color:var(--muted);">* 注：表中数值为<strong>一阶 Roofline 参考估算</strong>，非实测跑分。MoE 在 <code>B = 1</code> 时仅读取约 37B 激活权重，纯带宽下界仅 ~1–2 ms，但 61 层的 All-to-All / TP 通信、Kernel 启动与专家负载不均会贡献约 8–16 ms 固定延迟（单机 8× NVLink 远低于跨机 16×）；MoE 在 <code>B = 32</code>（256 选 8）时，按 <code>1 − (248/256)<sup>32</sup> ≈ 63.8%</code> 估算单步约需读取 2/3 专家权重。</p>
 
-  <p>当你下次拿到一份线上部署需求，只需按四步走：（1）先算<strong>权重 + 目标并发 × KV Cache</strong> 是否装得进总 HBM；（2）查 <code>B = 1</code> 与目标并发下的<strong>一阶 TPOT</strong>，判断是权重带宽还是 KV 带宽占大头，决定优先上 4-bit 权重量化还是 KV 量化；（3）查长 Prompt <strong>TTFT</strong>，若会刺穿 TPOT SLA 则引入 Chunked Prefill 或 PD 分离；（4）若单人极速体验仍是刚需（如代码补全、长 CoT 或 RL Rollout），最后叠加<strong>串联 MTP / 特征级投机解码</strong>。</p>
+  <p>估算部署资源时，先检查权重和目标并发下的 KV Cache 能否放入 HBM。再比较 B = 1 与目标并发下的 TPOT，判断优先量化权重还是 KV。对长 Prompt，检查 TTFT 及其对其他请求的影响，评估 Chunked Prefill 或 PD 分离。若代码补全、长推理或 RL Rollout 仍需要降低单请求延迟，再测试串联 MTP 或特征级投机解码。</p>
 
-  <p>至此，第 09 篇关于推理加速与部署优化的工程拼图已全部落位。下一篇（第 10 篇），我们将站上 2026 年底的架构最前沿，去看看科学家们如何连 Transformer 最底层的 <code>x + f(x)</code> 残差连接都开始动手重写。</p>
+  <p>本篇从缓存、调度、量化和候选验证四个方面分析了推理成本。下一篇将讨论层间残差连接和条件记忆，并在比较不同架构时核对训练预算与评测条件。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Speculative Decoding</strong> 利用低并发 Decode 阶段闲置的算力，让小草稿连续猜 <var>γ</var> 个词，再让大模型用 1 次并行前向同时算出 <code>γ + 1</code> 个分布。</li>
-      <li>以 <code>min(1, p<sub>t</sub>/p<sub>d</sub>)</code> 验收、拒收后从 <code>norm(max(0, p<sub>t</sub> − p<sub>d</sub>))</code> 重采样（全过则赚 1 个 Bonus Token），在数学上严格保证 <code>P(out = x) = p<sub>t</sub>(x)</code> <strong>零损等价</strong>；实现时须对被拒后缀执行 KV Cache 回滚。</li>
-      <li>草稿来源从“独立小模型”演进到“复用主干特征的轻量头”：EAGLE-3 做特征级自回归；<strong>DeepSeek-V3</strong> 的串联 MTP 保留完整因果链（<code>D=1</code> 接受率 85%–90%，提速 <code>1.8×</code>）；<strong>MiMo-V2-Flash</strong> 用 <code>0.33B</code> Dense+SWA 3 层 MTP 达最高 <code>3.6</code> 接受长度；<strong>Gemma 4</strong> 用 4 层 Cross-Attention 复用主模型 KV 免去草稿 Prefill。</li>
+      <li><strong>投机解码</strong>先由草稿模型生成 γ 个候选，再由目标模型一次计算 γ + 1 个位置的分布。低并发时，这些位置可以复用权重读取。</li>
+      <li>以 <code>min(1, p<sub>t</sub>/p<sub>d</sub>)</code> 为接受概率。若拒绝草稿，则从 <code>norm(max(0, p<sub>t</sub> − p<sub>d</sub>))</code> 重采样，并回滚被拒后缀的 KV Cache。若全部接受，可再采样 1 个 Bonus Token。该规则保证<strong>输出分布与目标分布一致</strong>，即 <code>P(out = x) = p<sub>t</sub>(x)</code>。</li>
+      <li>草稿可由独立小模型生成，也可由复用主干特征的轻量预测头生成。EAGLE-3 在特征层面做自回归预测。<strong>DeepSeek-V3</strong> 的串联 MTP 保留完整因果链（<code>D=1</code> 时接受率为 85%–90%，加速比为 <code>1.8×</code>）。<strong>MiMo-V2-Flash</strong> 使用 <code>0.33B</code> 参数的 3 层 Dense + SWA MTP，报告的平均接受长度最高为 <code>3.6</code>。<strong>Gemma 4</strong> 用 4 层 Cross-Attention 复用主模型的 KV，省去草稿模型的 Prefill。</li>
       <li>理论期望加速比 <code>S(γ) = (1 − α<sup>γ+1</sup>) / ((1 − α)(γ·c + 1))</code> 受限于任务交叉熵（决定 <var>α</var>）与 Batch Size Roofline 脊点；但在长上下文下，MTP 仍能通过单次 KV 读取服务多 Query 保持显著加速。</li>
     </ul>
   </section>
@@ -440,15 +440,15 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
   <div class="quiz">
     <details>
       <summary>1. 如果某一步草稿的预测概率 p_d(x) 非常接近 0，而大模型认为它概率很高（p_t(x) = 0.4），会不会导致这个词永远无法被输出？</summary>
-      <div class="q-ans">不会！当 <code>p<sub>d</sub>(x) → 0</code> 时，虽然草稿几乎不会主动猜中 <var>x</var>，但正因如此，它在其他被高估的词上会更频繁地被拒收，而 <var>x</var> 在残差分布 <code>max(0, p<sub>t</sub> − p<sub>d</sub>)</code> 中占据了高达 <code>0.4</code> 的权重。由 42.1 节的恒等式 <code>0 + 0.4 = 0.4 = p<sub>t</sub>(x)</code>，它最终被输出的概率依然严格等于 <code>0.4</code>。</div>
+      <div class="q-ans">不会。当 <code>p<sub>d</sub>(x) → 0</code> 时，虽然草稿几乎不会生成 <var>x</var>，但正因如此，它在其他被高估的词上会更频繁地被拒收，而 <var>x</var> 在残差分布 <code>max(0, p<sub>t</sub> − p<sub>d</sub>)</code> 中占据了高达 <code>0.4</code> 的权重。由 42.1 节的恒等式 <code>0 + 0.4 = 0.4 = p<sub>t</sub>(x)</code>，它最终被输出的概率依然严格等于 <code>0.4</code>。</div>
     </details>
     <details>
-      <summary>2. 当 α = 0.80、γ = 4、c = 0.06 时，计算理论期望产出 Token 数与加速比。如果把 γ 盲目加到 16，加速比会变高还是变低？</summary>
-      <div class="q-ans">当 <code>γ = 4</code> 时，<code>E[tokens] = (1 − 0.8<sup>5</sup>) / 0.2 = 0.6723 / 0.2 ≈ 3.36</code>，<code>S(4) = 3.36 / (4 × 0.06 + 1) ≈ 2.71×</code>。若盲目加到 <code>γ = 16</code>，<code>0.8<sup>17</sup> ≈ 0.0225</code>，分子仅升到 <code>4.89</code>，分母却暴涨到 <code>16 × 0.06 + 1 = 1.96</code>，<code>S(16) ≈ 2.49×</code>——反而比 <code>γ = 4</code> 更慢！</div>
+      <summary>2. 当 α = 0.80、γ = 4、c = 0.06 时，计算理论期望产出 Token 数与加速比。如果把 γ 增加到 16，加速比会变高还是变低？</summary>
+      <div class="q-ans">当 <code>γ = 4</code> 时，<code>E[tokens] = (1 − 0.8<sup>5</sup>) / 0.2 = 0.6723 / 0.2 ≈ 3.36</code>，<code>S(4) = 3.36 / (4 × 0.06 + 1) ≈ 2.71×</code>。若增加到 <code>γ = 16</code>，<code>0.8<sup>17</sup> ≈ 0.0225</code>，分子仅升到 <code>4.89</code>，分母增至 <code>16 × 0.06 + 1 = 1.96</code>，<code>S(16) ≈ 2.49×</code>，比 <code>γ = 4</code> 时的加速比低。</div>
     </details>
     <details>
       <summary>3. 在上面 SLA 核算表中，为什么 Llama-3 70B 量化成 W4A16 并缩减到 2× H100 后，B=32 的 TPOT（~28 ms）反而略慢于 4× H100 BF16（~26 ms）？</summary>
-      <div class="q-ans">因为卡数减半后，总 HBM 带宽也从 <code>13.4 TB/s</code> 减半到 <code>6.7 TB/s</code>。虽然权重搬运量从 140 GB 砍到 36 GB（少搬了 104 GB），但 <code>B = 32</code> 条未量化的 BF16 KV Cache 高达 <code>86 GB</code>，此时每步总搬运量 <code>36 + 86 = 122 GB</code> 已超过原先 <code>226 GB</code> 的一半！换句话说，瓶颈已经从权重转移到了 KV Cache。再把 KV Cache 量化到 FP8/INT4，就能立刻把 <code>B = 32</code> 的 TPOT 压下来。</div>
+      <div class="q-ans">卡数减半时，合计 HBM 带宽从 13.4 TB/s 降到 6.7 TB/s。权重读取量从 140 GB 降至 36 GB，但 B = 32 时，BF16 KV Cache 的读取量仍约为 86 GB。每步总量约为 122 GB，超过原来 226 GB 的一半，因此 TPOT 可能略有增加。此时可以进一步评估 FP8 或 INT4 的 KV Cache。</div>
     </details>
   </div>
 
@@ -594,10 +594,10 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
     const pass = u <= acc[di];
     traceEl.classList.toggle('is-rej', !pass);
     if (pass) {
-      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)}, p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} ≤ 接受阈值 ${(acc[di]).toFixed(3)} → <strong>③ ✓ 直接接受输出 "${esc(TOKS[di])}"！</strong>`;
+      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)}, p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} ≤ 接受阈值 ${(acc[di]).toFixed(3)} → <strong>③ ✓ 直接接受输出 "${esc(TOKS[di])}"。</strong>`;
     } else {
       const ri = sampleCat(res);
-      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)} &gt; p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} &gt; 接受阈值 ${acc[di].toFixed(3)} → <strong>③ ✗ 拒收</strong>，从残差分布 p<sub>res</sub> 重采样输出 <code>"${esc(TOKS[ri])}"</code>！`;
+      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)} &gt; p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} &gt; 接受阈值 ${acc[di].toFixed(3)} → <strong>③ ✗ 拒收</strong>，从残差分布 p<sub>res</sub> 重采样输出 <code>"${esc(TOKS[ri])}"</code>。`;
     }
   });
 
@@ -612,7 +612,7 @@ def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
     }
     empCounts = cnt; empTotal = 1000;
     traceEl.classList.remove('is-rej');
-    traceEl.innerHTML = `已完成 <strong>1000</strong> 次独立投机抽样（实际直接接受 ${accN} 次 = ${(accN / 10).toFixed(1)}%）。对照上表最后一列，实抽频率与 <code>p<sub>t</sub></code> 高度一致！`;
+    traceEl.innerHTML = `已完成 <strong>1000</strong> 次独立投机抽样（实际直接接受 ${accN} 次 = ${(accN / 10).toFixed(1)}%）。对照上表最后一列，比较实测频率与 <code>p<sub>t</sub></code> 的差异。`;
     renderA();
   });
 

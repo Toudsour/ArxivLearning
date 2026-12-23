@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 19 章　分布式并行训练：把一个大模型拆到千张 GPU 上 · 从 GPT-2 到前沿 LLM</title>
+<title>第 19 章　大模型训练中的分布式并行 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c19-presets { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.85rem; }
@@ -94,9 +94,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 04 篇 · 第 19 章</div>
-    <h1>分布式并行训练：把一个大模型拆到千张 GPU 上</h1>
-    <p class="lead-q"><strong>核心问题：</strong>一个 70B 模型光权重、梯度与 AdamW 优化器状态就要超过 1 TB，单卡 80 GB 显存怎么装？</p>
-    <p class="ch-intro">前两章我们把稠密 FFN 扩展成了拥有数百个专家的 Mixture-of-Experts (MoE)，参数量顺势迈向数百 B 乃至万亿。要真正把它训起来，必须先算清单卡显存账，再决定怎么拆——切数据、切模型、还是切状态。只要用“4 张卡放一个矩阵”的直觉吃透四种通信原语，所谓 5D 并行就只是几条清晰的切分规则。</p>
+    <h1>大模型训练中的分布式并行</h1>
+    <p class="lead-q"><strong>核心问题：</strong>一个 70B 模型的 FP32 权重、梯度和 AdamW 状态合计超过 1 TB。如何用显存为 80 GB 的 GPU 组成训练集群？</p>
+    <p class="ch-intro">训练一个 70B 模型时，单卡显存可能连完整的优化器状态都放不下。哪些数据可以分片，哪些必须在用到时汇总？本章先估算显存需求，再用四张 GPU 上的数据分布说明集合通信，最后比较数据、张量、流水线、上下文和专家并行。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 05、17、18 章</b></span>
@@ -105,17 +105,17 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">19.1</span>显存账本：权重、梯度、优化器与激活</h2>
-  <p>在写任何一行分布式代码之前，先像会计一样把单张 GPU 的 High Bandwidth Memory (HBM) 账目列清楚。训练一个参数量为 <var>Ψ</var> 的模型时，显存占用天然分成两大块：<strong>与 Batch Size 无关的静态模型状态（Model States）</strong>，以及<strong>随 Batch Size 和序列长度线性膨胀的动态激活（Activations）</strong>。</p>
+  <h2 id="s1"><span class="sec-tag">19.1</span>权重、梯度、优化器和激活的显存占用</h2>
+  <p>估算单张 GPU 需要多少高带宽显存（HBM）时，可以分两部分计算。权重、梯度与优化器状态构成<strong>静态模型状态</strong>，主要随参数量 Ψ 变化。前向传播保留的<strong>激活</strong>还取决于批大小、序列长度和重计算策略。</p>
 
-  <p>以业界标准的 <strong>BF16 / FP16 混合精度 + AdamW</strong>（第 05 章）为例。如果只存 1 份 BF16 权重，为什么训练时显存会暴涨到它的 8 倍？原因在于 BF16 只有 7 位尾数：当学习率降到 <code>1e-5</code>、梯度也很小时，一次更新 <code>w − lr · Δw</code> 会直接被舍入吞掉（Underflow）。因此，优化器必须额外维护一份 FP32 的“主权重（Master Weights）”，再加上 AdamW 的一阶动量 <var>m</var> 和二阶动量 <var>v</var>：</p>
+  <p>以第 05 章介绍的混合精度 AdamW 为例。BF16 权重每个参数占 2 字节。由于 BF16 的尾数只有 7 位，较小的更新量加到权重上可能因舍入而丢失。因此常见实现还会保存 FP32 主权重（Master Weights），以及 AdamW 的一阶矩 m 和二阶矩 v。</p>
 
   <div class="eq">
     <span class="hl-a">2<var>Ψ</var></span>（BF16 权重） + <span style="color:#235789;font-weight:700">2<var>Ψ</var></span>（BF16 梯度） + <span style="color:#8a6116;font-weight:700">4<var>Ψ</var></span>（FP32 Master） + <span class="hl-w">8<var>Ψ</var></span>（FP32 AdamW <var>m</var>, <var>v</var>） = <strong>16<var>Ψ</var> 字节</strong>
     <span class="eq-note">其中后两项合称“优化器状态”，共占 12<var>Ψ</var>（75%）；若使用 FP32 梯度累加防下溢，梯度变为 4<var>Ψ</var>，总计 <strong>18<var>Ψ</var></strong> 字节。</span>
   </div>
 
-  <p>拿 <strong>70B</strong> 模型（<var>Ψ</var> = 70 × 10<sup>9</sup>）直接代进去（按十进制 1 GB = 10<sup>9</sup> 字节估算）：光静态状态就需要 70 × 16 = <strong>1,120 GB</strong>（FP32 梯度下为 1,260 GB），相当于把 <strong>14 张</strong> 80 GB H100/H800 的 HBM 全部塞满，还一个 Token 的激活值都没放进去！哪怕是看似小巧的 <strong>7B</strong> 模型，静态状态也高达 7 × 16 = <strong>112 GB</strong>，单张 80 GB 卡同样直接 Out of Memory (OOM)。</p>
+  <p>以 70B 参数为例，按十进制 1 GB = 10⁹ 字节估算，静态模型状态需要 70 × 16 = <strong>1,120 GB</strong>。若用 FP32 保存梯度，则需要 1,260 GB。前一个数字相当于 14 张 80 GB GPU 的标称容量，尚未计入激活和通信缓冲区。即使是 7B 模型，按相同口径估算也需要 112 GB，超过单张 80 GB GPU 的容量。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -145,20 +145,20 @@
     <span class="eq-note">括号中 34 对应 BF16 线性层输入与 LayerNorm 等（SwiGLU 为 3 个矩阵，系数略高）；5<var>a</var><var>s</var>/<var>h</var> 来自未融合时的 <var>s</var>×<var>s</var> Attention 矩阵。</span>
   </div>
 
-  <p>以 <strong>Llama 3 405B</strong>（<var>L</var> = 126, <var>h</var> = 16,384, <var>a</var> = 128）为例，即便仅取 34<var>L</var><var>s</var><var>b</var><var>h</var>（用 FlashAttention 消掉 <var>s</var><sup>2</sup> 项后），当 <var>b</var> = 1、<var>s</var> = 8,192 时，仅线性层激活就约 126 × 8,192 × 16,384 × 34 ≈ <strong>575 GB</strong>；若上下文拉长到 128K（131,072），单条序列的激活就会暴增 16 倍到 <strong>~9.2 TB</strong>，彻底盖过权重本身！</p>
+  <p>以 Llama 3 405B（L = 126，h = 16,384，a = 128）为例。假设使用 FlashAttention 避免保存随 s² 增长的注意力矩阵，只计算 34Lsbh 这一项。当 b = 1、s = 8,192 时，结果约为 575 GB。序列长度增加到 128K（131,072）后，这一项也增至原来的 16 倍，约为<strong>9.2 TB</strong>。</p>
 
-  <p>压低激活显存的通用武器是 <strong>Activation Checkpointing（激活重算）</strong>：前向时只存每个 Block 的入口，反向需要中间激活时当场重算一遍，代价是多花约 33% 的算力（多跑一次前向）。更聪明的做法是 <strong>Selective Activation Recomputation</strong>：专挑“计算极便宜、显存却极大”的算子扔掉重算（例如 Dropout、Softmax、LayerNorm/RMSNorm，以及 DeepSeek-V3 中的 RMSNorm 与 MLA 上投影），而把昂贵的大矩阵乘法输出留下来，往往只多花不到 10% 算力就能省下 60%–70% 激活显存。</p>
+  <p><strong>Activation Checkpointing（激活重计算）</strong>在前向阶段只保存部分中间结果，例如各 Block 的输入。反向传播时再计算所需的激活。若完整重算一次前向传播，计算量约增加 33%。选择性重计算（Selective Activation Recomputation）则优先重算占用显存较多、计算成本较低的结果，并保留矩阵乘法等开销较大的结果。例如，DeepSeek-V3 选择重算 RMSNorm 与 MLA 上投影。部分配置可以用不到 10% 的额外计算量节省 60%–70% 的激活显存。</p>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节 · GB vs GiB，以及如何压到 14 B/param？</div>
-    <p>硬件标称的“80 GB HBM3”实际是 <strong>80 GiB</strong>（80 × 2<sup>30</sup> ≈ 85.9 × 10<sup>9</sup> 字节），但通常还要预留 5–10 GB 给 CUDA Context、通信缓冲区与显存碎片，因此工程上直接拿 <strong>80 GB</strong>（十进制）作安全红线恰到好处。另外，第 21 章会看到 DeepSeek-V3 把 AdamW 的 <var>m, v</var> 降为 BF16（共 4<var>Ψ</var>），搭配 FP32 梯度（4<var>Ψ</var>）和 FP32 Master（4<var>Ψ</var>），静态状态可进一步压到约 <strong>14<var>Ψ</var></strong>。</p>
+    <div class="callout-title">GB、GiB 与每个参数的存储成本</div>
+    <p>1 GiB 等于 2³⁰ 字节，80 GiB 约为 85.9 GB。核算可用容量时，还应预留 CUDA 上下文、通信缓冲区和显存碎片的空间，例如 5–10 GB。本文计算器采用十进制 GB。第 21 章介绍的 DeepSeek-V3 将 AdamW 的 m、v 保存为 BF16（共 4Ψ 字节），加上 FP32 梯度和主权重（各 4Ψ 字节）与 BF16 权重（2Ψ 字节），静态状态约为 14Ψ 字节。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">19.2</span>四种通信原语与 DP / ZeRO / FSDP</h2>
-  <p>要把 1 TB 的状态和激活切到几十甚至上万张卡上，卡与卡之间就必须交换数据。好消息是，绝大多数分布式训练框架底层都只依赖四种 <strong>Collective Communication（集合通信）</strong> 原语。假设我们有 4 张 GPU（G0–G3），每张卡上放着 4 个切分好的数据块：</p>
+  <p>把模型状态和激活分配到多张 GPU 后，设备之间需要交换数据。下面用四张 GPU（G0–G3）说明四种常用的集合通信（Collective Communication）操作。观察每种操作开始前各卡拥有哪些数据，以及结束后哪些部分被合并或重新分配。</p>
 
   <ul>
-    <li><strong>All-Gather（全收集）</strong>：每张卡各拿 1 块拼图，通信后 4 张卡都集齐全部 4 块完整拼图。单卡收发量约 <span class="mono">(<var>P</var>−1)/<var>P</var> · <var>Ψ</var></span>（<var>P</var> 大时趋近 <var>Ψ</var>）。</li>
+    <li><strong>All-Gather（全收集）。</strong>每张卡起初保存一个分片，通信结束后每张卡都持有完整的四个分片。设备数为 P 时，单卡通信量约为 <span class="mono">(<var>P</var>−1)/<var>P</var> · <var>Ψ</var></span>，P 较大时接近 Ψ。</li>
     <li><strong>Reduce-Scatter（归约散射）</strong>：每张卡都有 4 块局部梯度；先按位置把 4 张卡的对应块求和（Reduce），再把第 <var>i</var> 块总和只发给第 <var>i</var> 张卡（Scatter）。通信量同样趋近 <var>Ψ</var>。</li>
     <li><strong>All-Reduce（全归约）</strong>：每张卡都有 4 块局部数据，通信后每张卡都拿到全部 4 块的总和。Ring All-Reduce 在数学上恰好等价于<strong>一次 Reduce-Scatter 接一次 All-Gather</strong>，总通信量趋近 <strong>2<var>Ψ</var></strong>。</li>
     <li><strong>All-to-All（全交换）</strong>：相当于跨卡做了一次矩阵转置——第 <var>i</var> 张卡把它的第 <var>j</var> 块发给第 <var>j</var> 张卡，各块之间不求和。这是 MoE 分发与回收 Token 的核心操作。</li>
@@ -295,12 +295,12 @@
         </g>
       </g>
     </svg>
-    <figcaption><strong>图 19-1　四种核心集合通信原语（4 GPU 示意）。</strong> 颜色代表目标分片/目标专家。牢记 <code>All-Reduce = Reduce-Scatter + All-Gather</code>，就能立刻看懂 ZeRO-1/2 为什么能在不增加通信总量的前提下砍掉四分之三以上的静态显存。</figcaption>
+    <figcaption><strong>图 19-1　四张 GPU 上的集合通信操作。</strong>颜色表示目标分片或目标专家。把 All-Reduce 分解为 Reduce-Scatter 和 All-Gather，就能看出 ZeRO-1/2 在哪些步骤可以只保留本地分片。</figcaption>
   </figure>
 
   <p>现在看最直观的并行方式——<strong>Data Parallelism (DP，数据并行)</strong>，比如 PyTorch DDP。把训练数据切成 <var>N</var><sub>d</sub> 份，每张卡各算一份，但<strong>每张卡都保存完整的权重、梯度和优化器状态</strong>（16<var>Ψ</var> 字节）。反向结束后，跑一次 <code>All-Reduce</code>（通信量 2<var>Ψ</var>）平均梯度，再各自独立更新权重。</p>
 
-  <p>Microsoft 的 <strong>Zero Redundancy Optimizer (ZeRO, 2019)</strong> 以及 PyTorch 的 <strong>Fully Sharded Data Parallel (FSDP)</strong> 发现了一个惊人的冗余：既然 <code>All-Reduce</code> 本身就是 <code>Reduce-Scatter + All-Gather</code>，凭什么让 64 张卡重复存 64 份一模一样的 AdamW 状态？ZeRO 分三个阶段依次消掉冗余：</p>
+  <p>常规数据并行会在每张卡上保存完整的 AdamW 状态。使用 64 张卡时，同一份状态会保存 64 次。由于 <code>All-Reduce</code> 可以分解为 <code>Reduce-Scatter + All-Gather</code>，各卡可以分担更新与存储任务。Microsoft 的 <strong>Zero Redundancy Optimizer（ZeRO，2019）</strong> 和 PyTorch 的 <strong>Fully Sharded Data Parallel（FSDP）</strong> 都采用了分片思路。下表列出 ZeRO 逐步减少冗余的三个阶段。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -326,14 +326,14 @@
           <td>优化器状态（Master + <var>m,v</var>）</td>
           <td class="mono">2<var>Ψ</var> + 2<var>Ψ</var> + 12<var>Ψ</var>/<var>N</var><sub>d</sub></td>
           <td class="num">2<var>Ψ</var></td>
-          <td>梯度做 RS，更新后对 BF16 权重做 AG；<strong>几乎零额外通信</strong>，显存直降近 4×</td>
+          <td>梯度做 RS，更新后对 BF16 权重做 AG。<strong>通信量与 DP 基本相同</strong>，卡数较多时单卡静态显存接近原来的 1/4</td>
         </tr>
         <tr>
           <td><strong>ZeRO-2</strong></td>
           <td>优化器状态 + 梯度</td>
           <td class="mono">2<var>Ψ</var> + 14<var>Ψ</var>/<var>N</var><sub>d</sub></td>
           <td class="num">2<var>Ψ</var></td>
-          <td>反向边算边 RS，非本卡负责的梯度立刻释放；显存最高降 8×</td>
+          <td>反向传播时同步执行 RS，及时释放非本卡负责的梯度。卡数较多时单卡静态显存接近原来的 1/8</td>
         </tr>
         <tr>
           <td><strong>ZeRO-3 / FSDP</strong></td>
@@ -346,19 +346,19 @@
     </table>
   </div>
 
-  <p>这里有一个非常地道的实战细节：在 <strong>Llama 3 405B</strong> 的训练中，Meta 用的虽是 FSDP，但特意设置了“前向计算完后<strong>不立刻释放（reshard）权重分片</strong>”，本质上相当于让 FSDP 运行在 ZeRO-2 模式（等价于 PyTorch 的 <code>SHARD_GRAD_OP</code>）——省掉反向传播前那一次额外的权重 All-Gather，用几 GB 静态权重显存换取更高的集群吞吐。</p>
+  <p>Llama 3 405B 的训练使用 FSDP，但前向计算结束后暂时保留已聚合的权重，类似 PyTorch 的 <code>SHARD_GRAD_OP</code> 模式。这样可以省去反向计算前的一次 All-Gather，代价是更高的权重显存占用。</p>
 
   <h2 id="s3"><span class="sec-tag">19.3</span>TP（Tensor Parallelism）与 PP（Pipeline Parallelism）</h2>
-  <p>哪怕开了 ZeRO-3，每张卡的<strong>单层激活显存</strong>依然没变；而且当 <var>N</var><sub>d</sub> 很大时，为了喂饱每张卡，Global Batch Size 会膨胀到超出最优值。这时就必须把<strong>单个模型本身</strong>切开：横向切矩阵叫 <strong>Tensor Parallelism (TP)</strong>，纵向按层切叫 <strong>Pipeline Parallelism (PP)</strong>。</p>
+  <p>ZeRO-3 可以切分模型状态，但未必减少单层的激活显存。继续增加数据并行度还可能使全局批大小超出训练计划。此时可以进一步拆分模型。Tensor Parallelism（TP）拆分层内矩阵，Pipeline Parallelism（PP）则将不同层放到不同设备。</p>
 
-  <h3>Megatron-LM 的列切 + 行切魔法</h3>
-  <p>考虑一个两层 MLP：<var>Z</var> = <span class="mono">GeLU</span>(<var>X</var><var>W</var><sub>1</sub>)<var>W</var><sub>2</sub>。如果把 <var>W</var><sub>1</sub> 沿<strong>列</strong>切成 [<var>A</var><sub>1</sub> | <var>A</var><sub>2</sub>] 分给两张卡，因为 GeLU 是逐元素非线性函数，两张卡可以各自独立算出 <var>Y</var><sub>1</sub> = <span class="mono">GeLU</span>(<var>X</var><var>A</var><sub>1</sub>) 和 <var>Y</var><sub>2</sub> = <span class="mono">GeLU</span>(<var>X</var><var>A</var><sub>2</sub>)，<strong>完全不需要通信</strong>！</p>
+  <h3>Megatron-LM 如何组合列切分与行切分？</h3>
+  <p>考虑一个两层 MLP：<var>Z</var> = <span class="mono">GeLU</span>(<var>X</var><var>W</var><sub>1</sub>)<var>W</var><sub>2</sub>。如果把 <var>W</var><sub>1</sub> 沿<strong>列</strong>切成 [<var>A</var><sub>1</sub> | <var>A</var><sub>2</sub>] 分给两张卡，因为 GeLU 是逐元素非线性函数，两张卡可以各自独立算出 <var>Y</var><sub>1</sub> = <span class="mono">GeLU</span>(<var>X</var><var>A</var><sub>1</sub>) 和 <var>Y</var><sub>2</sub> = <span class="mono">GeLU</span>(<var>X</var><var>A</var><sub>2</sub>)，<strong>这一步无需跨卡通信</strong>。</p>
 
   <p>接着，把第二层矩阵 <var>W</var><sub>2</sub> 沿<strong>行</strong>切成 [<var>B</var><sub>1</sub>; <var>B</var><sub>2</sub>]（正好与 [<var>Y</var><sub>1</sub> | <var>Y</var><sub>2</sub>] 维度对齐）。由分块矩阵乘法可知：</p>
   <div class="eq">
     [<var>Y</var><sub>1</sub> &nbsp; <var>Y</var><sub>2</sub>] · <span class="frac"><span><var>B</var><sub>1</sub></span><span><var>B</var><sub>2</sub></span></span> = <var>Y</var><sub>1</sub><var>B</var><sub>1</sub> + <var>Y</var><sub>2</sub><var>B</var><sub>2</sub>
   </div>
-  <p>两张卡各算完自己的部分和 <var>Y</var><sub>1</sub><var>B</var><sub>1</sub> 与 <var>Y</var><sub>2</sub><var>B</var><sub>2</sub> 后，只需在 MLP 出口做<strong>一次</strong> <code>All-Reduce</code>！同理，Multi-Head Attention 的多个头天然按列独立，只需把 Q/K/V 投影按列切（每卡管一部分 Head），把输出投影 <var>W</var><sub>O</sub> 按行切。于是，整个 Transformer Block 前向仅需 <strong>2 次</strong> <code>All-Reduce</code>（Attention 出口 1 次 + FFN 出口 1 次），反向同样只需 2 次。</p>
+  <p>两张卡各算完自己的部分和 <var>Y</var><sub>1</sub><var>B</var><sub>1</sub> 与 <var>Y</var><sub>2</sub><var>B</var><sub>2</sub> 后，只需在 MLP 出口做<strong>一次</strong> <code>All-Reduce</code>。同理，Multi-Head Attention 的多个头天然按列独立，只需把 Q/K/V 投影按列切（每卡管一部分 Head），把输出投影 <var>W</var><sub>O</sub> 按行切。于是，整个 Transformer Block 前向仅需 <strong>2 次</strong> <code>All-Reduce</code>（Attention 出口 1 次 + FFN 出口 1 次），反向同样只需 2 次。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 820 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Megatron-LM TP 列切行切 MLP 与 4D 并行层级顺序">
@@ -443,7 +443,7 @@
         <text x="26" y="209" font-size="9.2" fill="#f8ede6">可与反向计算高度异步重叠</text>
       </g>
     </svg>
-    <figcaption><strong>图 19-2　Megatron-LM 张量并行与 4D 并行拓扑映射。</strong> 黄金法则：把通信最频繁、最难隐藏的维度放进机内 NVLink，把点对点或易重叠的维度放到跨机网络。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/4D_parallelism.pdf" target="_blank" rel="noopener">查看 Llama 3 原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 19-2　Megatron-LM 张量并行与 4D 并行拓扑映射。</strong>通信频繁且难与计算重叠的并行维度优先使用机内 NVLink。点对点通信或易与计算重叠的维度可使用跨机网络。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/4D_parallelism.pdf" target="_blank" rel="noopener">查看 Llama 3 原图 PDF ↗</a></figcaption>
   </figure>
 
   <div class="code-wrap">
@@ -452,25 +452,25 @@
     # x: [B, S, H]（每张卡持有相同副本；开启 SP 时先沿 S 做 All-Gather）
     # W1_col: [H, H_ff // TP]  按列切分
     # W2_row: [H_ff // TP, H]  按行切分
-    y_local = F.gelu(x @ W1_col)          # [B, S, H_ff // TP]，零通信！
+    y_local = F.gelu(x @ W1_col)          # [B, S, H_ff // TP]，无需通信
     z_partial = y_local @ W2_row          # [B, S, H]，各卡部分和
     dist.all_reduce(z_partial, group=tp_group)  # 求和后各卡同步
     return z_partial                      # 反向时：出口恒等，入口 All-Reduce</pre>
   </div>
 
-  <p>TP 的缺点同样鲜明：这 2 次 <code>All-Reduce</code> 处在前向与反向的<strong>关键路径（Critical Path）</strong>上，每一层都必须等它同步完才能进入下一个 RMSNorm。因此实践中 <strong>TP 几乎从不跨节点</strong>，通常严格限制在单台 8 卡 NVLink 机内（<var>TP</var> ≤ 8）。若再配合 <strong>Sequence Parallelism (SP)</strong>，还可以把原本每卡重复的 RMSNorm/Dropout 激活也沿序列维切成 <var>TP</var> 份，用 <code>All-Gather</code> 与 <code>Reduce-Scatter</code> 替换 <code>All-Reduce</code>，通信总量完全不变。</p>
+  <p>TP 的 All-Reduce 位于前向和反向传播的关键路径上，后续计算需要等待结果。因此 TP 组常放在由 NVLink 连接的同一节点内，例如单机 8 卡。结合 Sequence Parallelism（SP）后，还可以沿序列维切分各卡原本重复保存的 RMSNorm、Dropout 激活。将 All-Reduce 分解为 All-Gather 和 Reduce-Scatter，理论通信总量保持不变。</p>
 
-  <p>当单机 8 卡仍装不下时，就要沿深度方向做 <strong>Pipeline Parallelism (PP)</strong>：把 128 层切成 16 段（每段 8 层），相邻段之间只需用极轻量的 <strong>点对点（P2P）Send/Recv</strong> 传递边界激活，非常适合跨机 InfiniBand。但 PP 的天然软肋是<strong>流水线气泡（Bubble）</strong>：如果把一整个 Batch 当成 1 块，第 0 段算完时后 15 段都在干等！为此必须把 Batch 拆成 <var>M</var> 个 <strong>Micro-batch</strong>。在经典的 GPipe 或 1F1B 调度下，设流水线级数为 <var>P</var>，气泡占比为：</p>
+  <p>若一台 8 卡服务器仍无法容纳模型，可以按层使用流水线并行（PP）。例如，把 128 层分成 16 段，每段 8 层，相邻阶段用点对点 Send/Recv 传递边界激活与梯度。若把整个 Batch 一次送入流水线，第一段计算时后面 15 段都在等待。把 Batch 拆成 M 个 Micro-batch 后，各段可以同时处理不同的微批次。设流水线有 P 个阶段，在各阶段耗时相近的 GPipe 或 1F1B 调度中，可按下式估算空闲时间占比（Bubble）。</p>
 
   <div class="eq">
     Bubble 占比 = <span class="frac"><span><var>P</var> − 1</span><span><var>M</var> + <var>P</var> − 1</span></span>
     <span class="eq-note">当 <var>P</var> = 16、<var>M</var> = 64 时，气泡仍有 15/79 ≈ 19.0%；必须让 <var>M</var> 远大于 <var>P</var>，或引入更先进的调度（详见第 20 章）。</span>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">19.4</span>CP、EP 与 5D 并行全景</h2>
-  <p>补齐最后两个维度，就得到现代万亿模型的 <strong>5D 并行</strong>拼图：</p>
+  <h2 id="s4"><span class="sec-tag">19.4</span>上下文并行、专家并行与五维并行配置</h2>
+  <p>在 DP、TP 和 PP 的基础上，还可以根据序列长度和模型结构引入两种切分方式。</p>
   <ul>
-    <li><strong>Context Parallelism (CP) / Ring Attention</strong>：专门对付 128K–1M 超长序列。它把输入序列沿长度维 <var>S</var> 切成 <var>CP</var> 段，每张卡只保留本段的激活与 <code>Q</code> 块；在算 Attention 时，所有卡排成一个环，一边用 FlashAttention 计算当前 <code>K/V</code> 块，一边异步把自己的 <code>K/V</code> 块传给下一张卡，让通信躲在矩阵乘法后面。</li>
+    <li><strong>Context Parallelism（CP）与 Ring Attention。</strong>把长序列沿长度维切分，每张卡保留本地位置的激活与 Query。计算 Attention 时，设备按环形顺序交换 K/V 块，并用 FlashAttention 处理当前块，使矩阵计算与下一次传输重叠。</li>
     <li><strong>Expert Parallelism (EP)</strong>：MoE 专属维度。它把同层的 256 个专家均匀分散到 <var>EP</var> 张卡上（例如 <var>EP</var> = 64 时每卡只存 4 个路由专家）。每当 Router 决定某个 Token 去哪几个专家后，就触发一次 <code>All-to-All Dispatch</code> 把 Token 送到对应卡；算完专家 FFN 后，再触发一次 <code>All-to-All Combine</code> 拿回结果。<strong>注意</strong>：在并行组嵌套里，EP 往往直接复用 DP 的 GPU（即 <var>DP</var> = <var>EP</var> × <var>DP</var><sub>exp</sub>），非专家层按 <var>DP</var> 做数据并行，而专家层只在 <var>DP</var><sub>exp</sub> 组内做 ZeRO 同步。</li>
   </ul>
 
@@ -499,25 +499,25 @@
           <td>Llama 3 405B (128K)</td><td class="num">16,384 H100</td><td class="num">8</td><td class="num">16</td><td class="num">16</td><td class="num">8</td><td class="num">—</td><td>开启 CP=16 切序列，BF16 MFU 38%</td>
         </tr>
         <tr>
-          <td>DeepSeek-V3 671B</td><td class="num">2,048 H800</td><td class="num">1</td><td class="num">1</td><td class="num">16</td><td class="num">128</td><td class="num">64</td><td><strong>无 TP！</strong>EP 跨 8 节点（<var>DP</var><sub>exp</sub>=2），ZeRO-1</td>
+          <td>DeepSeek-V3 671B</td><td class="num">2,048 H800</td><td class="num">1</td><td class="num">1</td><td class="num">16</td><td class="num">128</td><td class="num">64</td><td><strong>不使用 TP，</strong>EP 跨 8 节点（<var>DP</var><sub>exp</sub>=2），ZeRO-1</td>
         </tr>
       </tbody>
     </table>
   </div>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉检验 · 为什么 Llama 3 405B 在 128K 时要把 DP 从 128 砍到 8？</div>
-    <p>对比表 19-3 后两行会发现一个非常漂亮的算术守恒：GPU 总数始终是 <code>8 × CP × 16 × DP = 16,384</code>，Global Batch Size 也始终锁定在约 <strong>16M Token</strong>。在 8K 上下文下，每条序列只要 <code>8K</code> 激活，无需切序列（<code>CP = 1</code>），于是开满 <code>DP = 128</code> 来吃吞吐；但把上下文拉长 16 倍到 <strong>131,072 (128K)</strong> 后，哪怕开了 FlashAttention 与激活重算，单条序列的线性层激活仍暴涨 16 倍（前文算过未重算约 9.2 TB）。因此 Meta 直接从 DP 里借走 16 倍的卡转给 Context Parallelism（<code>CP: 1 → 16</code>，<code>DP: 128 → 8</code>），不仅把单卡激活压回原位，还让每组 DP 在 128K 下依然凑得出 16 个 Micro-batch 喂给 16 级流水线。代价是 <code>MFU</code>（Model FLOPs Utilization，模型算力利用率）从 41% 轻微滑落到 38%——因为跨节点 Ring Attention 传 KV 块略微增加了同步开销，而相比 8K/8K 卡（43% MFU）降到 41%，则是因为单 DP 组能分到的 Batch 从 32 减半到 16，流水线气泡变大了。</p>
+    <div class="callout-title">Llama 3 405B 在 128K 时为什么将 DP 从 128 降到 8？</div>
+    <p>表中两种配置都使用 8 × CP × 16 × DP = 16,384 张 GPU，全局批大小约为 16M Token。在 8K 时，CP = 1、DP = 128。扩展到 128K 后，每条序列的线性层激活增至原来的 16 倍。将 CP 调至 16、DP 调至 8，可以使每张卡处理的序列片段长度保持不变，同时为 16 级流水线保留 16 个微批次。报告中的 MFU 从 41% 降至 38%，其中一项额外开销是跨节点传递 K/V 块。此前由 8,192 卡扩展到 16,384 卡时，每组的微批次数从 32 减至 16，流水线空闲增加，MFU 由 43% 降至 41%。</p>
   </div>
 
   <div class="callout paper">
-    <div class="callout-title">前沿观察 · 为什么 DeepSeek-V4 给 Muon 单独改写了 ZeRO？</div>
-    <p>传统 ZeRO-1/2/3 假设优化器（如 AdamW）是<strong>逐元素独立</strong>的，因此可以把任意一张权重矩阵拍扁成一维向量随便切分。但如第 16 章所述，<strong>Muon</strong> 优化器需要对<strong>完整的二维梯度矩阵</strong>做 Newton-Schulz 正交化！为此，DeepSeek-V4（2026）在训练框架中引入了混合分桶策略：对稠密层，用背包算法（Knapsack）以“整张矩阵”为单位分配给各 ZeRO Rank 并做轻量 Padding（额外显存开销 &lt; 10%）；对 MoE 专家，则利用专家数量庞大的特点按独立矩阵均匀铺开，同时保留每张矩阵的完整性。</p>
+    <div class="callout-title">Muon 对 ZeRO 的矩阵切分有什么要求？</div>
+    <p>AdamW 逐元素更新权重，参数可以展平后切分。第 16 章的 Muon 则需要对完整的二维矩阵执行 Newton-Schulz 迭代。DeepSeek-V4 用背包算法按整张矩阵给各 ZeRO Rank 分配稠密层权重，填充产生的额外显存占用低于 10%。MoE 专家也按独立矩阵分配，避免拆开同一张矩阵。</p>
   </div>
 
   <section class="widget" id="c19-demo1">
     <span class="widget-kicker">交互实验 · 19.1</span>
-    <h3>单卡显存拆解器：你的并行方案会 OOM 吗？</h3>
+    <h3>并行配置与单卡静态显存估算</h3>
     <p class="widget-desc">先点预设感受真实千卡集群的切分方式，再手动调整参数量、TP/PP/DP/EP 与 ZeRO Stage。观察单卡静态显存如何跨过或避开 80 GB HBM 红线（按混合精度 AdamW 16 B/param 基准计算，含可选 FP32 梯度 18 B/param；未计入动态激活与通信缓冲）。</p>
 
     <div class="c19-presets" role="group" aria-label="模型预设">
@@ -601,7 +601,7 @@
     <p class="widget-note" id="c19-note"></p>
   </section>
 
-  <p>现在把视角切回 DeepSeek-V3 预设：当 <var>PP</var> = 16、<var>EP</var> = 64、<var>DP</var> = 128、ZeRO-1 时，单卡静态显存竟然只有 <strong>11.5 GB</strong>（即使算上第 20 章 DualPipe 的双份权重副本也仅约 20–26 GB）——这就是它能彻底省掉昂贵的 TP、在 2,048 张 H800 上训完 671B 的秘密。不过，用 64 路跨节点 EP 换走 TP 后，新的大麻烦立刻找上门来：<strong>跨机 All-to-All 通信极慢</strong>。下一章，我们来看 DualPipe 如何把这笔通信账藏进计算缝隙里。</p>
+  <p>选择 DeepSeek-V3 预设。PP = 16、EP = 64、DP = 128、ZeRO-1 时，按本例估算，单卡静态状态约为 11.5 GB。计入 DualPipe 的权重副本后约为 20–26 GB，仍需为激活和通信缓冲区预留空间。该配置使用 2,048 张 H800 训练 671B 参数，避免了层内的 TP 同步，但 64 路 EP 引入跨节点 All-to-All 通信。下一章讨论 DualPipe 如何将这部分通信与计算重叠。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
@@ -609,7 +609,7 @@
       <li><strong>显存账本：</strong>混合精度 AdamW 的静态状态为 <strong>16<var>Ψ</var> 字节</strong>（BF16 权重 2 + 梯度 2 + FP32 Master 4 + FP32 <var>m,v</var> 8），使用 FP32 梯度时为 <strong>18<var>Ψ</var></strong>；长序列训练下激活显存会反超权重，需配合 FlashAttention 与 Selective Activation Recomputation。</li>
       <li><strong>通信原语与 ZeRO：</strong><code>All-Reduce = Reduce-Scatter + All-Gather</code>（通信量 ≈ 2<var>Ψ</var>）。ZeRO-1/2 依次切分优化器状态与梯度，显存直降 4×–8× 而<strong>不增加通信总量</strong>；ZeRO-3 / FSDP 再切权重，通信量增至 3<var>Ψ</var>。</li>
       <li><strong>TP 与 PP：</strong>Megatron-LM 通过“列切 + 行切”将每个 Transformer Block 的同步压到前向 2 次 <code>All-Reduce</code>，通常限制在机内 NVLink（<var>TP</var> ≤ 8）；PP 按层切分、通信极轻，但引入 <span class="mono">(<var>P</var>−1)/(<var>M</var>+<var>P</var>−1)</span> 的流水线气泡。</li>
-      <li><strong>5D 并行协同：</strong>按带宽从高到低依次排布 <code>[TP, CP/EP, PP, DP]</code>。MoE 中 EP 常复用 DP 的卡（<var>DP</var> = <var>EP</var> × <var>DP</var><sub>exp</sub>），让 DeepSeek-V3 在 <var>TP</var> = 1 下仍游刃有余。</li>
+      <li><strong>并行组合</strong>应考虑通信频率、带宽和显存。MoE 中 EP 可复用 DP 的设备（DP = EP × DP<sub>exp</sub>）。DeepSeek-V3 的配置取 TP = 1。</li>
     </ul>
   </section>
 
@@ -621,7 +621,7 @@
         总静态状态 = 7 × 16 = 112 GB（权重 14 GB、梯度 14 GB、优化器状态 84 GB）。
         <ul>
           <li><strong>ZeRO-0：</strong>14 + 14 + 84 = <strong>112 GB</strong>（80 GB 卡 OOM）。</li>
-          <li><strong>ZeRO-1：</strong>14 + 14 + 84/16 = <strong>33.25 GB</strong>（立刻装下，且通信量仍为 2<var>Ψ</var>）。</li>
+          <li><strong>ZeRO-1：</strong>14 + 14 + 84/16 = <strong>33.25 GB</strong>（静态状态低于 80 GB，通信量仍为 2<var>Ψ</var>）。</li>
           <li><strong>ZeRO-2：</strong>14 + 14/16 + 84/16 = <strong>20.13 GB</strong>。</li>
           <li><strong>ZeRO-3：</strong>112/16 = <strong>7.00 GB</strong>（但通信量升至 3<var>Ψ</var>）。</li>
         </ul>
@@ -636,7 +636,7 @@
     <details>
       <summary>3. 为什么 DeepSeek-V3 训练 671B 模型可以不用 TP（TP=1），而参数更少的 Llama 3 405B 却用了 TP=8？</summary>
       <div class="q-ans">
-        关键在于 <strong>MoE 稀疏性与激活参数量</strong>。Llama 3 405B 是稠密模型，没有 EP 可切，在 <var>PP</var> = 16 下每段仍有 25.3B 权重与 <var>h</var> = 16,384 的巨大单层激活，必须靠 <var>TP</var> = 8 摊薄权重和激活显存。而 DeepSeek-V3 671B 中约 97.5%（~654B）是路由专家参数，靠 <var>EP</var> = 64 直接被切成 1/64；同时它的隐藏维仅 7,168 且每 Token 只激活 37B，配合 MLA 与激活重算，单卡 80 GB 完全放得下，从而免去了每层阻塞的 TP <code>All-Reduce</code> 通信。
+        Llama 3 405B 是 Dense 模型，PP = 16 时每段平均仍有约 25.3B 参数。TP = 8 可以分担权重和隐藏维度为 16,384 的激活。DeepSeek-V3 671B 中约 97.5%（654B）属于路由专家，可沿 EP = 64 分布。它的隐藏维度为 7,168，每个 Token 激活约 37B 参数。结合 MLA 与激活重计算，这一配置可以在 80 GB 显卡上使用 TP = 1，避免逐层 TP 同步。
       </div>
     </details>
   </div>
@@ -670,7 +670,7 @@
     '7b':   { n: 7,   tp: 1, pp: 1,  dp: 1,   zero: 0, ep: 1,  moe: 0,  fp32g: false, hint: '试试把 DP 调到 4 并开启 ZeRO Stage 1：静态显存立刻从 112 GB 掉到 49 GB，无需改动任何模型代码。' },
     '70b':  { n: 70,  tp: 8, pp: 2,  dp: 4,   zero: 1, ep: 1,  moe: 0,  fp32g: false, hint: '经典 8 机 64 卡 70B 配方：TP=8 锁在机内 NVLink，PP=2 跨机，ZeRO-1 在 4 路 DP 间切分优化器，留出 ~49 GB 给激活。' },
     '405b': { n: 405, tp: 8, pp: 16, dp: 128, zero: 2, ep: 1,  moe: 0,  fp32g: false, hint: '对应 Llama 3 405B 8K 预训练（16,384 张 H100）：FSDP 不重分片权重，等效 ZeRO-2。切换到 128K 时改用 CP=16, DP=8（静态约 11.9 GB）。' },
-    'dsv3': { n: 671, tp: 1, pp: 16, dp: 128, zero: 1, ep: 64, moe: 97, fp32g: false, hint: '对应 DeepSeek-V3（2,048 张 H800）：无 TP！64 路 EP 复用 DP 的卡（DP_exp = 2），约 97% 路由专家被切碎。注：若叠加第 20 章 DualPipe 双份权重副本（2×），静态约增至 20–26 GB（仍远低于 80 GB）。' },
+    'dsv3': { n: 671, tp: 1, pp: 16, dp: 128, zero: 1, ep: 64, moe: 97, fp32g: false, hint: '对应 DeepSeek-V3（2,048 张 H800）：TP = 1，64 路 EP 复用 DP 的卡（DP_exp = 2），约 97% 的参数按路由专家切分。注：若叠加第 20 章 DualPipe 双份权重副本（2×），静态约增至 20–26 GB（仍远低于 80 GB）。' },
   };
 
   const fmtGB = v => (v >= 100 ? v.toFixed(1) : v.toFixed(2)) + ' GB';
@@ -753,7 +753,7 @@
     if (rem < 0) {
       badge.innerHTML = '<span class="c19-badge oom">OOM 超出 80 GB</span>';
     } else if (rem < 18) {
-      badge.innerHTML = '<span class="c19-badge tight">偏紧（激活易爆）</span>';
+      badge.innerHTML = '<span class="c19-badge tight">激活可用空间较小</span>';
     } else {
       badge.innerHTML = '<span class="c19-badge ok">安全 · 可放激活</span>';
     }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 05 章　训练闭环：反向传播、AdamW 与 Learning Rate 调度 · 从 GPT-2 到前沿 LLM</title>
+<title>第 05 章　反向传播、AdamW 与学习率调度 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c05-legend {
@@ -65,9 +65,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 05 章</div>
-    <h1>训练闭环：反向传播、AdamW 与 Learning Rate 调度</h1>
-    <p class="lead-q"><strong>核心问题：</strong>搭好网络骨架后，怎么让 1.24 亿个随机数字一步步学会说人话、又不在半路炸飞？</p>
-    <p class="ch-intro">刚初始化完的 GPT-2 只是一堆服从 <code>𝒩(0, 0.02²)</code> 的噪声矩阵，无论喂给它什么提示，输出的都是胡言乱语。这一章我们把训练的最后四块拼图连成闭环：算 Cross-Entropy Loss、用 Backpropagation 一次性求出全部梯度、用 AdamW 更新权重并算清显存账，再用 Learning Rate 调度、Gradient Clipping 与验证体检为训练全程护航。</p>
+    <h1>反向传播、AdamW 与学习率调度</h1>
+    <p class="lead-q"><strong>核心问题：</strong>怎样根据预测误差计算梯度，更新随机初始化的模型参数？</p>
+    <p class="ch-intro">初始化后的 GPT-2 还没有学到文本规律。本章以一次参数更新为例，介绍如何计算 Cross-Entropy Loss、通过反向传播求梯度，并用 AdamW 更新权重。随后估算显存开销，讨论学习率调度、梯度裁剪与验证集评估。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 01、04 章</b></span>
@@ -76,22 +76,22 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">05.1</span>从有限差分到 Backpropagation：一次反传算出亿级梯度</h2>
-  <p>训练语言模型的目标极其纯粹：调整全网所有参数向量 <var>θ</var>，让 Cross-Entropy Loss <var>ℒ</var>(<var>θ</var>) 尽可能小。为了知道该把第 <var>i</var> 个权重 <var>w</var><sub><var>i</var></sub> 调大还是调小，最朴素的办法是<strong>有限差分（Finite Difference）</strong>——轻轻拨动它一个极小量 <var>h</var>（比如 10<sup>−5</sup>），看 Loss 怎么变：</p>
+  <h2 id="s1"><span class="sec-tag">05.1</span>从有限差分到反向传播</h2>
+  <p>训练时需要调整参数 θ，使损失 ℒ(θ) 尽可能小。要估计单个权重 wᵢ 对损失的影响，可以给它加一个很小的增量 h（例如 10<sup>−5</sup>），观察损失的变化。这种方法称为<strong>有限差分（Finite Difference）</strong>。</p>
   <div class="eq">
     <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>w</var><sub><var>i</var></sub></span></span>
     ≈ <span class="frac"><span><var>ℒ</var>(<var>w</var> + <var>h</var>·<var>e</var><sub><var>i</var></sub>) − <var>ℒ</var>(<var>w</var>)</span><span><var>h</var></span></span>
-    <span class="eq-note">直觉完美，但代价灾难：每更新 1 步，需要对 GPT-2 124M 做 124,439,808 次前向传播！</span>
+    <span class="eq-note">若逐个扰动 GPT-2 Small 的参数，每步需要额外做 124,439,808 次前向传播。有限差分更适合抽查少量梯度。</span>
   </div>
-  <p><strong>Backpropagation（反向传播，即反向模式自动微分）</strong>利用了一个关键的不对称性：模型有上亿个输入参数 <var>w</var><sub><var>i</var></sub>，却只有<strong>1 个标量输出</strong> <var>ℒ</var>。如果沿着计算图从前向后算完并<strong>暂存所有中间激活值（Activations）</strong>，再从标量 <var>ℒ</var> 倒着往回走，就能借助链式法则在<strong>仅仅 1 次反向遍历</strong>中把上亿个偏导数全部同时算出来。</p>
+  <p>模型有上亿个参数，训练目标却是一个标量 ℒ。<strong>反向传播（Backpropagation）</strong>利用了这一特点。前向计算时保存必要的中间激活值（Activations），再从损失出发，沿计算图反向应用链式法则。一次反向遍历就可以计算损失对所有参数的偏导数。</p>
   <p><strong>手算一张微型计算图：</strong>设输入 <code>x = 2.0</code>，权重 <code>w₁ = 0.5</code>、<code>w₂ = 1.5</code>，目标值 <code>y = 2.0</code>。前向传播依次算出 <code>h = w₁·x = 1.0</code>，<code>ŷ = w₂·h = 1.5</code>，以及平方损失 <code>ℒ = 0.5·(ŷ − y)² = 0.125</code>。反向传播从 <code>∂ℒ/∂ℒ = 1</code> 出发，每退一步只做一次局部乘法：</p>
   <ul>
     <li><code>∂ℒ/∂ŷ = ŷ − y = 1.5 − 2.0 = −0.5</code></li>
     <li><code>∂ℒ/∂w₂ = (∂ℒ/∂ŷ) · h = (−0.5) × 1.0 = −0.5</code>；<code>∂ℒ/∂h = (∂ℒ/∂ŷ) · w₂ = (−0.5) × 1.5 = −0.75</code></li>
     <li><code>∂ℒ/∂w₁ = (∂ℒ/∂h) · x = (−0.75) × 2.0 = −1.5</code></li>
   </ul>
-  <p>用有限差分抽检 <code>w₁</code>：把它拨到 <code>0.501</code>，新损失 <code>ℒ′ = 0.5 × (1.5 × 0.501 × 2.0 − 2.0)² = 0.1235045</code>，于是 <code>(ℒ′ − ℒ)/0.001 = −1.4955 ≈ −1.5</code>，完全吻合！同时你也能顺带理解为什么反向传播的计算量大约是前向的 <strong>2 倍</strong>：对每个线性层 <code>Y = XW</code>，反向既要算“对权重的梯度”<code>dW = X⊤ dY</code>（用于更新参数），又要算“对输入的梯度”<code>dX = dY W⊤</code>（继续往更浅层传递）——两次矩阵乘，正好凑出著名的训练算力估算公式 <code>6ND</code>（前向 <code>2ND</code> + 反向 <code>4ND</code>，第 12 章详述）。</p>
-  <p>还要记住这笔“用空间换时间”的隐形成本：因为每层反向都要读取前向留下的激活 <code>X</code>，训练显存不仅包含模型权重和优化器状态，还包含随 Batch Size <code>B</code>、序列长度 <code>T</code> 与层数 <code>L</code> 线性暴涨的激活张量（在超长上下文训练时，我们会借助 Activation Checkpointing 刻意丢掉部分激活，反向时临时重算）。而在实际代码里，哪怕某个中间张量是经过 Cross-Entropy Loss 的 <code>log_softmax</code> 得到的，PyTorch 的 Autograd 引擎也会自动把整条计算图接起来，把精确梯度一步送到 <code>wte.weight</code>。</p>
+  <p>可以用有限差分检验 <code>w₁</code> 的梯度。将 <code>w₁</code> 从 <code>0.5</code> 调整为 <code>0.501</code>，得到新损失 <code>ℒ′ = 0.5 × (1.5 × 0.501 × 2.0 − 2.0)² = 0.1235045</code>。差商 <code>(ℒ′ − ℒ)/0.001 = −1.4955</code> 接近解析梯度 <code>−1.5</code>。对线性层 <code>Y = XW</code>，反向传播需要分别计算权重梯度 <code>dW = X⊤ dY</code> 和输入梯度 <code>dX = dY W⊤</code>。前者用于更新参数，后者传给上一层。两次矩阵乘法的计算量合计约为前向传播的 <strong>2 倍</strong>。按此估算，训练计算量约为 <code>6ND</code>，其中前向占 <code>2ND</code>，反向占 <code>4ND</code>（见第 12 章）。</p>
+  <p>反向传播需要读出前向计算时的激活 <code>X</code>。这部分显存随 Batch Size、序列长度和网络层数增加。长序列训练可以通过 Activation Checkpointing 减少保存的激活，在反向传播时重新计算部分结果。PyTorch 的 Autograd 会记录可微运算之间的依赖，并沿着从 <code>log_softmax</code> 到 <code>wte.weight</code> 的路径计算梯度。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 740 198" width="740" height="198" role="img" aria-label="微型计算图的前向与反向传播数值示例">
@@ -172,16 +172,16 @@
       <text x="534" y="54" text-anchor="middle" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">∂ℒ/∂ŷ = −0.5</text>
       <text x="294" y="54" text-anchor="middle" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">∂ℒ/∂h = −0.75</text>
     </svg>
-    <figcaption><strong>图 5-1：前向与反向传播的协同。</strong>计算 <code>∂ℒ/∂w₂</code> 时必须用到前向缓存的 <code>h</code>，计算 <code>∂ℒ/∂w₁</code> 时必须用到 <code>x</code>；在 48 层 Transformer 里，整条链路的所有中间激活都要留在显存里直到反传经过它。</figcaption>
+    <figcaption><strong>图 5-1　前向计算与反向传播。</strong>前向计算得到损失并保存反向所需的激活。反向传播从损失出发，逐层计算参数和输入的梯度。使用重计算时，可以只保存部分中间激活。</figcaption>
   </figure>
 
   <div class="callout detail">
     <div class="callout-title">工程细节 · Gradient Accumulation 与 <code>zero_grad()</code></div>
-    <p>GPT-2 论文使用 <strong>512 条序列 × 1,024 Token = 524,288 Token</strong> 的大 Batch Size。普通单卡根本塞不下这么多激活值，于是 PyTorch 允许你利用 <code>.backward()</code> 默认<strong>累加</strong>梯度到 <code>param.grad</code> 的特性：每次只喂 <code>B = 8</code>，把 <code>loss</code> 除以 <code>64</code> 再 <code>backward()</code>，连续跑 64 个 micro-step 后再执行一次 <code>optimizer.step()</code>，数学上与大 Batch 完全等价！也正因为梯度默认会累加，每次更新完参数后必须调用 <code>optimizer.zero_grad(set_to_none=True)</code>（相比清零，置为 <code>None</code> 还能省掉一次全梯度写零的显存带宽开销），否则上一步的梯度会一直混在下一步里把训练彻底搅乱。</p>
+    <p>GPT-2 论文中的一个 Batch 包含<strong>512 条序列 × 1,024 Token = 524,288 Token</strong>。若单卡一次只能处理 8 条等长序列，可以利用 PyTorch 默认将梯度累加到 <code>param.grad</code> 的行为。每个微批次先将平均 <code>loss</code> 除以 <code>64</code>，再调用 <code>backward()</code>。累积 64 次后执行一次 <code>optimizer.step()</code>，就得到按全部样本平均的梯度。下一轮累积前调用 <code>optimizer.zero_grad(set_to_none=True)</code>，可避免保留上一轮梯度，并减少对梯度缓冲区的写入。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">05.2</span>Adam 与 AdamW：一阶矩、二阶矩与 Decoupled Weight Decay</h2>
-  <p>拿到梯度 <code>g<sub>t</sub> = ∇<sub>θ</sub>ℒ</code> 后，最简单的更新是 <strong>Stochastic Gradient Descent (SGD)</strong>：<code>θ<sub>t</sub> = θ<sub>t−1</sub> − η · g<sub>t</sub></code>。但在 Transformer 里，纯 SGD（哪怕加上经典动量）也极难训动。原因在于语言模型的损失地形极度<strong>病态（Ill-conditioned）</strong>：Embedding 里罕见词的梯度稀疏而微弱，Attention 输出投影与 LayerNorm 的梯度又陡峭剧烈，不同参数方向的曲率相差几个数量级。全局统一的学习率 <var>η</var> 必然顾此失彼——调大了在陡峭方向剧烈震荡发散，调小了在平坦方向慢如蜗牛。</p>
+  <p>得到梯度 <var>g</var><sub>t</sub> = ∇<sub>θ</sub>ℒ 后，随机梯度下降（SGD）按 θ<sub>t</sub> = θ<sub>t−1</sub> − ηg<sub>t</sub> 更新参数。当不同方向的曲率相差较大时，统一的学习率 η 很难兼顾两者。学习率过大可能导致陡峭方向上的振荡，过小又会使平坦方向上的进展缓慢。</p>
   <p><strong>Adam（Adaptive Moment Estimation，Kingma &amp; Ba, 2014）</strong>同时给每个参数维护两份指数滑动平均（EMA）历史统计量：<strong>一阶矩 <code>m<sub>t</sub></code>（动量，平滑梯度方向，过滤单批噪声）</strong>和<strong>二阶矩 <code>v<sub>t</sub></code>（梯度平方均值，衡量该方向的波动尺度）</strong>：</p>
   <div class="eq eq-left">
     1. <code><var>m</var><sub><var>t</var></sub> = <var>β</var><sub>1</sub> <var>m</var><sub><var>t</var>−1</sub> + (1 − <var>β</var><sub>1</sub>) <var>g</var><sub><var>t</var></sub></code> &nbsp;（一阶矩，常用 <var>β</var><sub>1</sub> = 0.9）<br>
@@ -190,16 +190,16 @@
     4. <code><var>θ</var><sub><var>t</var></sub> = <var>θ</var><sub><var>t</var>−1</sub> − <var>η</var> · <span class="frac"><span><var>m̂</var><sub><var>t</var></sub></span><span>√<var>v̂</var><sub><var>t</var></sub> + <var>ε</var></span></span></code> &nbsp;（常用 <var>ε</var> = 10<sup>−8</sup>）
     <span class="eq-note">偏差修正（第 3 步）必不可少：因为 <code>m₀ = v₀ = 0</code>，若不除以 <code>1 − βᵗ</code>，第 1 步的 <code>m₁</code> 只有真实梯度的 0.1 倍、<code>v₁</code> 只有 0.05 倍。随着 <var>t</var> 增大，<code>βᵗ → 0</code>，修正因子自动消失。</span>
   </div>
-  <p>留意第 4 步的神奇效果：除以 <code>√v̂<sub>t</sub></code> 后，梯度的绝对量级被约掉了！哪怕把某条轴的梯度整体放大 100 倍，更新步长依然保持在 <code>≈ ±η</code> 附近。这让 Adam 自动“压扁”峡谷陡壁、同时“拉快”平坦谷底（可以把 Adam 看成带有信噪比平滑的“逐元素符号梯度下降”）。顺带一提，PyTorch 默认 <code>β₂ = 0.999</code>（有效记忆窗口约 <code>1/(1 − β₂) = 1,000</code> 步），而 LLM 训练普遍改用 <code>β₂ = 0.95</code>（约 20 步），因为语言模型梯度偶尔出现异常尖峰，较短的记忆窗口能让二阶矩更快适应并从波动中恢复。</p>
+  <p>第 4 步用 <code>√v̂<sub>t</sub></code> 归一化一阶矩。若某个方向的梯度始终放大 100 倍，忽略 ε 时，分子和分母会同步放大，更新幅度基本不变。PyTorch 默认 <code>β₂ = 0.999</code>，对应的有效历史窗口约为 <code>1/(1 − β₂) = 1,000</code> 步。一些 LLM 训练配置选用 <code>β₂ = 0.95</code>（约 20 步），让二阶矩更快适应梯度尺度的变化。</p>
 
-  <h3 id="s2-1">为什么 Adam + L2 不对劲？AdamW 只改了一行代码</h3>
+  <h3 id="s2-1">Adam 中的 L2 正则化与 AdamW 的权重衰减有何不同？</h3>
   <p>为了防止权重无限膨胀、提升泛化，我们在 SGD 里习惯给损失加上 L2 正则项 <code>(λ/2)‖θ‖²</code>，等价于把 <code>λθ</code> 加进梯度 <code>g<sub>t</sub></code>。在 SGD 里，这与“每步把权重直接按比例缩小 <code>(1 − ηλ)</code>（Weight Decay）”<strong>完全等价</strong>。</p>
-  <p>但 Loshchilov 与 Hutter（2017）指出：<strong>在 Adam 里，两者根本不等价！</strong>如果你把 <code>λθ</code> 混进梯度 <code>g<sub>t</sub></code>，它随后会被 Adam 的分母 <code>√v̂<sub>t</sub></code> 除掉——结果历史梯度越大的权重，实际受到的正则化反而越弱；历史梯度越小的权重，反而被狠狠压缩。<strong>AdamW（Decoupled Weight Decay）</strong>的解法干脆利落：把 <code>λθ</code> 从梯度里拿出来，直接写在参数更新的末尾，绕开自适应分母！</p>
+  <p>Loshchilov 与 Hutter（2017）指出，在 Adam 中将 λθ 加入梯度，会使正则项也参与一阶矩和二阶矩的计算，衰减幅度因此受各参数梯度历史的影响。AdamW 采用<strong>解耦权重衰减（Decoupled Weight Decay）</strong>，将按比例缩小权重的操作与自适应梯度更新分开。</p>
 
   <div class="c05-diff-grid">
     <div class="c05-diff-card" style="border-top:3px solid var(--warm)">
       <strong style="color:var(--warm)">Adam + L2（耦合，不推荐）</strong>
-<pre>g = grad + wd * theta       # 混入梯度！
+<pre>g = grad + wd * theta       # 正则项参与梯度计算
 m = b1 * m + (1 - b1) * g
 v = b2 * v + (1 - b2) * g**2
 theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
@@ -214,13 +214,13 @@ theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
     </div>
   </div>
 
-  <p><strong>一行数字看穿差距：</strong>取 <code>θ₀ = 2.0, g₁ = 0.5, η = 0.1, λ = 0.2</code>。在 <code>t = 1</code> 时，偏差修正后任何正梯度 <code>u &gt; 0</code> 都满足 <code>m̂₁ / √v̂₁ = u / u = +1.0</code>。于是 <strong>Adam + L2</strong> 先算出 <code>g′ = 0.5 + 0.4 = 0.9</code>，一除分母还是 <code>+1.0</code>，得到 <code>θ₁ = 1.90</code>——L2 惩罚被彻底吞掉了！而 <strong>AdamW</strong> 先做独立衰减 <code>−0.1 × 0.2 × 2.0 = −0.04</code>（变成 <code>1.96</code>），再走 Adam 步长 <code>−0.10</code>，得到 <code>θ₁ = 1.86</code>，衰减真正落到了实处。</p>
-  <p>工程上还有一个雷打不动的约定：<strong>只对 2D 及以上的权重矩阵施加 Weight Decay</strong>（通常是 <code>0.1</code>，包括 Linear 权重和 Embedding），而对 1D 参数（所有 LayerNorm 的 <code>γ / β</code> 以及所有线性层的 <code>bias</code>）设置 <code>weight_decay = 0.0</code>——把 LayerNorm 的缩放因子 <code>γ</code> 往 0 拉会直接扼杀残差支路的输出，而且 1D 参数数量极少，根本不需要靠正则化防过拟合。</p>
+  <p><strong>比较第一次更新。</strong>取 <code>θ₀ = 2.0, g₁ = 0.5, η = 0.1, λ = 0.2</code>。在 <code>t = 1</code> 时，偏差修正后任何正梯度 <code>u &gt; 0</code> 都满足 <code>m̂₁ / √v̂₁ = u / u = +1.0</code>。于是 <strong>Adam + L2</strong> 先算出 <code>g′ = 0.5 + 0.4 = 0.9</code>，归一化后仍为 <code>+1.0</code>，得到 <code>θ₁ = 1.90</code>，与本例中没有 L2 时的结果相同。 <strong>AdamW</strong> 先做独立衰减 <code>−0.1 × 0.2 × 2.0 = −0.04</code>（变成 <code>1.96</code>），再走 Adam 步长 <code>−0.10</code>，得到 <code>θ₁ = 1.86</code>，两种更新相差 0.04。</p>
+  <p>本例对线性层和 Embedding 等二维及以上权重设置 <code>weight_decay = 0.1</code>，而 LayerNorm 的 <code>γ / β</code> 和线性层的 <code>bias</code> 等一维参数使用 <code>weight_decay = 0.0</code>。这是常用的参数分组方式，可避免持续缩小归一化层的缩放系数。</p>
 
   <!-- Widget #c05-demo1: 2D Optimizer Trajectory Simulator -->
   <section class="widget" id="c05-demo1">
     <span class="widget-kicker">交互演示 · 05A</span>
-    <h3>2D 狭长峡谷上的优化轨迹：SGD vs Adam+L2 vs AdamW</h3>
+    <h3>二维损失函数上的 SGD、Adam + L2 与 AdamW</h3>
     <p class="widget-desc">损失函数 <code>ℒ(x, y) = 0.5·[0.25(x − 1.8)² + 8.0(y − 0.5)²]</code>（条件数 <code>κ = 32</code>，y 轴曲率是 x 轴的 32 倍），起点固定在 <code>(−2.8, 2.2)</code>，无正则最优点在 <code>★ (1.8, 0.5)</code>，权重衰减原点在 <code>⊕ (0, 0)</code>。以下三条路径均由浏览器按真实更新公式实时迭代算出。</p>
     <div class="widget-controls">
       <button type="button" class="btn-w" data-c05-opt-preset="nowd">无衰减 (wd=0)</button>
@@ -266,11 +266,11 @@ theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
       <div class="stat-card"><small>AdamW 终点 / ℒ</small><strong id="c05-st-adamw">—</strong></div>
       <div class="stat-card"><small>Adam vs AdamW 间距</small><strong id="c05-st-gap">—</strong></div>
     </div>
-    <p class="widget-note" id="c05-opt-note">观察要点：把 <code>λ</code> 拖到 0，蓝线与绿线完全重合；调大 <code>λ</code> 后，Adam+L2 的惩罚被 x/y 两个方向差异巨大的 <code>√v̂</code> 扭曲，明显偏离 AdamW；而 SGD 在陡峭的 y 轴上来回折返锯齿震荡。</p>
+    <p class="widget-note" id="c05-opt-note">将 λ 设为 0 时，Adam 和 AdamW 的轨迹重合。调大 λ 后，Adam 的 L2 正则项会受到各方向二阶矩的影响，轨迹逐渐与 AdamW 分开。观察 SGD 在曲率较大的 y 方向上是否出现振荡。</p>
   </section>
 
-  <h3 id="s2-2">AdamW 的代价：每参数 16 字节显存账</h3>
-  <p>AdamW 为每个参数额外保存了一份 FP32 动量 <code>m</code> 和一份 FP32 方差 <code>v</code>。在动手训练之前，一定要会闭着眼心算这笔<strong>静态显存账</strong>（不含中间激活值）：</p>
+  <h3 id="s2-2">AdamW 每个参数需要多少显存？</h3>
+  <p>AdamW 通常为每个参数保存 FP32 的一阶矩 m 和二阶矩 v。下面分别计算权重、梯度和优化器状态的显存占用，暂不计中间激活。</p>
   <div class="tbl-wrap">
     <table class="book-tbl">
       <thead>
@@ -329,17 +329,17 @@ theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
     </table>
   </div>
   <p style="font-size:0.84rem;color:var(--muted);margin-top:-0.6rem">* 注：上表右侧按 BF16 混合精度（16 B/param）精确换算后保留两位小数。若框架为了高精度梯度累加额外维护 FP32 梯度缓冲区，梯度项由 2 B 增至 4 B，总计 <strong>18 B / param</strong>（GPT-2 124M 为 2.24 GB，1.5B 为 28.04 GB / 26.11 GiB）。</p>
-  <p>看到没？哪怕改用 BF16 混合精度，我们仍必须保留一份 <strong>FP32 Master Weights</strong>（因为当学习率 <code>η = 10<sup>−4</sup></code>、权重 <code>w = 0.5</code> 时，一次微小更新 <code>10<sup>−5</sup></code> 在只有 7 位尾数的 BF16 里会直接被舍入成 0！），再加上 FP32 的 <code>m</code> 和 <code>v</code>，总显存依然高达 <strong>16 字节/参数</strong>——一台 1.5B 的 GPT-2 XL 光是“站着不动”就要吃掉近 25 GB，恰好塞满一张 24 GB 消费级显卡；而 7B 模型静态显存就要 ~112 GB，这正是第 19 章 ZeRO 分布式切分、第 16 章 Muon 等低状态优化器，以及第 21 章 FP8 训练存在的根本原因。</p>
+  <p>混合精度训练中，若权重为 <code>0.5</code>，学习率为 <code>10<sup>−4</sup></code>，约 <code>10<sup>−5</sup></code> 的更新量加到 BF16 权重上可能因舍入而丢失。表中的实现保留<strong>FP32 主权重</strong>，再计入两个 FP32 矩估计以及 BF16 权重与梯度，合计<strong>16 字节/参数</strong>。GPT-2 XL 的静态显存需求接近 25 GB，7B 模型约需 112 GB。第 16、19、21 章将分别讨论优化器状态、ZeRO 切分和低精度训练对显存的影响。</p>
 
   <h2 id="s3"><span class="sec-tag">05.3</span>Learning Rate Schedule 与 Gradient Clipping</h2>
-  <p>在整个训练过程中，学习率 <var>η</var> 不能一成不变。LLM 预训练最经典的配方是 <strong>Linear Warmup + Cosine Decay（线性预热 + 余弦退火）</strong>：</p>
+  <p>预训练的不同阶段对学习率有不同要求。常用的调度方式之一是 Linear Warmup + Cosine Decay（线性预热与余弦衰减）。</p>
   <div class="eq eq-left">
     • <strong>Warmup 阶段</strong>（<code>0 &lt; <var>t</var> ≤ <var>W</var></code>）：<code><var>η</var><sub><var>t</var></sub> = <var>η</var><sub>max</sub> · <var>t</var> / <var>W</var></code><br>
     • <strong>Cosine 退火阶段</strong>（<code><var>W</var> &lt; <var>t</var> ≤ <var>T</var></code>）：令 <code><var>r</var> = (<var>t</var> − <var>W</var>) / (<var>T</var> − <var>W</var>)</code>，<br>
     &nbsp;&nbsp;&nbsp;&nbsp;<code><var>η</var><sub><var>t</var></sub> = <var>η</var><sub>min</sub> + 0.5 · (<var>η</var><sub>max</sub> − <var>η</var><sub>min</sub>) · (1 + cos(<var>πr</var>))</code>
     <span class="eq-note">通常 Warmup 占总步数的 1%–5%，末尾 <code>η_min</code> 设为 <code>0.1 × η_max</code>（不必降到 0）。若中途想灵活续训而不受预设总步数 <var>T</var> 束缚，第 14 章会介绍更现代的 WSD 调度。</span>
   </div>
-  <p>为什么要先 <strong>Warmup</strong>？因为训练刚开始的几百步里，权重完全随机，Adam 的 <code>v<sub>t</sub></code> 只见过屈指可数的几个噪声 Batch，统计方差极不准确。如果一开始就猛踩 <code>η<sub>max</sub></code> 的油门，模型很容易一头撞进病态区域，引发剧烈的 <strong>Loss Spike</strong> 甚至 NaN。先线性热身，等梯度方向与二阶矩平稳后再开到最高速，中后期再借余弦曲线平滑减速，让参数稳稳落进损失谷底的更平坦极小值。</p>
+  <p>训练初期，参数仍接近随机初始化状态，Adam 的一阶矩和二阶矩也只反映了少量样本。若直接使用峰值学习率，某些更新可能过大，导致 Loss Spike 甚至 NaN。Warmup 让学习率从较小值逐步升至峰值，后续再通过余弦衰减逐渐减小更新幅度。</p>
 
   <!-- Widget #c05-demo2: LR Schedule Explorer -->
   <section class="widget" id="c05-demo2">
@@ -379,26 +379,26 @@ theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
     </div>
   </section>
 
-  <h3 id="s3-1">Gradient Clipping：防爆安全阀</h3>
-  <p>哪怕做好了 Warmup，网页语料里仍难免混进一批极端脏数据（比如连续 1,024 个重复乱码符号），在某一步突然产生比平时大几十倍的梯度。如果不拦一下，这一步就把过去几千步辛苦学到的权重全冲垮了。<strong>Global Norm Gradient Clipping</strong> 的做法是先算出<strong>全网所有参数拼成一根大向量后的总 L2 范数</strong>：</p>
+  <h3 id="s3-1">全局梯度范数裁剪</h3>
+  <p>即使使用 Warmup，异常样本或某些批次仍可能产生很大的梯度。Global Norm Gradient Clipping 将所有参数的梯度视为一个向量，先计算其总 L2 范数，再判断是否需要等比例缩放。</p>
   <div class="eq">
     <var>g</var><sub>norm</sub> = √( ∑<sub><var>p</var>∈<var>θ</var></sub> ‖∇<sub><var>p</var></sub><var>ℒ</var>‖<sub>2</sub><sup>2</sup> ), &nbsp;&nbsp;
     若 <var>g</var><sub>norm</sub> &gt; <var>c</var>，则 ∇<sub><var>p</var></sub><var>ℒ</var> ← ∇<sub><var>p</var></sub><var>ℒ</var> · <span class="frac"><span><var>c</var></span><span><var>g</var><sub>norm</sub></span></span>
     <span class="eq-note">LLM 预训练几乎统一取阈值 <code>c = 1.0</code>（即 <code>torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)</code>）。</span>
   </div>
-  <p>举个最简例子：若某步两层参数的梯度范数分别是 <code>3.0</code> 和 <code>4.0</code>，总范数 <code>g<sub>norm</sub> = √(3² + 4²) = 5.0 &gt; 1.0</code>，于是把所有梯度同乘 <code>1.0 / 5.0 = 0.2</code>，变成 <code>0.6</code> 和 <code>0.8</code>——新总范数恰好为 <code>1.0</code>，且比例 <code>0.6 : 0.8 = 3 : 4</code> 丝毫未变。这正是它与“逐元素截断（<code>clip_grad_value_</code>）”的本质区别：逐元素截断会硬掰歪梯度方向，而 Global Norm 截断<strong>完全保留更新方向，只缩短步长</strong>。</p>
+  <p>例如，若某步两层参数的梯度范数分别是 <code>3.0</code> 和 <code>4.0</code>，总范数 <code>g<sub>norm</sub> = √(3² + 4²) = 5.0 &gt; 1.0</code>，于是把所有梯度同乘 <code>1.0 / 5.0 = 0.2</code>，变成 <code>0.6</code> 和 <code>0.8</code>——新总范数恰好为 <code>1.0</code>，且比例 <code>0.6 : 0.8 = 3 : 4</code> 保持不变。这正是它与“逐元素截断（<code>clip_grad_value_</code>）”的本质区别：逐元素截断可能改变梯度方向，而全局范数裁剪<strong>保留梯度方向，仅缩小范数</strong>。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉 · 盯紧训练日志里的 <code>grad_norm</code> 曲线</div>
-    <p>把 <code>clip_grad_norm_</code> 返回的<strong>裁剪前</strong>总范数画成曲线，是诊断大模型训练健康度最灵敏的“心电图”。一次健康的 GPT-2 训练在开局前几步范数会很高（比如 <code>3–8</code>），随后迅速落入 <code>0.2–1.0</code> 的平稳带并缓慢收敛；如果某天你发现 <code>grad_norm</code> 突然连续飙升到 <code>5–20</code>，或者长期贴着 <code>1.0</code> 以上被频繁触发裁剪，往往说明学习率偏大或出现了脏数据，很快就会酿成肉眼可见的 Loss Spike（第 15 章将系统讲排查与抢救策略）。</p>
+    <div class="callout-title">如何解读训练日志中的 grad_norm？</div>
+    <p>记录 <code>clip_grad_norm_</code> 返回的<strong>裁剪前</strong>总范数，可以发现梯度分布的变化。例如，某次训练中范数最初为 3–8，随后稳定在 0.2–1.0。若之后连续多步升至 5–20，或长期超过裁剪阈值 1.0，可以检查学习率和对应批次的数据质量。这些数值是示例，判断异常时应以当前训练的历史记录为准。第 15 章将进一步讨论 Loss Spike。</p>
   </div>
 
   <h2 id="s4"><span class="sec-tag">05.4</span>训练、验证、Overfitting 与完整训练循环</h2>
-  <p>千万不要写完代码就直接开跑几十小时。老练的 LLM 工程师在正式烧卡前，一定会先过三道<strong>低成本体检关</strong>：</p>
+  <p>正式启动长时间训练前，可以先做三项检查。</p>
   <ol>
-    <li><strong>核对第 0 步初始 Loss：</strong>在参数随机初始化时，模型对词表 <code>V = 50,257</code> 个词的预测应近似均匀分布，因此初始 Cross-Entropy Loss 必须紧贴 <code>−ln(1 / 50,257) = ln(50,257) ≈ 10.825</code>（对应的 Perplexity 约等于词表大小 <code>50,257</code>）。如果一上来就是 16（说明 Logits 方差太大）或 4（说明 Loss 掩码写错或标签泄漏），立刻停下来排查。</li>
-    <li><strong>故意在单个 Batch 上过拟合（Overfit One Batch）：</strong>关掉 Dropout，拿<strong>同一个</strong> mini-batch 连续迭代 50–100 步。哪怕你的模型只有 4 层，Training Loss 也必须在几十秒内干脆地砸向 <code>0.0</code>。只要它砸不下去，99% 是反向传播链路断了、标签错位或 <code>zero_grad()</code> 漏写。</li>
-    <li><strong>看独立 Validation Loss 与存 Checkpoint：</strong>留出一段模型从未见过的验证集（GPT-2 论文使用 5% 的留出 WebText 来手动挑选最佳学习率），评测时务必切到 <code>model.eval()</code> 并包在 <code>torch.no_grad()</code> 里（关闭 Dropout 且不建计算图，既快又省显存），且最好固定抽取几十个验证 Batch 取平均，避免单个 Batch 噪声误判。如果 Training Loss 还在掉而 Validation Loss 开始掉头往上，说明模型正在死记硬背（Overfitting）；顺便一提，GPT-2 论文发现即便是 1.5B 模型，在 40 GB 的 WebText 上训练到最后依然处于<strong>欠拟合（Underfitting）</strong>状态。每隔固定步数保存 Checkpoint 时，务必<strong>同时存下 <code>model</code>、<code>optimizer</code>、<code>step</code> 和随机数状态</strong>——只存权重不存 AdamW 的 <code>m / v</code>，断点续训时会因为二阶矩归零而瞬间砸出一个难看的 Loss Spike。</li>
+    <li><strong>核对初始 Loss。</strong>当词表大小为 50,257，且随机初始化后的预测接近均匀分布时，初始 Loss 应接近 ln(50,257) ≈ 10.82。如果测得 16，可以检查 Logits 的方差。如果只有 4，可以检查损失掩码和标签是否泄漏。</li>
+    <li><strong>在一个 Batch 上测试过拟合。</strong>关闭 Dropout，反复训练同一个小批次。如果模型容量足够，Training Loss 应能降到接近 0。若损失没有明显下降，检查梯度是否回传、输入与标签是否对齐，以及清空梯度的时机。</li>
+    <li><strong>跟踪 Validation Loss 并保存 Checkpoint。</strong>GPT-2 论文使用 5% 的 WebText 作为留出数据来选择学习率。评估时用 <code>model.eval()</code> 关闭 Dropout，在 <code>torch.no_grad()</code> 下计算多个固定批次的平均损失。若训练损失继续下降而验证损失持续上升，可能出现过拟合。GPT-2 论文也报告了另一种情况，即 1.5B 模型在约 40 GB 的 WebText 上仍有欠拟合迹象。保存 Checkpoint 时应同时记录模型、优化器、训练步数和随机数状态，以便恢复训练。</li>
   </ol>
 
   <div class="callout warn">
@@ -406,7 +406,7 @@ theta -= lr * m_hat / (sqrt(v_hat) + eps)</pre>
     <p>分组设置 <code>weight_decay</code> 时，如果遍历 <code>model.named_parameters()</code>（PyTorch 会自动去重共享张量），<code>wte.weight</code> 与 <code>lm_head.weight</code> 只会出现一次；但如果你手写递归去翻每个子模块的 <code>._parameters</code>，就会把同一块张量塞进优化器两次，导致 PyTorch 直接报错或双倍衰减。另外，在 <code>evaluate()</code> 返回后别忘了切回 <code>model.train()</code>，否则 Dropout 会在后续训练里被悄悄关闭。</p>
   </div>
 
-  <p>下面是一份精简但具备生产级习惯的 PyTorch 训练循环（启用 BF16 混合精度、Gradient Accumulation、AdamW 参数分组、Cosine LR 与 Global Norm 裁剪）：</p>
+  <p>下面的 PyTorch 示例结合了 BF16 混合精度、梯度累积、AdamW 参数分组、余弦学习率调度和全局范数裁剪。</p>
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH TRAINING LOOP</span><button type="button" class="code-copy">复制</button></div>
 <pre>import math, torch
@@ -455,16 +455,16 @@ for step in range(total_steps):
         print(f"step {step:5d} | train {loss_accum:.4f} | val {val_loss:.4f} | lr {lr:.2e} | norm {norm:.2f}")
         torch.save({"model": model.state_dict(), "opt": optimizer.state_dict(), "step": step}, "ckpt.pt")</pre>
   </div>
-  <p>跑完这条循环后，<code>ckpt.pt</code> 里就装满了一台真正会写英语的 GPT-2。最后一关（第 06 章）：训练时我们能把整句话一次性喂进去并行算 Loss，推理时却不知道后面的词——如何让它一个 Token 一个 Token 地流畅续写，还不用每步把前文全重算一遍？</p>
+  <p>完成一次更新后，重复采样、计算损失和更新参数，就可以获得用于生成的模型权重。下一章讨论如何逐步生成 Token，以及如何通过 KV Cache 复用上文的计算结果。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>Backpropagation 一次反传求全部梯度：</strong>以“暂存前向激活”为代价，用约 2× 前向算力同时算出亿级参数的偏导数，告别 <code>O(P)</code> 次有限差分。</li>
-      <li><strong>AdamW = 自适应步长 + 解耦衰减：</strong>一阶矩 <code>m</code> 平滑动量、二阶矩 <code>v</code> 归一各方向曲率；把 <code>λθ</code> 从梯度移到更新末尾（Decoupled Weight Decay），避免衰减被 <code>√v̂</code> 扭曲，且只作用于 2D+ 矩阵权重。</li>
-      <li><strong>16 字节/参数的静态显存账：</strong>无论纯 FP32 还是 BF16 混合精度（需 FP32 Master Weights + FP32 <code>m / v</code>），AdamW 静态显存均高达 16 B/param（若存 FP32 梯度则 18 B/param）。</li>
-      <li><strong>Linear Warmup + Cosine Decay + Global Norm Clipping：</strong>前期预热等 <code>v<sub>t</sub></code> 稳定，后期余弦平滑收敛，裁剪总范数至 <code>1.0</code> 保留方向、拦截脏 Batch 引发的 Loss Spike。</li>
-      <li><strong>三道体检关：</strong>初始 Loss ≈ <code>ln(V)</code>、单 Batch 极速过拟合到 0、监控独立 Validation Loss 并在 Checkpoint 中连同优化器状态一并保存。</li>
+      <li><strong>AdamW</strong>用一阶矩平滑梯度，用二阶矩调整更新尺度，权重衰减独立于自适应更新。本例对矩阵权重施加衰减。</li>
+      <li><strong>静态显存</strong>在本章配置下为每个参数 16 字节。使用 BF16 权重和 FP32 主权重时，若梯度改为 FP32，则增至 18 字节。</li>
+      <li><strong>学习率调度与梯度裁剪</strong>分别控制不同训练阶段的步长和单步梯度的范数。本例的全局范数阈值为 1.0。</li>
+      <li><strong>训练检查</strong>包括核对初始 Loss、在一个批次上测试过拟合，以及跟踪独立验证集的损失。保存 Checkpoint 时还要保留优化器状态。</li>
     </ul>
   </section>
 
@@ -472,15 +472,15 @@ for step in range(total_steps):
   <div class="quiz">
     <details>
       <summary>1. 在 Gradient Accumulation 循环里，如果不小心忘了写 <code>loss / grad_accum</code>，只把 8 个 micro-batch 的梯度直接 <code>backward()</code> 累加，AdamW 会受影响吗？</summary>
-      <div class="q-ans">梯度的放大倍数本身（8×）在没有裁剪时会被 Adam 的 <code>m̂ / √v̂</code> 近似抵消，但 <strong>Gradient Clipping 会立刻被错误触发</strong>！因为总梯度范数 <code>g_norm</code> 凭空变成了 8 倍，绝大多数本该正常更新的步都会被 <code>clip_grad_norm_(1.0)</code> 硬压回 1.0，而且打印出的 <code>grad_norm</code> 监控指标也会失真（如果用 SGD 或 FP16 GradScaler 更是直接相当于学习率乘 8）。因此务必先除以 <code>grad_accum</code> 再反传。</div>
+      <div class="q-ans">累积 8 个等大微批次而未取平均，梯度范数会变为预期值的 8 倍。Adam 的 <code>m̂ / √v̂</code> 能部分抵消统一缩放，但 <code>clip_grad_norm_(1.0)</code> 会更频繁地触发，日志中的范数也不便与原配置比较。若使用普通 SGD 且不裁剪，效果相当于学习率增至 8 倍。因此本例在反向传播前将损失除以 <code>grad_accum</code>。</div>
     </details>
     <details>
       <summary>2. 为什么 BF16 混合精度训练已经把权重存成 2 字节了，总静态显存还是 16 B/param，没有降到 8 B/param？</summary>
-      <div class="q-ans">因为 BF16 只有 1 位符号 + 8 位指数 + 7 位尾数（约 2–3 位有效十进制数字）。在训练后期学习率很小时，<code>Δθ = η · m̂/√v̂</code> 往往比 <code>θ</code> 本身小 3–4 个数量级，直接加回 BF16 权重会被完全吞掉（精度下溢），导致 Loss 卡死。所以优化器必须维护 FP32 的 Master Weights（4 B），并且 <code>m</code> 与 <code>v</code> 也保持 FP32（4 B + 4 B），加上 BF16 权重与梯度（2 B + 2 B），合计仍是 16 B/param。BF16 真正省下的是<strong>前反向计算时间（Tensor Core 翻倍吞吐）与中间激活显存</strong>。</div>
+      <div class="q-ans">因为 BF16 只有 1 位符号 + 8 位指数 + 7 位尾数（约 2–3 位有效十进制数字）。在训练后期学习率很小时，<code>Δθ = η · m̂/√v̂</code> 往往比 <code>θ</code> 本身小 3–4 个数量级，直接加回 BF16 权重可能因舍入而丢失。因此这里保留 FP32 的 Master Weights（4 B），并且 <code>m</code> 与 <code>v</code> 也保持 FP32（4 B + 4 B），加上 BF16 权重与梯度（2 B + 2 B），合计仍是 16 B/param。BF16 仍可<strong>减少中间激活显存，并利用 Tensor Core 加速计算</strong>。</div>
     </details>
     <details>
       <summary>3. 断点续训时，如果只加载了 <code>model.state_dict()</code> 而忘了加载 <code>optimizer.state_dict()</code>，通常会看到什么现象？</summary>
-      <div class="q-ans">续训后的前几十到几百步往往会出现明显的 <strong>Loss Spike</strong>，随后才缓慢爬回原轨迹。因为 <code>m</code> 和 <code>v</code> 被重新清零后，模型在已经处于高学习率 <code>η</code> 的状态下失去了各参数的历史方差信息，第 1 步所有参数无论梯度大小都被猛推一整步 <code>±η</code>，破坏了原本已经收敛良好的局部几何结构。</div>
+      <div class="q-ans">AdamW 的一阶矩和二阶矩将从头估计。如果仍沿用之前较大的学习率，初始更新可能与中断前的方向和幅度不同，导致短期 Loss Spike。例如在第一步，忽略 ε 和权重衰减时，非零梯度对应的更新幅度接近学习率 η。恢复优化器状态可以保留此前积累的统计量。</div>
     </details>
   </div>
 
@@ -614,7 +614,7 @@ for step in range(total_steps):
     document.getElementById('c05-opt-marks').innerHTML = mHtml;
 
     const fmtEnd = r => {
-      if (r.diverged) return '震荡发散！';
+      if (r.diverged) return '振荡发散';
       const [x, y] = r.pts[r.pts.length - 1];
       return `(${x.toFixed(2)}, ${y.toFixed(2)}) · ${lossFn(x, y).toFixed(3)}`;
     };
@@ -629,7 +629,7 @@ for step in range(total_steps):
 
     const note = document.getElementById('c05-opt-note');
     if (rSgd.diverged || lr * (B + wd) >= 2.0) {
-      note.textContent = `触发稳定极限！因为 η·(b + λ) = ${(lr * (B + wd)).toFixed(2)} ≥ 2.0，SGD 在陡峭 y 轴上发散；而 Adam 与 AdamW 凭借二阶矩归一化依旧稳健。`;
+      note.textContent = `达到稳定性边界。由于 η·(b + λ) = ${(lr * (B + wd)).toFixed(2)} ≥ 2.0，SGD 在陡峭 y 轴上发散。可对比 Adam 和 AdamW 的更新轨迹。`;
     } else if (wd === 0) {
       note.textContent = '当 λ = 0 时，Adam+L2 与 AdamW 在数学上完全等价，蓝虚线与绿实线严丝合缝地重合在一起。';
     } else {

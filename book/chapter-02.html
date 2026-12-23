@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 02 章　Tokenizer 与 Embedding：把文字变成数字向量 · 从 GPT-2 到前沿 LLM</title>
+<title>第 02 章　Tokenizer 与 Embedding：从文本到向量 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   /* Chapter 02 scoped styles */
@@ -155,9 +155,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 01 篇 · 第 02 章</div>
-    <h1>Tokenizer 与 Embedding：把文字变成数字向量</h1>
-    <p class="lead-q"><strong>核心问题：</strong>神经网络只认识数字，中英文、空格、Emoji 和代码是怎么被切开并编码的？</p>
-    <p class="ch-intro">上一章我们暂时把文本直接当成了“小猫”“天气”这样的抽象 Token。到了真实世界，模型必须同时吞下英文缩写、中文生僻字、缩进空格、多位数和 Emoji。这一章看 GPT-2 如何用 Byte-level Byte-Pair Encoding (BPE) 彻底消灭未知词，再通过 Embedding 查表和位置编码，把离散编号变成可微的连续向量。</p>
+    <h1>Tokenizer 与 Embedding：从文本到向量</h1>
+    <p class="lead-q"><strong>核心问题：</strong>中英文、空格、Emoji 和代码如何切分成 Token，再转换成向量？</p>
+    <p class="ch-intro">上一章把“小猫”“天气”当作给定的 Token。实际文本还包含英文缩写、生僻字、缩进空格、数字和 Emoji。本章介绍 GPT-2 如何用字节级 BPE 将文本编码为整数序列，再用 Embedding 和位置编码得到可供 Transformer 处理的向量。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 01 章</b></span>
@@ -166,22 +166,22 @@
     </div>
   </div>
 
-  <p>神经网络的内部世界里没有汉字，也没有字母，只有浮点数矩阵乘法。要把一句 <code>Hello 世界! 🚀</code> 送进 Transformer，必须经过两道“安检门”：第一道是 <strong>Tokenizer</strong>，负责把字符串切分成整数编号序列（例如 <code>[15496, 220, ...]</code>）；第二道是 <strong>Embedding</strong>，负责把每个整数编号翻译成一维稠密向量，并贴上“它排在第几位”的位置标签。</p>
+  <p>以 <code>Hello 世界! 🚀</code> 为例。<strong>Tokenizer</strong> 将字符串切分并编码为一串整数，例如 <code>[15496, 220, ...]</code>。随后，模型通过 <strong>Embedding</strong> 为每个编号查找对应的稠密向量，再加上表示该位置的向量。</p>
 
   <h2 id="s1"><span class="sec-tag">02.1</span>Byte-level BPE 的合并过程</h2>
 
-  <p><strong>Byte-Pair Encoding (BPE)</strong> 最初是 1994 年的数据压缩算法，2015 年被 Sennrich 等人引入神经机器翻译。它的核心思想非常朴素：<strong>不断找出文本里出现次数最多的相邻符号对，把它们打包成一个新符号。</strong></p>
+  <p>Byte-Pair Encoding（BPE）最初是一种发表于 1994 年的数据压缩算法。Sennrich 等人在 2015 年将它用于神经机器翻译。训练 BPE 时，反复找出语料中出现次数最多的相邻符号对，把这一对合并成新符号。</p>
 
-  <p>但 GPT-2 论文第 2.2 节指出了一个尴尬的事实：早期 BPE 虽然名字里带着 Byte，实际代码却直接跑在 Unicode 码点上。如果想让模型对互联网上的任意字符串（多国语言、数学符号、古文字、Emoji）都不吐出 <code>&lt;UNK&gt;</code>，光基础词表就必须塞进超过 <strong>130,000</strong> 个 Unicode 字符——还没开始做任何合并，就把 32K～64K 的词表预算撑爆了。</p>
+  <p>GPT-2 论文第 2.2 节讨论了以 Unicode 码点作为基础符号的限制。若要覆盖多种语言、数学符号和 Emoji，避免使用 <code>&lt;UNK&gt;</code>，仅基础字符就可能超过 <strong>130,000</strong> 个，超出了 32K 到 64K 的词表预算。</p>
 
-  <p>GPT-2 的破局极其干净：<strong>把 BPE 真正降到 UTF-8 字节层（Byte-level BPE）。</strong>在 UTF-8 编码下，地球上任何合法文本最终都只是 <code>0</code> 到 <code>255</code> 的字节流：</p>
+  <p>GPT-2 改用 UTF-8 字节作为 BPE 的基础符号（<strong>Byte-level BPE</strong>）。合法的 Unicode 文本都可以表示为取值在 0 到 255 之间的字节序列。</p>
   <ul>
     <li>1 个常见 ASCII 字符占 <strong>1 字节</strong>：<code>A</code> → <code>0x41</code></li>
     <li>1 个常用汉字占 <strong>3 字节</strong>：<code>猫</code> → <code>0xE7 0x8C 0xAB</code></li>
     <li>1 个 Emoji 占 <strong>4 字节</strong>：<code>🚀</code> → <code>0xF0 0x9F 0x9A 0x80</code></li>
   </ul>
 
-  <p>因此，基础词表只需要 <strong>256</strong> 个原始字节（ID <code>0–255</code>）。无论遇到多冷门的甲骨文还是明年新发布的 Emoji，最坏情况也只是退化成几个原始字节——<strong><code>&lt;UNK&gt;</code> 从此彻底消失！</strong>从 256 个字节起步，GPT-2 在 40 GB 的 WebText 语料上循环执行以下 4 步：</p>
+  <p>因此基础词表只需包含 <strong>256</strong> 种字节（ID <code>0–255</code>）。即使词表中没有某个字或 Emoji 的完整表示，仍可以用原始字节编码，无需 <code>&lt;UNK&gt;</code>。GPT-2 在约 40 GB 的 WebText 语料上重复以下四步。</p>
   <ol>
     <li>统计当前语料中所有相邻 Token 对 <code>(a, b)</code> 的出现频次（不跨越词块边界）。</li>
     <li>选出频次最高的相邻对 <code>(a*, b*)</code>，赋予一个新 ID（从 <code>256</code> 开始递增）。</li>
@@ -189,28 +189,28 @@
     <li>将语料中所有相邻的 <code>(a*, b*)</code> 替换为 <code>new_id</code>，重复直到达到目标轮数。</li>
   </ol>
 
-  <p>GPT-2 一共跑了恰好 <strong>50,000</strong> 轮合并，最后再添 1 个特殊文档分隔符 <code>&lt;|endoftext|&gt;</code>（ID <code>50256</code>），于是得到了那个全行业倒背如流的数字：<strong><code>256 + 50,000 + 1 = 50,257</code></strong>。</p>
+  <p>GPT-2 共执行了 <strong>50,000</strong> 轮合并，再加入 1 个特殊文档分隔符 <code>&lt;|endoftext|&gt;</code>（ID <code>50256</code>），最终词表大小为 <strong><code>256 + 50,000 + 1 = 50,257</code></strong>。</p>
 
-  <h3>手算例子：把 “banana bandana” 合并 3 轮</h3>
-  <p>为了看清高频对如何逐轮生长，我们用 14 个 ASCII 字节的 <code>"banana bandana"</code>（用 <code>␠</code> 表示空格，ID <code>32</code>）手算 3 轮：</p>
+  <h3>以“banana bandana”为例计算三轮合并</h3>
+  <p>字符串 <code>banana bandana</code> 包含 14 个 ASCII 字节。用 ␠ 表示空格（ID 32），逐轮统计相邻对的频次。</p>
   <ul>
     <li><strong>初始（14 Tokens）：</strong><code>b a n a n a ␠ b a n d a n a</code>（ID 为各自 ASCII 字节码）。统计相邻对：<code>(a,n)</code> 出现 4 次，<code>(n,a)</code> 3 次，<code>(b,a)</code> 2 次，其余各 1 次。</li>
     <li><strong>第 1 轮（10 Tokens）：</strong>合并 <code>(a, n) → 256 [an]</code>（频次 4），得到 <code>b [an] [an] a ␠ b [an] d [an] a</code>。</li>
     <li><strong>第 2 轮（8 Tokens）：</strong>此时 <code>(b, an)</code> 与 <code>(an, a)</code> 并列出现 2 次，按首次出现合并 <code>(b, an) → 257 [ban]</code>，得到 <code>[ban] [an] a ␠ [ban] d [an] a</code>。</li>
     <li><strong>第 3 轮（6 Tokens）：</strong>合并 <code>(an, a) → 258 [ana]</code>（频次 2），得到 <code>[ban] [ana] ␠ [ban] d [ana]</code>。</li>
   </ul>
-  <p>短短 3 轮，序列长度从 14 压到 6（压缩比 2.33×），而且新生成的 Token 还能继续参与下一轮合并（递归长出更长的常见词根）。</p>
+  <p>三轮后，序列从 14 个 Token 缩短至 6 个，压缩比约为 2.33∶1。新生成的 Token 可以继续参与合并，形成更长的高频片段。</p>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节：编码 (Encode) 看“合并优先级”，不看新句子频次！</div>
-    <p>初学者最常踩的一个坑，是以为拿训练好的 Tokenizer 去切新句子时，也是“在新句子里找最高频对合并”。<strong>错！</strong>训练结束后，<code>merges</code> 是一张按诞生顺序排好的规则表（<code>rank = 0</code> 到 <code>49,999</code>）。编码新文本时，算法反复查找当前序列里<strong>在 <code>merges</code> 表中 rank 最小（最早学会）</strong>的相邻对来合并，直到没有任何相邻对出现在表里为止。另外，GPT-2 源码用 <code>bytes_to_unicode()</code> 把空格（<code>0x20</code>）、换行（<code>0x0A</code>）和控制字节一一映射成可打印的 Unicode 字符（空格变成 <code>Ġ</code>，换行变成 <code>Ċ</code>），这就是为什么翻看 GPT-2 词表会满眼都是 <code>Ġthe</code> 和 <code>Ġdog</code>。</p>
+    <div class="callout-title">编码新文本时如何选择合并顺序？</div>
+    <p>训练时按语料频率选择合并对。训练结束后，<code>merges</code> 是一张按学习顺序排列的规则表（<code>rank = 0</code> 到 <code>49,999</code>）。编码新文本时，算法反复查找当前序列里<strong>在 <code>merges</code> 表中 rank 最小</strong>的相邻对来合并，直到没有任何相邻对出现在表里为止。另外，GPT-2 源码用 <code>bytes_to_unicode()</code> 把空格（<code>0x20</code>）、换行（<code>0x0A</code>）和控制字节一一映射成可打印的 Unicode 字符（空格变成 <code>Ġ</code>，换行变成 <code>Ċ</code>），因此词表中常见 <code>Ġthe</code> 和 <code>Ġdog</code>。</p>
   </div>
 
   <!-- Interactive Widget 1 -->
   <section class="widget" id="c02-demo1">
     <span class="widget-kicker">交互演示 01 · Byte-level BPE 合并动画</span>
-    <h3>把任意文本拆成 UTF-8 字节，单步观察 BPE 如何“捏”出 Token</h3>
-    <p class="widget-desc">本演示运行的是<strong>单句迷你 BPE 训练</strong>：先通过浏览器原生 <code>TextEncoder</code> 将文本转为真实 UTF-8 字节，再按最高频相邻对逐轮合并（赤陶色虚线框标出下一轮即将合并的对；虚线灰框表示尚未拼成完整汉字/Emoji 的原始字节碎片）。</p>
+    <h3>从 UTF-8 字节逐步合并出 Token</h3>
+    <p class="widget-desc">本演示在单句上模拟 BPE 训练。浏览器通过 TextEncoder 将文本转换为 UTF-8 字节，再逐轮合并频次最高的相邻对。红色虚线框标出下一轮的候选，灰色虚线框表示尚未组成完整汉字或 Emoji 的字节片段。</p>
     <div class="c02-input-row">
       <input type="text" id="c02-input" maxlength="100" value="Hello 世界! 世界 2026 🚀" aria-label="输入要进行 BPE 合并演示的文本">
       <button type="button" class="btn-w is-active" id="c02-step">单步合并</button>
@@ -261,9 +261,9 @@
 
   <h2 id="s2"><span class="sec-tag">02.2</span>Pre-tokenization 与特殊 Token</h2>
 
-  <p>如果把整段 UTF-8 字节流直接喂给 BPE，OpenAI 团队在 GPT-2 论文中很快发现了一个恼人的现象：因为 <code>dog</code> 经常挨着标点出现，贪心算法会把 <code>dog.</code>、<code>dog!</code>、<code>dog?</code> 合并成三个彼此独立的 Token！这不仅浪费了宝贵的词表槽位，还强迫模型分别学习三个本来共享“狗”语义的向量。</p>
+  <p>直接对整段字节流训练 BPE 时，常见词可能与标点合并。例如，<code>dog.</code>、<code>dog!</code> 和 <code>dog?</code> 可能分别占用一个词表项。此时模型需要为含有相同词根的三个组合分别学习表示。</p>
 
-  <p>解决办法叫做 <strong>Pre-tokenization（预切分）</strong>：在跑 BPE 之前，先用一条正则表达式把文本切成互不跨越的小块（chunk），只允许在每个 chunk 内部做合并。GPT-2 的正则核心规则可以简化为几条分支：</p>
+  <p>GPT-2 先做<strong>预切分（Pre-tokenization）</strong>，用正则表达式将文本划分为若干块（Chunk），再在各块内部执行 BPE。下面列出简化后的正则分支。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>REGEX · GPT-2 PRE-TOKENIZATION</span><button type="button" class="code-copy">复制</button></div>
@@ -274,17 +274,17 @@
 | \s+(?!\S)|\s+           # 保留其余连续空白字符（如换行与多空格缩进）</pre>
   </div>
 
-  <p>注意 GPT-2 论文里特意提到的“<strong>空格例外</strong>”：禁止跨字符类别合并，但允许把<strong>单个前导空格</strong>粘到词头（所以 <code>" the"</code> 是一个整 Token <code>Ġthe</code>，而不是 <code>" "</code> + <code>"the"</code>）。这大幅提高了压缩率，却也埋下了三个经典的工程怪癖：</p>
+  <p>GPT-2 通常限制跨字符类别的合并，但允许单个前导空格与后面的词一起编码。例如，<code>" the"</code> 可对应 <code>Ġthe</code>。这种预切分方式会影响空格、数字和多语言文本的编码。</p>
   <ul>
-    <li><strong>末尾空格陷阱：</strong><code>"apple"</code> 和 <code>" apple"</code> 是两个完全不同的 Token ID。如果在 Prompt 末尾顺手多打了一个空格，模型被迫从“一个没有前导空格的词”开始续写，输出分布可能莫名变差。</li>
-    <li><strong>多位数算术为何容易翻车：</strong>因为 <code>?\p{N}+</code> 允许任意长度的数字粘在一起，GPT-2 会按语料频次把 <code>123456</code> 切成 <code>123 | 456</code>，却把 <code>123457</code> 切成 <code>12 | 345 | 7</code>。当个位、十位、百位不再对齐，模型连两数相加都要苦苦猜位数。因此后续新一代 Tokenizer 都会专门限制数字合并——要么限制最多 3 位（如 GPT-4 / Llama 3 风格），要么干脆把每个数字拆成单数字 Token（如 DeepSeek / Qwen 风格）。</li>
-    <li><strong>中文与代码缩进的 Token 税：</strong>GPT-2 主要训在英文 WebText 上，很多汉字甚至没凑齐完整 3 字节合并，1 个汉字常要消耗 2～3 个 Token；同时 4 个连续缩进空格会被切成 4 个独立空格 Token。为此现代模型普遍大幅扩充多语言词表并合并常见缩进——例如 <strong>Llama 3</strong> 将词表扩至 <strong>128K</strong>（英文压缩率从 3.17 提升到 3.94 字符/Token），<strong>Qwen2.5</strong> 则使用 <strong>151,643</strong> 个常规 Token 加 <strong>22</strong> 个控制 Token，让中文压缩率大幅改善。</li>
+    <li><strong>末尾空格会改变切分。</strong><code>"apple"</code> 和 <code>" apple"</code> 可以对应不同的 Token ID。若 Prompt 已经以空格结束，模型生成下一个词时面对的前缀就发生了变化。</li>
+    <li><strong>多位数的切分边界。</strong>因为 <code>?\p{N}+</code> 允许连续数字出现在同一块中，BPE 可能把 <code>123456</code> 切成 <code>123 | 456</code>，却把 <code>123457</code> 切成 <code>12 | 345 | 7</code>。当个位、十位、百位不再对齐，模型需要额外推断各位数字的对应关系。一些 Tokenizer 将每组数字限制为最多 3 位（如 GPT-4 / Llama 3 风格），另一些则逐位编码（如 DeepSeek / Qwen 风格）。</li>
+    <li><strong>中文和代码的序列长度。</strong>GPT-2 的 WebText 语料以英文为主，许多汉字需用 2–3 个 Token 编码，连续的缩进空格也可能被拆分。扩充多语言词表并合并常见缩进可以缩短序列。例如，<strong>Llama 3</strong> 将词表扩至 <strong>128K</strong>（英文压缩率从 3.17 提升到 3.94 字符/Token），<strong>Qwen2.5</strong> 则使用 <strong>151,643</strong> 个常规 Token 加 <strong>22</strong> 个控制 Token，提高了中文文本的编码效率。</li>
   </ul>
 
   <h3>特殊 Token 与 SentencePiece / Unigram</h3>
   <p>除了常规文本，模型还需要<strong>特殊 Token (Special Tokens)</strong> 来标记结构边界。它们绕过 BPE 合并，拥有专属的保留 ID。GPT-2 只有 1 个 <code>&lt;|endoftext|&gt;</code>，用来隔开预训练时拼接在同一个 1,024 长度窗口里的两篇无关文章；到了现代对话模型，还会加入 <code>&lt;|im_start|&gt;</code>、<code>&lt;|im_end|&gt;</code> 以及工具调用标记。</p>
 
-  <p>除了 BPE，工业界还常见另外两种子词方案，很多人容易把 <strong>SentencePiece</strong> 当成一种独立算法——其实它是一个由 Google (2018) 开发的<strong>无语言依赖切词框架</strong>，直接把空格替换成下划线符号 <code>▁</code> (U+2581) 保证严格无损可逆，内部同时支持 BPE 和 Unigram 两种算法：</p>
+  <p>Google 于 2018 年发布的 <strong>SentencePiece</strong> 是一个与语言无关的切词框架，支持 BPE 和 Unigram 等算法。它用 <code>▁</code>（U+2581）显式表示空格，方便在解码时恢复词间边界。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -321,40 +321,40 @@
 
   <h2 id="s3"><span class="sec-tag">02.3</span>Token Embedding 查表</h2>
 
-  <p>Tokenizer 交出了一串整数 ID，例如 <code>[15496, 995]</code>。为什么不能直接把整数塞进神经网络？因为整数自带<strong>虚假的序关系和距离</strong>——ID <code>15496</code> 既不是 ID <code>7748</code> 的“两倍”，ID <code>10</code> 和 ID <code>11</code> 在语义上也毫无亲缘关系。</p>
+  <p>给定 Tokenizer 输出的 <code>[15496, 995]</code>，能否直接将编号作为数值特征？编号只表示词表中的位置，<strong>数值大小和差值没有固定的语义</strong>。例如，ID 10 和 ID 11 相邻，对应的词在含义上却可能无关。</p>
 
-  <p>正确的做法是先在概念上把 ID <var>i</var> 表示成一个长度为 <var>V</var> 的 <strong>One-Hot 向量</strong> <var>e</var><sub><var>i</var></sub>（只有第 <var>i</var> 个位置是 <code>1</code>，其余 <code>V − 1</code> 个位置全是 <code>0</code>），让所有词彼此正交、一视同仁；再把它乘上一张可学习的权重矩阵 <strong><var>W</var><sub>E</sub> ∈ ℝ<sup><var>V</var> × <var>d</var><sub>model</sub></sup></strong>：</p>
+  <p>为了理解查表操作，可以先把 ID <var>i</var> 表示成一个长度为 <var>V</var> 的 <strong>One-Hot 向量</strong> <var>e</var><sub><var>i</var></sub>（只有第 <var>i</var> 个位置是 <code>1</code>，其余 <code>V − 1</code> 个位置全是 <code>0</code>），不同编号对应的向量彼此正交。再将它乘以可学习的权重矩阵 <strong><var>W</var><sub>E</sub> ∈ ℝ<sup><var>V</var> × <var>d</var><sub>model</sub></sup></strong>：</p>
 
   <div class="eq">
     <var>x</var><sub>emb</sub> = <var>e</var><sub><var>i</var></sub> · <var>W</var><sub>E</sub> = <span class="hl-a"><var>W</var><sub>E</sub>[<var>i</var>, :]</span> ∈ ℝ<sup><var>d</var><sub>model</sub></sup>
     <span class="eq-note">One-Hot 向量与矩阵相乘，在数学上严格等价于直接“按行号 <var>i</var> 查表取出第 <var>i</var> 行”。</span>
   </div>
 
-  <p>在工程上，PyTorch 的 <code>nn.Embedding(V, d_model)</code> 当然不会傻傻去分配一个 99.998% 全是零的 50,257 维 One-Hot 向量再做乘法——它直接做一次内存索引 <code>W_E[idx]</code>，复杂度瞬间从 <var>O</var>(<var>V</var> · <var>d</var><sub>model</sub>) 降到 <var>O</var>(<var>d</var><sub>model</sub>)；反向传播时，也只把梯度累加回当前 batch 实际出现过的那些行。随着训练推进，语义相近的词（如“猫”和“狗”）的行向量会自动在 ℝ<sup><var>d</var><sub>model</sub></sup> 空间里越靠越近。</p>
+  <p>PyTorch 的 <code>nn.Embedding(V, d_model)</code> 直接按行索引 <code>W_E[idx]</code>，与显式构造 One-Hot 向量并做稠密乘法相比，单次查询的复杂度从 <var>O</var>(<var>V</var> · <var>d</var><sub>model</sub>) 降到 <var>O</var>(<var>d</var><sub>model</sub>)。反向传播时，查表操作的梯度累加到当前 Batch 访问过的行。随着训练推进，语义相近的词（如“猫”和“狗”）的行向量可能在 ℝ<sup><var>d</var><sub>model</sub></sup> 空间中具有较高的相似度。</p>
 
-  <h3>算一笔参数账：GPT-2 Small 的 Embedding 有多大？</h3>
+  <h3>GPT-2 Small 的 Embedding 占多少参数？</h3>
   <p>以 GPT-2 Small（12 层，<code>d_model = 768</code>，<code>vocab_size = 50,257</code>，<code>n_ctx = 1,024</code>）为例：</p>
   <ul>
     <li><strong>Token Embedding (<var>W</var><sub>E</sub>)：</strong><code>50,257 × 768 = 38,597,376</code> ≈ <strong><code>38.60M</code></strong> 参数。</li>
     <li><strong>Positional Embedding (<var>W</var><sub>P</sub>)：</strong><code>1,024 × 768 = 786,432</code> ≈ <strong><code>0.79M</code></strong> 参数。</li>
-    <li><strong>占比惊人：</strong>GPT-2 Small 的总参数量（论文表 2 记作 117M，按 50,257 词表与 <strong>Weight Tying</strong> 精确计算）为 <strong><code>124.44M</code></strong>。这意味着<strong>单单 <var>W</var><sub>E</sub> 一张查表，就吃掉了整个模型 <code>31.0%</code> 的参数！</strong></li>
+    <li><strong>参数占比。</strong>GPT-2 Small 的总参数量（论文表 2 记作 117M，按 50,257 词表与 <strong>Weight Tying</strong> 精确计算）为 <strong><code>124.44M</code></strong>。其中，<strong> <var>W</var><sub>E</sub> 占总参数量的 <code>31.0%</code>。</strong></li>
   </ul>
-  <p>顺便解释了前面一个现象：为什么 GPT-2 当年不敢把词表扩到 150K？如果在 <code>d_model = 768</code> 的小模型上塞一张 150K 词表，光 Embedding 就要吃掉 115M 参数，比 12 层 Transformer 主体还大！只有在几十 B 甚至几百 B 参数的现代大模型里，150K 词表的占比才降到 2% 左右，变得无比划算。此外，GPT-2 用了 <strong>Weight Tying（权重绑定）</strong>，让输出端把隐藏状态映回 50,257 维 Logits 的线性层直接复用 <var>W</var><sub>E</sub><sup>⊤</sup>，省下了整整另一份 38.60M 参数。</p>
+  <p>若 <code>d_model = 768</code>，将词表扩大到 150K 后，Embedding 约需 115M 个参数，超过了 12 层 Transformer 主体的参数量。相同规模的词表在较大的模型中所占比例通常更低。GPT-2 还使用 <strong>Weight Tying（权重绑定）</strong>，让输出层复用 <var>W</var><sub>E</sub><sup>⊤</sup> 将隐藏状态映射为 50,257 维 Logits，节省约 38.60M 个参数。</p>
 
   <h2 id="s4"><span class="sec-tag">02.4</span>Learned Positional Embedding</h2>
 
-  <p>拿到 Token Embedding 后，我们把句子变成了形状 <code>[B, T, 768]</code> 的张量。现在先停下来想一个问题：<strong>把“狗 咬 人”和“人 咬 狗”喂进下一章要学的 Self-Attention，如果不告诉它谁在前、谁在后，会发生什么？</strong></p>
+  <p>经过 Token Embedding 后，输入张量的形状为 <code>[B, T, 768]</code>。如果把“狗 咬 人”改为“人 咬 狗”，词向量的集合没有改变。Self-Attention 如何区分这两种语序？</p>
 
-  <p>与按时间一步步滚动的 RNN 不同，Transformer 的 Self-Attention 把所有 Token 打包成“一整袋向量”同时做两两比较（数学上具有<strong>置换等变性</strong>，Permutation Equivariance）。如果不加位置信息（也没有 Causal Mask），“狗 咬 人”和“人 咬 狗”里三个词算出来的相似度完全一样，输出只是换了位置——模型彻底分不清谁咬了谁！</p>
+  <p>在没有位置编码和 Causal Mask 的情况下，Self-Attention 具有<strong>置换等变性（Permutation Equivariance）</strong>。重排输入只会使输出按相同方式重排。因此，需要额外的位置信息来区分词语的先后关系。</p>
 
-  <p>GPT-2 采用了最直白的解决方案：再建一张<strong>可学习的绝对位置表 (Learned Positional Embedding)</strong> <var>W</var><sub>P</sub> ∈ ℝ<sup><var>n</var><sub>ctx</sub> × <var>d</var><sub>model</sub></sup>（<code>n_ctx = 1024</code>），第 <var>t</var> 个位置直接查出 <var>W</var><sub>P</sub>[<var>t</var>, :]，然后与 Token Embedding <strong>逐元素相加</strong>：</p>
+  <p>GPT-2 使用一张<strong>可学习的绝对位置表 (Learned Positional Embedding)</strong> <var>W</var><sub>P</sub> ∈ ℝ<sup><var>n</var><sub>ctx</sub> × <var>d</var><sub>model</sub></sup>（<code>n_ctx = 1024</code>），第 <var>t</var> 个位置直接查出 <var>W</var><sub>P</sub>[<var>t</var>, :]，然后与 Token Embedding <strong>逐元素相加</strong>：</p>
 
   <div class="eq">
     <var>H</var><sub>0</sub>[<var>b</var>, <var>t</var>, :] = <var>W</var><sub>E</sub>[<var>X</var>[<var>b</var>, <var>t</var>], :] <span class="hl-w">+</span> <var>W</var><sub>P</sub>[<var>t</var>, :],
     &nbsp;&nbsp;&nbsp;&nbsp; <var>t</var> ∈ {0, 1, …, <var>T</var> − 1}
   </div>
 
-  <p>你可能会好奇：<strong>为什么是“相加”，而不是把两个向量“拼接 (Concat)”起来？</strong>因为拼接会让通道数直接翻倍（768 → 1,536），后续每一层矩阵乘法参数暴涨 4 倍；而从线性代数角度看，拼接其实等价于把词向量和位置向量各自在另一半补零后再相加。在 768 维这样的高维空间里，模型完全可以自己学会把“词义信息”和“位置信息”放进彼此近乎正交的子空间里，用简单的加法就能无损叠加，且一分额外算力都不用花。</p>
+  <p>将两个 768 维向量拼接会得到 1,536 维向量。若后续方阵的输入、输出维度都翻倍，参数量就会变成原来的 4 倍。逐元素相加能保持原有宽度，模型可以在训练中学习如何利用词义和位置这两类信息。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 292" role="img" aria-label="One-Hot 矩阵乘法等价于 Embedding 查表并与位置向量相加的示意图">
@@ -444,7 +444,7 @@
     <figcaption><strong>图 2.1　GPT-2 的输入表示层。</strong>上支路通过 <code>wte</code> 把 Token ID 映射为词向量（数学上等价于 One-Hot 乘法，工程上直接按行索引）；下支路通过 <code>wpe</code> 把绝对位置下标 <code>t</code> 映射为位置向量；两者逐元素相加后得到形状 <code>[B, T, 768]</code> 的初始隐藏状态 <code>H₀</code>（注：实际 GPT-2 还会在这之后接一层 Dropout）。</figcaption>
   </figure>
 
-  <p>对应到 PyTorch 代码，整个 GPT-2 的 Embedding 层干净得只有十来行（注意位置向量 <code>pos_emb</code> 形状是 <code>[T, d_model]</code>，通过广播机制自动加到整个 batch <code>[B, T, d_model]</code> 上）：</p>
+  <p>下面用 PyTorch 实现 GPT-2 的 Embedding 层（注意位置向量 <code>pos_emb</code> 形状是 <code>[T, d_model]</code>，通过广播机制自动加到整个 batch <code>[B, T, d_model]</code> 上）：</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
@@ -468,25 +468,25 @@ class GPT2Embedding(nn.Module):
         return self.drop(tok_emb + pos_emb)</pre>
   </div>
 
-  <p>不过，GPT-2 的绝对位置表虽然简单，却有两大硬伤：</p>
+  <p>可学习的绝对位置表有两个限制。</p>
   <ol>
-    <li><strong>长度硬上限（零外推能力）：</strong><code>wpe</code> 只有 1,024 行，只要推理时输入第 1,025 个 Token（<code>t = 1024</code>），表里根本没有这一行，上面的 <code>assert</code> 会直接拦下报错；哪怕强行初始化新行，从未训练过的位置也会让输出彻底崩溃。</li>
-    <li><strong>缺乏显式相对距离不变性：</strong>“小猫”在位置 5、“它”在位置 8，与“小猫”在位置 505、“它”在位置 508，明明都是“相距 3 个词”，但在 <code>wpe</code> 里它们是两对毫无关联的独立行向量，模型必须靠海量语料在每个绝对位置重复学习相似的语法关系。</li>
+    <li><strong>位置表长度固定。</strong><code>wpe</code> 只有 1,024 行，第 1,025 个 Token（<code>t = 1024</code>）会触发示例中的 <code>assert</code>。即使添加新行，也需要训练新增的位置向量。</li>
+    <li><strong>相对位置需要从数据中学习。</strong>位置 5 和 8、位置 505 和 508 都相距 3 个 Token，但 <code>wpe</code> 为这四个位置分配了独立向量，无法直接体现两组位置之间的共同关系。</li>
   </ol>
-  <p>这正是现代 LLM（如 Llama、Qwen、DeepSeek）纷纷抛弃 <code>wpe</code>、改用 <strong>Rotary Position Embedding (RoPE)</strong> 的原因——我们会在第 08 章专门拆解它。</p>
+  <p>Llama、Qwen、DeepSeek 等模型采用旋转位置编码（Rotary Position Embedding，RoPE）。第 08 章将推导它如何在 Attention 分数中表示相对位置。</p>
 
   <div class="callout warn">
-    <div class="callout-title">硬件冷知识：为什么工程里常把 50,257 补齐到 50,304？</div>
-    <p><code>50,257</code> 是个不能被 2、8 或 64 整除的“丑数字”。现代 GPU 的 Tensor Core 在做矩阵乘法（特别是输出层 <code>[B·T, 768] × [768, V]</code>）时，最喜欢维度是 64 或 128 的倍数；维度不对齐会导致最后一个计算分块 (tile) 严重浪费。因此在 nanoGPT 等实战代码里，工程师常在初始化时把 <code>vocab_size</code> 向上 pad 到 <strong><code>50,304</code></strong>（<code>= 786 × 64</code>）。多出来的 47 个 ID 永远不会在训练数据里出现（它们的概率会自然被压成 0），参数只多了不到 0.03%，却能白捡一笔可观的矩阵乘吞吐加速。</p>
+    <div class="callout-title">为什么有些实现将词表大小从 50,257 补齐到 50,304？</div>
+    <p>词表大小 <code>50,257</code> 不能被 64 整除。在输出层的 <code>[B·T, 768] × [768, V]</code> 矩阵乘法中，最后一个分块可能只有部分元素有效。nanoGPT 等实现将 <code>vocab_size</code> 向上补齐到 <strong>50,304</strong>（<code>786 × 64</code>）。新增的 47 行占总参数量不到 0.03%，可以改善某些 GPU 内核的计算效率。这些额外编号不对应训练数据中的 Token。</p>
   </div>
 
-  <p>现在，任何一段中英文和 Emoji 都被我们精准地变成了一块形状 <code>[B, T, 768]</code> 的连续张量，每个位置既带着词义，又带着坐标。但此时它们仍然是一群<strong>互不说话的孤岛</strong>——无论上文是“吃苹果”还是“买苹果手机”，<code>苹果</code> 的向量一模一样。下一章，我们迎来整个 Transformer 的心脏：<strong>Self-Attention</strong>，看它如何让每个 Token 主动“回头看”，把上下文的线索编织进来。</p>
+  <p>现在得到的 <code>[B, T, 768]</code> 张量包含 Token 身份和位置。若“苹果”出现在相同位置，无论上文谈的是水果还是手机，它的初始表示都相同。下一章将介绍 Self-Attention 如何利用上下文更新这个表示。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Byte-level BPE：</strong>从 256 个 UTF-8 基础字节起步，反复合并最高频相邻对，彻底消灭 <code>&lt;UNK&gt;</code>；GPT-2 的词表大小是 <code>256 + 50,000 + 1 = 50,257</code>。编码新文本时必须按 <code>merges</code> 表的诞生优先级（rank）合并，而非按新句子频次。</li>
-      <li><strong>Pre-tokenization 与数字/多语言坑：</strong>正则预切分防止 <code>dog.</code>、<code>dog!</code> 浪费词表，但允许前导空格粘连会带来末尾空格敏感；不限制数字长度会破坏多位数位对齐；现代多语言模型通过扩大词表（如 128K～150K+）来降低中文 Token 税。</li>
+      <li><strong>Byte-level BPE：</strong>从 256 个 UTF-8 基础字节起步，反复合并最高频相邻对，无需使用 <code>&lt;UNK&gt;</code>；GPT-2 的词表大小是 <code>256 + 50,000 + 1 = 50,257</code>。编码新文本时必须按 <code>merges</code> 表的合并优先级（rank）合并，而非按新句子频次。</li>
+      <li><strong>预切分</strong>限制了跨词与标点的合并。前导空格和数字切分影响 Token 边界，扩大多语言词表（如 128K 至 150K 以上）可以减少中文文本的 Token 数。</li>
       <li><strong>Token Embedding：</strong>One-Hot 乘法在数学上等价于按行索引 <code>W_E[idx]</code>。在 GPT-2 Small（124.4M）中，<code>W_E</code>（38.60M）独占约 31.0% 的参数，并通过 Weight Tying 与输出层共享。</li>
       <li><strong>Learned Positional Embedding：</strong>Self-Attention 本身对位置不敏感，GPT-2 通过把 <code>W_P [1024, 768]</code> 与词向量逐元素相加注入顺序信息，但它存在 1,024 长度硬上限且缺乏相对位置平移不变性。</li>
     </ul>
@@ -496,15 +496,15 @@ class GPT2Embedding(nn.Module):
   <div class="quiz">
     <details>
       <summary>1. 一个汉字在 UTF-8 里占 3 字节。如果 GPT-2 的 Tokenizer 里恰好没把某个生僻字的 3 个字节合并成一个完整 Token，只把前 2 字节合并成了 Token A、第 3 字节保留为原始字节 Token B，模型还能正确生成这个字吗？</summary>
-      <div class="q-ans"><strong>可以！</strong>只要模型在连续两步里先输出 Token A、紧接着输出 Token B，解码器把它们对应的原始字节拼接起来，就能还原出完整的 3 字节 UTF-8 序列并正常显示该汉字。反过来，如果采样时只吐出了 Token A 而下一步吐了一个不合法的字节，UTF-8 解码器就会在那里显示一个替换符 <code>&#xFFFD;</code>（U+FFFD）——早期英文小模型说中文时偶尔冒出乱码，根源就在这里。</div>
+      <div class="q-ans"><strong>可以。</strong>只要模型在连续两步里先输出 Token A、紧接着输出 Token B，解码器把它们对应的原始字节拼接起来，就能还原出完整的 3 字节 UTF-8 序列并正常显示该汉字。反过来，如果采样时只生成了 Token A 而下一步生成不符合编码规则的字节，UTF-8 解码器就会在那里显示一个替换符 <code>&#xFFFD;</code>（U+FFFD）。这是生成文本出现替换符的一种原因。</div>
     </details>
     <details>
       <summary>2. 假设你的 GPU 显存允许你训练一个 <code>d_model = 1024</code> 的模型，如果把词表从 GPT-2 的 50,257 扩到 150,000（启用 Weight Tying），Embedding 层会额外增加多少参数？</summary>
-      <div class="q-ans">额外增加的参数量为 <code>(150,000 − 50,257) × 1,024 = 99,743 × 1,024 = 102,136,832</code>，约 <strong>1.02 亿（102.1M）</strong>参数。对于一个 350M 的小模型，这是巨大的额外开销（而且输出层 <code>Softmax</code> 计算量也会暴涨近 3 倍）；但对于 70B 级模型，这不到 0.15%，却能显著减少多语言与代码的序列长度，反而节省了整体算力。</div>
+      <div class="q-ans">额外增加的参数量为 <code>(150,000 − 50,257) × 1,024 = 99,743 × 1,024 = 102,136,832</code>，约 <strong>1.02 亿（102.1M）</strong>参数。对于一个 350M 的小模型，这会明显增加参数量，输出层 <code>Softmax</code> 计算量也接近原来的 3 倍。对于 70B 级模型，这不到 0.15%，却能显著减少多语言与代码的序列长度，有机会降低总计算量。</div>
     </details>
     <details>
-      <summary>3. 在训练 GPT-2 时，如果我们故意把 <code>wpe</code>（Positional Embedding）删掉，只保留 <code>wte</code>，并且<strong>仍然保留</strong> Causal Mask，模型是否还能“完全分不清顺序”？</summary>
-      <div class="q-ans">这是一个很微妙的进阶结论（NoPE，No Positional Embedding）：<strong>其实依然能部分感知顺序！</strong>因为 Causal Mask 打破了完全对称性——位置 0 只能看 1 个词（方差大），位置 100 可以看 101 个词（加权平均后方差更小），网络能从隐藏状态的统计特征里隐式推断出绝对位置。但这种隐式位置信号既弱又难泛化到长距离，所以实际工程仍需要显式位置编码（如 <code>wpe</code> 或 RoPE）。</div>
+      <summary>3. 在训练 GPT-2 时，如果把 <code>wpe</code>（Positional Embedding）删掉，只保留 <code>wte</code>，并且<strong>仍然保留</strong> Causal Mask，模型还能获得哪些顺序信息？</summary>
+      <div class="q-ans">在没有显式位置编码的模型（NoPE，No Positional Embedding）中，Causal Mask 仍能提供部分位置线索。位置 0 只能访问自身，位置 100 则可以访问 101 个 Token。模型可能从这些位置的统计差异中推断顺序，但这种隐式信息在长序列上未必可靠。实际模型常使用 <code>wpe</code> 或 RoPE。</div>
     </details>
   </div>
 

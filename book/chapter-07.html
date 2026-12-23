@@ -70,8 +70,8 @@
   <div class="ch-hero">
     <div class="ch-eyebrow">第 02 篇 · 第 07 章</div>
     <h1>升级 Decoder Block：RMSNorm、SwiGLU 与 QK-Norm</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么 LLaMA 之后，几乎所有开源大模型都放弃了 LayerNorm 和 GELU？</p>
-    <p class="ch-intro">如果把 2019 年的 GPT-2 和 2023 年的 LLaMA 源码并排打开，你会发现整张计算图的主干几乎没变：依然是 Pre-LN 的 Decoder-Only 堆叠，每层一个 Self-Attention 加一个 Feed-Forward Network (FFN)。真正发生变化的，是藏在 Block 内部的几个“小零件”——归一化层、激活门控、偏置项与 Logits 稳定机制。这一章我们逐一拆解，并亲手算清它们的参数量与浮点运算量。</p>
+    <p class="lead-q"><strong>核心问题：</strong>LLaMA 为什么用 RMSNorm 和 SwiGLU 替换 GPT-2 中的 LayerNorm 和 GELU？</p>
+    <p class="ch-intro">GPT-2 和 LLaMA 都采用 Pre-LN 的 Decoder-Only 结构。每层先执行 Self-Attention，再执行前馈网络（Feed-Forward Network，FFN）。对照两者的实现，可以看到归一化方式、FFN 的投影矩阵和偏置项都有变化。本章从这些变化出发，计算它们对参数量和浮点运算量的影响，再讨论如何控制 Attention Logits 的幅度。</p>
     <div class="meta-strip">
       <span>阅读约 <b>20 min</b></span>
       <span>前置：<b>第 03–04 章</b></span>
@@ -81,7 +81,7 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">07.1</span>从 LayerNorm 到 RMSNorm</h2>
-  <p>在第 4 章搭起 GPT-2 Block 时，我们在每个子层入口都放了一层 <strong>LayerNorm</strong>（Layer Normalization）。它对单个 Token 的特征向量 <var>x</var> ∈ ℝ<sup><var>d</var></sup> 做两件事：先减去均值 <var>μ</var>（中心化，Re-centering），再除以标准差 <var>σ</var>（缩放，Re-scaling），最后乘上可学习权重 <var>γ</var> 并加上偏置 <var>β</var>：</p>
+  <p>第 04 章介绍的 GPT-2 在每个子层的输入端使用 <strong>LayerNorm</strong>（Layer Normalization）。对单个 Token 的特征向量 <var>x</var> ∈ ℝ<sup><var>d</var></sup>，LayerNorm 先减去均值 <var>μ</var>（中心化，Re-centering），再根据标准差 <var>σ</var> 缩放（Re-scaling）。最后，用可学习的 <var>γ</var> 和 <var>β</var> 分别调整各维的尺度与偏移。</p>
 
   <div class="eq">
     <var>μ</var> = <span class="frac"><span>1</span><span><var>d</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>d</var></sup> <var>x<sub>i</sub></var>, &nbsp;&nbsp;
@@ -90,9 +90,9 @@
     <span class="eq-note">LayerNorm 同时依赖均值 μ（平移不变性）与方差 σ²（缩放不变性），每层包含 2d 个可学习参数（γ 与 β）。</span>
   </div>
 
-  <p>问题是：<strong>“减均值”真的必要吗？</strong>Zhang &amp; Sennrich (2019) 在提出 <strong>Root Mean Square Layer Normalization (RMSNorm)</strong> 时给出了一个干净的假设——LayerNorm 真正稳定训练的功臣是<strong>缩放不变性</strong>（把向量长度压回同一量级，防止前向激活与反向梯度爆炸），而不是中心化。更何况，现代 Transformer 中各层隐藏态经过线性投影后本身就近似零均值，减均值往往只是做无用功。</p>
+  <p><strong>如果省去中心化，训练还能保持稳定吗？</strong> Zhang &amp; Sennrich (2019) 在提出 <strong>Root Mean Square Layer Normalization (RMSNorm)</strong> 时推测，LayerNorm 的稳定作用主要来自<strong>缩放不变性</strong>。当输入各维的均值接近零时，减去均值对向量的影响较小。此时，直接控制向量的尺度也有助于稳定前向激活和反向梯度。</p>
 
-  <p>于是 RMSNorm 直接删掉了均值 <var>μ</var> 和偏置 <var>β</var>，只用均方根把向量重新缩放：</p>
+  <p>RMSNorm 用均方根缩放向量，省去均值 <var>μ</var> 的计算和偏置 <var>β</var>。</p>
 
   <div class="eq">
     RMS(<var>x</var>) = √<span style="font-size:1.05em">(</span><span class="frac"><span>1</span><span><var>d</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>d</var></sup> <var>x<sub>i</sub></var><sup>2</sup> + <var>ε</var><span style="font-size:1.05em">)</span>, &nbsp;&nbsp;
@@ -100,11 +100,13 @@
     <span class="eq-note">去掉 μ 与 β 后，每层参数量从 2d 降为 d（仅保留缩放向量 γ，通常初始化为全 1）。</span>
   </div>
 
-  <p>从绝对 FLOPs 看，归一化层在大模型里只占不到 1%，那为什么工程上依然人人抢着用 RMSNorm？核心瓶颈不是算力，而是 <strong>HBM 显存带宽与归约同步</strong>。在 GPU 上计算 LayerNorm 时，即使采用 Welford 单趟融合算法，也必须同时维护一阶矩和二阶矩、在 Warp/Block 间做两次跨线程归约，并把 <var>μ</var>、<var>σ</var><sup>−1</sup> 都写回缓存供反向传播使用；RMSNorm 只需一次平方和归约，少读一份 <var>β</var>、少存一份均值，反向传播导数也更简洁。在 Transformer 的大量实测中（Zhang &amp; Sennrich 2019），RMSNorm 在保持同等精度的前提下，能把归一化算子本身加速约 7%–64%，且在 LLaMA、Gemma、Qwen 等系列中成为了绝对标配。</p>
+  <p>归一化在大模型中所占的 FLOPs 比例通常很低，有时不到 1%。它的运行时间却可能受<strong>显存带宽和跨线程归约</strong>限制。以 GPU 上的 LayerNorm 为例，即使用 Welford 算法在一次遍历中计算均值和方差，线程之间仍需合并两项统计量。为便于反向传播，常见实现还会保存 <var>μ</var> 和 <var>σ</var><sup>−1</sup>。</p>
+
+  <p>RMSNorm 只需对平方和做归约，也省去了读取 <var>β</var> 和保存均值的开销，反向传播的计算相应简化。Zhang &amp; Sennrich (2019) 在多种模型上报告了与 LayerNorm 相近的任务表现，运行时间缩短约 7%–64%。具体收益取决于模型、硬件和算子实现。LLaMA、Gemma 和 Qwen 等系列都采用了 RMSNorm。</p>
 
   <div class="callout detail">
-    <div class="callout-title">工程细节：BF16/FP16 下必须用 FP32 算 RMS</div>
-    <p>在 BF16 或 FP16 混合精度训练中，千万不要直接对低精度张量做 <code>x.pow(2).mean()</code>。一旦某些激活通道出现 Outlier（例如数值达到 300），在 FP16 下平方 <code>300² = 90,000</code> 立刻溢出 <code>65,504</code> 变成 <code>inf</code>；在 BF16 下则会因尾数只有 7 位导致累加精度严重丢失。标准写法是先转成 FP32 做归一化，再 cast 回原始精度乘以权重 <code>γ</code>（同时把 <code>eps</code> 设为 <code>1e-5</code> 或 <code>1e-6</code>）。</p>
+    <div class="callout-title">混合精度训练中为什么常用 FP32 计算均方根？</div>
+    <p>直接用 FP16 计算 <code>x.pow(2).mean()</code> 时，平方这一步就可能溢出。例如，激活值为 300 时，<code>300² = 90,000</code> 超过了 FP16 的最大有限值 <code>65,504</code>，结果为 <code>inf</code>。BF16 的指数范围更大，但尾数只有 7 位，低精度累加仍容易产生舍入误差。下面的实现先将输入转为 FP32 做归一化，再转回原精度并乘以权重 <code>γ</code>。常用的 <code>eps</code> 取值为 <code>1e-5</code> 或 <code>1e-6</code>。</p>
   </div>
 
   <div class="code-wrap">
@@ -125,24 +127,24 @@ class RMSNorm(nn.Module):
         return (norm_x * rms).type_as(x) * self.weight</pre>
   </div>
 
-  <p>除了把 LayerNorm 换成 RMSNorm，归一化层的<strong>摆放位置</strong>也有小幅演进。LLaMA 与 Qwen3 延续了经典的 Pre-LN（只在 Attention 和 FFN <strong>入口</strong>各放一个 RMSNorm）；而 <strong>Gemma 2 (2024)</strong> 为了在更深更宽的网络中进一步稳住残差流，在每个子层的<strong>入口和出口同时</strong>加上了 RMSNorm（即 Pre-Norm + Post-Norm 的“三明治”结构），注意出口 RMSNorm 放在加回 Residual <em>之前</em>，从而仍保留一条直通底层的无阻尼残差通路。</p>
+  <p>归一化层的<strong>位置</strong>也会影响残差流。LLaMA 和 Qwen3 沿用 Pre-LN，在 Attention 和 FFN 的<strong>输入端</strong>各放一个 RMSNorm。<strong>Gemma 2 (2024)</strong> 在两个子层的<strong>输入端和输出端</strong>都使用 RMSNorm（Pre-Norm + Post-Norm），以控制子层输出的尺度。输出端的归一化发生在与残差相加<em>之前</em>，因此残差分支仍可直接传递输入。</p>
 
   <h2 id="s2"><span class="sec-tag">07.2</span>从 GELU 到 SwiGLU</h2>
-  <p>把归一化层瘦身之后，接下来是占据整个 Transformer 约三分之二参数量的大头——<strong>FFN</strong>。在 GPT-2 里，FFN 是一个标准的“先升维、再激活、后降维”两矩阵结构：</p>
+  <p>在 GPT-2 的单个 Decoder Block 中，<strong>FFN</strong> 约占权重参数的三分之二。它用第一个矩阵升维，应用 GELU 激活函数，再用第二个矩阵将结果投影回原来的维度。</p>
 
   <div class="eq">
     FFN<sub>GELU</sub>(<var>x</var>) = GELU(<var>x</var> <var>W</var><sub>1</sub>) <var>W</var><sub>2</sub>, &nbsp;&nbsp;
     <var>W</var><sub>1</sub> ∈ ℝ<sup><var>d</var> × 4<var>d</var></sup>, &nbsp; <var>W</var><sub>2</sub> ∈ ℝ<sup>4<var>d</var> × <var>d</var></sup>
   </div>
 
-  <p>2020 年，Noam Shazeer 在 <em>GLU Variants Improve Transformer</em> 中系统对比了多种 <strong>Gated Linear Unit (GLU)</strong> 变体。GLU 的直觉非常朴素：普通 FFN 用一个固定激活函数对每个隐藏神经元“按幅度开关”，而 GLU 把升维拆成<strong>两条并行支路</strong>——一条负责携带<strong>内容</strong>（<code>x W<sub>up</sub></code>），另一条经过平滑非线性激活后充当<strong>动态门控</strong>（<code>act(x W<sub>gate</sub>)</code>），两者逐元素相乘后再用 <code>W<sub>down</sub></code> 压回 <var>d</var> 维。这让 FFN 在不同上下文下能够有选择地放大或屏蔽特定特征通道，表达能力比单路 GELU 高出一个台阶。</p>
+  <p>Shazeer (2020) 在 <em>GLU Variants Improve Transformer</em> 中比较了多种 <strong>Gated Linear Unit (GLU)</strong> 变体。与 GELU FFN 的单次升维投影相比，GLU 有<strong>两条并行支路</strong>。<strong>内容分支</strong>计算 <code>x W<sub>up</sub></code>，<strong>门控分支</strong>计算 <code>act(x W<sub>gate</sub>)</code>。两者逐元素相乘，再通过 <code>W<sub>down</sub></code> 投影回 <var>d</var> 维。由于门控值随输入变化，同一特征通道在不同上下文中可以得到不同程度的增强或抑制。</p>
 
-  <p>当门控分支的激活函数选用 <strong>SiLU</strong>（Sigmoid Linear Unit，即 <var>β</var> = 1 时的 Swish）时，就得到了 <strong>SwiGLU</strong>：</p>
+  <p>当门控分支采用 <strong>SiLU</strong>（Sigmoid Linear Unit，即 <var>β</var> = 1 时的 Swish）时，这个结构称为 <strong>SwiGLU</strong>。</p>
 
   <div class="eq">
     SwiGLU(<var>x</var>) = <span style="font-size:1.05em">(</span><span class="hl-a">SiLU(<var>x</var> <var>W</var><sub>gate</sub>)</span> ⊙ (<var>x</var> <var>W</var><sub>up</sub>)<span style="font-size:1.05em">)</span> <var>W</var><sub>down</sub>, &nbsp;&nbsp;
     SiLU(<var>z</var>) = <var>z</var> · σ(<var>z</var>) = <span class="frac"><span><var>z</var></span><span>1 + e<sup>−<var>z</var></sup></span></span>
-    <span class="eq-note">注：Gemma (2024) 与 Gemma 2 采用的 GeGLU 只是把门控分支的 SiLU 替换为近似版 GELU，三矩阵骨架完全相同。</span>
+    <span class="eq-note">Gemma (2024) 和 Gemma 2 使用 GeGLU。它保留相同的三个投影矩阵，门控分支采用近似版 GELU。</span>
   </div>
 
   <figure class="svg-fig">
@@ -227,28 +229,28 @@ class RMSNorm(nn.Module):
       <text x="685" y="144" text-anchor="middle" font-size="9.5" fill="#526365">d_ff → d</text>
 
       <text x="545" y="210" text-anchor="middle" font-size="10.5" fill="#0a4f47">d = 4096 时：d_ff = 11,008（对齐 256）</text>
-      <text x="545" y="227" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">单层 FFN 权重 = 135.27M（仅 +0.78%）</text>
+      <text x="545" y="227" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">单层 FFN 权重 = 135.27M（+0.78%）</text>
     </svg>
-    <figcaption><strong>图 7.1　两矩阵 GELU FFN 与三矩阵 SwiGLU FFN 对比。</strong>SwiGLU 多出一条门控支路 <code>W_gate</code> + <code>SiLU</code>，通过逐元素乘法 ⊙ 动态筛选内容支路 <code>W_up</code> 的输出；为了与原版 <code>8d²</code> 参数量保持公平，中间宽度从 <code>4d</code> 收缩到约 <code>8/3 d</code>。</figcaption>
+    <figcaption><strong>图 7.1　GELU FFN 与 SwiGLU FFN 的投影矩阵。</strong>在 SwiGLU 中，门控分支 <code>W_gate</code> 的输出经过 <code>SiLU</code>，再与内容分支 <code>W_up</code> 的输出逐元素相乘（⊙）。要让权重参数量维持在 <code>8d²</code> 左右，中间宽度需从 <code>4d</code> 调整到约 <code>8d/3</code>。</figcaption>
   </figure>
 
-  <h3 id="s2-align">为什么中间宽度是 8/3 d 并对齐到 256？</h3>
-  <p>既然 SwiGLU 多了一个权重矩阵，如果还让中间宽度保持 <code>4d</code>，参数量就会暴涨 50%（从 <code>8d²</code> 变成 <code>12d²</code>），对比就不公平。设 SwiGLU 的中间维度为 <var>d</var><sub>ff</sub>，让三矩阵参数量等于两矩阵参数量：</p>
+  <h3 id="s2-align">中间宽度 8d/3 如何推导？为什么要对齐到 256 的倍数？</h3>
+  <p>如果中间宽度仍为 <code>4d</code>，增加一个投影矩阵会使 FFN 的权重参数量从 <code>8d²</code> 增至 <code>12d²</code>，增幅为 50%。设 SwiGLU 的中间宽度为 <var>d</var><sub>ff</sub>。在相同的参数预算下，三个矩阵的参数量之和应等于原来两个矩阵的参数量之和。</p>
 
   <div class="eq">
     3 · <var>d</var> · <var>d</var><sub>ff</sub> = 2 · <var>d</var> · (4<var>d</var>) = 8<var>d</var><sup>2</sup>
     &nbsp; ⇒ &nbsp;
     <var>d</var><sub>ff</sub> = <span class="frac"><span>2</span><span>3</span></span> · 4<var>d</var> = <span class="hl-a"><span class="frac"><span>8</span><span>3</span></span> <var>d</var></span> ≈ 2.667 <var>d</var>
-    <span class="eq-note">由于每个权重在前向矩阵乘法（GEMM）中恰好对应 2 次浮点运算（1 乘 + 1 加），参数量对齐也自动等价于矩阵乘 FLOPs 对齐。</span>
+    <span class="eq-note">每个 Token 的前向矩阵乘法（GEMM）中，每个权重对应一次乘法和一次加法，计为 2 FLOPs。因此，两种 FFN 的权重参数量相同时，矩阵乘法的 FLOPs 也相同。</span>
   </div>
 
-  <p>不过，<code>8d / 3</code> 往往不是整洁的 2 的幂。为了契合 GPU Tensor Core 的 Warp Tile 尺寸与显存对齐要求（128 字节或更高带宽效率），LLaMA 官方实现会把 <code>floor(8d / 3)</code> <strong>向上取整到 256 的整数倍</strong>：<code>round₂₅₆(n) = 256 × ⌈n / 256⌉</code>。</p>
+  <p>实际实现还要考虑矩阵分块和显存访问的对齐要求。为便于 GPU Tensor Core 高效执行矩阵乘法，LLaMA 将 <code>floor(8d / 3)</code> <strong>向上取整到 256 的整数倍</strong>，即 <code>round₂₅₆(n) = 256 × ⌈n / 256⌉</code>。</p>
 
-  <p><strong>手算例子（LLaMA 6.7B，即通称 7B，<code>d = 4096</code>）：</strong></p>
+  <p><strong>以 LLaMA 6.7B（通常称为 7B）的隐藏维度 <code>d = 4096</code> 为例，比较两种 FFN。</strong></p>
   <ul>
-    <li><strong>GPT-2 风格两矩阵 FFN：</strong>中间宽度 <code>4 × 4096 = 16,384</code>；权重参数量 <code>8 × 4096² = 134,217,728</code>（约 134.22M）；单 Token 前向矩阵乘 FLOPs 为 <code>2 × 134.22M = 268.44M</code>。</li>
-    <li><strong>LLaMA SwiGLU FFN：</strong>理论值 <code>8 × 4096 / 3 = 10,922.67</code>，向上对齐到 256 的倍数得到 <strong><code>d<sub>ff</sub> = 11,008</code></strong>（因为 <code>43 × 256 = 11,008</code>）；权重参数量 <code>3 × 4096 × 11,008 = 135,266,304</code>（约 135.27M），仅比 <code>8d²</code> 多出 <strong>0.78%</strong>，前向矩阵乘为 <code>270.53M</code> FLOPs/Token。</li>
-    <li><strong>张量形状追踪：</strong><code>[B, T, 4096]</code> → 分别经 <code>W<sub>gate</sub></code> 与 <code>W<sub>up</sub></code> 得两个 <code>[B, T, 11008]</code> → <code>SiLU</code> 后逐元素相乘得 <code>[B, T, 11008]</code> → 经 <code>W<sub>down</sub></code> 回到 <code>[B, T, 4096]</code>。</li>
+    <li><strong>GPT-2 风格的 GELU FFN</strong> 的中间宽度为 <code>4 × 4096 = 16,384</code>，权重参数量为 <code>8 × 4096² = 134,217,728</code>（约 134.22M）。每个 Token 的前向矩阵乘法需要 <code>2 × 134.22M = 268.44M</code> FLOPs。</li>
+    <li><strong>LLaMA 的 SwiGLU FFN</strong> 的理论宽度为 <code>8 × 4096 / 3 = 10,922.67</code>，对齐后为 <strong><code>d<sub>ff</sub> = 11,008</code></strong>（<code>43 × 256 = 11,008</code>）。权重参数量为 <code>3 × 4096 × 11,008 = 135,266,304</code>（约 135.27M），比 <code>8d²</code> 多 <strong>0.78%</strong>。前向矩阵乘法需要 <code>270.53M</code> FLOPs/Token。</li>
+    <li><strong>张量形状</strong>从 <code>[B, T, 4096]</code> 开始。<code>W<sub>gate</sub></code> 和 <code>W<sub>up</sub></code> 各输出一个 <code>[B, T, 11008]</code> 张量。门控分支经过 <code>SiLU</code> 后与内容分支逐元素相乘，形状仍为 <code>[B, T, 11008]</code>。最后，<code>W<sub>down</sub></code> 将输出映射回 <code>[B, T, 4096]</code>。</li>
   </ul>
 
   <div class="tbl-wrap">
@@ -274,7 +276,7 @@ class RMSNorm(nn.Module):
       </tbody>
     </table>
   </div>
-  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">*注：Llama 3 在 Attention 中采用了 GQA（仅 8 组 KV Head，详见第 10 章），从 <code>W<sub>K</sub></code>、<code>W<sub>V</sub></code> 省出了大量参数，因此乘上了额外的 <code>ffn_dim_multiplier = 1.3</code>（例如 <code>1.3 × 10,922 ≈ 14,198 → 14,336</code>），把省下的预算补回 FFN 宽度。</p>
+  <p style="font-size:0.83rem;color:var(--muted);margin-top:-0.75rem">* Llama 3 使用 GQA（8 组 KV Head，见第 10 章），减少了 <code>W<sub>K</sub></code> 和 <code>W<sub>V</sub></code> 的参数量。这为增大 FFN 宽度留出了空间。以 Llama 3 8B 为例，应用 <code>ffn_dim_multiplier = 1.3</code> 并对齐后，宽度为 <code>1.3 × 10,922 ≈ 14,198 → 14,336</code>。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · PyTorch SwiGLU FFN</span><button type="button" class="code-copy">复制</button></div>
@@ -298,51 +300,59 @@ class SwiGLU(nn.Module):
   </div>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉提醒：Shazeer 的“上帝之手”自嘲与工程代价</div>
-    <p>Shazeer (2020) 在论文结尾坦诚地写过一句名言：<em>“We offer no explanation as to why these architectures seem to work; we attribute their success, as all else, to divine benevolence.”</em> 后续研究普遍认为，SwiGLU 的逐元素乘法引入了类似二阶交互的软路由能力——让 FFN 在不同语境下动态激活不同的“知识键值对”。唯一的小代价是：虽然 <code>W<sub>gate</sub></code> 与 <code>W<sub>up</sub></code> 可融合，但多出一次 <code>SiLU</code> 和乘法，且在 <code>4d → 11008</code> 后反向传播的中间激活缓存略小（<code>11008</code> 小于 <code>16384</code>），但在极小 Batch 的 Decode 阶段，SwiGLU 从 HBM 读取的权重字节数与两矩阵 <code>8d²</code> 几乎一致。</p>
+    <div class="callout-title">门控的作用与计算开销</div>
+    <p>Shazeer (2020) 报告了门控变体的实验收益，也指出其原因尚无明确解释。一种理解是，逐元素相乘引入了类似二阶的特征交互，使 FFN 能根据上下文调整不同特征的贡献。</p>
+
+    <p>工程上，<code>W<sub>gate</sub></code> 和 <code>W<sub>up</sub></code> 可以合并为一次矩阵乘法，但仍需要计算 <code>SiLU</code> 和逐元素乘积。上例中，每条分支的中间宽度从 <code>16384</code> 降至 <code>11008</code>，反向传播要保留多少激活还取决于实现。小 Batch 的 Decode 阶段，两种 FFN 从 HBM 读取的权重数据量接近，因为它们的权重参数量都约为 <code>8d²</code>。</p>
   </div>
 
-  <h2 id="s3"><span class="sec-tag">07.3</span>去掉 Bias 与并行残差分支</h2>
-  <p>打开 LLaMA、Gemma、PaLM 的代码，你会注意到一个一致的习惯：几乎所有 <code>nn.Linear(..., bias=False)</code> 都不带偏置项，RMSNorm 也没有 <var>β</var>。PaLM (2022) 首先在大规模训练中发现，<strong>移除线性层与归一化层的 bias 可以提升训练稳定性</strong>，且对模型质量几乎没有损失。直观原因是，偏置向量是一个与输入无关的常数平移，在几十亿到万亿 Token 训练中容易与 Pre-LN 后的残差流耦合出缓慢漂移的公共方向；去掉它还能减少少量元素级加法访存与优化器状态（尽管偏置参数占比极小，在 <code>d = 4096</code> 时还不到单层总参数的 0.03%）。</p>
+  <h2 id="s3"><span class="sec-tag">07.3</span>偏置项的取舍与残差分支的组织方式</h2>
+  <p>LLaMA、Gemma 和 PaLM 的许多线性层都设置了 <code>nn.Linear(..., bias=False)</code>，前面介绍的 RMSNorm 也省去了 <var>β</var>。PaLM (2022) 报告，在其训练设置下，<strong>去掉线性层与归一化层的偏置有助于提高训练稳定性</strong>，对模型质量的影响较小。</p>
 
-  <p>不过，并非所有团队在所有时期都“一刀切”。在第一代 <strong>Qwen (2023)</strong> 中，团队遵循 PaLM 去掉了绝大多数层的 bias，却<strong>特意保留了 Attention 里 QKV 投影层的 bias</strong>，理由是少量实验表明 QKV-bias 有助于提升长度外推能力（也顺带让模型更容易构造类似 Attention Sink 的常数偏置方向）。但到了 <strong>Qwen3 (2025)</strong>，团队明确<strong>移除了 Qwen2 沿用的 QKV-bias，并引入了 QK-Norm</strong>，最终重新回归全无 bias 的简洁设计。</p>
+  <p>偏置给所有输入加上同一个向量。一种解释是，在多层 Pre-LN 结构中，这类平移可能沿残差流累积，使不同 Token 的表示沿某个共同方向偏移。去掉偏置还能减少逐元素加法、访存和优化器状态，不过节省的参数有限。在 <code>d = 4096</code> 的示例中，偏置占单层总参数的比例不到 0.03%。</p>
 
-  <p>另一个在 2022 年风靡一时的改动来自 <strong>PaLM</strong> 的<strong>并行残差分支（Parallel Formulation）</strong>：</p>
+  <p>不同模型对偏置的取舍也有差异。初代 <strong>Qwen (2023)</strong> 去掉了大多数偏置，但<strong>保留了 Attention 的 QKV 投影偏置</strong>。团队在部分实验中观察到，QKV-bias 有助于长度外推。与输入无关的偏置也可能有助于形成类似 Attention Sink 的注意力模式。Qwen2 延续了这一设计。<strong>Qwen3 (2025)</strong> 则<strong>移除了 QKV-bias，并引入 QK-Norm</strong>。</p>
+
+  <p>残差分支还可以按不同方式组织。GPT-2 和 LLaMA 串行执行 Attention 与 FFN，<strong>PaLM</strong> 则使用<strong>并行残差分支（Parallel Formulation）</strong>。两者的区别在于 FFN 接收哪个输入。</p>
 
   <div class="eq eq-left">
     <strong>串行（GPT-2 / LLaMA / Qwen3）：</strong>&nbsp; <var>h</var> = <var>x</var> + Attn(Norm<sub>1</sub>(<var>x</var>)), &nbsp; <var>y</var> = <var>h</var> + FFN(Norm<sub>2</sub>(<var>h</var>))<br>
     <strong>并行（PaLM / GPT-J）：</strong>&nbsp; <var>y</var> = <var>x</var> + Attn(Norm(<var>x</var>)) + FFN(Norm(<var>x</var>))
-    <span class="eq-note">并行结构让 Attention 与 FFN 共享同一个 Norm(x) 输入，两者互不等待。</span>
+    <span class="eq-note">串行结构中，FFN 的输入包含同层 Attention 的输出。并行结构中，两条分支都以 Norm(x) 为输入，可以独立计算。</span>
   </div>
 
-  <p>并行分支的工程动机非常诱人：第一，可以把 <code>W<sub>QKV</sub></code> 和 FFN 的 <code>W<sub>up</sub></code>/<code>W<sub>gate</sub></code> 融合成一块超大矩阵乘法，提升 TPU/GPU 利用率；第二，在 Tensor Parallelism 分布式训练中，串行每层要做 <strong>2 次 All-Reduce</strong> 通信同步，并行只需把两者结果相加后做 <strong>1 次 All-Reduce</strong>——PaLM 报告这在 540B 规模下带来了约 <strong>15% 的训练提速</strong>。</p>
+  <p>共享输入使 <code>W<sub>QKV</sub></code> 和 FFN 的 <code>W<sub>up</sub></code>、<code>W<sub>gate</sub></code> 可以合并为一次矩阵乘法，提高 TPU 或 GPU 的利用率。在常见的 Tensor Parallelism 配置下，串行结构每层需要 <strong>2 次 All-Reduce</strong>。并行结构可先将两条分支的结果相加，再执行 <strong>1 次 All-Reduce</strong>。PaLM 报告，在 540B 规模下，这一设计使训练速度提高了约 <strong>15%</strong>。</p>
 
-  <p><strong>那为什么后来 LLaMA、Mistral、Qwen、DeepSeek 又几乎全部回到了串行？</strong>原因有三点：一是并行分支砍掉了“FFN 立刻消化同一层 Attention 刚汇总出的上下文”的组合深度，PaLM 自己也承认在 8B 这类中小规模下并行会带来轻微质量退化；二是随着模型加深且转向 MoE，Attention 与 FFN 的计算特性分化加大，强行合并反而不好做稀疏路由与异步流水调度；三是现代分布式系统（如通信计算重叠 Async TP / DualPipe，见第 20 章）已经能把 All-Reduce 延迟藏在矩阵计算背后，没必要为了省一次同步而牺牲模型表达深度。</p>
+  <p><strong>为什么 LLaMA、Mistral、Qwen 和 DeepSeek 仍采用串行结构？</strong>选择时需要考虑三个因素。首先，并行结构中的 FFN 无法直接利用同层 Attention 刚汇总的信息。PaLM 在 8B 规模的实验中观察到了轻微的质量下降。其次，在 MoE 模型中，Attention 与 FFN 的计算和通信模式差异更大，合并两条分支会增加稀疏路由和流水线调度的难度。最后，Async TP、DualPipe 等技术能让通信与计算重叠（见第 20 章），从而降低额外同步对总耗时的影响。</p>
 
   <h2 id="s4"><span class="sec-tag">07.4</span>QK-Norm 与 Logit Soft-Capping</h2>
-  <p>即便换上了 RMSNorm、SwiGLU 并去掉了 bias，当模型规模继续攀升到几十 B 甚至几百 B、或者采用更高学习率与多模态混合训练时，一个经典的幽灵仍会反复出现——<strong>Attention Logit 爆炸</strong>。在 Self-Attention 中，我们计算 <var>z<sub>ij</sub></var> = (<var>q<sub>i</sub></var> · <var>k<sub>j</sub></var>) / √<var>d</var><sub>head</sub> 再送进 Softmax。随着训练推进，Pre-LN 结构里的残差流方差逐渐增大，<code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 输出向量的欧氏范数 ‖<var>q</var>‖、‖<var>k</var>‖ 也可能失控飙升。一旦某个 <var>z<sub>ij</sub></var> 冲上几十甚至几百，Softmax 就会塌缩成一个近乎 one-hot 的尖峰分布（Attention 熵坍缩），梯度迅速变得稀疏或剧烈震荡，最终诱发 <strong>Loss Spike</strong> 甚至整轮训练发散。</p>
+  <p>模型规模达到数百亿甚至数千亿参数时，或在使用较高学习率、混合多模态数据训练时，仍可能出现 <strong>Attention Logits 过大</strong>的问题。Self-Attention 先计算 <var>z<sub>ij</sub></var> = (<var>q<sub>i</sub></var> · <var>k<sub>j</sub></var>) / √<var>d</var><sub>head</sub>，再对每行分数应用 Softmax。训练过程中，Pre-LN 结构的残差流方差可能增大，<code>W<sub>Q</sub></code> 和 <code>W<sub>K</sub></code> 投影得到的向量范数 ‖<var>q</var>‖、‖<var>k</var>‖ 也可能增大。</p>
 
-  <p>2023–2025 年，工业界用过两种主流“灭火器”：<strong>QK-Norm</strong> 与 <strong>Logit Soft-Capping</strong>。</p>
+  <p>如果某个 <var>z<sub>ij</sub></var> 比同一行的其他分数高出几十甚至几百，Softmax 会把几乎全部权重分配给一个位置。此时注意力分布接近 one-hot，熵迅速降低，许多位置的梯度接近零。训练可能出现 <strong>Loss Spike</strong>，严重时会发散。</p>
 
-  <p><strong>1. QK-Norm：在点积之前直接掐住范数。</strong>最早由 ViT-22B (Dehghani et al., 2023) 推广到大模型，并在 <strong>Qwen3 (2025)</strong> 与 <strong>Gemma 3 (2025)</strong> 中广泛采用。做法极其克制：在 <code>Q</code> 和 <code>K</code> 投影拆出多头之后、施加 RoPE 与点积<strong>之前</strong>，分别沿着 <code>d<sub>head</sub></code> 维度做一次独立的 RMSNorm（<code>V</code> 不需要归一化）：</p>
+  <p><strong>QK-Norm</strong> 和 <strong>Logit Soft-Capping</strong> 分别在点积前后控制分数的幅度。</p>
+
+  <p><strong>1. QK-Norm 在点积前归一化 Q 和 K。</strong>ViT-22B (Dehghani et al., 2023) 在大规模视觉模型中使用了这一思路。以 <strong>Qwen3 (2025)</strong> 和 <strong>Gemma 3 (2025)</strong> 为例，投影得到的 <code>Q</code> 和 <code>K</code> 拆分成多个头后，先沿各头的 <code>d<sub>head</sub></code> 维度分别做 RMSNorm，再应用 RoPE 并计算点积。<code>V</code> 不参与分数计算，无需在这一步归一化。</p>
 
   <div class="eq">
     <var>q̂</var> = RMSNorm<sub><var>q</var></sub>(<var>q</var>), &nbsp;&nbsp;
     <var>k̂</var> = RMSNorm<sub><var>k</var></sub>(<var>k</var>), &nbsp;&nbsp;
     Score(<var>i</var>, <var>j</var>) = <span class="frac"><span>RoPE(<var>q̂<sub>i</sub></var>)<sup>⊤</sup> RoPE(<var>k̂<sub>j</sub></var>)</span><span>√<var>d</var><sub>head</sub></span></span>
-    <span class="eq-note">由于归一化后 ‖q̂‖ ≈ √d_head · ‖γ_q‖_rms（且 RoPE 旋转保持范数不变，见第 08 章），点积量级天然被锁死在安全区间内。</span>
+    <span class="eq-note">归一化后 ‖q̂‖ ≈ √d_head · ‖γ_q‖_rms。RoPE 旋转保持范数不变（见第 08 章），因此可以通过控制 Q 和 K 的尺度来限制点积的幅度。</span>
   </div>
 
-  <p>QK-Norm 的参数开销微乎其微：在 Qwen3 与 Gemma 3 中，<code>q_norm</code> 与 <code>k_norm</code> 在各头之间共享缩放向量，每层仅多出 <code>2 × d<sub>head</sub></code> 个参数——当 <code>d<sub>head</sub> = 128</code> 时，每层区区 <strong>256 个参数</strong>（即便每个头单独配一组缩放向量，也不过 <code>2d</code>）。而且它在进入 FlashAttention <strong>之前</strong>完成，完全不干扰内部的融合 Softmax 内核！</p>
+  <p>在 Qwen3 和 Gemma 3 中，<code>q_norm</code> 与 <code>k_norm</code> 各有一个跨头共享的缩放向量。每层增加 <code>2 × d<sub>head</sub></code> 个参数。当 <code>d<sub>head</sub> = 128</code> 时，共增加 <strong>256 个参数</strong>。即使在标准 MHA 中为每个头单独分配缩放向量，也只需 <code>2d</code> 个参数。归一化在调用 FlashAttention <strong>之前</strong>完成，因此可以沿用其融合 Softmax 内核。</p>
 
-  <p><strong>2. Logit Soft-Capping：在 Softmax 之前套上软上限。</strong><strong>Gemma 2 (2024)</strong> 采用了另一条思路——不限制 <code>q</code>、<code>k</code> 本身，而是直接用平滑的 <code>tanh</code> 函数把 Logits 软性地压在 [−<var>c</var>, +<var>c</var>] 区间内：</p>
+  <p><strong>2. Logit Soft-Capping 在 Softmax 前平滑限制分数。</strong><strong>Gemma 2 (2024)</strong> 先用 <code>q</code> 和 <code>k</code> 算出 Logits，再通过 <code>tanh</code> 将分数限制在 [−<var>c</var>, +<var>c</var>] 内。</p>
 
   <div class="eq">
     logits ← <var>c</var> · tanh<span style="font-size:1.05em">(</span><span class="frac"><span>logits</span><span><var>c</var></span></span><span style="font-size:1.05em">)</span>
-    <span class="eq-note">Gemma 2 的精确超参：Self-Attention 层取 c = 50.0，最终词表输出层（LM Head）取 c = 30.0。零额外参数。</span>
+    <span class="eq-note">Gemma 2 在 Self-Attention 中取 c = 50.0，在最终词表输出层（LM Head）取 c = 30.0。这一步不引入可学习参数。</span>
   </div>
 
-  <p>当 |logits| ≪ <var>c</var> 时，<code>c · tanh(z/c) ≈ z</code>，几乎等价于恒等映射；当 |logits| 异常增大时（例如 <code>z = 150, c = 50</code>），它会被柔和地压到 <code>49.75</code>，永远不会冲破 <code>±50</code>。那为什么到了 <strong>Gemma 3 (2025)</strong>，Google 自己反而把 Gemma 2 的 Logit Soft-Capping <strong>换成了 QK-Norm</strong>？原因很现实：Soft-Capping 必须插入在 <code>T × T</code> 的 Attention 分数矩阵内部，导致标准 FlashAttention 融合内核无法直接复用（必须改写定制内核或承担额外计算开销，在长上下文 128K 下尤其吃亏）；同时，当某些 Logits 长期顶到 <code>±50</code> 饱和区时，<code>tanh</code> 的导数 <code>sech²(z/c) → 0</code> 会带来梯度消失。相比之下，QK-Norm 既治本（控制向量范数），又对 FlashAttention 完全透明。</p>
+  <p>当 |logits| ≪ <var>c</var> 时，<code>c · tanh(z/c) ≈ z</code>，原分数几乎不变。当分数的绝对值较大时，输出逐渐接近上下限。例如 <code>z = 150, c = 50</code> 时，输出约为 <code>49.75</code>。</p>
+
+  <p><strong>Gemma 3 (2025)</strong> 用 <strong>QK-Norm</strong> 替代了 Gemma 2 的 Logit Soft-Capping。比较两者时，需要考虑计算位置和梯度。Soft-Capping 要对 <code>T × T</code> 个 Attention 分数逐元素运算，需使用支持该操作的融合内核或额外执行计算。序列长达 128K 时，这项开销尤其值得关注。此外，当输出接近 <code>±50</code> 时，<code>tanh</code> 进入饱和区，导数 <code>sech²(z/c) → 0</code>，梯度随之减小。QK-Norm 直接处理 Q 和 K，无需在分数矩阵上增加这一步。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 720 220" role="img" aria-label="Gemma 2 Logit Soft-Capping 曲线与串行并行残差对比">
@@ -364,7 +374,7 @@ class SwiGLU(nn.Module):
       <path d="M 60 154.8 L 81.7 154.3 L 103.3 153.6 L 125 151.2 L 146.7 145.5 L 168.3 133.5 L 190 115 L 211.7 96.5 L 233.3 84.5 L 255 78.8 L 276.7 76.4 L 298.3 75.7 L 320 75.2" fill="none" stroke="#0f6b61" stroke-width="2.6" stroke-linecap="round"/>
       <text x="320" y="128" text-anchor="end" font-size="9.5" fill="#526365">原始 z = +150</text>
       <text x="54" y="128" font-size="9.5" fill="#526365">−150</text>
-      <text x="185" y="198" text-anchor="middle" font-size="10" fill="#0a4f47">零点附近近似 y = z；极端值平滑压入 ±c，但深饱和区梯度趋近 0</text>
+      <text x="185" y="198" text-anchor="middle" font-size="10" fill="#0a4f47">零点附近近似 y = z，输出趋近 ±c 时梯度趋近 0</text>
 
       <!-- Right: Serial vs Parallel residual -->
       <rect x="378" y="10" width="332" height="200" rx="10" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
@@ -412,10 +422,10 @@ class SwiGLU(nn.Module):
       <rect x="664" y="148" width="30" height="24" rx="4" fill="#fff" stroke="#162425" stroke-width="1.2"/>
       <text x="679" y="164" text-anchor="middle" font-size="10.5" font-weight="700">y</text>
     </svg>
-    <figcaption><strong>图 7.2　Logit Soft-Capping 函数形态（左）与串行/并行残差连接（右）。</strong>Soft-Capping 能把任意大的 Attention Logits 柔和截断到 <code>±50</code>；并行残差将每层 All-Reduce 从 2 次降为 1 次，但牺牲了 FFN 立即处理同层 Attention 输出的深度。</figcaption>
+    <figcaption><strong>图 7.2　Logit Soft-Capping（左）与两种残差连接（右）。</strong>左图中输出的上下限为 <code>±50</code>。右图中，并行结构可将每层 All-Reduce 从 2 次减少至 1 次，代价是 FFN 无法直接使用同层 Attention 的输出。</figcaption>
   </figure>
 
-  <p>把这几年的代表模型放在同一张表里，Decoder Block 的演进路线一目了然：</p>
+  <p>下表按归一化、FFN、偏置、Logits 稳定机制和残差连接五个维度比较各模型的 Decoder Block。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -445,7 +455,7 @@ class SwiGLU(nn.Module):
   <section class="widget" id="c07-demo1">
     <div class="widget-kicker">交互演示 · 07</div>
     <h3>GPT-2 vs LLaMA Block 架构对比器</h3>
-    <p class="widget-desc">自由勾选或取消五项现代升级，切换隐藏维度 <code>d<sub>model</sub></code>（按标准 MHA 计算单层参数与前向线性层矩阵乘 FLOPs），实时观察 <code>d<sub>ff</sub></code> 对齐结果、参数差异与高亮代码 Diff。</p>
+    <p class="widget-desc">选择预设或分别切换五项配置，再调整隐藏维度 <code>d<sub>model</sub></code>，观察中间宽度 <code>d<sub>ff</sub></code>、单层参数量和代码差异。各配置均按标准 MHA 估算，FLOPs 只统计前向线性层的矩阵乘法。</p>
 
     <div class="c07-presets">
       <button type="button" class="btn-w" id="c07-pre-gpt2">GPT-2 默认</button>
@@ -502,19 +512,19 @@ class SwiGLU(nn.Module):
   </section>
 
   <div class="callout warn">
-    <div class="callout-title">常见误区：别把“Gemma 2 风格”误当成完整 Gemma 2</div>
-    <p>上方预设里的“Gemma 2 风格”展示的是 RMSNorm + 三矩阵门控 + Soft-Capping 的核心组合。实际 Gemma 2 还额外采用了三项设计：门控激活是 <strong>GeGLU</strong>（而非 SwiGLU）、每层有 <strong>4 个 RMSNorm</strong>（Pre-Norm 与 Post-Norm 并用）、并且最终词表输出层还加了 <code>c = 30.0</code> 的 Soft-Capping。</p>
+    <div class="callout-title">“Gemma 2 风格”预设的范围</div>
+    <p>该预设演示 RMSNorm、三矩阵门控与 Soft-Capping 的组合。实际的 Gemma 2 采用 <strong>GeGLU</strong> 作为门控 FFN，每层有 <strong>4 个 RMSNorm</strong>（同时使用 Pre-Norm 和 Post-Norm），并在最终词表输出层应用 <code>c = 30.0</code> 的 Soft-Capping。</p>
   </div>
 
-  <p>到这里，我们已经把 GPT-2 单个 Decoder Block 里的归一化、FFN、偏置与 Logits 稳定零件全部换成了现代版本。但还有一块最核心的“旧零件”没有动——<strong>位置编码</strong>。GPT-2 那张只有 1024 行的绝对位置表，根本扛不住现代大模型动辄几万、几十万 Token 的长上下文。下一章，我们拆开 LLaMA、Gemma 与 Qwen 共同采用的 <strong>RoPE</strong>。</p>
+  <p>本章讨论的改动都发生在 Decoder Block 内部。处理长序列时，还需要考虑<strong>位置编码</strong>。GPT-2 的绝对位置表只有 1024 行，如何表示第 1025 个及更远的 Token？下一章介绍 LLaMA、Gemma 和 Qwen 采用的 <strong>RoPE</strong>。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>RMSNorm</strong> 去掉了 LayerNorm 的减均值中心化与偏置 <var>β</var>，只保留均方根缩放（参数减半为 <var>d</var>），减少一次跨线程归约与显存读写，工程上须在 FP32 下计算平方均值。</li>
-      <li><strong>SwiGLU</strong> 用三条矩阵（<code>W<sub>gate</sub></code>、<code>W<sub>up</sub></code>、<code>W<sub>down</sub></code>）实现数据依赖的动态门控；为与两矩阵 <code>4d</code> 的 <code>8d²</code> 参数量及 FLOPs 对齐，中间宽度缩至 <code>8/3 d</code> 并向上对齐到 256 的倍数（如 <code>4096 → 11,008</code>）。</li>
-      <li><strong>去 Bias 与串行残差</strong> 成为现代主流：去掉偏置利于大规模稳定训练（Qwen3 也移除了早期 Qwen 的 QKV-bias）；PaLM 的并行分支虽省去一半 All-Reduce，但多数模型为保留组合深度仍选串行。</li>
-      <li><strong>QK-Norm 与 Logit Soft-Capping</strong> 都用于遏制深层 Attention Logit 爆炸。Gemma 2 使用 <code>50.0 / 30.0</code> 的 <code>tanh</code> 软上限，而 Qwen3 与 Gemma 3 倾向于在点积前对 <code>Q/K</code> 做 RMSNorm——参数极少且对 FlashAttention 完全友好。</li>
+      <li><strong>RMSNorm</strong> 用均方根缩放输入，省去中心化与偏置 <var>β</var>。与带偏置的 LayerNorm 相比，可学习参数量减半至 <var>d</var>，需要归约和保存的统计量也更少。混合精度下通常用 FP32 计算平方均值。</li>
+      <li><strong>SwiGLU</strong> 使用三个投影矩阵（<code>W<sub>gate</sub></code>、<code>W<sub>up</sub></code>、<code>W<sub>down</sub></code>）实现随输入变化的门控。中间宽度为 <code>4d</code> 的 GELU FFN 约有 <code>8d²</code> 个参数。为使参数量和矩阵乘法 FLOPs 与其接近，LLaMA 将 SwiGLU 的中间宽度设为 <code>8d/3</code>，再向上对齐到 256 的倍数（如 <code>4096 → 11,008</code>）。</li>
+      <li><strong>偏置和残差结构</strong>分别影响训练稳定性和层内依赖。Qwen3 移除了早期 Qwen 的 QKV-bias。PaLM 的并行分支可以减少一次 All-Reduce，串行分支则允许 FFN 直接使用同层 Attention 的输出。</li>
+      <li><strong>QK-Norm 与 Logit Soft-Capping</strong> 都能缓解 Attention 分数过大的问题。Gemma 2 使用 <code>tanh</code>，在 Attention 和输出层分别设置 <code>50.0 / 30.0</code> 的幅度上限。Qwen3 与 Gemma 3 在点积前对 <code>Q/K</code> 做 RMSNorm，可以复用标准 FlashAttention 内核。</li>
     </ul>
   </section>
 
@@ -525,12 +535,12 @@ class SwiGLU(nn.Module):
       <div class="q-ans">略有偏大。因为 <code>8 × 2048 / 3 = 5461.33</code>，向上对齐到 256 的倍数得到 <code>d<sub>ff</sub> = 5632</code>（<code>22 × 256</code>）。此时 SwiGLU 权重为 <code>3 × 2048 × 5632 = 34,603,008</code>，而 GELU 两矩阵为 <code>8 × 2048² = 33,554,432</code>，比值为 <code>1.03125</code>（多出约 3.13%）。</div>
     </details>
     <details>
-      <summary>2. 为什么 QK-Norm 必须放在 Softmax 和点积之前，而且只作用在 Q、K 上而不作用在 V 上？</summary>
-      <div class="q-ans">Attention Logits 爆炸的根源是点积 <code>q · k / √d<sub>head</sub></code> 的幅值过大导致 Softmax 分布塌缩为尖峰。在点积前对 <code>Q</code> 和 <code>K</code> 分别做 RMSNorm 能直接把内积量级锁在受控范围内。<code>V</code> 并不参与 Softmax 权重计算，只是被归一化后的概率加权求和，且输出幅度会被后续的 <code>W<sub>O</sub></code> 和下一层 RMSNorm 调控，保持 <code>V</code> 的自由幅值有助于传递不同 Token 的信息强度。</div>
+      <summary>2. 为什么 QK-Norm 在点积前作用于 Q 和 K，而 V 可以保持原来的尺度？</summary>
+      <div class="q-ans">Softmax 的输入是 <code>q · k / √d<sub>head</sub></code>。在点积前分别对 <code>Q</code> 和 <code>K</code> 做 RMSNorm，可以减少向量范数增大对分数的影响，降低注意力过度集中于单个位置的风险。<code>V</code> 只参与后续的加权求和，其幅度可以传递不同 Token 的信息强度。输出还会经过 <code>W<sub>O</sub></code> 和后续的归一化层。</div>
     </details>
     <details>
       <summary>3. 在 BF16 训练中，如果不把输入转成 FP32 就直接算 RMSNorm，最容易发生什么问题？</summary>
-      <div class="q-ans">BF16 的指数位虽与 FP32 相同（不易直接溢出到 <code>inf</code>），但尾数只有 7 位，在几千维上做平方累加时会出现严重的舍入误差（大数吃小数），导致 <code>RMS(x)</code> 失真与梯度不准；而如果用的是 FP16（最大值仅 65,504），只要单个激活值超过 256，其平方就会直接溢出成 <code>inf</code>。因此生产级实现（包括 LLaMA 和 PyTorch 原生融合核）都会在 FP32 中完成归约与 <code>rsqrt</code>。</div>
+      <div class="q-ans">BF16 的指数位数与 FP32 相同，但尾数只有 7 位。对几千个分量的平方做低精度累加时，较小的项可能因舍入而丢失，影响 <code>RMS(x)</code> 和梯度的精度。FP16 还可能溢出。例如，激活值为 256 时，平方已超过 FP16 的最大有限值 65,504，结果为 <code>inf</code>。因此常见实现会用 FP32 完成平方、归约和 <code>rsqrt</code>。</div>
     </details>
   </div>
 

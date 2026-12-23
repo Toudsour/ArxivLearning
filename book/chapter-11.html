@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 11 章　FlashAttention：数学完全等价，为什么能快好几倍？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 11 章　FlashAttention 如何减少显存读写？ · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c11-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.7rem; align-items: center; }
@@ -58,9 +58,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 02 篇 · 第 11 章</div>
-    <h1>FlashAttention：数学完全等价，为什么能快好几倍？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>一行公式都没近似，怎么就能把显存从 <var>O</var>(<var>N</var>²) 降到 <var>O</var>(<var>N</var>) 还跑得更快？</p>
-    <p class="ch-intro">标准 Attention 的慢，不是因为乘法太多，而是因为 GPU 反复把 <var>N</var> × <var>N</var> 的巨大注意力矩阵在慢速大显存（HBM）和极快小缓存（SRAM）之间倒腾。FlashAttention 是 IO-Aware 算法设计的教科书级范例，也是每个 LLM 工程师必懂的底层原理。</p>
+    <h1>FlashAttention 如何减少显存读写？</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何在保持 Attention 数学定义不变的前提下，把中间结果的显存占用从 <var>O</var>(<var>N</var>²) 降到 <var>O</var>(<var>N</var>)，同时提高计算效率？</p>
+    <p class="ch-intro">计算 Attention 时，模型先求出每对 Token 的分数，再用 Softmax 得到权重，最后对 V 加权求和。如果每一步都把完整的 <var>N</var> × <var>N</var> 中间矩阵写回显存（HBM），下一步就需要重新读取它。FlashAttention 把这些运算分块放在片上存储（SRAM 和寄存器）中完成，从而减少显存读写。</p>
     <div class="meta-strip">
       <span>阅读约 <b>24 min</b></span>
       <span>前置：<b>第 3、10 章</b></span>
@@ -70,13 +70,15 @@
     </div>
   </div>
 
-  <p>在 2022 年之前，学术界花了好几年发明各种“省 FLOPs”的近似 Attention（稀疏、低秩、核函数映射），试图打破 <var>O</var>(<var>N</var>²) 的魔咒。结果一上真实 GPU，很多论文里 FLOPs 砍半的方案，跑起来反而比标准 Attention 还慢，效果还打了折。</p>
+  <p>稀疏、低秩和核函数映射等方法尝试减少标准 Attention 的 <var>O</var>(<var>N</var>²) 计算量。采用近似计算时，需要评估它对模型质量的影响。即使浮点运算量（FLOPs）减少，GPU 上的运行时间也未必按比例缩短，部分实现甚至更慢。</p>
 
-  <p>Tri Dao 等人在 <strong>FlashAttention (2022)</strong> 里一针见血地指出了原因：<strong>大家数错了账。</strong>在现代 GPU 上，真正贵得离谱的早就不是浮点乘法，而是数据在显存与计算单元之间的搬运。只要你顺着 GPU 的存储层级重新编排读写顺序——学术上称为 <strong>IO-Aware（访存感知）</strong> 算法设计与 <strong>Kernel Fusion（算子融合）</strong>——就算一行数学公式都不近似、前向总 FLOPs 一模一样（仍是 4<var>N</var>²<var>d</var>）、甚至在反向传播时故意<strong>多算一遍</strong>，也能同时收获 2–4× 的真实加速与指数级的显存节省。</p>
+  <p>第 10 章的 Roofline 模型提供了一个解释。<strong>当性能受显存带宽限制时，减少读写量可能比减少 FLOPs 更有效。</strong>Tri Dao 等人在 <strong>FlashAttention (2022)</strong> 中根据 GPU 的存储层级安排计算顺序。这种设计称为 <strong>IO-Aware（访存感知）</strong>，其中一个关键手段是 <strong>Kernel Fusion（算子融合）</strong>。</p>
 
-  <h2 id="s1"><span class="sec-tag">11.1</span>GPU 存储层级：HBM vs SRAM</h2>
+  <p>FlashAttention 保留了完整的 Attention 计算。对单个头，前向两次稠密矩阵乘法的计算量仍约为 4<var>N</var>²<var>d</var> FLOPs，反向传播还需要<strong>重算部分中间结果</strong>。由于显存读写量减少，在一些测试配置下，运行速度可达到常规实现的 2–4 倍。下面分别分析计算量、读写量和存储空间。</p>
 
-  <p>很多人脑海里的 GPU 是一块铁板：80 GB 显存 + 一堆算得飞快的 Tensor Core。但在硬件物理上，GPU 内部是一座极其陡峭的<strong>存储金字塔</strong>——越靠近计算单元，速度越快，容量也越小得可怜：</p>
+  <h2 id="s1"><span class="sec-tag">11.1</span>GPU 存储层级中的 HBM 与 SRAM</h2>
+
+  <p>GPU 需要在不同的<strong>存储层级</strong>之间传递数据。HBM 容量较大，可以存放模型权重和激活。流式多处理器（Streaming Multiprocessor，SM）上的 SRAM 带宽更高，但每个 SM 只能存放一小部分数据。这个容量差异决定了每次可以处理多大的矩阵块。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 760 278" role="img" aria-label="GPU 存储层级金字塔，对比 SRAM、L2、HBM 与 CPU DRAM 的容量与带宽">
@@ -116,29 +118,33 @@
       <!-- HBM spec -->
       <line x1="346" y1="160" x2="412" y2="160" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,2"/>
       <rect x="412" y="136" width="322" height="48" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
-      <text x="424" y="154" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace">H100 SXM: 80 GB · 3.35 TB/s (慢 ~10×!)</text>
+      <text x="424" y="154" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace">H100 SXM: 80 GB · 3.35 TB/s</text>
       <text x="424" y="172" font-size="10" fill="#526365" font-family="monospace">A100 SXM: 80 GB · 2.0 TB/s (40G 版 1.5 TB/s)</text>
       <!-- DRAM spec -->
       <line x1="378" y1="217" x2="412" y2="217" stroke="#c2cac4" stroke-width="1.1" stroke-dasharray="3,2"/>
       <rect x="412" y="196" width="322" height="42" rx="6" fill="#f2f4f1" stroke="#dde1dc" stroke-width="1.2"/>
-      <text x="424" y="214" font-size="10.5" font-weight="600" fill="#526365" font-family="monospace">数百 GB ~ 数 TB · 带宽仅 ~0.06 TB/s (PCIe 5)</text>
-      <text x="424" y="229" font-size="9.5" fill="#526365" font-family="sans-serif">仅用于加载数据或超大模型卸载（Offload）</text>
+      <text x="424" y="214" font-size="10.5" font-weight="600" fill="#526365" font-family="monospace">数百 GB 至数 TB · 约 0.06 TB/s (PCIe 5)</text>
+      <text x="424" y="229" font-size="9.5" fill="#526365" font-family="sans-serif">可用于加载数据或模型卸载（Offload）</text>
       <!-- Bottom note -->
-      <text x="380" y="266" font-size="10" fill="#526365" font-family="sans-serif" text-anchor="middle">注：H100 含 132 个 SM（每 SM 256 KB L1/SMEM，其中 228 KB 可配为 SRAM）；A100 含 108 个 SM（每 SM 192 KB，164 KB 可配）。</text>
+      <text x="380" y="266" font-size="10" fill="#526365" font-family="sans-serif" text-anchor="middle">H100 含 132 个 SM（每个 SM 有 256 KB L1/SMEM，其中 228 KB 可配为共享内存）。A100 含 108 个 SM（192 KB，164 KB 可配）。</text>
     </svg>
-    <figcaption><strong>图 11.1　GPU 存储层级：容量大 2,000 倍，带宽慢 10 倍。</strong>把整个 <code>N×N</code> 注意力矩阵放进单个 SM 只有 ~200 KB 的片上 SRAM 是不可能的（连 <var>N</var> = 512 都塞不下！），但它比 HBM 快了一个数量级。FlashAttention 的核心就是把计算牢牢锁在最顶层的 SRAM 里。</figcaption>
+    <figcaption><strong>图 11.1　GPU 存储层级的容量和带宽。</strong>图中 HBM 容量是片上 SRAM 总容量的数千倍，带宽约为其十分之一。即使 <var>N</var> = 512，单个头的 <code>N×N</code> BF16 矩阵也需要 512 KiB，超过一个 SM 可用的共享内存。FlashAttention 因此将矩阵分块，每次只在片上保留当前计算所需的数据。</figcaption>
   </figure>
 
-  <h3>标准 Attention 到底在 HBM 里倒腾了多少次？</h3>
+  <h3>常规 Attention 实现需要读写多少显存？</h3>
 
-  <p>现在看你在 PyTorch 里随手写下的三行标准 Attention（单个头，<var>Q, K, V</var> ∈ ℝ<sup><var>N</var>×<var>d</var></sup>，以 BF16 存储，每元素 2 字节）：</p>
+  <p>以单个头为例，设 <var>Q, K, V</var> ∈ ℝ<sup><var>N</var>×<var>d</var></sup>，均按 BF16 存储，每个元素占 2 字节。假设以下三步由独立的算子完成，分别统计它们读写的元素数。</p>
   <ol>
-    <li><code>S = Q @ K.T / sqrt(d)</code>：从 HBM 读 <var>Q, K</var>（2<var>Nd</var>），算完把巨大的 <var>S</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。</li>
-    <li><code>P = softmax(S, dim=-1)</code>：再从 HBM 把 <var>S</var> <strong>读回来</strong>（<var>N</var>²），逐行算完再把 <var>P</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。（如果中间还串了未融合的 Causal Mask 和 Dropout，这俩各多读写一遍 <var>N</var>²，瞬间再加 4<var>N</var>²！）</li>
-    <li><code>O = P @ V</code>：第三次从 HBM 把 <var>P</var> <strong>读回来</strong>（<var>N</var>²），连同 <var>V</var>（<var>Nd</var>），最后写出 <var>O</var>（<var>Nd</var>）。</li>
+    <li><code>S = Q @ K.T / sqrt(d)</code> 从 HBM 读取 <var>Q, K</var>（2<var>Nd</var>），再将分数矩阵 <var>S</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。</li>
+    <li><code>P = softmax(S, dim=-1)</code> 从 HBM <strong>读取</strong> <var>S</var>（<var>N</var>²），逐行计算 Softmax，再将权重矩阵 <var>P</var> ∈ ℝ<sup><var>N</var>×<var>N</var></sup> <strong>写回 HBM</strong>（<var>N</var>²）。若 Causal Mask 和 Dropout 也各自作为独立算子执行，两者各读写一次完整矩阵，共增加 4<var>N</var>² 个元素的读写量。</li>
+    <li><code>O = P @ V</code> 从 HBM <strong>读取</strong> <var>P</var>（<var>N</var>²）和 <var>V</var>（<var>Nd</var>），再写出 <var>O</var>（<var>Nd</var>）。</li>
   </ol>
 
-  <p>即使不算 Mask 和 Dropout，标准 Attention 也要在 HBM 上读写 <strong>4<var>Nd</var> + 4<var>N</var>²</strong> 个元素（含未融合 Mask + Dropout 高达 <strong>4<var>Nd</var> + 8<var>N</var>²</strong>）。用第 10 章刚学过的 Arithmetic Intensity 检验一下：在 H100 上（脊点 295），当 <var>N</var> = 8,192, <var>d</var> = 128 时，第 1 步矩阵乘法的算术强度约 2<var>N</var>²<var>d</var> / (2(2<var>Nd</var> + <var>N</var>²)) ≈ 124，而第 2 步 Softmax 这种逐元素算子几乎只有 <strong>~1.25 FLOPs/byte</strong>！哪怕 Tensor Core 一眨眼算完了 <code>Q @ K.T</code>，整个 GPU 也得停下来干等 <code>S</code> 和 <code>P</code> 像搬砖一样在 HBM 里来回进出好几趟。下表列出 Llama 3 8B 单层（32 头、<var>d</var> = 128、BF16）随 <var>N</var> 增长时，标准 Attention 与 FlashAttention 的显存差距：</p>
+  <p>不计 Mask 和 Dropout，三步共读写 <strong>4<var>Nd</var> + 4<var>N</var>²</strong> 个元素。若两者都单独执行，则为 <strong>4<var>Nd</var> + 8<var>N</var>²</strong> 个元素。</p>
+
+  <p>用第 10 章的算术强度分析这个例子。当 <var>N</var> = 8,192、<var>d</var> = 128 时，第一步 <code>Q @ K.T</code> 的算术强度为 2<var>N</var>²<var>d</var> / (2(2<var>Nd</var> + <var>N</var>²)) ≈ 124 FLOPs/byte。第二步 Softmax 约为 <strong>1.25 FLOPs/byte</strong>。两者都低于 H100 的脊点（约 295 FLOPs/byte）。因此，反复读写 <code>S</code> 和 <code>P</code> 会限制计算速度。</p>
+
+  <p>还要考虑哪些中间结果需要保留到反向传播。下表以 Llama 3 8B（32 头、<var>d</var> = 128）为例，随序列长度 <var>N</var> 增加，比较常规实现保存 BF16 权重矩阵 P 和 FlashAttention 保存 FP32 行统计量 L 所需的显存。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -161,57 +167,61 @@
     </table>
   </div>
 
-  <p>好比厨师炒菜，切完一颗葱必须走回 100 米外的冷库放进冰箱，再走 100 米回来拿，炒两下又送回冷库。<strong>为什么不把一小把食材搬到灶台（SRAM）上，切、调味、翻炒一气呵成，只把最终的成菜 <var>O</var> 端回 HBM，彻底不让中间产物 <var>S</var> 和 <var>P</var> 落地？</strong></p>
+  <p>三个算子之间传递的 <var>S</var> 和 <var>P</var> 都是中间结果。<strong>能否在 SRAM 中完成一个块的分数计算、归一化和加权求和，再把最终输出 <var>O</var> 写回 HBM？</strong>其中的难点在于，计算一个位置的 Softmax 权重需要知道整行分数。</p>
 
-  <h2 id="s2"><span class="sec-tag">11.2</span>Online Softmax：分块也能算精确值</h2>
+  <h2 id="s2"><span class="sec-tag">11.2</span>Online Softmax 如何逐块更新结果？</h2>
 
-  <p>如果只是矩阵乘法，分块（Tiling）几十年前的 BLAS 库就玩透了。拦住 Attention 融合的真正“绊脚石”是中间的 <strong>Softmax</strong>：</p>
+  <p>矩阵乘法可以直接分块（Tiling），许多 BLAS 实现都采用这种方法。要将两次矩阵乘法和中间的 <strong>Softmax</strong> 融合，还需要解决跨块归一化的问题。先看一行分数的 Softmax 公式。</p>
 
   <div class="eq">
     Softmax(<var>x</var>)<sub><var>i</var></sub> = <span class="frac"><span>e<sup><var>x</var><sub><var>i</var></sub> − <var>m</var></sup></span><span>∑<sub><var>j</var>=1</sub><sup><var>N</var></sup> e<sup><var>x</var><sub><var>j</var></sub> − <var>m</var></sup></span></span> , &nbsp;&nbsp; 其中 <var>m</var> = max<sub><var>j</var></sub> <var>x</var><sub><var>j</var></sub>
-    <span class="eq-note">为什么要减全局最大值 <var>m</var>？因为 FP16 最大只能表示 65,504（e<sup>11.1</sup>），不减 <var>m</var> 一做指数立刻溢出成 NaN！这叫 <strong>Safe Softmax</strong>。</span>
+    <span class="eq-note">FP16 的最大有限值为 65,504，e<sup>11.1</sup> 就已超过这个范围。每项先减去全行最大值 <var>m</var>，指数的自变量就不会大于 0，从而避免指数上溢。这种写法称为 <strong>Safe Softmax</strong>。</span>
   </div>
 
-  <p>Safe Softmax 是个“全局耦合”操作：没看完整整一行 <var>N</var> 个分数，你既不知道全局最大值 <var>m</var>，也不知道分母总和 <var>l</var> = ∑ e<sup><var>x</var><sub><var>j</var></sub> − <var>m</var></sup>。传统实现只能扫描整行 <strong>3 遍</strong>（第 1 遍找 <var>m</var>，第 2 遍求分母 <var>l</var>，第 3 遍做除法）。</p>
+  <p>Safe Softmax 需要根据整行 <var>N</var> 个分数确定最大值 <var>m</var> 和分母 <var>l</var> = ∑ e<sup><var>x</var><sub><var>j</var></sub> − <var>m</var></sup>。一种直接的实现会扫描整行 <strong>3 遍</strong>（第 1 遍找 <var>m</var>，第 2 遍求分母 <var>l</var>，第 3 遍做除法）。</p>
 
-  <p><strong>Online Softmax（Milakov &amp; Gimelshein, 2018）</strong> 靠一条高中指数律打破了这个限制：<strong>先用“目前见过的局部最大值”凑合算着；等下一块来了、冒出更大的新最大值时，只需把旧分母乘上一个缩放因子 <var>α</var> = e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup>，就能瞬间把历史结果无缝对齐到新基准！</strong></p>
+  <p><strong>Online Softmax（Milakov &amp; Gimelshein, 2018）</strong> 在读取每个块后维护截至当前的最大值。如果新块包含更大的值，就用<strong>修正因子 <var>α</var> = e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup></strong> 乘以此前的累加结果，将它换算到新的最大值下。</p>
 
-  <p>因为 e<sup><var>x</var> − <var>m</var><sub>old</sub></sup> × e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup> = e<sup><var>x</var> − <var>m</var><sub>new</sub></sup>，完全是代数恒等式，没有任何近似！而且分子上对 <var>V</var> 的加权和也能同步跟着乘 <var>α</var>。把一行分成 <var>T</var><sub><var>c</var></sub> 个小块（每块含分数向量 <var>s</var><sup>(<var>j</var>)</sup> 与值矩阵 <var>V</var><sup>(<var>j</var>)</sup>），维护三个极小的运行状态：最大值 <var>m</var>、分母 <var>l</var>、以及<strong>未归一化的输出</strong> <var>õ</var>（初始化 <var>m</var> = −∞, <var>l</var> = 0, <var>õ</var> = 0）：</p>
+  <p>这一更新利用了指数恒等式 e<sup><var>x</var> − <var>m</var><sub>old</sub></sup> × e<sup><var>m</var><sub>old</sub> − <var>m</var><sub>new</sub></sup> = e<sup><var>x</var> − <var>m</var><sub>new</sub></sup>。此前的每个指数项都乘以同一个 <var>α</var>，因此分母和对 <var>V</var> 的未归一化加权和可以同步修正。</p>
+
+  <p>将一行分为 <var>T</var><sub><var>c</var></sub> 个小块（每块含分数向量 <var>s</var><sup>(<var>j</var>)</sup> 与值矩阵 <var>V</var><sup>(<var>j</var>)</sup>）。每处理一个块，就更新当前最大值 <var>m</var>、分母 <var>l</var> 和<strong>未归一化的输出</strong> <var>õ</var>（初始化 <var>m</var> = −∞, <var>l</var> = 0, <var>õ</var> = 0）。</p>
 
   <div class="eq eq-left">
     <var>m</var><sub>new</sub> = max(<var>m</var><sub>old</sub>, max(<var>s</var><sup>(<var>j</var>)</sup>))<br>
-    <span class="hl-w"><var>α</var></span> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) &nbsp;&nbsp; <small style="color:var(--muted)">∈ (0, 1]（绝不溢出！第 1 块时规定为 0）</small><br>
+    <span class="hl-w"><var>α</var></span> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) &nbsp;&nbsp; <small style="color:var(--muted)">∈ (0, 1]（第 1 块取 0）</small><br>
     <var>p̃</var><sup>(<var>j</var>)</sup> = exp(<var>s</var><sup>(<var>j</var>)</sup> − <var>m</var><sub>new</sub>)<br>
     <var>l</var><sub>new</sub> = <span class="hl-w"><var>α</var></span> · <var>l</var><sub>old</sub> + rowsum(<var>p̃</var><sup>(<var>j</var>)</sup>)<br>
     <var>õ</var><sub>new</sub> = <span class="hl-w"><var>α</var></span> · <var>õ</var><sub>old</sub> + <var>p̃</var><sup>(<var>j</var>)</sup> <var>V</var><sup>(<var>j</var>)</sup>
-    <span class="eq-note">等所有 <var>T</var><sub><var>c</var></sub> 块都扫完，最后只需做<strong>唯一一次</strong>除法：<span class="hl-a"><var>o</var> = <var>õ</var> / <var>l</var></span>！整个过程只扫数据 <strong>1 遍</strong>，结果与标准 Softmax 逐比特数学等价。</span>
+    <span class="eq-note">处理完全部 <var>T</var><sub><var>c</var></sub> 个块后，用 <span class="hl-a"><var>o</var> = <var>õ</var> / <var>l</var></span> 归一化。计算 Attention 输出时只需遍历各块<strong>一次</strong>。结果与标准 Softmax 加权求和在数学上等价，浮点舍入误差可能不同。</span>
   </div>
 
-  <p>口说无凭，我们故意挑一组<strong>把全局最大值 4.0 藏在最后一块</strong>的 6 个分数：<code>[1.0, 2.0] | [0.5, 1.5] | [4.0, 3.0]</code>，配上对应的标量值 <code>V = [2.0, 0.0] | [4.0, 1.0] | [3.0, 1.0]</code>，分成 3 块手算一遍：</p>
+  <p>取 6 个分数 <code>[1.0, 2.0] | [0.5, 1.5] | [4.0, 3.0]</code>，对应的标量值为 <code>V = [2.0, 0.0] | [4.0, 1.0] | [3.0, 1.0]</code>。分成 3 块后，<strong>全局最大值 4.0 在最后一块</strong>。下面逐块计算，展示修正因子如何影响前两块的结果。中间数值经过四舍五入，最终结果按未舍入的数值计算。</p>
   <ul>
-    <li><strong>块 1 <code>[1.0, 2.0]</code>：</strong>目前最大 <var>m</var><sub>1</sub> = 2.0，<code>e<sup>−1</sup> ≈ 0.3679, e<sup>0</sup> = 1</code>，得 <var>l</var><sub>1</sub> = 1.3679，<var>õ</var><sub>1</sub> = 0.3679×2 + 1×0 = 0.7358。</li>
-    <li><strong>块 2 <code>[0.5, 1.5]</code>：</strong>都没超过 2.0，所以 <var>m</var><sub>2</sub> = 2.0，<var>α</var> = e<sup>0</sup> = <strong>1</strong>（旧账无需打折！），累加得 <var>l</var><sub>2</sub> = 1.3679 + 0.2231 + 0.6065 = 2.1975，<var>õ</var><sub>2</sub> = 0.7358 + 0.2231×4 + 0.6065×1 = 2.2348。</li>
-    <li><strong>块 3 <code>[4.0, 3.0]</code>：</strong><strong>新王登基！</strong><var>m</var><sub>3</sub> 跳到 4.0，修正因子 <var>α</var> = e<sup>2 − 4</sup> = e<sup>−2</sup> ≈ <strong>0.135335</strong>。旧分母和旧输出同时乘以 0.135335 再加上新块：
-      <var>l</var><sub>3</sub> = 0.135335 × 2.1975 + (1 + 0.3679) = <strong>1.665284</strong>；
-      <var>õ</var><sub>3</sub> = 0.135335 × 2.2348 + (1×3 + 0.3679×1) = <strong>3.670328</strong>。</li>
-    <li><strong>最终归一化：</strong><var>o</var> = 3.670328 / 1.665284 = <strong>2.204025</strong>——与一次性拿全 6 个数算出来的标准 Softmax 输出分毫不差！</li>
+    <li><strong>第 1 块 <code>[1.0, 2.0]</code></strong> 的最大值为 <var>m</var><sub>1</sub> = 2.0，<code>e<sup>−1</sup> ≈ 0.3679, e<sup>0</sup> = 1</code>，得 <var>l</var><sub>1</sub> = 1.3679，<var>õ</var><sub>1</sub> = 0.3679×2 + 1×0 = 0.7358。</li>
+    <li><strong>第 2 块 <code>[0.5, 1.5]</code></strong> 中的分数均小于 2.0，因此 <var>m</var><sub>2</sub> = 2.0，<var>α</var> = e<sup>0</sup> = <strong>1</strong>。前一块的结果无需调整，累加后得到 <var>l</var><sub>2</sub> = 1.3679 + 0.2231 + 0.6065 = 2.1975，<var>õ</var><sub>2</sub> = 0.7358 + 0.2231×4 + 0.6065×1 = 2.2348。</li>
+    <li><strong>第 3 块 <code>[4.0, 3.0]</code></strong> 将运行最大值更新为 <var>m</var><sub>3</sub> = 4.0，修正因子 <var>α</var> = e<sup>2 − 4</sup> = e<sup>−2</sup> ≈ <strong>0.135335</strong>。将前两块的分母和未归一化输出分别乘以 0.135335，再加上第 3 块的贡献。
+      <var>l</var><sub>3</sub> = 0.135335 × 2.1975 + (1 + 0.3679) ≈ <strong>1.665284</strong>。
+      <var>õ</var><sub>3</sub> = 0.135335 × 2.2348 + (1×3 + 0.3679×1) ≈ <strong>3.670328</strong>。</li>
+    <li><strong>最后归一化</strong>，得到 <var>o</var> = 3.670328 / 1.665284 ≈ <strong>2.204025</strong>。对全部 6 个分数一次计算 Softmax，再对 V 加权求和，结果相同。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">数值精度细节 · 为什么状态量必须用 FP32？以及 FA-1 vs FA-2 的小差异</div>
-    <p>即便输入的 <var>Q, K, V</var> 和输出的 <var>O</var> 都是 Brain Float 16 (BF16) 或 FP16，片上维护的运行最大值 <var>m</var>、分母 <var>l</var>、指数 <var>p̃</var> 和输出累加器 <var>õ</var> 也<strong>必须全程保持在 FP32</strong>。因为长序列动辄把数万个小项累加到一起，若用尾数只有 7 位的 BF16 反复乘 <var>α</var> 再相加，会迅速积累舍入漂移。另外，上面写的是 <strong>FA-2 的未归一化版本</strong>（最后才除以 <var>l</var>）；最早的 FA-1 每处理完 1 块就立刻把输出归一化成 <var>o</var><sub>new</sub> = (<var>l</var><sub>old</sub> <var>α</var> <var>o</var><sub>old</sub> + <var>p̃</var><var>V</var>) / <var>l</var><sub>new</sub>，导致内循环多出额外的 FP32 除法与乘回——推迟到最后除一次，是 FA-2 提速的关键细节之一。</p>
+    <div class="callout-title">累加精度与归一化时机</div>
+    <p>当输入的 <var>Q, K, V</var> 和输出的 <var>O</var> 使用 BF16 或 FP16 时，片上的运行最大值 <var>m</var>、分母 <var>l</var>、指数 <var>p̃</var> 和输出累加器 <var>õ</var> 通常采用 <strong>FP32</strong> 计算或累加。长序列可能涉及数万项求和，若用尾数只有 7 位的 BF16 反复乘以 <var>α</var> 再相加，舍入误差会逐步累积。</p>
+
+    <p>上文使用了 <strong>FA-2 的未归一化版本</strong>，处理完所有块后才除以 <var>l</var>。FA-1 每处理完一个块就更新归一化输出 <var>o</var><sub>new</sub> = (<var>l</var><sub>old</sub> <var>α</var> <var>o</var><sub>old</sub> + <var>p̃</var><var>V</var>) / <var>l</var><sub>new</sub>。FA-2 将归一化推迟到循环结束，减少了内循环中的 FP32 除法和乘法。</p>
   </div>
 
   <!-- Interactive Widget 1: Chunked Online Softmax Stepper -->
   <section class="widget" id="c11-demo1">
     <span class="widget-kicker">交互手算器 · Online Softmax</span>
-    <h3>分块 Online Softmax 单步演示：最大值藏在最后一块也不怕</h3>
-    <p class="widget-desc">把 6 个 Logits 与对应的 <var>V</var> 切成 3 块（每块 2 个）。逐块点击，观察新最大值出现时旧分母 <var>l</var> 和旧累加和 <var>õ</var> 如何乘上修正因子 <var>α</var>，最终与标准 Softmax 精确对齐。</p>
+    <h3>逐块计算 Online Softmax</h3>
+    <p class="widget-desc">将 6 个 Logits 和对应的 <var>V</var> 分成 3 块，每块 2 个。逐块查看运行最大值、分母 <var>l</var> 和未归一化输出 <var>õ</var> 的变化。注意何时需要用 <var>α</var> 修正前面的结果，最后与标准 Softmax 的输出比较。</p>
 
     <div class="c11-row" id="c11-presets">
       <button type="button" class="btn-w is-active" data-preset="late">默认（最大值在块 3）</button>
       <button type="button" class="btn-w" data-preset="early">最大值在块 1</button>
-      <button type="button" class="btn-w" data-preset="huge">极端大数防溢出 [88..95]</button>
+      <button type="button" class="btn-w" data-preset="huge">大数值示例 [88..95]</button>
       <button type="button" class="btn-w" data-preset="rand">随机 6 个数 ↻</button>
     </div>
 
@@ -239,23 +249,23 @@
       </div>
       <div class="c11-w-bars" id="c11-wbars"></div>
     </div>
-    <p class="widget-note" id="c11-sm-note">提示：切换到“极端大数防溢出”可看到即便 Logits 高达 95（直接 <code>exp(95) ≈ 1.8×10<sup>41</sup></code>，连 FP32 都要溢出！），Online Softmax 每一步的指数自变量也始终 ≤ 0，稳如磐石。</p>
+    <p class="widget-note" id="c11-sm-note">选择“大数值示例”时，最大的 Logit 为 95。直接计算 <code>exp(95) ≈ 1.8×10<sup>41</sup></code> 会超出 FP32 的表示范围。Online Softmax 先减去当前最大值，使指数的自变量始终小于或等于 0。</p>
   </section>
 
   <h2 id="s3"><span class="sec-tag">11.3</span>Tiling（分块）与前向融合</h2>
 
-  <p>有了 Online Softmax，把整个 Attention 塞进单个 SM 的片上 SRAM 就水到渠成。设每个 SM 可用的 SRAM 容量为 <var>M</var> 个元素（例如 H100 上 228 KB 在 BF16 下约 116,736 个元素）。我们把 <var>Q</var>（和输出 <var>O</var>）按行切成大小为 <var>B</var><sub><var>r</var></sub> × <var>d</var> 的小块，把 <var>K, V</var> 按行切成大小为 <var>B</var><sub><var>c</var></sub> × <var>d</var> 的小块：</p>
+  <p>利用 Online Softmax，单个 SM 只需保留当前计算所需的矩阵块和累加状态。设每个 SM 可用的 SRAM 容量为 <var>M</var> 个元素（例如 H100 上 228 KB 在 BF16 下约 116,736 个元素）。我们把 <var>Q</var>（和输出 <var>O</var>）按行切成大小为 <var>B</var><sub><var>r</var></sub> × <var>d</var> 的小块，把 <var>K, V</var> 按行切成大小为 <var>B</var><sub><var>c</var></sub> × <var>d</var> 的小块。</p>
 
   <div class="eq">
     <var>B</var><sub><var>c</var></sub> = ⌈<span class="frac"><span><var>M</var></span><span>4<var>d</var></span></span>⌉ , &nbsp;&nbsp;
     <var>B</var><sub><var>r</var></sub> = min<span style="font-size:1.2em">(</span>⌈<span class="frac"><span><var>M</var></span><span>4<var>d</var></span></span>⌉, <var>d</var><span style="font-size:1.2em">)</span>
-    <span class="eq-note">分母里的 4 对应 SRAM 里要同时驻留的 4 个核心小块：<var>Q</var><sub><var>i</var></sub>、<var>K</var><sub><var>j</var></sub>、<var>V</var><sub><var>j</var></sub> 与累加中的 <var>O</var><sub><var>i</var></sub>（以及小块 <var>S</var><sub><var>ij</var></sub> ∈ ℝ<sup><var>B</var><sub><var>r</var></sub>×<var>B</var><sub><var>c</var></sub></sup>）。</span>
+    <span class="eq-note">分母中的 4 来自对四个主要矩阵块的空间估算，即 <var>Q</var><sub><var>i</var></sub>、<var>K</var><sub><var>j</var></sub>、<var>V</var><sub><var>j</var></sub> 与累加中的 <var>O</var><sub><var>i</var></sub>。实际实现还需要为分数块 <var>S</var><sub><var>ij</var></sub> ∈ ℝ<sup><var>B</var><sub><var>r</var></sub>×<var>B</var><sub><var>c</var></sub></sup> 等中间结果留出空间。</span>
   </div>
 
-  <p>两重循环的顺序非常讲究——这也正是 <strong>FlashAttention-1 (2022)</strong> 与 <strong>FlashAttention-2 (2023)</strong> 之间最著名的一次改动：</p>
+  <p>分块后，外循环遍历哪组矩阵，决定了哪些数据可以留在片上。<strong>FlashAttention-1 (2022)</strong> 和 <strong>FlashAttention-2 (2023)</strong> 采用了不同的顺序。</p>
   <ul>
-    <li><strong>FA-1：外循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，内循环遍历 <var>Q</var><sub><var>i</var></sub>。</strong><var>K, V</var> 只从 HBM 读 1 遍（2<var>Nd</var>），但每换一块 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，都要把所有 <var>Q</var><sub><var>i</var></sub> 读进来，还要把中间态的 <var>O</var><sub><var>i</var></sub>、(<var>l</var><sub><var>i</var></sub>, <var>m</var><sub><var>i</var></sub>) 从 HBM <strong>读出来更新后再写回去</strong>（每次迭代多 3<var>Nd</var> 读写）。总 HBM 访问量为 2<var>Nd</var> + 3<var>N</var>²<var>d</var>/<var>B</var><sub><var>c</var></sub> = <strong>Θ(<var>N</var>²<var>d</var>² / <var>M</var>)</strong>。当 <var>d</var> = 64、<var>M</var> 较大时，<var>d</var>²/<var>M</var> 远小于 1，I/O 直接砍掉 4–9 倍！</li>
-    <li><strong>FA-2：调换过来——外循环遍历 <var>Q</var><sub><var>i</var></sub>，内循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>。</strong>选定一块 <var>Q</var><sub><var>i</var></sub> 后，把它和未归一化累加器 <var>Õ</var><sub><var>i</var></sub> <strong>牢牢钉在 SRAM 和寄存器里不动</strong>，然后把 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub> 一块块流式读进来更新；等全部 <var>K, V</var> 扫完，做一次除法，把最终 <var>O</var><sub><var>i</var></sub> <strong>一次性写回 HBM</strong>！这不仅彻底省掉了 <var>O</var><sub><var>i</var></sub> 的中间反复读写（总 I/O 降至 2<var>Nd</var> + 2<var>N</var>²<var>d</var>/<var>B</var><sub><var>r</var></sub>），还带来一个巨大红利：<strong>不同 <var>Q</var><sub><var>i</var></sub> 块之间完全没有写冲突，可以直接丢给不同的 GPU Thread Block 并行执行！</strong></li>
+    <li><strong>FA-1 的外循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，内循环遍历 <var>Q</var><sub><var>i</var></sub>。</strong><var>K, V</var> 从 HBM 读取一次（2<var>Nd</var>），但每处理一组新的 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>，都需要重新读取所有 <var>Q</var><sub><var>i</var></sub>，并将中间状态 <var>O</var><sub><var>i</var></sub>、(<var>l</var><sub><var>i</var></sub>, <var>m</var><sub><var>i</var></sub>) 从 HBM <strong>读出，更新后写回</strong>（每次外循环约增加 3<var>Nd</var> 个元素的读写量）。HBM 访问量的主要部分为 2<var>Nd</var> + 3<var>N</var>²<var>d</var>/<var>B</var><sub><var>c</var></sub> = <strong>Θ(<var>N</var>²<var>d</var>² / <var>M</var>)</strong>。当 <var>d</var> = 64、<var>M</var> 较大时，<var>d</var>²/<var>M</var> 远小于 1。在一些配置下，HBM 读写量可降至常规实现的 1/4 到 1/9。</li>
+    <li><strong>FA-2 的外循环遍历 <var>Q</var><sub><var>i</var></sub>，内循环遍历 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>。</strong>选定一个 <var>Q</var><sub><var>i</var></sub> 后，将它和未归一化累加器 <var>Õ</var><sub><var>i</var></sub> <strong>保留在 SRAM 和寄存器中</strong>，依次读入 <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub> 并更新累加器。处理完全部 <var>K, V</var> 后归一化，将最终输出 <var>O</var><sub><var>i</var></sub> <strong>一次性写回 HBM</strong>。这样就避免了 <var>O</var><sub><var>i</var></sub> 的中间状态反复读写，主要读写量约为 2<var>Nd</var> + 2<var>N</var>²<var>d</var>/<var>B</var><sub><var>r</var></sub>。<strong>不同 <var>Q</var><sub><var>i</var></sub> 块写入不同的输出行，可以分配给不同的 GPU Thread Block 并行计算。</strong></li>
   </ul>
 
   <figure class="svg-fig">
@@ -273,7 +283,7 @@
       <text x="183" y="77" font-size="11" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">K_j, V_j</text>
       <rect x="232" y="54" width="108" height="38" rx="3" fill="#ffffff" stroke="#a64624" stroke-width="1.3"/>
       <text x="286" y="72" font-size="10.5" font-weight="700" fill="#a64624" font-family="monospace" text-anchor="middle">O_i, l_i, m_i</text>
-      <text x="286" y="85" font-size="9" fill="#a64624" font-family="sans-serif" text-anchor="middle">反复读写!</text>
+      <text x="286" y="85" font-size="9" fill="#a64624" font-family="sans-serif" text-anchor="middle">反复读写</text>
       <!-- Arrows left -->
       <line x1="104" y1="96" x2="104" y2="146" stroke="#162425" stroke-width="1.5"/>
       <polygon points="104,151 99,142 109,142" fill="#162425"/>
@@ -291,7 +301,7 @@
       <rect x="20" y="152" width="336" height="58" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
       <text x="32" y="169" font-size="10" font-weight="700" fill="#0f6b61" font-family="monospace">SRAM</text>
       <text x="190" y="182" font-size="10.5" font-weight="600" fill="#162425" font-family="monospace" text-anchor="middle">S_ij = Q_i K_j⊤ → P̃_ij → 更新 O_i</text>
-      <text x="190" y="199" font-size="9.5" fill="#526365" font-family="sans-serif" text-anchor="middle">K_j, V_j 驻留；每次换 Q_i 都要把 O_i 存回 HBM</text>
+      <text x="190" y="199" font-size="9.5" fill="#526365" font-family="sans-serif" text-anchor="middle">K_j、V_j 驻留，每次切换 Q_i 时将 O_i 写回 HBM</text>
       <text x="190" y="232" font-size="10.5" font-family="monospace" fill="#a64624" text-anchor="middle">HBM 流量 ≈ 2Nd + 3N²d / B_c</text>
 
       <!-- Right: FA-2 -->
@@ -305,7 +315,7 @@
       <text x="570" y="77" font-size="11" font-weight="700" fill="#162425" font-family="monospace" text-anchor="middle">K_j, V_j</text>
       <rect x="622" y="54" width="102" height="38" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.3"/>
       <text x="673" y="72" font-size="10.5" font-weight="700" fill="#0f6b61" font-family="monospace" text-anchor="middle">O_i, L_i</text>
-      <text x="673" y="85" font-size="9" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">最后写 1 次!</text>
+      <text x="673" y="85" font-size="9" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">最后写 1 次</text>
       <!-- Arrows right -->
       <line x1="488" y1="96" x2="488" y2="146" stroke="#0f6b61" stroke-width="1.6"/>
       <polygon points="488,151 483,142 493,142" fill="#0f6b61"/>
@@ -321,13 +331,13 @@
       <rect x="404" y="152" width="336" height="58" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
       <text x="416" y="169" font-size="10" font-weight="700" fill="#0f6b61" font-family="monospace">SRAM</text>
       <text x="572" y="182" font-size="10.5" font-weight="600" fill="#162425" font-family="monospace" text-anchor="middle">Õ_i 全程驻留寄存器 → 结束时 ÷ l_i</text>
-      <text x="572" y="199" font-size="9.5" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">各 Q_i 块无写冲突，可跨序列维度完全并行！</text>
+      <text x="572" y="199" font-size="9.5" fill="#0f6b61" font-family="sans-serif" text-anchor="middle">各 Q_i 块写入不同行，可沿序列维度并行</text>
       <text x="570" y="232" font-size="10.5" font-family="monospace" font-weight="700" fill="#0f6b61" text-anchor="middle">HBM 流量 ≈ 2Nd + 2N²d / B_r</text>
     </svg>
-    <figcaption><strong>图 11.2　FlashAttention-1 与 FlashAttention-2 的分块循环顺序对比。</strong>把外循环改为 <var>Q</var><sub><var>i</var></sub> 后，累加器 <var>Õ</var><sub><var>i</var></sub> 全程留在片上，不再往 HBM 写中间状态，而且长序列训练时哪怕 Batch Size = 1、头数不多，也能把整张 GPU 的上百个 SM 全部塞满。</figcaption>
+    <figcaption><strong>图 11.2　FlashAttention-1 和 FlashAttention-2 的循环顺序。</strong>让外循环遍历 <var>Q</var><sub><var>i</var></sub> 后，累加器 <var>Õ</var><sub><var>i</var></sub> 可以保留在片上，无需将中间状态写回 HBM。长序列训练时，即使 Batch Size = 1、头数较少，按序列分块仍能提供更多独立任务，提高 SM 利用率。</figcaption>
   </figure>
 
-  <p>把 FlashAttention-2 的前向核心逻辑写成 20 行纯 PyTorch 教学伪代码（含 Causal Mask 跳过优化）：</p>
+  <p>下面用 PyTorch 伪代码说明 FlashAttention-2 的前向计算，以及如何跳过被 Causal Mask 完全遮挡的块。注释中的存储位置指融合内核的设计，逐行执行 PyTorch 运算时，实际访存方式可能不同。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · FLASHATTENTION-2 STYLE TILED FORWARD (SINGLE HEAD)</span><button type="button" class="code-copy">复制</button></div>
@@ -340,7 +350,7 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
     O = torch.empty_like(Q)
     L = torch.empty(N, device=Q.device, dtype=torch.float32)
 
-    # 外循环: 每个 Q 块可独立分配给一个 GPU Thread Block 并行!
+    # 外循环将各个 Q 块分配给不同的 GPU Thread Block
     for i in range(0, N, Br):
         Qi = Q[i:i+Br]                                  # 读 1 次到 SRAM
         br = Qi.shape[0]
@@ -348,11 +358,11 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
         li = torch.zeros((br, 1), device=Q.device, dtype=torch.float32)
         mi = torch.full((br, 1), -float("inf"), device=Q.device, dtype=torch.float32)
 
-        # 内循环: 流式扫过 K, V 块; Causal 时直接跳过全被遮住的未来块!
+        # 内循环依次读取 K、V 块，因果模式下跳过完全被遮挡的块
         j_end = (i + br) if causal else N
         for j in range(0, j_end, Bc):
             Kj, Vj = K[j:j+Bc], V[j:j+Bc]               # 读入 SRAM
-            Sij = (Qi @ Kj.T).float() * scale           # 仅存于 SRAM/寄存器，绝不写 HBM!
+            Sij = (Qi @ Kj.T).float() * scale           # 融合内核将 Sij 保留在 SRAM 或寄存器中
             if causal and j + Bc &gt; i:                   # 仅对角线块需要做 Mask
                 r_idx = torch.arange(i, i + br, device=Q.device)[:, None]
                 c_idx = torch.arange(j, j + Kj.shape[0], device=Q.device)[None, :]
@@ -365,23 +375,23 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
             Oi = alpha * Oi + P_tilde @ Vj.float()      # 未归一化累加，全程不写 HBM
             mi = m_new
 
-        O[i:i+br] = (Oi / li).to(Q.dtype)               # 结束时唯一一次除法与写回!
-        L[i:i+br] = (mi + torch.log(li)).squeeze(-1)    # 只存 1 个标量 logsumexp!
+        O[i:i+br] = (Oi / li).to(Q.dtype)               # 循环结束后归一化并写回
+        L[i:i+br] = (mi + torch.log(li)).squeeze(-1)    # 每行保存一个 logsumexp 标量
     return O, L</pre>
   </div>
 
-  <p>留意 <code>causal=True</code> 时顺手捡到的另一个大便宜：由于严格下三角之外的块全是 <code>−∞</code>，FlashAttention 直接跳过整个右上三角（<strong>约一半的块连算都不算、连读都不读</strong>），仅对角线上那一条 <var>B</var><sub><var>r</var></sub> × <var>B</var><sub><var>c</var></sub> 的块才真正执行 Mask，光这一项就能再提速约 1.7–2×！</p>
+  <p>当 <code>causal=True</code> 时，主对角线上方的分数会被设为 <code>−∞</code>。如果整个块位于对角线上方，就可以跳过对应的 K、V 读取和矩阵乘法。序列足够长时，<strong>约一半的块可直接跳过</strong>。只有与对角线相交的 <var>B</var><sub><var>r</var></sub> × <var>B</var><sub><var>c</var></sub> 块需要逐元素执行 Mask。在部分配置下，这项优化可带来约 1.7–2 倍的加速。</p>
 
   <div class="callout detail">
-    <div class="callout-title">细节 · Causal Mask 下的隐藏瓶颈：SM 负载不均（Load Imbalance）</div>
-    <p>仔细看上面的内循环 <code>j_end = i + br</code>：当把外循环 <var>Q</var><sub><var>i</var></sub> 分配给不同 GPU SM 并行时，第 1 块（序列最开头）只需要扫 1 块 <var>K, V</var> 就下班了；而最后 1 块（序列最末尾）却要老老实实扫完全部 <var>T</var><sub><var>c</var></sub> 块！如果按 0 → <var>T</var><sub><var>r</var></sub>−1 顺序派发任务，结尾时会出现“131 个 SM 干坐着看 1 个 SM 跑完最后一块”的长尾现象。真实的 FA-2/FA-3 CUDA kernel 会采用<strong>逆序调度（最长的块最先发射）</strong>或把最头与最尾的块配对给同一个持久化 SM，把长尾抖动压平到最低。</p>
+    <div class="callout-title">Causal Mask 如何影响 SM 的负载均衡？</div>
+    <p>内循环的上界 <code>j_end = i + br</code> 随 Query 块的位置变化。若行块和列块大小相同，第一个 <var>Q</var><sub><var>i</var></sub> 块只需读取一组 <var>K, V</var>，最后一个则需遍历全部 <var>T</var><sub><var>c</var></sub> 个块。若按 0 到 <var>T</var><sub><var>r</var></sub>−1 的顺序调度，计算量最大的任务最后启动，其他 SM 可能已空闲。为缓解负载不均（Load Imbalance），可以采用<strong>逆序调度</strong>，优先执行耗时较长的块，也可以在持久化内核中将首尾的块配对，平衡各 SM 的工作量。</p>
   </div>
 
   <!-- Interactive Widget 2: HBM I/O & Memory Comparator -->
   <section class="widget" id="c11-demo2">
     <span class="widget-kicker">交互对比器 · I/O 与显存</span>
-    <h3>HBM 读写量与激活显存对比：Standard vs FlashAttention</h3>
-    <p class="widget-desc">拖动序列长度 <var>N</var>（512 → 65,536），切换 GPU 单 SM 可用 SRAM 大小与头维度，直观感受 <var>O</var>(<var>N</var>²) 与 <var>O</var>(<var>N</var>²<var>d</var>²/<var>M</var>) 在 I/O 上的差距，以及反向激活显存 <var>O</var>(<var>N</var>²) 与 <var>O</var>(<var>N</var>) 的天壤之别。</p>
+    <h3>常规 Attention 与 FlashAttention 的 HBM 读写量和激活显存</h3>
+    <p class="widget-desc">调整序列长度 <var>N</var>（512 到 65,536）、单个 SM 可用的 SRAM 大小和头维度。第一张图比较前向读写量 <var>O</var>(<var>N</var>²) 与 <var>O</var>(<var>N</var>²<var>d</var>²/<var>M</var>)。第二张图比较为反向传播保存的中间结果所占的显存，观察 <var>O</var>(<var>N</var>²) 和 <var>O</var>(<var>N</var>) 两种增长趋势。</p>
 
     <div class="widget-controls">
       <label>序列长度 N：<span class="c11-val-pill" id="c11-lbl-n">8,192</span>
@@ -427,7 +437,7 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
         <strong>—</strong>
       </div>
       <div class="stat-card" id="c11-st-ioratio">
-        <small>FA-2 相对标准减少 I/O</small>
+        <small>HBM 读写量比值（标准 / FA-2）</small>
         <strong>—</strong>
       </div>
       <div class="stat-card" id="c11-st-stdmem">
@@ -439,32 +449,34 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
         <strong>—</strong>
       </div>
     </div>
-    <p class="widget-note" id="c11-io-note">注：为保持对称比较，FA-1 设外循环 <var>B</var><sub><var>c</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>r</var></sub> = min(<var>B</var><sub><var>c</var></sub>, <var>d</var>)；FA-2 调换外内循环，设外循环 <var>B</var><sub><var>r</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>c</var></sub> = min(<var>B</var><sub><var>r</var></sub>, <var>d</var>)（工程实现常取 2 的幂次并结合寄存器调优）。标准裸算为 4<var>Nd</var>+4<var>N</var>²，含未融合 Mask+Dropout 为 4<var>Nd</var>+8<var>N</var>²（暂未计入 Causal 跳过右上三角带来的 ~2× 折减）。</p>
+    <p class="widget-note" id="c11-io-note">为便于比较，FA-1 的外循环块大小取 <var>B</var><sub><var>c</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>r</var></sub> = min(<var>B</var><sub><var>c</var></sub>, <var>d</var>)。FA-2 交换内外循环，外循环块大小取 <var>B</var><sub><var>r</var></sub> = ⌈<var>M</var>/(4<var>d</var>)⌉、内循环 <var>B</var><sub><var>c</var></sub> = min(<var>B</var><sub><var>r</var></sub>, <var>d</var>)（工程实现常取 2 的幂次并结合寄存器调优）。常规实现的读写量为 4<var>Nd</var>+4<var>N</var>²，含未融合 Mask+Dropout 为 4<var>Nd</var>+8<var>N</var>²。估算时未计入 Causal Mask 可跳过约一半矩阵块的影响。</p>
   </section>
 
-  <h2 id="s4"><span class="sec-tag">11.4</span>反向 Recomputation 与 FlashAttention-3 演进</h2>
+  <h2 id="s4"><span class="sec-tag">11.4</span>反向传播中的重计算与 FlashAttention-3 的优化</h2>
 
-  <p>前向结束时，我们没存 <var>S</var> 也没存 <var>P</var>，只存了一根长度仅 <var>N</var> 的 FP32 向量 <code>L</code>（称为 <strong>logsumexp</strong>）：</p>
+  <p>反向传播需要注意力权重。前向计算时，FlashAttention 省去了完整的 <var>S</var> 和 <var>P</var> 矩阵，为每行保留一个 FP32 统计量。这些统计量组成长度为 <var>N</var> 的向量 <code>L</code>，称为 <strong>logsumexp</strong>。</p>
 
   <div class="eq">
     <var>L</var><sub><var>i</var></sub> = <var>m</var><sub><var>i</var></sub> + ln(<var>l</var><sub><var>i</var></sub>) &nbsp;&nbsp; ⇒ &nbsp;&nbsp;
     <var>P</var><sub><var>ij</var></sub> = <span class="frac"><span>exp(<var>S</var><sub><var>ij</var></sub> − <var>m</var><sub><var>i</var></sub>)</span><span><var>l</var><sub><var>i</var></sub></span></span> = <span class="hl-a">exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>)</span>
-    <span class="eq-note">把两个统计量 (<var>m</var><sub><var>i</var></sub>, <var>l</var><sub><var>i</var></sub>) 合并成唯一 1 个标量 <var>L</var><sub><var>i</var></sub>！</span>
+    <span class="eq-note">每行的两个统计量 (<var>m</var><sub><var>i</var></sub>, <var>l</var><sub><var>i</var></sub>) 合并为一个标量 <var>L</var><sub><var>i</var></sub>。</span>
   </div>
 
-  <p>反向传播时，FlashAttention 使用了经典的 <strong>Recomputation（重计算 / 局部激活检查点）</strong>：逐块把 <var>Q</var><sub><var>i</var></sub>, <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>, <var>O</var><sub><var>i</var></sub>, d<var>O</var><sub><var>i</var></sub> 读进 SRAM，<strong>当场再算一遍</strong> <var>S</var><sub><var>ij</var></sub> = <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup> / √<var>d</var>，立刻用 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>) 还原出注意力权重块（若有 Dropout，只需存下随机数种子，当场重新生成同一份掩码，同样零 <var>O</var>(<var>N</var>²) 显存！）。随后预先算出每行标量 <var>D</var><sub><var>i</var></sub> = rowsum(d<var>O</var><sub><var>i</var></sub> ⊙ <var>O</var><sub><var>i</var></sub>)，利用 Softmax 反向公式 d<var>S</var><sub><var>ij</var></sub> = <var>P</var><sub><var>ij</var></sub> ⊙ (d<var>O</var><sub><var>i</var></sub><var>V</var><sub><var>j</var></sub><sup>⊤</sup> − <var>D</var><sub><var>i</var></sub>) 在片上直接算出 d<var>Q</var><sub><var>i</var></sub>, d<var>K</var><sub><var>j</var></sub>, d<var>V</var><sub><var>j</var></sub> 并累加回 HBM。</p>
+  <p>反向传播时，FlashAttention 通过<strong>重计算（Recomputation）</strong>恢复所需的中间结果，相当于在算子内使用激活检查点。首先，逐块将 <var>Q</var><sub><var>i</var></sub>, <var>K</var><sub><var>j</var></sub>, <var>V</var><sub><var>j</var></sub>, <var>O</var><sub><var>i</var></sub>, d<var>O</var><sub><var>i</var></sub> 读入 SRAM，<strong>重新计算</strong> <var>S</var><sub><var>ij</var></sub> = <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup> / √<var>d</var>，再用 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>) 恢复当前块的注意力权重。使用 Dropout 时，还可根据前向保存的随机数生成器状态重建相同的掩码，避免额外占用 <var>O</var>(<var>N</var>²) 的显存。</p>
+
+  <p>接着计算每行的标量 <var>D</var><sub><var>i</var></sub> = rowsum(d<var>O</var><sub><var>i</var></sub> ⊙ <var>O</var><sub><var>i</var></sub>)，利用 Softmax 反向公式 d<var>S</var><sub><var>ij</var></sub> = <var>P</var><sub><var>ij</var></sub> ⊙ (d<var>O</var><sub><var>i</var></sub><var>V</var><sub><var>j</var></sub><sup>⊤</sup> − <var>D</var><sub><var>i</var></sub>) 在片上直接算出 d<var>Q</var><sub><var>i</var></sub>, d<var>K</var><sub><var>j</var></sub>, d<var>V</var><sub><var>j</var></sub>，累加后写回 HBM。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">直觉 · 为什么“多算一遍”反而更快？</div>
-    <p>这恰恰体现了现代 GPU 的算力-带宽剪刀差：在 H100 上，重算一次 <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup> 的 Tensor Core 时间极其短暂；而把一个 <var>N</var> × <var>N</var> 的 <var>P</var> 矩阵写进 HBM 再读回来，慢了足足一个数量级。用“几乎白送”的额外 FLOPs 换掉极其昂贵的 HBM I/O，就是 IO-Aware 算法最迷人的反直觉之处。</p>
+    <div class="callout-title">为什么增加重计算可能缩短运行时间？</div>
+    <p>在 H100 等 GPU 上，Tensor Core 可以高效计算 <var>Q</var><sub><var>i</var></sub><var>K</var><sub><var>j</var></sub><sup>⊤</sup>。如果分块重算所需的时间少于把整个 <var>N</var> × <var>N</var> 权重矩阵 <var>P</var> 写入 HBM 再读回的时间，增加这些 FLOPs 就能缩短总耗时。收益取决于矩阵形状、算力和显存带宽。</p>
   </div>
 
-  <h3>从 FA-1 到 FA-2、FA-3：榨干每一代 GPU 硬件</h3>
+  <h3>从 FA-1 到 FA-3 的并行和调度优化</h3>
 
-  <p>核心数学早在 FA-1 就已定型，后续两代则是不断贴紧新一代 GPU 硬件特性的极致系统工程：</p>
+  <p>FA-1 建立了分块计算、Online Softmax 和反向重计算的基本方法。后续版本沿用这一思路，进一步调整任务划分和硬件调度。</p>
   <ul>
-    <li><strong>FlashAttention-2 (2023)：</strong>① 把除以 <var>l</var><sub><var>i</var></sub> 推迟到循环结束，大幅削减<strong>非矩阵乘法（non-matmul）FLOPs</strong>——在 A100 上，FP16/BF16 矩阵乘高达 312 TFLOPS，而普通 FP32 标量算力只有 19.5 TFLOPS（相差 <strong>16 倍</strong>！），少做一点点指数/除法收益惊人；② 调换为外循环 <var>Q</var>、内循环 <var>K, V</var>，实现沿序列维度的并行；③ 在单个 Thread Block 内改用 <strong>Split-Q</strong> 分配给不同 Warp，避免 FA-1 中 Split-K 造成的共享内存跨 Warp 同步开销。在 A100 上可达约 50–73% 的理论算力利用率。</li>
-    <li><strong>FlashAttention-3 (2024，针对 Hopper / H100)：</strong>把 FA-2 直接搬到 H100 上利用率会掉到 ~35%，因为 FA-2 是同步阻塞式执行，没用上 Hopper 的新硬件指令。FA-3 引入三大绝招：① <strong>Warp 分工与异步重叠</strong>：利用 H100 的 Tensor Memory Accelerator (TMA) 硬件引擎让 Producer 线程组异步从 HBM 搬数据，同时 Consumer 线程组用 WGMMA 异步算矩阵乘；② <strong>Ping-Pong 流水线</strong>：让一个线程组算 Softmax 时，另一个线程组刚好在跑 GEMM，彻底掩盖低速 Softmax 延迟；③ <strong>FP8 块级量化 + Incoherent Processing</strong>：先用随机正交 Hadamard 变换把 <var>Q, K, V</var> 里的极端离群值“打散抹平”（正交矩阵不改变内积 <var>QK</var><sup>⊤</sup>！），再做 FP8 计算，在保持低误差的同时把 H100 吞吐推向接近 1.2 PFLOPS（FP8）。</li>
+    <li><strong>FlashAttention-2 (2023)</strong> 将除以 <var>l</var><sub><var>i</var></sub> 的操作推迟到循环结束，减少<strong>矩阵乘法以外的运算（non-matmul FLOPs）</strong>。A100 的 FP16/BF16 矩阵乘法峰值为 312 TFLOPS，普通 FP32 运算峰值为 19.5 TFLOPS，前者是后者的 <strong>16 倍</strong>。因此，减少内循环中的标量运算有助于缩短耗时。<br>FA-2 还将外循环改为 <var>Q</var>，内循环改为 <var>K, V</var>，便于沿序列维度并行。在单个 Thread Block 内，<strong>Split-Q</strong> 将不同的 Query 行分给不同 Warp，减少了 FA-1 的 Split-K 需要的跨 Warp 同步。在 A100 的部分测试配置下，FA-2 可达到理论峰值算力的约 50%–73%。</li>
+    <li><strong>FlashAttention-3 (2024)</strong> 针对 Hopper 架构的 H100 进一步优化。FA-2 在 H100 上的算力利用率约为 35%，未能充分利用新硬件提供的异步执行能力。FA-3 主要调整了三个方面。<br><strong>Warp 分工与异步执行。</strong>Producer 线程组通过 Tensor Memory Accelerator (TMA) 从 HBM 异步读取数据，Consumer 线程组同时使用 WGMMA 指令执行矩阵乘法。<br><strong>Ping-Pong 流水线。</strong>一个线程组计算 Softmax 时，另一个线程组执行 GEMM，让两类运算重叠，减少等待时间。<br><strong>FP8 分块量化与 Incoherent Processing。</strong>随机正交 Hadamard 变换可以分散离群值对量化的影响。对 <var>Q</var> 和 <var>K</var> 应用相同的正交变换，可以在量化前保持内积 <var>QK</var><sup>⊤</sup> 不变。论文报告，在 H100 上使用 FP8 时，计算吞吐量可接近 1.2 PFLOPS。</li>
   </ul>
 
   <div class="tbl-wrap">
@@ -484,34 +496,36 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
           <td>Ampere (A100)</td>
           <td>外 K,V · 内 Q</td>
           <td>Batch × Heads</td>
-          <td>Tiling + Online Softmax + 反向重算 <code>logsumexp</code>，消除 <var>O</var>(<var>N</var>²) HBM 读写。</td>
+          <td>结合 Tiling 和 Online Softmax，保存每行 <code>logsumexp</code> 供反向重算，避免将完整的 <var>O</var>(<var>N</var>²) 中间矩阵写回 HBM。</td>
         </tr>
         <tr>
           <td><strong>FlashAttention-2</strong><br><small>2023</small></td>
           <td>Ampere (A100)</td>
           <td><strong>外 Q · 内 K,V</strong></td>
           <td>Batch × Heads × <strong>SeqLen</strong></td>
-          <td>延迟除以 <var>l</var> 削减非矩阵 FLOPs；Split-Q Warp 分工消除共享内存同步。</td>
+          <td>推迟除以 <var>l</var> 的操作，减少标量运算。Split-Q 减少跨 Warp 同步。</td>
         </tr>
         <tr>
           <td><strong>FlashAttention-3</strong><br><small>2024</small></td>
           <td>Hopper (H100)</td>
           <td>外 Q · 内 K,V（异步）</td>
           <td>Warp-Group 异步流水</td>
-          <td>TMA + WGMMA Producer-Consumer 重叠；Ping-Pong 掩盖 Softmax；FP8 + Hadamard 抗离群值。</td>
+          <td>用 TMA 和 WGMMA 重叠访存与计算。Ping-Pong 流水线让 Softmax 与 GEMM 重叠。Hadamard 变换降低 FP8 量化对离群值的敏感性。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
   <div class="callout paper">
-    <div class="callout-title">串联 · FlashAttention 和第 10 章的 GQA / MLA 是什么关系？</div>
-    <p>它们解决的是<strong>互补的两个问题</strong>：GQA 和 MLA 改的是<strong>模型架构</strong>（减少 Decode 时需要存、读的 KV Cache），而 FlashAttention 改的是<strong>底层算子实现</strong>（消除训练和 Prefill 时 <var>N</var>×<var>N</var> 中间矩阵的 HBM 读写）。两者天然叠加：Llama 3 用“GQA-8 + FlashAttention”，DeepSeek-V2 在训练与 Prefill 用“MLA 朴素展开 + FlashAttention”，而在 Decode 阶段，由于 <var>Q</var> 长度只有 1，单纯按 <var>Q</var> 并行喂不饱 SM，工程上会换用沿 <var>K, V</var> 长度切分的 <strong>FlashDecoding</strong> 或专为 MLA 矩阵吸收定制的 <strong>FlashMLA</strong> kernel。</p>
+    <div class="callout-title">FlashAttention 如何与第 10 章的 GQA、MLA 配合？</div>
+    <p>GQA 和 MLA 调整<strong>模型架构</strong>，减少 Decode 时需要存储和读取的 KV Cache。FlashAttention 优化<strong>算子实现</strong>，避免在训练和 Prefill 时读写完整的 <var>N</var> × <var>N</var> 中间矩阵。两类方法可以组合使用。例如，Llama 3 的 GQA-8 可以使用 FlashAttention。DeepSeek-V2 在训练和 Prefill 时也可以先展开 MLA 的 K 和 V，再调用 FlashAttention。</p>
+
+    <p>逐 Token Decode 时，每条请求的 <var>Q</var> 长度为 1，沿 <var>Q</var> 切分所能提供的并行度有限。此时可采用沿 <var>K, V</var> 长度切分的 <strong>FlashDecoding</strong>，或使用面向 MLA 矩阵吸收的 <strong>FlashMLA</strong> 内核。</p>
   </div>
 
-  <h2 id="s5"><span class="sec-tag">11.5</span>第 02 篇总对照：从 GPT-2 → LLaMA → DeepSeek-V2 逐层升级表</h2>
+  <h2 id="s5"><span class="sec-tag">11.5</span>第 02 篇小结：GPT-2、LLaMA 与 DeepSeek-V2 的架构对比</h2>
 
-  <p>至此，第 02 篇（第 7–11 章）的全部现代 Transformer 架构升级已经全部拼装完毕。下面这张总对照表把每一处改动对应的模块、权重是否可复用、以及对显存与速度的真实影响一次拉齐，方便你在阅读论文或改写模型代码时随时查阅：</p>
+  <p>下表汇总第 07–11 章讨论的设计，并列出相关的 FFN 和词表配置。阅读模型代码时，可以先按组件定位实现，再查看改动能否复用原有权重，以及它对显存占用和运行速度的影响。表中的性能数字对应各自的实验或估算条件。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl c11-cap-tbl">
@@ -522,57 +536,57 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
           <th>Llama 3（2024 Dense）</th>
           <th>DeepSeek-V2（2024 MoE）</th>
           <th>旧权重能否复用？</th>
-          <th>显存与速度实际影响</th>
+          <th>显存与性能影响</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>归一化</strong><br><small>第 7 章</small></td>
           <td>Pre-LN <code>LayerNorm</code>（含均值减法与偏置 β）</td>
-          <td>Pre-LN <code>RMSNorm</code>（无均值、无偏置）</td>
+          <td>Pre-LN <code>RMSNorm</code>（不减均值，无偏置）</td>
           <td>Pre-LN <code>RMSNorm</code> + 潜在向量 <var>c</var><sup><var>Q</var></sup>, <var>c</var><sup><var>KV</var></sup> 后额外 <code>RMSNorm</code></td>
-          <td><span class="c11-tag-no">否</span><br><small>需从头训或微调</small></td>
-          <td>省去均值归约与 1 次访存，Norm 算子提速约 10–30%，训练更稳。</td>
+          <td><span class="c11-tag-no">否</span><br><small>需重新训练或微调</small></td>
+          <td>减少归约和访存开销，部分实现中归一化算子可提速约 10%–30%。训练稳定性也受归一化位置影响。</td>
         </tr>
         <tr>
           <td><strong>位置编码</strong><br><small>第 8 章</small></td>
           <td>可学习绝对位置 Embedding（<code>wpe</code>，上限 1,024）</td>
           <td>RoPE（<code>θ = 500,000</code>），作用于 Q、K</td>
           <td><strong>Decoupled RoPE</strong>（仅 64 维位置分支，内容分支无 RoPE）</td>
-          <td><span class="c11-tag-no">否</span><br><small>改变 Q/K 几何</small></td>
-          <td>零额外参数，天然注入相对位置；DeepSeek 解耦版使矩阵吸收成为可能。</td>
+          <td><span class="c11-tag-no">否</span><br><small>Q/K 的位置编码方式改变</small></td>
+          <td>RoPE 无需额外的位置参数，可直接表示相对位置。解耦后，内容分支可使用矩阵吸收。</td>
         </tr>
         <tr>
           <td><strong>长上下文扩展</strong><br><small>第 9 章</small></td>
-          <td>无（硬截断在 1K）</td>
+          <td>无（位置表上限为 1K）</td>
           <td>大底数 ABF + 长文继续预训练（8K → 128K）</td>
-          <td>YaRN 作用于 <var>k</var><sup><var>R</var></sup>（<var>s</var>=40，仅 1,000 步 32K 续训 → 128K）</td>
+          <td>YaRN 作用于 <var>k</var><sup><var>R</var></sup>（<var>s</var>=40，用 32K 序列继续训练 1,000 步，扩展至 128K）</td>
           <td><span class="c11-tag-mid">部分</span><br><small>续训复用原权重</small></td>
-          <td>无需从零重训长文，极低算力把 Context Window 推至 128K。</td>
+          <td>在原模型基础上继续训练，可降低扩展至 128K 的训练成本。</td>
         </tr>
         <tr>
           <td><strong>Attention 结构</strong><br><small>第 10 章</small></td>
           <td>MHA（每 Q 头配独立 KV）</td>
           <td><strong>GQA-8</strong>（8B/70B/405B 全系 8 组 KV，<var>d</var><sub><var>h</var></sub>=128）</td>
           <td><strong>MLA</strong>（128 头，<var>d</var><sub><var>c</var></sub>=512, <var>d</var><sub><var>c</var></sub>′=1536, <var>d</var><sub><var>h</var></sub><sup><var>R</var></sup>=64）</td>
-          <td><span class="c11-tag-mid">可转</span><br><small>GQA 可 Mean Pool + 5% Uptrain；MLA 需重训/转换</small></td>
-          <td>Llama 3 KV 省 4–16×；DeepSeek-V2 MLA 比同配 MHA 省 <strong>98.2%</strong>（叠 6-bit 比 DS-67B 省 <strong>93.3%</strong>，吞吐 5.76×）。</td>
+          <td><span class="c11-tag-mid">可转</span><br><small>GQA 可用 Mean Pooling 和约 5% 计算量的 Uptraining。MLA 需重新训练或转换</small></td>
+          <td>Llama 3 的缓存为同规模 MHA 的 1/4 到 1/16。DeepSeek-V2 的 MLA 比同配置 MHA 节省 <strong>98.2%</strong>。采用 6-bit 量化后，相对 DeepSeek 67B 节省 <strong>93.3%</strong>，最大生成吞吐量为其 5.76 倍。</td>
         </tr>
         <tr>
           <td><strong>Attention 算子</strong><br><small>第 11 章</small></td>
           <td>朴素 3-kernel（写回 <var>N</var>×<var>N</var> 的 <var>S, P</var>）</td>
           <td>FlashAttention-2 / SDPA（训练 &amp; Prefill）</td>
-          <td>训练/Prefill 朴素 + FA；Decode 矩阵吸收 + 专用 kernel</td>
-          <td><span class="c11-tag-ok">完全复用</span><br><small>数学等价，零改动</small></td>
-          <td>激活显存从 <var>O</var>(<var>N</var>²) 降至 <var>O</var>(<var>N</var>)，训练与 Prefill 加速 2–4×。</td>
+          <td>训练和 Prefill 使用朴素展开与 FA，Decode 使用矩阵吸收与专用内核</td>
+          <td><span class="c11-tag-ok">完全复用</span><br><small>数学等价，无需修改权重</small></td>
+          <td>Attention 中间结果占用的显存从 <var>O</var>(<var>N</var>²) 降至 <var>O</var>(<var>N</var>)，部分训练与 Prefill 配置下可加速 2–4 倍。</td>
         </tr>
         <tr>
           <td><strong>FFN / 激活</strong><br><small>第 7 / 17 章</small></td>
           <td>2 矩阵 MLP + <code>GELU</code>（4<var>d</var>）</td>
           <td>3 矩阵 <strong>SwiGLU</strong>（8B: 14,336 ≈ 3.5<var>d</var>）</td>
-          <td><strong>DeepSeekMoE</strong>（第 1 层 Dense；2–60 层：2 共享 + 160 路由，Top-6，专家内 SwiGLU）</td>
+          <td><strong>DeepSeekMoE</strong>（第 1 层为 Dense，第 2–60 层使用 2 个共享专家和 160 个路由专家，Top-6，专家内 SwiGLU）</td>
           <td><span class="c11-tag-no">否</span><br><small>MoE 可 Upcycling 复用 Dense</small></td>
-          <td>SwiGLU 同算力更强；DeepSeekMoE 总参 236B 仅激活 21B，训练省 42.5%。</td>
+          <td>SwiGLU 在相近计算量下引入门控。DeepSeek-V2 总参数为 236B，每个 Token 激活 21B，报告的训练成本较 DeepSeek 67B 降低 42.5%。</td>
         </tr>
         <tr>
           <td><strong>Linear Bias</strong><br><small>第 7 章</small></td>
@@ -580,7 +594,7 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
           <td>关闭（<code>bias=False</code>）</td>
           <td>关闭（<code>bias=False</code>）</td>
           <td><span class="c11-tag-no">否</span></td>
-          <td>精简代码与微弱显存，配合 Pre-RMSNorm 改善大模型训练稳定性。</td>
+          <td>减少少量参数和显存占用，配合 Pre-RMSNorm 有助于稳定训练。</td>
         </tr>
         <tr>
           <td><strong>Tokenizer &amp; 词表</strong><br><small>第 2 章</small></td>
@@ -588,37 +602,39 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
           <td>tiktoken BPE，<strong>128K</strong>（8B/70B/405B 不绑定）</td>
           <td>BBPE，<strong>100K</strong>（不绑定）</td>
           <td><span class="c11-tag-no">否</span></td>
-          <td>更高压缩率（Llama 3 英文 3.17 → 3.94 字符/Token），同算力读更多文本、缩短解码步数。</td>
+          <td>Llama 3 在英文上的平均字符数从每 Token 3.17 增至 3.94。同样长度的文本需要更少的 Token，生成步数相应减少。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
-  <p>看一眼最右面两列：从 GPT-2 到 DeepSeek-V2，现代 LLM 的架构演进本质上是一场围绕 <strong>“硬件带宽、训练稳定性、以及激活参数比”</strong> 的精密协同工程。接下来，我们要踏入<strong>第 03 篇：Scaling Laws 与预训练方法</strong>——架构图纸已经定稿，手里握着固定一笔动辄千万美元的 GPU 算力，该训一个多大的模型、准备多少 Token、又该怎么避免训到一半 Loss 炸掉？第 12 章见。</p>
+  <p>对照最后两列，可以看到不同改动对模型的影响范围。例如，替换 Attention 内核可以直接复用权重，改变 KV 投影的形状则可能需要转换权重或继续训练。比较架构时，还需要一起考虑<strong>显存带宽、训练稳定性和每个 Token 激活的参数比例</strong>。</p>
+
+  <p><strong>第 03 篇《Scaling Laws 与预训练方法》</strong>将讨论给定算力预算后，如何选择模型规模、确定训练数据量，以及如何降低训练过程中出现 Loss Spike 的风险。第 12 章先介绍 Scaling Laws。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>瓶颈在搬运不在乘法：</strong>GPU 片上 SRAM 容量仅几十 MB（每 SM ~164–228 KB），但带宽比 HBM（2.0–3.35 TB/s）快约 10 倍。标准 Attention 反复把 <var>N</var>×<var>N</var> 的 <var>S, P</var> 写回 HBM（4<var>Nd</var> + 4<var>N</var>² 至 8<var>N</var>²），造成严重 Memory-Bound 与 <var>O</var>(<var>N</var>²) 显存爆炸。</li>
-      <li><strong>Online Softmax 实现单遍精确融合：</strong>借助运行最大值 <var>m</var> 与缩放因子 <var>α</var> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) ∈ (0, 1]，每遇到更大的新块就同步修正旧分母 <var>l</var> 与未归一化输出 <var>õ</var>，最后仅除一次，结果与标准 Softmax 数学完全等价。</li>
-      <li><strong>Tiling 与循环顺序：</strong>把 <var>Q, K, V</var> 切成 <var>B</var><sub><var>r</var></sub>×<var>d</var> 与 <var>B</var><sub><var>c</var></sub>×<var>d</var> 小块在 SRAM 内融合计算，HBM 访问降至 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)。FA-2 将外循环改为 <var>Q</var>、内循环改为 <var>K, V</var>，让 <var>Õ</var><sub><var>i</var></sub> 全程驻留片上，消除了中间写回并解锁沿序列维度的并行。</li>
-      <li><strong>Recomputation 与 Hopper 演进：</strong>前向只保存 <var>O</var>(<var>N</var>) 的 <code>logsumexp</code> <var>L</var><sub><var>i</var></sub> = <var>m</var><sub><var>i</var></sub> + ln(<var>l</var><sub><var>i</var></sub>)，反向在 SRAM 中重算 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>)，用廉价 FLOPs 换掉昂贵 I/O；FA-3 进一步利用 Hopper 的 TMA/WGMMA 异步重叠、Ping-Pong 流水线与 FP8 Hadamard 变换榨干 H100 算力。</li>
+      <li><strong>显存读写</strong>可能限制常规 Attention 的性能。A100 和 H100 的片上 SRAM 容量为数十 MB（每个 SM 约 164–228 KB 可用作共享内存），带宽约为 HBM（2.0–3.35 TB/s）的 10 倍。若将 <var>N</var>×<var>N</var> 的 <var>S, P</var> 写回 HBM，三步计算共需读写 4<var>Nd</var> + 4<var>N</var>² 个元素，保存中间矩阵需要 <var>O</var>(<var>N</var>²) 显存。</li>
+      <li><strong>Online Softmax</strong> 维护运行最大值 <var>m</var> 与缩放因子 <var>α</var> = exp(<var>m</var><sub>old</sub> − <var>m</var><sub>new</sub>) ∈ (0, 1]。遇到更大的分数时，同步修正已有分母 <var>l</var> 与未归一化输出 <var>õ</var>，最后统一归一化。结果与标准 Softmax 加权求和在数学上等价。</li>
+      <li><strong>分块计算（Tiling）</strong>将 <var>Q, K, V</var> 切成 <var>B</var><sub><var>r</var></sub>×<var>d</var> 与 <var>B</var><sub><var>c</var></sub>×<var>d</var> 小块在 SRAM 内融合计算，HBM 访问降至 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)。FA-2 将外循环改为 <var>Q</var>、内循环改为 <var>K, V</var>，让 <var>Õ</var><sub><var>i</var></sub> 保留在片上，避免写回中间状态，并支持沿序列维度并行。</li>
+      <li><strong>重计算（Recomputation）</strong>利用前向保存的 <var>O</var>(<var>N</var>) 的 <code>logsumexp</code> <var>L</var><sub><var>i</var></sub> = <var>m</var><sub><var>i</var></sub> + ln(<var>l</var><sub><var>i</var></sub>)，反向在 SRAM 中重算 <var>P</var><sub><var>ij</var></sub> = exp(<var>S</var><sub><var>ij</var></sub> − <var>L</var><sub><var>i</var></sub>)，以减少 HBM 读写。FA-3 进一步利用 Hopper 的 TMA 和 WGMMA 异步执行、Ping-Pong 流水线，以及结合 Hadamard 变换的 FP8 量化提高吞吐量。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 在 Online Softmax 中，如果第 1 块全是极端负数（如 <code>[−100, −99]</code>），第 2 块是 <code>[50, 51]</code>，更新时会发生上溢或 0/0 吗？</summary>
-      <div class="q-ans"><strong>不会上溢也不会 0/0。</strong>第 1 块后 <var>m</var><sub>1</sub> = −99，所有指数自变量都 ≤ 0。到第 2 块时，<var>m</var><sub>2</sub> = 51，修正因子 <var>α</var> = exp(−99 − 51) = exp(−150) ≈ 7.2×10<sup>−66</sup>（在 FP32 下安全下溢为极小数或 0），第 1 块微不足道的权重被直接清零；而第 2 块里 51 对应 exp(0) = 1，所以分母 <var>l</var><sub>2</sub> ≥ 1，绝不会出现 0/0。</div>
+      <summary>1. 在 Online Softmax 中，如果第 1 块包含较小的负数（如 <code>[−100, −99]</code>），第 2 块是 <code>[50, 51]</code>，更新时会发生上溢或 0/0 吗？</summary>
+      <div class="q-ans"><strong>两种情况都不会发生。</strong>第 1 块后 <var>m</var><sub>1</sub> = −99，所有指数自变量都 ≤ 0。到第 2 块时，<var>m</var><sub>2</sub> = 51，修正因子 <var>α</var> = exp(−99 − 51) = exp(−150) ≈ 7.2×10<sup>−66</sup>。在 FP32 下，该因子下溢为 0，第 1 块对最终结果的贡献也按 0 计算。第 2 块中的 51 对应 exp(0) = 1，所以分母 <var>l</var><sub>2</sub> ≥ 1，归一化时分母不会为 0。</div>
     </details>
     <details>
-      <summary>2. 如果某款新架构强行把单头维度 <var>d</var><sub><var>h</var></sub> 从 128 拉大到 1,024（同时 SRAM 容量 <var>M</var> 不变），FlashAttention 的 I/O 优势会发生什么变化？</summary>
-      <div class="q-ans">根据定理 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)，HBM 流量与 <var>d</var>² 成正比！在 H100 上 <var>M</var> ≈ 116K BF16 元素：当 <var>d</var> = 64 时 <var>d</var>²/<var>M</var> ≈ 0.035（省非常多）；当 <var>d</var> = 1,024 时 <var>d</var>²/<var>M</var> ≈ 9，单行 <var>K</var> 就占 2 KB，SRAM 几乎装不下多少行，分块 <var>B</var><sub><var>c</var></sub> 暴跌，FlashAttention 会频繁重复搬运 <var>K, V</var>，甚至退化到比标准 Attention 更多 I/O。这也是主流 FlashAttention 高度优化 <var>d</var><sub><var>h</var></sub> ≤ 256（以及第 10 章 MLA 在训练/Prefill 把头维保持在 192 而非 576）的底层硬件原因。</div>
+      <summary>2. 如果将单头维度 <var>d</var><sub><var>h</var></sub> 从 128 增至 1,024（同时 SRAM 容量 <var>M</var> 不变），FlashAttention 的 I/O 优势会发生什么变化？</summary>
+      <div class="q-ans">根据读写量估算式 Θ(<var>N</var>²<var>d</var>²/<var>M</var>)，当序列长度和 SRAM 容量不变时，HBM 读写量的主要项与 <var>d</var>² 成正比。以 H100 为例， <var>M</var> ≈ 116K 个 BF16 元素。当 <var>d</var> = 64 时 <var>d</var>²/<var>M</var> ≈ 0.035。当 <var>d</var> = 1,024 时 <var>d</var>²/<var>M</var> ≈ 9，单行 <var>K</var> 占 2 KB，SRAM 能同时容纳的行数减少。随着块大小 <var>B</var><sub><var>c</var></sub> 减小，FlashAttention 需要更频繁地重复读取 <var>K, V</var>，读写量可能超过常规实现。这有助于理解为什么许多 FlashAttention 内核重点优化 <var>d</var><sub><var>h</var></sub> ≤ 256 的情形。第 10 章中的 MLA 在训练和 Prefill 时采用 192 维点积，也可以避免使用 576 维点积带来的额外开销。</div>
     </details>
     <details>
-      <summary>3. 为什么 FlashAttention-2 在“Batch Size = 1、序列长度 N = 64K”的长文训练上，比 FlashAttention-1 快得尤其明显？</summary>
-      <div class="q-ans">FA-1 只在 <code>batch_size × num_heads</code> 两个维度上分配 Thread Block。当 <code>batch_size = 1</code>、<code>num_heads = 32</code> 时，总共只有 32 个 Block，而 H100 有 132 个 SM，超过 75% 的 SM 都在空转！FA-2 把外循环换成 <var>Q</var> 后，可以把 64K 切成几百个独立的 <var>Q</var><sub><var>i</var></sub> 块一起并行（<code>1 × 32 × 512 = 16,384</code> 个 Block），瞬间把整张 GPU 的所有 SM 塞满。</div>
+      <summary>3. 当 Batch Size = 1、序列长度 N = 64K 时，FlashAttention-2 如何提高训练的并行度？</summary>
+      <div class="q-ans">FA-1 只在 <code>batch_size × num_heads</code> 两个维度上分配 Thread Block。当 <code>batch_size = 1</code>、<code>num_heads = 32</code> 时，共有 32 个 Block。H100 有 132 个 SM，仅靠这些 Block 最多同时使用其中的 32 个。FA-2 将外循环改为 <var>Q</var> 后，若每块包含 128 行，64K 序列可切分为 512 个独立的 <var>Q</var><sub><var>i</var></sub> 块。这样共有 <code>1 × 32 × 512 = 16,384</code> 个 Block 可以调度，更容易利用全部 SM。</div>
     </details>
   </div>
 
@@ -702,7 +718,7 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
       let tag = '待读入';
       if (isFinal) { cls += ' is-done'; tag = '已处理 ✓'; }
       else if (b < smStep) { cls += ' is-done'; tag = cur.jumped ? `已 ×${f4(cur.alpha)}` : '已累加'; }
-      else if (b === smStep) { cls += cur.jumped ? ' is-jump' : ' is-cur'; tag = cur.jumped ? '新最大值!' : '当前在 SRAM'; }
+      else if (b === smStep) { cls += cur.jumped ? ' is-jump' : ' is-cur'; tag = cur.jumped ? '新最大值' : '当前在 SRAM'; }
       else { cls += ' is-future'; }
       const seenMax = cur.mNew;
       const m0 = (!isFinal && b <= smStep || isFinal) && s[i0] === seenMax;
@@ -738,15 +754,15 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
         `l₁ = 0 + (${f4(cur.pTilde[0])} + ${f4(cur.pTilde[1])}) = <b>${f6(cur.lNew)}</b> &nbsp;|&nbsp; õ₁ = ${f4(cur.pTilde[0])}×${v[0].toFixed(1)} + ${f4(cur.pTilde[1])}×${v[1].toFixed(1)} = <b>${f6(cur.oNew)}</b>`;
     } else if (!isFinal) {
       const note = cur.jumped
-        ? `<strong style="color:var(--warm)">最大值从 ${cur.mOld.toFixed(1)} 跳升到 ${cur.mNew.toFixed(1)}！旧账统一乘上 α = exp(${(cur.mOld-cur.mNew).toFixed(1)}) = ${f6(cur.alpha)}：</strong><br>`
-        : `未出现更大值（m 保持 ${cur.mNew.toFixed(1)}），α = exp(0) = 1.0000，直接累加：<br>`;
+        ? `<strong style="color:var(--warm)">最大值从 ${cur.mOld.toFixed(1)} 更新为 ${cur.mNew.toFixed(1)}，此前的分母和加权和同时乘以 α = exp(${(cur.mOld-cur.mNew).toFixed(1)}) = ${f6(cur.alpha)}。</strong><br>`
+        : `未出现更大值（m 保持 ${cur.mNew.toFixed(1)}），α = exp(0) = 1.0000，可直接累加。<br>`;
       fb.innerHTML = note +
         `p̃ = [${f4(cur.pTilde[0])}, ${f4(cur.pTilde[1])}] &nbsp;(指数自变量均 ≤ 0)<br>` +
         `l<sub>${smStep+1}</sub> = ${f4(cur.alpha)} × ${f4(cur.lOld)} + ${f4(cur.pSum)} = <b>${f6(cur.lNew)}</b> &nbsp;|&nbsp; õ<sub>${smStep+1}</sub> = ${f4(cur.alpha)} × ${f4(cur.oOld)} + ${f4(cur.pv)} = <b>${f6(cur.oNew)}</b>`;
     } else {
       const diff = Math.abs(cur.oHat - gOut);
       fb.innerHTML =
-        `全部 3 块扫描完毕，执行唯一一次除法：<br>` +
+        `3 个块均已处理，下面计算归一化输出。<br>` +
         `o<sub>online</sub> = õ₃ / l₃ = ${f6(cur.oNew)} / ${f6(cur.lNew)} = <b style="color:var(--accent-dark)">${cur.oHat.toFixed(8)}</b><br>` +
         `o<sub>naive</sub> &nbsp;= (全量 Softmax，m = ${gMax.toFixed(1)}) = <b>${gOut.toFixed(8)}</b> &nbsp;|&nbsp; |o<sub>online</sub> − o<sub>naive</sub>| = <b style="color:var(--accent-dark)">${diff.toExponential(2)} (&lt; 1e−6 ✓)</b>`;
     }
@@ -842,7 +858,7 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
     const maxIO = Math.max(stdB, fa1B, fa2B);
 
     const ioRows = [
-      { name: unfused ? '标准 (含 Mask/Drop)' : '标准 (裸 Attention)', b: stdB, cls: 'warm' },
+      { name: unfused ? '标准 (含 Mask/Drop)' : '标准 (仅 Attention)', b: stdB, cls: 'warm' },
       { name: 'FlashAttention-1', b: fa1B, cls: 'c11-bar-blue' },
       { name: 'FlashAttention-2', b: fa2B, cls: '' },
     ];
@@ -880,9 +896,9 @@ def flash_attention_forward(Q, K, V, Br=64, Bc=64, causal=True):
     };
     const ioSaveRatio = stdB / fa2B;
     setCard('c11-st-tile', `SRAM ${sramKB} KB, d=${d}`, `外块 ${tileBig} · 内块 ${tileSmall}`, false);
-    setCard('c11-st-ioratio', 'FA-2 相对标准减少 HBM 读写', `${ioSaveRatio.toFixed(2)}× 更少`, false);
+    setCard('c11-st-ioratio', 'HBM 读写量比值（标准 / FA-2）', `${ioSaveRatio.toFixed(2)}×`, false);
     setCard('c11-st-stdmem', `标准 32 层 P 显存（${nh} 头）`, fmtBytes(stdMem1 * 32), stdMem1 * 32 > 80e9);
-    setCard('c11-st-famem', `FA 32 层 L（缩小 ${memRatio.toFixed(0)}×）`, fmtBytes(faMem1 * 32), false);
+    setCard('c11-st-famem', `FA 32 层 L（P / L = ${memRatio.toFixed(0)}×）`, fmtBytes(faMem1 * 32), false);
   }
 
   ['c11-n', 'c11-sram', 'c11-dh', 'c11-nh', 'c11-unfused'].forEach(id => {

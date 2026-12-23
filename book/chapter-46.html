@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 46 章　科学评测与技术报告拆读：如何看穿跑分、辨别真创新？ · 从 GPT-2 到前沿 LLM</title>
+<title>第 46 章　模型评测与技术报告分析 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   #c46-demo1 .c46-badge {
@@ -188,22 +188,22 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 10 篇 · 第 46 章 · 终章</div>
-    <h1>科学评测与技术报告拆读：如何看穿跑分、辨别真创新？</h1>
-    <p class="lead-q"><strong>核心问题：</strong>每家发布新模型都说自己“SOTA”，怎么在一堆花哨柱状图里看出真实水平？</p>
-    <p class="ch-intro">全书的最后一章，教你一项比记住任何模型参数都更受用终身的能力：批判性地阅读论文、系统卡与发布博客。学会识别 Benchmark 的统计陷阱、区分“模型真强”与“多给了 10 倍推理预算”，并在面对闭源发布材料时严格把原文事实、可复算推论与未披露未知项分栏隔离。</p>
+    <h1>模型评测与技术报告分析</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何区分架构变化、训练数据和评测条件对基准分数的影响？</p>
+    <p class="ch-intro">第 45 章比较了不同模型的架构。要判断某个设计是否有效，还需核对它在什么条件下接受评测。本章以代码生成、偏好评估和技术报告为例，说明如何比较采样预算、工具权限与测试集，并区分原文事实、可复算的推论和未披露的信息。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 31、39、45 章</b></span>
       <span>代表材料：<b>GPT-5 · Muse · Mistral Large 4 · GPT-6.2 · Opus 5.5</b></span>
-      <span><a href="#c46-demo1">跳到排雷清单 ↓</a></span>
+      <span><a href="#c46-demo1">查看评测条件对比 ↓</a></span>
     </div>
   </div>
 
-  <p>如果说第 45 章教你“如何拆开一台 2026 年的发动机”，本章教你的就是“<strong>在买车之前如何看懂测试报告、识破把下坡顺风成绩写进海报的把戏</strong>”。在前沿模型几乎每周刷屏的节奏里，盲信单张柱状图比看不懂公式更危险——因为前者会让你误判技术路线、选错基座，甚至把算力浪费在根本复现不出来的增益上。</p>
+  <p>假设两份报告给出的代码测试通过率相差 4 个百分点。一个模型允许搜索文档和重试，另一个只能生成一次答案。这个差值能否归因于模型架构？要回答这一问题，需要知道分数如何计算、哪些条件相同，以及哪些差异尚未排除。</p>
 
-  <h2 id="s1"><span class="sec-tag">46.1</span>指标与陷阱：pass@k、LLM-as-a-Judge 与污染</h2>
+  <h2 id="s1"><span class="sec-tag">46.1</span>采样指标、评审偏差与数据污染</h2>
 
-  <p>很多看似客观的数字，本身就藏着统计学与实验设计上的暗礁。最常见的有三类：采样指标偏差、裁判模型偏差，以及题库污染。</p>
+  <p>同一个评测分数可能受三类因素影响，即如何从有限次采样估计成功率、谁来判断答案质量，以及测试内容是否与训练数据重叠。</p>
 
   <h3 id="s1-1">1. pass@k 的无偏估计：为什么不能直接套 <code>1 − (1 − p̂)<sup>k</sup></code>？</h3>
   <p>在代码生成与数学验证任务中，模型对每道题常采样 <code>n ≥ k</code> 条独立回答，其中 <code>c</code> 条通过单元测试。我们想估计“随机抽 <code>k</code> 次至少成功 1 次”的概率 <code>pass@k</code>。一个常见的错误是先算经验通过率 <code>p̂ = c / n</code>，再直接代入 <code>1 − (1 − p̂)<sup>k</sup></code>。由于当 <code>k ≥ 2</code> 时函数 <code>f(p) = (1 − p)<sup>k</sup></code> 是严格凸函数，由 Jensen 不等式可知 <code>𝔼[(1 − p̂)<sup>k</sup>] &gt; (1 − p)<sup>k</sup></code>——因此朴素公式是<strong>系统性低估（向下有偏）</strong>的。HumanEval（Chen et al., 2021）给出了无偏估计量：</p>
@@ -214,7 +214,7 @@
     <div class="eq-note">当 <var>n</var> − <var>c</var> &lt; <var>k</var> 时，从 <var>n</var> 条里任抽 <var>k</var> 条必然抽中至少 1 条正确解，因此 pass@<var>k</var> = 1。右端连乘形式在工程中可避免组合数 C(<var>n</var>, <var>k</var>) 溢出。</div>
   </div>
 
-  <p><strong>手算验证：</strong>设某道题采样 <code>n = 5</code> 次，通过 <code>c = 1</code> 次，求 <code>pass@3</code>。无偏估计为 <code>1 − C(4, 3) / C(5, 3) = 1 − 4 / 10 = 0.600</code>（<strong>60.0%</strong>）；而朴素代入 <code>p̂ = 0.2</code> 得到 <code>1 − 0.8<sup>3</sup> = 1 − 0.512 = 0.488</code>（<strong>48.8%</strong>），足足低估了 <strong>11.2 个百分点</strong>！</p>
+  <p>设某道题采样 n = 5 次，其中 c = 1 次通过。按无偏估计量计算，pass@3 = 1 − C(4, 3)/C(5, 3) = 0.600。若直接代入样本通过率 0.2，则得到 1 − 0.8³ = 0.488。本例两个估计值相差 11.2 个百分点。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · 防溢出无偏 pass@k</span><button type="button" class="code-copy">复制</button></div>
@@ -235,50 +235,50 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
   </div>
 
   <h3 id="s1-2">2. LLM-as-a-Judge 与众包 Arena 的统计偏差</h3>
-  <p>开放式写作与对话没有单元测试，社区广泛采用 <strong>LLM-as-a-Judge</strong>（如 MT-Bench）与盲测众包 Elo（如 Chatbot Arena，Zheng et al., 2023）。前者存在三大已知偏差：<strong>位置偏差</strong>（偏向先出现或后出现的回答，必须 A/B 对调取平均）、<strong>长度/华丽度偏差</strong>（更长、带 Markdown 标题和 Emoji 的回答常得高分，即使核心结论一样）以及<strong>自我偏好偏差</strong>（裁判偏向自己同家族的风格）。至于众包 Arena，看榜单时绝不能只看整数排名，而要盯紧<strong>置信区间（±）</strong>、<strong>Rank Spread</strong>、<strong>投票数（Votes）</strong>与<strong>是否带 Preliminary 标签</strong>。</p>
+  <p>开放式写作和对话常用模型评审（LLM-as-a-Judge，如 MT-Bench）或匿名众包比较（如 Chatbot Arena）。模型评审可能受展示顺序、回答长度、排版和同系列写作风格的影响。交换两份回答的顺序再汇总结果，可以检查位置偏差。阅读众包榜单时，还要查看置信区间、排名范围（Rank Spread）、投票数和 Preliminary 标记。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/text-arena.jpeg" alt="GLM-5 论文中引用的 Text Arena 榜单截图，显示 Rank Spread、置信区间与投票数" loading="lazy">
-    <figcaption><strong>图 46-1 · 看 Arena 榜单要看置信区间与 Rank Spread：</strong>截图中 <code>glm-5</code> 名列第 11（<code>1452 ± 11</code>，<code>2,875</code> 票），但它的 <strong>Rank Spread 横跨第 8 到第 26 名</strong>——与第 10 名 <code>gpt-5.1-high</code>（<code>1457 ± 4</code>，<code>31,719</code> 票）及第 13–19 名置信区间高度重叠；同时注意相邻行还混排了 <code>Preliminary</code> 标签与 <code>-thinking-32k</code> / <code>-high</code> 等不同思考预算变体。来源：GLM-5（2026-02）论文原图 <code>text-arena.jpeg</code>。</figcaption>
+    <figcaption><strong>图 46-1　Arena 的名次与不确定性。</strong>截图中 glm-5 排名第 11，得分 1452 ± 11，共 2,875 票，排名范围为第 8–26 名。其分数区间与第 10 名 gpt-5.1-high（1457 ± 4，31,719 票）及第 13–19 名的区间存在重叠。还要区分 Preliminary 标记和 -thinking-32k、-high 等推理预算设置。图源为 GLM-5（2026 年 2 月）报告的 text-arena.jpeg。</figcaption>
   </figure>
 
   <h3 id="s1-3">3. 静态题库饱和与数据污染</h3>
-  <p>一旦某个公开 Benchmark 长期流传在互联网上，即使研发团队没有故意作弊，网页爬取、博客题解与合成数据扩充也会造成隐性泄漏（Contamination）。更隐蔽的是“<strong>过拟合题型</strong>”：模型背下了 MMLU 的出题套路，略微改写选项就大幅掉点。为此，以 <strong>LiveCodeBench</strong>（Jain et al., 2024）为代表的动态评测按题目发布日期严格切分，只用晚于模型知识截止日期的新题评分，才真正测得出泛化能力。</p>
+  <p>公开题库、题解和相似的合成样本可能进入训练语料，形成评测污染（Contamination）。即使题目没有直接重复，模型也可能对固定的提问或选项格式过拟合。可以改写选项或使用新题复测。LiveCodeBench（Jain et al., 2024）等动态评测按题目发布日期切分，便于选择晚于模型知识截止日期的子集，降低重叠风险。</p>
 
-  <h2 id="s2"><span class="sec-tag">46.2</span>控制变量：遮住分数先看测试条件</h2>
+  <h2 id="s2"><span class="sec-tag">46.2</span>比较分数前应核对哪些条件？</h2>
 
-  <p>读到任何一份新模型对比表时，请养成一个肌肉记忆：<strong>先用手遮住分数，逐行核对下面 5 列测试条件</strong>：</p>
+  <p>阅读模型对比表时，先记录以下五项设置。若报告没有说明，保留这一信息缺口。</p>
 
   <ol>
     <li><strong>模型版本与样本子集：</strong>是正式上线版还是内部 <code>launch candidate</code>？是完整测试集还是排除了环境故障题的子集？</li>
-    <li><strong>Reasoning Effort / 思考预算：</strong>警惕用自己的 <code>max / xhigh</code>（例如 64K 思考 Token）去比竞品的默认档位或 <code>low / medium</code> 档位。</li>
+    <li><strong>推理预算。</strong>记录 Reasoning Effort、最大输出长度和超时限制。64K Token 的 max 或 xhigh 配置与默认的 low 或 medium 设置可能有不同的计算成本。</li>
     <li><strong>Prompt 模板与采样超参：</strong><code>temperature</code>、<code>top_p</code>、<code>few-shot</code> 数量、是否开启 CoT，以及指标是 <code>pass@1</code>、<code>pass@k</code> 还是多数投票 <code>cons@k</code>。</li>
-    <li><strong>可用工具与 Agent Harness（脚手架）：</strong>是否允许联网搜索、执行 Python / Bash？在软件工程 Agent 评测里，换一套 Harness 往往比换一代模型影响更大！</li>
-    <li><strong>重试次数与数据来源混排：</strong>是否把“自测成绩”和“从竞品发布博客抄来的自报成绩”画在同一张表里？</li>
+    <li><strong>工具与 Agent Harness。</strong>检查是否允许联网搜索、运行 Python 或 Bash，并记录 Harness 的版本。工具接口和执行环境都可能影响软件工程任务的结果。</li>
+    <li><strong>重试次数与数据来源。</strong>区分同一团队在相同条件下复测的成绩、其他团队自行报告的成绩，并核对每个任务允许重试多少次。</li>
   </ol>
 
-  <p>这不是杞人忧天，本地 2025–2026 年的真实报告就给出了最硬核的实证：</p>
+  <p>以下三个案例说明，这些条件如何影响分数的解释。</p>
 
   <ul>
-    <li><strong>子集与标注的示范（GPT-5 System Card，2025-08）：</strong>下图清晰标出 <code>SWE-bench Verified (n=477)</code>——并非标准 500 题，而是 OpenAI 在内部基础设施上验证过的 477 题固定子集——同时明确标注了 <code>pass@1</code>、<code>no browsing</code>、<code>launch candidate</code> 与误差棒（Error Bars）。标注透明，读者才知道不能把 <code>n=477</code> 的 <code>74%</code> 直接和别人的 <code>n=500</code> 或开联网成绩硬拼。</li>
-    <li><strong>Harness 带来的 8.7 分巨幅波动（DeepSeek-V4.1-Flash，2026-09）：</strong>在完全相同的模型权重与 Max Reasoning Effort 下（Linux 容器、<code>temperature=1.0</code>、<code>top_p=0.95</code>、1M 上下文），仅更换 Agent 脚手架，<code>DeepSWE v1.1</code>（<code>N=8</code>）就从 <code>OpenCode</code> 的 <strong>65.5</strong> 飙升到 <code>mini-SWE</code> 的 <strong>74.2</strong>——<strong>整整 8.7 分</strong>！<code>Terminal-Bench v2.1</code> 也从 <code>Codex</code> 的 <strong>84.1</strong> 跳到 <code>DeepSeek Harness Minimal</code> 的 <strong>90.6</strong>（+6.5 分）。哪怕把脚手架锁定在 Claude Code，仅仅升级小版本（<code>v2.1.105 → v2.1.251</code>），DeepSWE v1.1 也波动了 <strong>1.4 分</strong>（<code>68.4 → 69.8</code>）。</li>
+    <li><strong>样本子集。</strong>GPT-5 System Card（2025 年 8 月）报告的 SWE-bench Verified 结果基于内部环境验证过的 477 题，完整题库为 500 题。图中还标明 pass@1、no browsing、launch candidate 和误差棒。将 477 题上的 74% 与其他结果比较前，应先确认题目子集与联网权限一致。</li>
+    <li><strong>Harness 与版本。</strong>DeepSeek-V4.1-Flash 的评测固定了模型权重、Max Reasoning Effort、Linux 容器、temperature = 1.0、top_p = 0.95 和 1M 上下文。更换 Harness 后，DeepSWE v1.1（N = 8）的得分从 OpenCode 的 65.5 变为 mini-SWE 的 74.2，相差 8.7 分。Terminal-Bench v2.1 上，Codex 与 DeepSeek Harness Minimal 的结果相差 6.5 分（84.1 与 90.6）。仅将 Claude Code 从 v2.1.105 升到 v2.1.251，DeepSWE v1.1 也从 68.4 变为 69.8。</li>
     <li><strong>区分自测与自报（Muse Spark Open / Muse Ember，2026）：</strong>Meta 的 8 页 <code>Muse Spark Open</code> 评测方法学文档逐一公开了内部复测超参（如 <code>reasoning effort = xhigh (512)</code>、<code>temperature=1.0</code>、<code>top_p=1.0</code>），并把 <code>Beam</code> 与 <code>Mistral Large 4</code> 等直接采用官方博客数字的条目明确标记为 <em>Self reported from launch post</em>；4 页 <code>Muse Ember</code> 报告同样说明内部受控对比共享同一脚手架，而外部代码成绩保留了原厂脚手架并注明来源。</li>
   </ul>
 
   <figure class="paper-fig">
     <img src="../LLM/GPT/2025-08-07.%20GPT-5/source/GPT-5_SWE-bench_Verified_n%3D477.png" alt="GPT-5 System Card 中 SWE-bench Verified (n=477) 柱状图" loading="lazy">
-    <figcaption><strong>图 46-2 · 一张标注要素齐全的系统卡图：</strong>标题注明样本子集 <code>n=477</code>（正文说明为内部基建验证子集，非 500 题），纵轴标明 <code>pass@1</code>，横轴区分 <code>no browsing</code> 与 <code>launch candidate</code>，且每根柱子附带误差棒。来源：GPT-5 System Card（2025-08，arXiv:2601.03267v2）。</figcaption>
+    <figcaption><strong>图 46-2　GPT-5 System Card 中的评测设置。</strong>标题标出 n = 477，纵轴为 pass@1，图中区分了联网条件与候选版本，并给出误差棒。正文说明了样本选择方式。来源为 GPT-5 System Card（2025 年 8 月，arXiv:2601.03267v2）。</figcaption>
   </figure>
 
   <section class="widget" id="c46-demo1">
-    <div class="widget-kicker">交互演示 · 跑分排雷与统计校验</div>
-    <h3>跑分排雷清单 (Benchmark Audit Simulator)</h3>
+    <div class="widget-kicker">交互演示 · 评测条件与分数差异</div>
+    <h3>评测条件对比（Benchmark Audit Simulator）</h3>
     <span class="c46-badge">虚构教学示例 · 以下模型 X / Y 分数仅为演示混淆变量效应，不对应任何真实模型</span>
-    <p class="widget-desc">假设“新模型 X”发布海报宣称综合领先“基线 Y”整整 <strong>+15.0 分</strong>。逐项勾选左侧隐藏的测试条件差异，剥离不公平红利，观察榜单如何在你眼前缩水并反转！</p>
+    <p class="widget-desc">假设模型 X 的初始平均分比基线 Y 高<strong>15.0 分</strong>。逐项选择需要统一的评测条件，观察示例中的分差如何变化。这里使用假设的影响幅度，实际比较需要在相同设置下重新评测。</p>
 
     <div class="widget-controls">
-      <button type="button" class="btn-w is-warm" id="c46-btn-all">一键全勾选排雷</button>
-      <button type="button" class="btn-w" id="c46-btn-reset">重置为原始海报</button>
+      <button type="button" class="btn-w is-warm" id="c46-btn-all">统一全部条件</button>
+      <button type="button" class="btn-w" id="c46-btn-reset">恢复初始设置</button>
     </div>
 
     <div class="widget-stats" id="c46-stats"></div>
@@ -307,12 +307,12 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
         <div class="c46-formula" id="c46-pk-formula"></div>
       </div>
     </div>
-    <p class="widget-note">提示：实际评审中请结合误差棒与独立复测；上方 5 项扣分幅度在现实中会随任务与模型而异，但“多项小偏置叠加翻转排名”屡见不鲜。</p>
+    <p class="widget-note">五项调整仅用于演示不同因素如何叠加。实际评测中，它们还可能相互影响，应结合误差范围和独立复测判断，不能直接套用这里的分值。</p>
   </section>
 
-  <h2 id="s3"><span class="sec-tag">46.3</span>区分“技术报告”“系统卡”与“发布博客”</h2>
+  <h2 id="s3"><span class="sec-tag">46.3</span>技术报告、系统卡与发布博客的证据范围</h2>
 
-  <p>不是所有叫“Report”或“Card”的文档都提供同等的信息密度。面对 2026 年底五花八门的发布材料，必须牢记一条铁律——<strong>三栏纪律</strong>：把<strong>（1）原文事实</strong>、<strong>（2）可复算推论</strong>与<strong>（3）未披露未知项</strong>严格分开，<strong>绝不脑补闭源模型的参数量、层数或架构细节</strong>。</p>
+  <p>不同材料回答的问题不同。架构报告可能详细介绍模型结构，系统卡则可能主要讨论安全测试与风险控制。整理资料时可以分为三栏。<strong>原文事实</strong>记录作者明确披露的内容。<strong>可复算推论</strong>列出假设、公式与输入数据。<strong>未披露信息</strong>记录现有资料无法确定的参数、层数或训练设置。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 860 218" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="LLM 发布材料透明度光谱图">
@@ -362,7 +362,7 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
       <text x="657" y="162" font-size="11" fill="#162425">• 需等第三方/API 验证</text>
       <text x="657" y="182" font-size="10" font-weight="700" fill="#a64624">例：Qwen4-Max · GLM-5.4</text>
     </svg>
-    <figcaption><strong>图 46-3 · 四级发布材料透明度光谱：</strong>系统卡哪怕厚达 230 页（如 Claude Opus 5.5），核心内容也是安全评估与风险缓解而非架构论文；切勿因页数多或排版精美就误以为披露了底层训练细节。
+    <figcaption><strong>图 46-3　四类发布材料的侧重点。</strong>例如，Claude Opus 5.5 的系统卡有 230 页，主要内容仍是安全评估和风险缓解。判断一份材料能否支持架构结论，应检查它具体披露了哪些信息。
       <div class="c46-pdf-row">
         <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/harness_comparison.pdf" target="_blank" rel="noopener">MiMo-V2.6 Harness 对比 PDF ↗</a>
         <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/dsv4_effort.pdf" target="_blank" rel="noopener">DeepSeek-V4 Effort 曲线 PDF ↗</a>
@@ -371,7 +371,7 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
     </figcaption>
   </figure>
 
-  <p>下表严格依据本仓库保存的 2026 年原始官方文件，将各家不同透明度的材料并排归档——<strong>只写原文确实出现过的事实，其余一律标为未披露</strong>：</p>
+  <p>下表对照本仓库收录的 2026 年官方材料。表内只列原文明确给出的事实，其余项目标为未披露。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -380,7 +380,7 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
           <th>模型（发布日期）</th>
           <th>材料类型</th>
           <th>原文已披露事实（节选）</th>
-          <th>未披露未知项（勿脑补）</th>
+          <th>材料未披露的信息</th>
         </tr>
       </thead>
       <tbody>
@@ -437,30 +437,30 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
   </div>
 
   <div class="callout warn">
-    <div class="callout-title">三栏纪律示范 · 如何从 Mistral Large 4 的两个数字里“合法复算”？</div>
+    <div class="callout-title">如何根据 Mistral Large 4 的参数量估算权重体积？</div>
     <ul>
       <li><strong>原文事实：</strong>总参数 <code>1T</code>，校准后的 NVFP4 Checkpoint 体积为 <code>606 GB</code>。</li>
-      <li><strong>可复算推论：</strong>若 <code>1T</code> 参数全部按 FP4（0.5 Byte/参数）存储，理论净权重为 <code>500 GB</code>；多出的约 <code>106 GB</code> 必然来自块级缩放因子（Block Scales）、保持 FP8/BF16 未量化的敏感层（如 Embedding、LM Head、Norm、Router 或视觉编码器）以及文件元数据——这完全符合第 41 章量化工程的物理规律。</li>
-      <li><strong>未披露未知项：</strong>仅凭 <code>606 GB</code> 无法断言具体有多少层保留了 BF16，也无法推断其训练使用了多少万亿 Token——把推论停在数学边界内，才是科学态度。</li>
+      <li><strong>可复算推论。</strong>若按 1T 个参数全部使用 FP4（0.5 字节/参数）估算，净权重约为 500 GB，与报告的 606 GB 相差约 106 GB。可能的来源包括块级缩放因子、保留 FP8 或 BF16 的部分模块，以及文件元数据。单凭这两个数字无法分解各项占比。</li>
+      <li><strong>未披露信息。</strong>606 GB 这一文件大小无法确定有多少层保留 BF16，也不能用来推断预训练 Token 总量。</li>
     </ul>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">46.4</span>面向未来的阅读框架：五问法与全书结语</h2>
+  <h2 id="s4"><span class="sec-tag">46.4</span>评审新模型时的五个问题</h2>
 
-  <p>当你合上这本书，迎来 2027 年甚至更远的“Next-Gen Frontier Model”时，不必被铺天盖地的新缩写吓倒。把下面这套<strong>五问法</strong>和<strong>三栏评审卡</strong>贴在你的笔记本首页——任何一篇新论文，30 分钟内就能拆出真伪与含金量：</p>
+  <p>阅读下一份技术报告时，可以先回答五个问题，再把证据填入下方的评审表。如果证据不足，注明需要补充的数据或实验。</p>
 
   <ol>
     <li><strong>它要解决的旧瓶颈是什么？</strong>是长序列二次算力、KV Cache 显存/带宽、深层信号稀释、MoE All-to-All，还是 RL Rollout 延迟？</li>
-    <li><strong>具体改了哪一层 / 哪一行 Loss？</strong>剥掉营销命名，还原成精确的张量形状、公式或调度时序。</li>
-    <li><strong>关键消融证据够不够？</strong>是否在<strong>同算力、同数据、同 Harness、同 Reasoning Effort</strong>下做了单变量对照？</li>
-    <li><strong>付出的隐藏代价是什么？</strong>省了 FLOPs 是否增加了 HBM 访存？省了显存是否增加了 PCIe 流量、重算延迟或自定义 Kernel 维护成本？</li>
-    <li><strong>哪些细节没有公开？</strong>把缺口写进“未披露未知项”，等待开源权重或第三方盲测补齐。</li>
+    <li><strong>具体改动在哪里？</strong>定位对应层、损失函数或调度步骤，写出变更前后的张量形状、公式或执行顺序。</li>
+    <li><strong>消融实验能支持结论吗？</strong>检查计算预算、数据、Harness 和 Reasoning Effort 是否一致，以及两组之间是否只改变了待验证的变量。</li>
+    <li><strong>代价是什么？</strong>减少 FLOPs 后，HBM 读写量如何变化？节省显存是否增加了 PCIe 流量、重计算时间或内核维护成本？</li>
+    <li><strong>哪些信息尚未公开？</strong>列出无法确定的配置，并说明可以通过哪些公开权重、独立测试或后续材料核实。</li>
   </ol>
 
   <div class="c46-card-tpl" id="review-card">
     <div class="c46-card-tpl-head">
       <strong>本篇产出模板 · 五问法前沿架构评审卡</strong>
-      <span>使用纪律：严格分栏 · 原文事实 / 可复算推论 / 未披露未知项</span>
+      <span>分栏记录原文事实、可复算推论与未披露信息</span>
     </div>
     <div class="tbl-wrap">
       <table class="book-tbl">
@@ -510,16 +510,16 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
 
   <div class="c46-finale">
     <div class="c46-finale-k">全书结语 · From GPT-2 to the Frontier</div>
-    从 2019 年那台 1.5B 参数、1K 上下文、只有一条笔直残差路的 GPT-2 出发，你一路走过了 46 章，亲手丈量了 RoPE、MLA、FlashAttention、MoE、Muon、Linear &amp; Sparse Attention、RLVR、Agent、PD 分离与 FP4 量化，最终站在了 2026 年底数万亿参数、百万上下文、离卡条件记忆与非对称编解码的浪潮之巅。明天还会有更新的缩写、更炫的架构与更高的榜首分数，但驱动这一切演进的第一性原理从未改变——<strong>信息如何流动、显存与带宽在哪里受阻、证据是否经得起控制变量的检验</strong>。愿你带着这把尺子与这份冷静，去读懂下一个十年的每一篇伟大论文，甚至亲手写下属于你的那一篇。
+    全书从 GPT-2 如何预测下一个 Token 开始。为了处理更长的输入，我们分析了 RoPE、MLA、FlashAttention 和稀疏注意力。为了训练和部署更大的模型，我们计算了专家路由、并行调度和量化各自的成本。到了推理模型和 Agent，评估对象又从单次预测扩展到多步任务的最终结果。<br>回到本章开头的例子。两份报告相差 4 个百分点，只有在题目、预算、工具和重试条件可比时，这个差值才有助于判断模型本身的变化。以后阅读新论文，也可以先还原一次具体任务中的计算与数据流，再核对资源开销，最后检查实验能支持多大范围的结论。
   </div>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>三大统计与评测陷阱：</strong><code>pass@k</code> 必须用无偏估计 <code>1 − C(n−c, k)/C(n, k)</code>（防溢出连乘形式），否则朴素公式会系统性低估；LLM-as-a-Judge 存在位置/长度/自我偏好偏差，Arena 需看置信区间、Rank Spread 与投票数；静态题库易污染，需辅以 LiveCodeBench 类按日期切分的动态评测。</li>
-      <li><strong>遮住分数先看 5 列条件：</strong>模型版本与样本子集（如 GPT-5 的 <code>n=477</code>）、Reasoning Effort、Prompt 与采样超参、可用工具与 Agent Harness（DeepSeek-V4.1-Flash 实测换脚手架可差 8.7 分）、重试次数与自报分数混排。</li>
-      <li><strong>四级透明度光谱与三栏纪律：</strong>区分完整技术报告、评测方法学文档、安全系统卡与发布博客；严格隔离<strong>原文事实 / 可复算推论 / 未披露未知项</strong>，绝不脑补闭源架构。</li>
-      <li><strong>五问法长期框架：</strong>围绕旧瓶颈、具体改动、消融证据、隐藏代价与未公开缺口，独立完成任何新模型的架构评审卡。</li>
+      <li><strong>评测指标</strong>需要结合采样方式与数据来源解读。有限样本的 pass@k 可用 1 − C(n−c, k)/C(n, k) 估计。评审模型存在位置和长度等偏差，众包排名也应结合投票数与置信区间。按日期切分有助于降低数据污染风险。</li>
+      <li><strong>控制变量</strong>包括模型版本与样本子集、推理预算、提示与采样设置、可用工具与 Harness、重试次数及成绩来源。</li>
+      <li><strong>资料范围</strong>因报告类型而异。分别记录原文事实、可复算推论和未披露信息，避免把推测当成已知配置。</li>
+      <li><strong>架构评审</strong>围绕原问题、具体改动、消融证据、资源代价和未披露信息展开。</li>
     </ul>
   </section>
 
@@ -530,12 +530,12 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
       <div class="q-ans">无偏估计为 <code>1 − C(4−2, 2)/C(4, 2) = 1 − 1/6 = 5/6 ≈ 83.33%</code>（用连乘验证：<code>1 − (2/4)×(1/3) = 5/6</code>）。朴素公式给出 <code>1 − (1 − 0.5)<sup>2</sup> = 0.75 = 75.0%</code>，低估了 <strong>8.33 个百分点</strong>。原因在于 <code>(1 − p)<sup>2</sup></code> 是严格凸函数，朴素公式相当于做“有放回”抽样；而无偏估计对应“无放回”从有限样本 <code>n = 4</code> 中抽取 <code>k = 2</code> 条，只有当抽中全部 2 条失败样本时才失败。</div>
     </details>
     <details>
-      <summary>2. 在某篇新模型博客里，模型 A 在 SWE-bench Verified 上拿了 76%，高于模型 B 去年论文里的 72%。为什么还不能直接下结论“A 的底层编码能力强于 B”？</summary>
-      <div class="q-ans">至少有五个混淆变量尚未对齐：（1）样本子集是否一致（500 题全集 vs <code>n=477</code> 内部子集）；（2）Agent Harness 与重试次数是否一致（如 DeepSeek-V4.1-Flash 同一模型在 8 套脚手架间波动高达 8.7 分，远超这 4 分差距）；（3）Reasoning Effort / 最大思考 Token 与超时限制是否相同；（4）是否用了 <code>pass@1</code> 还是 <code>best-of-N / pass@k</code>；（5）时间推移是否引入了隐性数据污染或更强的沙盒工具链。</div>
+      <summary>2. 模型 A 的博客报告 SWE-bench Verified 为 76%，模型 B 去年的论文报告为 72%。还需核对哪些条件才能比较两者的代码能力？</summary>
+      <div class="q-ans">需要核对样本子集（例如 500 题或 477 题）、工具与 Harness 版本、重试次数、推理预算与超时条件，以及成绩是否来自同一套复测。还应检查两次评测之间的数据污染和运行环境变化。前面的 DeepSeek-V4.1-Flash 案例中，同一模型仅改变 Harness 就出现了 8.7 分的差异。</div>
     </details>
     <details>
-      <summary>3. 某闭源模型发布了一份 200 页的系统卡，公布了 API 价格（每百万输出 Token $15）与安全测试细节，但未公布参数量。有人据此发帖宣称“它肯定是 4T 参数的 MoE”。这违反了三栏纪律的哪一条？</summary>
-      <div class="q-ans">违反了把“<strong>可复算推论</strong>”与“<strong>未披露未知项</strong>”严格隔离的纪律。API 定价受商业策略、硬件折旧、量化精度、缓存命中率、Speculative Decoding 与平均思考长度等多重因素影响，根本无法唯一反推出总参数量或是否采用 MoE；“4T MoE”既不是原文事实，也不是严谨的可复算推论，而是纯粹的臆测，应当归入“未披露未知项”。</div>
+      <summary>3. 一份 200 页的系统卡公布了 API 价格（每百万输出 Token 15 美元）与安全评测，但没有公布参数量。能否据此判断模型采用 4T 参数的 MoE？</summary>
+      <div class="q-ans">无法确定。API 定价还受商业策略、硬件折旧、量化精度、前缀缓存、投机解码和平均推理长度等因素影响。价格属于原文事实，模型的总参数量与是否采用 MoE 都应记录为未披露信息。</div>
     </details>
   </div>
 
@@ -578,19 +578,19 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
     {
       id: 'budget',
       label: '统一思考预算（64K → 4K，均 −6.5 分）',
-      meta: '海报中 X 开满 64K 思考链，Y 仅跑默认 4K（Math −9.0 / Coding −5.5 / Agent −5.0）',
+      meta: 'X 的推理预算为 64K，Y 使用默认 4K（Math −9.0 / Coding −5.5 / Agent −5.0）',
       delta: [-9.0, -5.5, -5.0],
     },
     {
       id: 'tools',
-      label: '关闭 Python / 搜索工具（→ 裸考，均 −5.0 分）',
-      meta: 'X 开启代码解释器与检索，Y 为纯文本裸考（Math −7.5 / Coding −2.0 / Agent −5.5）',
+      label: '关闭 Python / 搜索工具（仅使用文本，均 −5.0 分）',
+      meta: 'X 开启代码解释器与检索，Y 为纯文本输入（Math −7.5 / Coding −2.0 / Agent −5.5）',
       delta: [-7.5, -2.0, -5.5],
     },
     {
       id: 'sampling',
       label: '统一采样口径（pass@8 → pass@1，均 −5.5 分）',
-      meta: 'X 取 8 次最优 pass@8，Y 为单次 pass@1（Math −6.0 / Coding −6.5 / Agent −4.0）',
+      meta: 'X 报告 8 次采样的 pass@8，Y 为单次 pass@1（Math −6.0 / Coding −6.5 / Agent −4.0）',
       delta: [-6.0, -6.5, -4.0],
     },
     {
@@ -601,7 +601,7 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
     },
     {
       id: 'contam',
-      label: '剔除日期污染题（均 −2.0 分）',
+      label: '按发布日期筛选新题（均 −2.0 分）',
       meta: '仅保留晚于 X 知识截止日期的新题子集（Math −2.0 / Coding −2.0 / Agent −2.0）',
       delta: [-2.0, -2.0, -2.0],
     },
@@ -643,7 +643,7 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
       ['模型 X 当前均分', avgX.toFixed(1), diff < 0],
       ['基线 Y 受控均分', avgY.toFixed(1), false],
       ['当前分差 (X − Y)', fmtDelta(diff), diff < 0],
-      ['已剥离红利', stripped === 0 ? '0.0 分' : stripped.toFixed(1) + ' 分', active.size > 0],
+      ['模拟调整总分', stripped === 0 ? '0.0 分' : stripped.toFixed(1) + ' 分', active.size > 0],
     ].map(([k, v, w]) => `<div class="stat-card${w ? ' warn' : ''}"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('');
 
     const rows = TASKS.map((t, i) => [t, curX[i], BASE_Y[i]]);
@@ -664,13 +664,13 @@ print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
 
     verdictEl.className = 'c46-verdict ' + (diff > 0.05 ? 'win' : (diff < -0.05 ? 'lose' : 'tie'));
     if (active.size === 0) {
-      verdictEl.textContent = '原始海报视角：模型 X 看似领先 +15.0 分（尚未核查任何测试条件！）';
+      verdictEl.textContent = '初始设置下模型 X 高出 15.0 分，尚未统一评测条件。';
     } else if (diff > 0.05) {
-      verdictEl.textContent = `已剔除 ${active.size} 项偏差：领先优势从 +15.0 分缩水至 ${fmtDelta(diff)}，继续勾选核查！`;
+      verdictEl.textContent = `已统一 ${active.size} 项条件，模拟分差从 +15.0 分变为 ${fmtDelta(diff)}。`;
     } else if (diff < -0.05) {
-      verdictEl.textContent = `榜单反转！统一 ${active.size} 项条件后，模型 X 反而落后基线 Y ${Math.abs(diff).toFixed(1)} 分！`;
+      verdictEl.textContent = `模拟统一 ${active.size} 项条件后，模型 X 低于基线 Y ${Math.abs(diff).toFixed(1)} 分。`;
     } else {
-      verdictEl.textContent = `已剔除 ${active.size} 项偏差：两款模型打成平手（0.0 分差）。`;
+      verdictEl.textContent = `已统一 ${active.size} 项条件，两个模型的模拟分差为 0.0 分。`;
     }
   }
 

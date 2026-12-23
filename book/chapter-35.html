@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 35 章　现代知识蒸馏：从 R1 蒸馏到 On-Policy Distillation · 从 GPT-2 到前沿 LLM</title>
+<title>第 35 章　知识蒸馏：从 R1 蒸馏到 On-Policy Distillation · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   #c35-tree-wrap {
@@ -99,9 +99,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 07 篇 · 第 35 章</div>
-    <h1>现代知识蒸馏：从 R1 蒸馏到 On-Policy Distillation</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么用 R1 蒸馏出来的 32B 模型，比拿 32B 直接做纯 RL 强出 25 分？还有比这更好的方法吗？</p>
-    <p class="ch-intro">DeepSeek-R1 论文里有一个震撼整个行业的数字：Qwen2.5-32B 从零跑纯 Reinforcement Learning (RL) 在 AIME 2024 只拿到 <strong>47.0</strong>，而直接拿 R1 生成的推理轨迹做 Supervised Fine-Tuning (SFT) 蒸馏，分数一口气飙到 <strong>72.6</strong>！但仅仅一年后，更强大的 <strong>On-Policy Distillation (OPD)</strong> 与多教师融合 <strong>MOPD</strong> 正在接棒——不仅把“小模型学大模型”推向新高度，还成了旗舰大模型融合多领域能力的终极收口。</p>
+    <h1>知识蒸馏：从 R1 蒸馏到 On-Policy Distillation</h1>
+    <p class="lead-q"><strong>核心问题：</strong>同样是 32B 模型，为什么从 R1 蒸馏和直接进行强化学习会得到不同的结果？</p>
+    <p class="ch-intro">DeepSeek-R1 报告了一组 32B 模型的对照实验。在 AIME 2024 上，直接进行强化学习的模型得分为 47.0，使用 R1 推理轨迹蒸馏的模型为 72.6。本章分析两种训练方式的监督信号与成本，再讨论如何在学生自己生成的前缀上进行在线蒸馏（OPD），以及怎样结合多位教师的反馈。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 32–34 章</b></span>
@@ -110,8 +110,8 @@
     </div>
   </div>
 
-  <h2 id="s1"><span class="sec-tag">35.1</span>Offline Distillation（离线轨迹蒸馏）的威力与成本</h2>
-  <p>在 DeepSeek-R1（2025-01）之前，很多人以为“必须给小模型自己跑大规模 RLVR 才能学会深度思考”。DeepSeek 团队直接做了一组教科书级的对照实验：在同一个 <strong>Qwen2.5-32B</strong> 底座上，一边投入大规模纯 RL（<code>Qwen2.5-32B-Zero</code>），另一边什么 RL 都不做，只用 DeepSeek-R1 采集的约 <strong>800K</strong> 条轨迹做标准 SFT 离线蒸馏（<code>DeepSeek-R1-Distill-Qwen-32B</code>）。结果差距悬殊：</p>
+  <h2 id="s1"><span class="sec-tag">35.1</span>离线轨迹蒸馏的效果与成本</h2>
+  <p>DeepSeek 团队从同一个 Qwen2.5-32B 基座出发，采用两种训练方法。Qwen2.5-32B-Zero 直接进行强化学习，DeepSeek-R1-Distill-Qwen-32B 则使用从 R1 收集的约 800K 条轨迹进行监督微调。下表比较两组结果。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -154,7 +154,7 @@
     </table>
   </div>
 
-  <p>AIME 2024 单次 <code>pass@1</code> 整整拉开 <strong>+25.6 分</strong>，LiveCodeBench 拉开 <strong>+17.0 分</strong>。把同一份 800K 数据依次灌进 1.5B 到 70B 的 Qwen 与 Llama 家族，哪怕只有 1.5B 或 7B 的轻量级模型，也能在竞赛数学上反超此前的非思考旗舰模型：</p>
+  <p>在这组实验中，蒸馏模型的 AIME 2024 pass@1 高出 25.6 个百分点，LiveCodeBench 高出 17.0 分。团队还将这批数据用于 1.5B 到 70B 的多种 Qwen 和 Llama 模型。以下结果可以用于比较学生规模对蒸馏效果的影响。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -246,50 +246,50 @@
     </table>
   </div>
 
-  <p>为什么离线蒸馏能完胜同尺寸纯 RL？根源在于<strong>探索（Exploration）与模仿（Imitation）的难度不对称</strong>。用 GRPO 做纯 RLVR 时，整条组内必须至少撞出 1 条答对的轨迹才能产生非零梯度。面对一道需要构造辅助引理的 AIME 压轴题，32B 模型在黑暗里乱撞上百次都摸不到正确路径；而超大教师模型（基于 DeepSeek-V3-Base）已经凭借更深的世界知识和前期大规模 RL 把推理模板、回溯句式和解题捷径全都挖出来了。学生“照着满分答案学走路”，自然比“在荒野里自己发明微积分”快几个数量级。</p>
+  <p>理解这组差异，可以比较<strong>探索与模仿</strong>所需的条件。使用二元奖励的 GRPO 时，同组回答若全部错误，就无法从相对奖励中得到非零优势。对需要构造辅助引理的竞赛题，较小的模型可能很难在有限采样次数内找到正确路径。离线蒸馏则可以直接提供教师已经验证过的解法，让学生学习中间步骤。</p>
 
-  <p>而且离线蒸馏并非终点——它可以和 RL 叠加。<strong>Magistral</strong>（2025-06）验证了先拿开源推理轨迹做 SFT 蒸馏、再叠加在线 RL 的威力：离线蒸馏先给出极高起点，随后的 RL 进一步修补差距，甚至在多个基准上追平或略超 DeepSeek-R1。</p>
+  <p>离线蒸馏也可以和在线 RL 结合。Magistral（2025 年 6 月）先用公开推理轨迹做 SFT，再用在线 RL 训练。图中对比了两个阶段的增量和 DeepSeek-R1 的结果。在部分基准上，完成 RL 后的得分接近或略高于 DeepSeek-R1。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/Magistral/2025-06-12.%20Magistral/source/images/oss_sft_rl_evals.png" alt="Magistral Medium 在开源推理轨迹 SFT 后再叠加 RL 与 DeepSeek-R1 的 pass@1 对比" loading="lazy">
     <figcaption>图 35-1　先做离线轨迹 SFT 蒸馏（深橙），再叠加在线 RL（浅橙增量），与 DeepSeek-R1（蓝色）的 <code>pass@1</code> 对比：AIME-24 由 73.7% 升至 79.7%（R1 为 79.8%），AIME-25 由 59.2% 升至 71.5%（R1 为 70.0%），MATH 达 97.3%，GPQA Diamond 72.9%，LiveCodeBench v5 66.0%。来源：Magistral (2025)。</figcaption>
   </figure>
 
-  <p><strong>别忘了把隐藏账单算清（具体数值算例）：</strong>翻开 DeepSeek-R1 论文附录的精确统计，这份所谓“800K”数据实际包含 <strong><code>804,745</code> 条样本</strong>（平均长度 <strong><code>5,355.3</code> Token</strong>）：其中约 600K 为推理轨迹（Math <code>395,285</code>、Code <code>211,129</code>、STEM <code>10,124</code>、Logic <code>10,395</code>，平均约 <code>6,500</code> Token），约 200K 为非推理通用数据（General <code>177,812</code>，平均 <code>1,419.8</code> Token）。我们对比显性成本与隐性成本：</p>
+  <p>DeepSeek-R1 附录中，约 800K 条数据实际为 804,745 条，平均长度为 5,355.3 个 Token。推理数据包括数学 395,285 条、代码 211,129 条、STEM 10,124 条和逻辑 10,395 条，平均约 6,500 个 Token。另有 177,812 条通用数据，平均为 1,419.8 个 Token。估算成本时需要分别计算学生训练与教师采样。</p>
   <ul>
-    <li><strong>学生 SFT 显性算力：</strong>总训练 Token 约 <code>804,745 × 5,355.3 ≈ 4.31B</code>。按经典 <var>C</var> ≈ 6<var>ND</var> 估算，训练 32B 学生 1 个 Epoch 仅需 <code>6 × 32×10<sup>9</sup> × 4.31×10<sup>9</sup> ≈ 8.3 × 10<sup>20</sup> FLOPs</code>，几十张 H100 几天即可跑完。</li>
-    <li><strong>教师侧隐性采样账单：</strong>那约 <code>600K</code> 条高质量推理轨迹是通过 <strong>Rejection Sampling（拒绝采样）</strong> 筛出来的。若教师在难题上的平均通过率为 <code>20%</code>，要凑齐 <code>600K</code> 条正解就得采样约 <strong><code>3M</code> 条轨迹</strong>，按平均 <code>6,500</code> Token 计算，合计 <strong><code>19.5B</code> 生成 Token</strong>——而且全部是超大模型在低算术强度下逐字吐出的 Memory-Bound Decode，还没算上此前训出这位教师本身的 RL 总成本！</li>
+    <li><strong>学生训练。</strong>总数据量约为 804,745 × 5,355.3 ≈ 4.31B Token。按 C ≈ 6ND 估算，32B 学生训练一个 Epoch 需要约 6 × 32×10⁹ × 4.31×10⁹ ≈ 8.3 × 10²⁰ FLOPs。</li>
+    <li><strong>教师采样。</strong>若用拒绝采样筛选约 600K 条推理轨迹，假设平均通过率为 20%，就需要生成约 3M 条候选。按平均每条 6,500 个 Token 计算，共需生成约 19.5B Token。教师逐步 Decode 的成本与学生并行 SFT 的成本不同，此外还有训练教师本身所需的资源。</li>
   </ul>
 
   <div class="callout warn">
-    <div class="callout-title">天花板警示 · 离线蒸馏丢掉了什么？</div>
-    离线 SFT 只存下了教师采出的<strong>单个离散 Token（One-Hot Hard Label）</strong>，而扔掉了整个词表上丰富的“暗知识”（哪些备选词差点被选中、哪些词是绝对禁区）。更致命的是，它只覆盖了<strong>教师走过的状态</strong>，学生因此天然存在两个天花板：原则上很难超越静态轨迹本身，而且一旦自己在考场上写错一步，就会坠入完全陌生的盲区。
+    <div class="callout-title">离线蒸馏保留了哪些信息？</div>
+    若只保存教师生成的文本，学生在每个位置只能得到一个离散目标（One-Hot Hard Label），无法直接看到其他候选的概率。训练中出现的前缀也都来自教师。当学生在推理时生成不同的前缀，数据中可能没有相应的后续示范。
   </div>
 
-  <h2 id="s2"><span class="sec-tag">35.2</span>Exposure Bias（暴露偏差）：离线模仿的致命伤</h2>
-  <p>把离线 SFT 的训练目标写出来，你会一眼看穿它的结构性缺陷：</p>
+  <h2 id="s2"><span class="sec-tag">35.2</span>离线蒸馏中的暴露偏差（Exposure Bias）</h2>
+  <p>先看离线 SFT 在每个时间步使用的条件前缀。</p>
 
   <div class="eq">
     <var>ℒ</var><sub>SFT</sub>(<var>θ</var>) = −𝔼<sub>(<var>x</var>, <var>y</var><sup>*</sup>) ~ 𝒟<sub>teacher</sub></sub>
     [ ∑<sub>t=1</sub><sup>|<var>y</var><sup>*</sup>|</sup> log <var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var><sup>*</sup> | <var>x</var>, <span class="hl-a"><var>y</var><sub>&lt;t</sub><sup>*</sup></span>) ]
-    <span class="eq-note">（训练时，前缀永远来自完美的教师轨迹 <var>y</var><sub>&lt;t</sub><sup>*</sup>）</span>
+    <span class="eq-note">（训练时，前缀来自教师轨迹 <var>y</var><sub>&lt;t</sub><sup>*</sup>）</span>
   </div>
 
-  <p>这叫 <strong>Teacher Forcing（教师强制）</strong>：训练时学生永远站在教师铺好的金光大道上预测下一个 Token。到了真正推理（Test-Time）时，条件前缀却变成了学生自己刚刚吐出来的 <span class="hl-w"><var>ŷ</var><sub>&lt;t</sub> ~ <var>π<sub>θ</sub></var></span>。这就好比练车时永远由教练把车稳稳开到路口中央，你只负责踩一脚油门；到了考场你自己把方向盘打偏半圈冲进草坪，大脑瞬间一片空白——因为你的训练集里<strong>从未出现过“车在草坪上该怎么倒回车道”的样本</strong>。</p>
+  <p>第 01 章介绍的 Teacher Forcing 使用样本中的真实前缀。对离线蒸馏来说，这个前缀来自教师。推理时，学生以自己生成的 <span class="hl-w"><var>ŷ</var><sub>&lt;t</sub> ~ <var>π<sub>θ</sub></var></span> 为条件继续预测。若学生在推导方程时写错了一个符号，训练数据中的正确推导未必能示范如何从这个错误状态恢复。</p>
 
-  <p>这种训练/推理前缀分布不一致的现象就是 <strong>Exposure Bias（暴露偏差）</strong>。在模仿学习理论中，若模型每一步偏离最优动作的概率为 <var>ε</var>，在长度为 <var>T</var> 的序列上，单步误差在训练分布下只是线性累积 <var>O</var>(<var>εT</var>)；但在分布偏移下，一旦第 <var>k</var> 步踩坑，后续 <var>T − k</var> 步全部落入未见状态，最坏总误差会膨胀为二次项 <strong><var>O</var>(<var>εT</var><sup>2</sup>)</strong>。对于动辄 8,000 到 32,000 Token 的长思维链，这几乎注定了离线蒸馏模型“只要前面写错一个负号，后面就会一本正经地越推越远”。</p>
+  <p>这种前缀分布的差异称为<strong>Exposure Bias（暴露偏差）</strong>。在模仿学习的简化分析中，若每步的错误概率为 ε，沿训练分布计算的累积误差为 O(εT)。如果第 k 步出错会影响后续 T−k 步，最坏情况下误差上界可达 O(εT²)。这个上界说明长序列中的错误可能累积，实际影响还取决于模型纠正前序错误的能力。</p>
 
-  <p>把三种主流后训练范式的<strong>监督信号带宽</strong>摆在一起，差异更加直观：</p>
+  <p>下面按前缀来源和反馈粒度比较三种方法。</p>
   <ul>
-    <li><strong>RLVR（结果奖励）：</strong>在学生自己的轨迹上监督（零 Exposure Bias），但整条 8,000 Token 轨迹只在结尾拿到 <strong>1 bit</strong>（对/错）的极稀疏信号，归因困难；</li>
-    <li><strong>Offline SFT（离线蒸馏）：</strong>每个 Token 都有监督（稠密），但仅给出 <strong>1 个 One-Hot 样本</strong>，且全部落在<strong>教师前缀</strong>上（严重 Exposure Bias）；</li>
-    <li><strong>On-Policy Distillation (OPD)：</strong>在<strong>学生自己的前缀</strong>上，由教师在每个 Token 位置给出完整的 <strong>Soft Logits / 概率差</strong>（既稠密、又高带宽、且零 Exposure Bias）！</li>
+    <li><strong>RLVR</strong>在学生采样的轨迹上检查结果。若只按对错评分，一条 8,000 Token 的回答也只有一个二元结果奖励。</li>
+    <li><strong>离线 SFT</strong>在教师前缀上对各位置进行监督，每个位置只有一个示范 Token。</li>
+    <li><strong>On-Policy Distillation（OPD）</strong>使用学生生成的前缀，教师在各位置提供候选分布或对数概率信息。</li>
   </ul>
 
-  <h2 id="s3"><span class="sec-tag">35.3</span>On-Policy Distillation (OPD)：在学生自己踩坑的地方纠错</h2>
-  <p><strong>On-Policy Distillation (OPD)</strong>（源自 Generalized Knowledge Distillation, GKD 2023，并在 2025–2026 年的 Qwen3、MiMo-V2-Flash 与 GLM-5 中全面工业化）做了一个看似微小却颠覆全局的反转：<strong>不再让教师写题、学生抄，而是让学生自己先写（Rollout），再把学生写到一半的“草稿纸”交给教师逐字批改！</strong></p>
+  <h2 id="s3"><span class="sec-tag">35.3</span>在学生生成的前缀上进行 On-Policy Distillation</h2>
+  <p>Generalized Knowledge Distillation（GKD，2023）等工作研究了学生自行采样的蒸馏方法。Qwen3、MiMo-V2-Flash 与 GLM-5 都采用了相关设计。学生先生成一段轨迹（Rollout），再让教师根据这条轨迹的每个前缀评估下一步的分布。</p>
 
-  <p>注意这里有一个巨大的工程红利：批改学生的完整草稿 <var>ŷ</var> = (<var>ŷ</var><sub>1</sub>, …, <var>ŷ<sub>T</sub></var>)，教师<strong>不需要做慢吞吞的自回归 Decode</strong>，只需要做<strong>一次高度并行的 Prefill 前向传播</strong>，就能一次性算出所有位置 <var>t</var> = 1…<var>T</var> 上的教师分布 <var>π<sub>T</sub></var>(· | <var>x</var>, <var>ŷ</var><sub>&lt;t</sub>)！随后优化学生分布与教师分布之间的 <strong>Reverse KL 散度</strong>：</p>
+  <p>学生完成序列 ŷ = (ŷ₁, …, ŷₜ) 后，教师可以利用因果掩码，通过一次并行前向传播计算所有位置的条件分布 π<sub>T</sub>(· | x, ŷ<sub>&lt;t</sub>)，无需逐个 Token 生成同一段文本。接下来可以最小化学生与教师分布之间的 Reverse KL。</p>
 
   <div class="eq">
     <var>ℒ</var><sub>rev-KL</sub>(<var>θ</var>) = 𝔼<sub><var>x</var>~𝒟, <var>y<sub>t</sub></var>~<var>π<sub>θ</sub></var>(·|<var>x</var>,<var>y</var><sub>&lt;t</sub>)</sub>
@@ -297,7 +297,7 @@
     <span class="eq-note">（最小化 Reverse KL 等价于最大化教师相对学生的对数概率比）</span>
   </div>
 
-  <p>对上式求梯度，就能得到 MiMo-V2-Flash 与 GLM-5 共同采用的核心等式——<strong>OPD 与策略梯度 RL 完全统一</strong>，只需把原本稀缺的整句 Advantage 替换成逐 Token 的对数概率差（<code>sg[·]</code> 表示 Stop-Gradient / <code>.detach()</code>）：</p>
+  <p>在 MiMo-V2-Flash 和 GLM-5 采用的形式中，OPD 可以写成策略梯度目标。原来的序列级优势由逐 Token 的对数概率差替代，sg[·] 表示 Stop-Gradient，对应 PyTorch 的 <code>.detach()</code>。</p>
 
   <div class="eq">
     ∇<sub><var>θ</var></sub><var>ℒ</var><sub>rev-KL</sub>(<var>θ</var>) = −𝔼 [ <span class="hl-a"><var>Â<sub>t</sub></var></span> · ∇<sub><var>θ</var></sub> log <var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>) ],
@@ -305,18 +305,18 @@
     <var>Â<sub>t</sub></var> = sg [ log <span class="frac"><span><var>π<sub>T</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span> ]
   </div>
 
-  <p><strong>为什么前沿大厂普遍偏爱 Reverse KL 而不是 Forward KL？</strong>当小模型容量有限、而教师在某一步存在多种正确解法（多峰分布）时，<strong>Forward KL</strong> <var>D</var><sub>KL</sub>(<var>π<sub>T</sub></var> ‖ <var>π<sub>θ</sub></var>) 是 <strong>Mode-Covering（均值覆盖）</strong>：只要教师在两个峰上都有概率，学生就必须把概率摊开去覆盖两处，容量不够时反而把质量洒在两个峰之间的“无意义荒地”上，诱发幻觉。而 <strong>Reverse KL</strong> <var>D</var><sub>KL</sub>(<var>π<sub>θ</sub></var> ‖ <var>π<sub>T</sub></var>) 是 <strong>Mode-Seeking（峰值聚焦）</strong>：一旦学生在教师概率接近 0 的垃圾区域放了一点概率，<var>π<sub>θ</sub></var> / <var>π<sub>T</sub></var> 就会爆表，迫使学生干脆利落地集中精力抓牢教师最认可的一两条高质量路径。</p>
+  <p>教师在同一步可能认可多种解法。Forward KL D<sub>KL</sub>(π<sub>T</sub> ‖ π<sub>θ</sub>) 以教师分布加权，鼓励学生覆盖教师认为合理的多种候选（Mode-Covering）。Reverse KL D<sub>KL</sub>(π<sub>θ</sub> ‖ π<sub>T</sub>) 以学生分布加权，对学生概率高而教师概率低的候选惩罚较大，容量有限时可能更集中在少数高概率解法上（Mode-Seeking）。</p>
 
-  <p><strong>具体数值算例：</strong>解方程 <code>3(x − 4) + 2 = 17</code>，学生在 Step 3 把 <code>−12 + 2</code> 误算成了 <code>3x + 10 = 17</code>。此时进入 Step 4，在 4 个简化候选 Token 上比较教师与学生概率：<code>“等等，符号写反了”</code>（<var>π<sub>T</sub></var>=0.72, <var>π<sub>θ</sub></var>=0.08 → <var>Â</var> = ln(0.72/0.08) = <strong><code>+2.20</code></strong>）、<code>“检查：-12+2=-10”</code>（0.20 vs 0.07 → <strong><code>+1.05</code></strong>）、<code>“移项：3x = 7”</code>（0.06 vs 0.75 → <strong><code>−2.53</code></strong>）、<code>“直接得 x = 9”</code>（0.02 vs 0.10 → <strong><code>−1.61</code></strong>）。哪怕学生已经走偏，教师瞬间给出强烈的正向纠偏奖励与负向惩罚，把学生拉回正轨。在下方交互图里亲手试试！</p>
+  <p>例如，求解 <code>3(x − 4) + 2 = 17</code> 时，学生在第 3 步将 −12 + 2 误算为 +10。第 4 步，教师和学生对“符号写反了”的概率分别为 0.72 和 0.08，优势为 ln(0.72/0.08) ≈ +2.20。对“检查 −12 + 2 = −10”，两者为 0.20 和 0.07，优势约为 +1.05。沿错误前缀继续推导“3x = 7”的优势约为 −2.53（0.06 与 0.75），直接给出“x = 9”的优势约为 −1.61（0.02 与 0.10）。教师因此可以在错误已经出现的位置提供修正信号。</p>
 
   <section class="widget" id="c35-demo1">
     <div class="widget-kicker">交互实验室 · 35.1</div>
     <h3>Offline vs On-Policy 蒸馏对比图</h3>
-    <p class="widget-desc">这是一棵解方程 <code>3(x − 4) + 2 = 17</code> 的 6 步推导树。点击<strong>注入学生失误</strong>把 Step 3 写偏成 <code>3x + 10 = 17</code>，再在 <strong>Offline SFT</strong> 与 <strong>OPD</strong> 之间切换，并点击任意节点查看该步的 Soft Logits 概率分布与 <strong>Reverse KL / Forward KL</strong> 的真实单步梯度更新效果。</p>
+    <p class="widget-desc">图中用六步解方程 <code>3(x − 4) + 2 = 17</code>。点击“模拟符号错误”，把第 3 步改为 3x + 10 = 17，再切换 Offline SFT 与 OPD。点击任一节点，比较两种训练方式在该前缀上的监督信号。</p>
     <div class="widget-controls">
       <button type="button" class="btn-w is-active" id="c35-btn-off">Offline SFT 蒸馏</button>
       <button type="button" class="btn-w" id="c35-btn-opd">On-Policy Distillation (OPD)</button>
-      <button type="button" class="btn-w is-warm" id="c35-btn-err">注入学生失误 (写偏前缀!)</button>
+      <button type="button" class="btn-w is-warm" id="c35-btn-err">模拟符号错误（第 3 步）</button>
       <button type="button" class="btn-w is-active c35-dim" id="c35-btn-rkl">Reverse KL (Mode-Seeking)</button>
       <button type="button" class="btn-w c35-dim" id="c35-btn-fkl">Forward KL (Mode-Covering)</button>
     </div>
@@ -345,7 +345,7 @@
     <p class="widget-note" id="c35-note"></p>
   </section>
 
-  <p>工业界最先尝到甜头的典型案例是 <strong>Qwen3 Strong-to-Weak Distillation</strong>（2025-05）：为了不必给 5 个稠密轻量模型（0.6B、1.7B、4B、8B、14B）和 1 个轻量 MoE（Qwen3-30B-A3B）逐一重跑昂贵的四阶段流程，Qwen3 先做 <strong>Off-policy 蒸馏</strong>（合并教师在 <code>/think</code> 与 <code>/no_think</code> 两种模式下的输出，帮小模型学会切换与基础推理），紧接着做 <strong>On-policy 蒸馏</strong>（让学生自己采样，对齐 Qwen3-32B 或 Qwen3-235B-A22B 教师的 Logits 最小化 KL）。结果不仅 <code>Pass@1</code> 与 <code>Pass@64</code> 双双超越独立四阶段训练，所耗 GPU 小时更是骤降到 <strong>原来的 <code>1/10</code></strong>！</p>
+  <p>Qwen3 的 Strong-to-Weak Distillation 覆盖 0.6B、1.7B、4B、8B、14B 的 Dense 模型和 Qwen3-30B-A3B。第一阶段用教师在 /think 与 /no_think 模式下的回答做离线蒸馏，第二阶段由学生采样，再与 Qwen3-32B 或 Qwen3-235B-A22B 的教师分布做 KL 对齐。在报告的对照实验中，pass@1 与 pass@64 均高于独立的四阶段训练，GPU 小时数约为后者的 1/10。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · On-Policy Distillation 核心循环（含可选 ORM 奖励）</span><button type="button" class="code-copy">复制</button></div>
@@ -373,9 +373,9 @@
   </div>
 
   <h2 id="s4"><span class="sec-tag">35.4</span>多教师能力融合：MOPD 与跨阶段蒸馏</h2>
-  <p>到 2026 年，On-Policy Distillation 的角色甚至从“大压小”升级成了<strong>“多合一”</strong>——解决旗舰大模型后训练里最让人头疼的<strong>跷跷板效应（See-saw Effect）</strong>。当团队先后对同一个模型跑数学 RL、代码 RL、Agent RL 和人类偏好 RL 时，后面阶段总在悄悄冲淡前面学到的本领；如果各自训完再做参数平均（Model Merging），又往往导致所有能力一起平庸折中。</p>
+  <p>在线蒸馏还可以用于整合多个领域的训练结果。若依次进行数学、代码、Agent 和偏好强化学习，后续训练有时会降低早期任务的表现。直接平均各领域的权重也可能损失部分能力。多教师蒸馏让同一个学生根据任务类型接受不同教师的监督。</p>
 
-  <p><strong>1. MiMo-V2-Flash 与 MOPD（2026-01，309B 总参数 / 15B 激活参数 MoE）：</strong>提出 <strong>Multi-Teacher On-Policy Distillation (MOPD)</strong> 三阶段范式：先做通用 SFT，再把各个领域拆开、用独立 RL/SFT 分别把数学、代码、SWE、工具调用、安全等<strong>专精教师</strong>训到极致；最后由一个统一学生自己采样，按 Prompt 所属领域动态路由到对应的专精教师 <var>π</var><sub>domain<sub>x</sub></sub> 进行逐 Token Reverse KL 蒸馏，并可叠加结果奖励（Outcome Reward Model, ORM）：</p>
+  <p><strong>1. MiMo-V2-Flash 与 MOPD。</strong>MiMo-V2-Flash（309B 总参数、15B 激活参数）采用 Multi-Teacher On-Policy Distillation。先做通用 SFT，再通过独立的 RL 或 SFT 分别训练数学、代码、软件工程、工具调用与安全等领域的教师。最后由学生生成轨迹，根据 Prompt 所属领域选择相应教师，逐 Token 优化 Reverse KL，也可以加入结果奖励（ORM）。</p>
 
   <div class="eq">
     <var>Â</var><sub>MOPD,t</sub> = sg [ log <span class="frac"><span><var>π</var><sub>domain<sub>x</sub></sub>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span> ]
@@ -383,7 +383,7 @@
     <span class="eq-note">（配合 IcePop 双边重要性截断 <var>w<sub>t</sub></var> ∈ [<var>ε</var><sub>low</sub>, <var>ε</var><sub>high</sub>]，超出直接置 0）</span>
   </div>
 
-  <p>实测效果令人惊艳——单一学生几乎全盘接住了所有最强专精教师的峰值，甚至在多个基准上反超最强的单一教师（但也诚实暴露了纯 SFT 教师在长程搜索上的短板）：</p>
+  <p>下表比较统一学生与各领域得分最高的教师。学生在多项基准上得分接近或超过对应教师，但在长程搜索任务上的表现也显示出使用纯 SFT 教师的局限。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -457,9 +457,9 @@
     </table>
   </div>
 
-  <p><strong>2. MiMo-V2.6 与 MOPD2（2026-10，Pro 1.02T/42B · Flash 310B/15B）：</strong>上表最后一行 <code>BrowseComp</code> 揭示了一个微妙现象：用合成示范 SFT 出来的教师在多轮长程任务里，如果任由学生自己连跑几十步不断偏离，学生会闯进 SFT 教师<strong>自己都没见过的历史状态</strong>，此时教师给出的打分反而失真。为此，MiMo-V2.6 在大规模异步混合 RL（单步 <code>1,568</code> 条 Prompt、<code>G=16</code>、<code>2.7B–3.7B</code> Token/step，上下文最长 1M；Pro 与 Flash 的 RL 后训练投入约 <code>$2.6M</code> 与 <code>$0.9M</code>）之后，推出了 <strong>Multi-Prefix Multi-Teacher On-Policy Distillation (MOPD2)</strong>。</p>
+  <p><strong>2. MiMo-V2.6 与 MOPD2。</strong>BrowseComp 的结果提示，在多轮任务中，学生生成的历史可能偏离 SFT 教师熟悉的分布，降低反馈的可靠性。MiMo-V2.6（Pro 1.02T/42B，Flash 310B/15B）在异步混合 RL 后加入 Multi-Prefix Multi-Teacher On-Policy Distillation（MOPD2）。报告的 RL 配置每步使用 1,568 条 Prompt、G = 16，约 2.7B–3.7B Token，上下文最长为 1M。Pro 和 Flash 的 RL 后训练成本分别约为 260 万和 90 万美元。</p>
 
-  <p>MOPD2 在保留 <strong>Standard MOPD</strong>（由 RL 教师监督完整学生 Rollout）的同时，新增了 <strong>Prefix-Conditioned OPD</strong>：给定一条含 <var>k</var> 个助手回合的源轨迹（来自教师 Rollout 的 <strong>Teacher-Prefix OPD</strong>，或来自高质量 SFT 数据的 <strong>SFT-Prefix OPD</strong>），将其切分为 <var>k</var> 个完整历史前缀 <var>h</var><sub>1</sub>, …, <var>h<sub>k</sub></var>。学生<strong>不重跑前面所有交互</strong>，而是从每个固定前缀出发<strong>只自主采样当前这一轮</strong> <var>y<sub>i</sub></var>，再由对应领域教师逐 Token 批改。这样既把前缀漂移锁死在教师熟悉的范围内（特别适合长程游戏开发、科研、具身智能等难验证开放域），又保留了学生自主续写、拒绝死抄固定答案的 On-Policy 优势。</p>
+  <p>MOPD2 保留由 RL 教师监督完整学生轨迹的 Standard MOPD，并加入<strong>Prefix-Conditioned OPD</strong>。对包含 k 个助手回合的源轨迹，提取各回合前的历史 h₁, …, hₖ。历史可以来自教师生成结果或已有 SFT 数据。学生从给定前缀出发，只自主生成当前一轮，教师再逐 Token 提供监督。这能减少多轮偏差的累积，同时保留学生在当前轮自行探索的机会。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 840 264" role="img" aria-label="MOPD 与 MOPD2 多教师在线蒸馏架构图">
@@ -507,7 +507,7 @@
 
       <!-- Unified Student -->
       <rect x="130" y="214" width="580" height="36" rx="7" fill="#162425"/>
-      <text x="420" y="237" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">单一全能学生模型 π_θ（融合多领域峰值，并可送回新一轮 RL 协同进化）</text>
+      <text x="420" y="237" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">统一学生模型 π_θ 接收多领域反馈，可继续参与下一轮 RL</text>
 
       <!-- Feedback loop arrow -->
       <path d="M710 232 L822 232 L822 68 L810 68" fill="none" stroke="#526365" stroke-width="1.3" stroke-dasharray="4 3"/>
@@ -517,15 +517,15 @@
     <figcaption>图 35-2　MiMo-V2-Flash 的 MOPD 与 MiMo-V2.6 的 MOPD2 架构对比：前者以全轨迹 On-Policy 蒸馏融合多领域 RL 教师，后者进一步加入前缀条件化单轮采样以覆盖难验证开放域。 <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/post-training.pdf" target="_blank" rel="noopener">MOPD 流程 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/post-train-compare-AIME25.pdf" target="_blank" rel="noopener">AIME25 对比 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/mimo_mopd.pdf" target="_blank" rel="noopener">MOPD2 原图 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/mixrl_dispatch.pdf" target="_blank" rel="noopener">mixRL 调度 PDF ↗</a></figcaption>
   </figure>
 
-  <p><strong>3. GLM-5 跨阶段在线蒸馏（On-Policy Cross-Stage Distillation，2026-02）：</strong>在 SFT → Reasoning RL → Agentic RL → General RL 的流水线末端，GLM-5 把此前各阶段的最终 Checkpoint 留作教师，采样各自对应的 RL Prompt 按比例混合，执行最后一步在线蒸馏，迅速找回被后续阶段轻微冲淡的能力（详见其 <a href="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/overall_pipeline.pdf" target="_blank" rel="noopener">总体后训练流程 PDF ↗</a>）。一个非常干脆的工程优化是：由于每个 Token 的 Advantage 直接由 <code>sg[log(π_teacher / π_θ)]</code> 给出，不再需要像 GRPO 那样对同一题采 16 或 32 条来算组内均值和标准差，GLM-5 直接把 <strong><code>group_size</code> 设为 1</strong>、<code>batch_size</code> 拉到 <strong>1,024</strong>，吞吐成倍放大！</p>
+  <p><strong>3. GLM-5 的跨阶段在线蒸馏。</strong>在 SFT、Reasoning RL、Agentic RL 和 General RL 之后，GLM-5 将各阶段的最终 Checkpoint 作为教师，按比例混合对应任务的 Prompt，再进行在线蒸馏，以恢复后续训练中有所下降的能力（见<a href="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/overall_pipeline.pdf" target="_blank" rel="noopener">总体后训练流程 PDF ↗</a>）。每个 Token 的优势可由 <code>sg[log(π_teacher / π_θ)]</code> 给出，无需像 GRPO 那样通过多条回答估计组内均值与标准差。因此，GLM-5 将 group_size 设为 1，batch_size 设为 1,024。</p>
 
   <div class="callout paper">
-    <div class="callout-title">论文洞察 · 为什么“青出于蓝”在 MOPD 中屡见不鲜？</div>
-    传统观念认为学生永远不可能超过教师，但 MiMo-V2-Flash 在 AIME 2025（<code>94.1</code> vs <code>93.9</code>）、HMMT（<code>84.4</code> vs <code>82.6</code>）与 LiveCodeBench（<code>83.2</code> vs <code>82.6</code>）上都出现了学生反超最强单一教师的现象。原因在于<strong>跨领域正向迁移（Cross-Domain Positive Transfer）</strong>：数学 RL 教师擅长搜索与构造，代码 RL 教师擅长严谨边界检查，Agent 教师擅长长程规划；当它们通过稠密 Logits 共同塑形同一个学生权重时，不同领域的推理习惯产生了协同增益。
+    <div class="callout-title">学生在部分评测上为何可能超过单个教师？</div>
+    MiMo-V2-Flash 在 AIME 2025（94.1 对 93.9）、HMMT（84.4 对 82.6）和 LiveCodeBench（83.2 对 82.6）上的报告得分高于相应的单个教师。跨领域正向迁移是一种可能的解释。例如，数学任务学习到的构造方法、代码任务中的边界检查和 Agent 任务中的长程规划可以共同影响学生的回答。仅凭这些分差还不能确定各因素的贡献。
   </div>
 
-  <h2 id="s5"><span class="sec-tag">35.5</span>第 07 篇总结：推理模型训练与预算决策框架</h2>
-  <p>走到这里，我们完成了整个第 07 篇《推理模型、长思维链与强化学习前沿》（第 32–35 章）。面对不同算力、团队规模与产品场景，下面这张决策表可以帮助你快速选定最划算的技术组合：</p>
+  <h2 id="s5"><span class="sec-tag">35.5</span>第 07 篇小结与推理预算选择</h2>
+  <p>第 31–35 章从推理时计算讲到强化学习、异步调度和蒸馏。下表按可用的反馈、教师资源和计算预算，比较几种训练与推理方案。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -581,25 +581,25 @@
     </table>
   </div>
 
-  <p>在实际立项前，建议按这三步做一次快速体检：<strong>① 算清梯度与奖励</strong>——若选 RLVR，用第 33 章的 Token-level Loss / Clip-Higher / CISPO 排除长度偏差与 Entropy 塌缩；<strong>② 分配两种 Compute</strong>——确定难题应该花钱在 Training-Time（更大 Batch 异步 RL）还是 Test-Time（提高 <code>/think</code> 预算或 Reasoning Effort）；<strong>③ 选准蒸馏数据流</strong>——手里只有文本轨迹就先 Offline SFT 再补少量 RL；手里握有多个专精教师权重，OPD / MOPD 几乎总是性价比最高的终极形态。</p>
+  <p>选择方案时，可以先确定能获得哪类反馈。若使用 RLVR，检查第 33 章讨论的长度和探索偏差。接着比较增加训练采样量与提高推理预算的收益。最后根据教师资源选择蒸馏方式。只有文本轨迹时可以先做离线 SFT，再用少量 RL 适配任务。若能够运行教师模型，还可以评估 OPD 或 MOPD。</p>
 
-  <p>至此，纯文本的“大脑”已经足够锋利——它会思考、会回溯、会自我纠错，也能按需收放算力。下一篇（第 08 篇，从第 36 章《视觉与多模态融合》开始），我们将带它走出纯文本的“缸中之脑”，装上眼睛、工具与真实环境，迈向多模态与端到端 Agent 时代。</p>
+  <p>本篇主要讨论文本输入下的推理。面对屏幕截图、语音和需要执行工具的任务，模型还要处理不同类型的输入和环境反馈。第 08 篇从第 36 章的视觉编码开始，逐步介绍多模态模型、工具调用与 Agent。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>Offline Distillation 的爆发力与隐性账单：</strong>DeepSeek-R1 用约 800K（精确 <code>804,745</code>）条轨迹做纯 SFT，就把 Qwen2.5-32B 的 AIME 2024 从纯 RL 的 <code>47.0</code> 拉到 <code>72.6</code>；但背后隐藏着教师侧海量的拒绝采样 Decode 算力。</li>
-      <li><strong>Exposure Bias 制约离线模仿：</strong>Teacher Forcing 只覆盖教师走过的完美前缀，一旦学生在考场写偏，后续步全部坠入无监督盲区，误差呈 <var>O</var>(<var>εT</var><sup>2</sup>) 放大。</li>
+      <li><strong>离线蒸馏</strong>可以直接利用教师筛选的推理轨迹。DeepSeek-R1 提供了约 800K 条样本。估算成本时还需计入教师拒绝采样所需的 Decode 计算。</li>
+      <li><strong>暴露偏差</strong>来自训练与推理使用不同来源的前缀。学生在生成中出现错误时，后续状态可能缺少对应的教师示范。</li>
       <li><strong>OPD 反转流程并与 RL 统一：</strong>学生先自己 Rollout，教师仅做一次并行 Prefill 逐字打分，Reverse KL 的逐 Token Advantage 恰好是 <code>sg[log(π_T / π_θ)]</code>，兼具 Mode-Seeking 防幻觉与稠密纠偏优势（Qwen3 仅用 <code>1/10</code> GPU 小时即可超越四阶段独立训练）。</li>
-      <li><strong>MOPD / MOPD2 与跨阶段蒸馏：</strong>把独立训到极致的多个专精教师（及历史阶段锚点）融进单一全能学生，彻底打破跷跷板效应；GLM-5 借此将 <code>group_size</code> 降至 1；MiMo-V2.6 进一步用前缀条件化（MOPD2）解决 SFT 教师在长程开放域中的 OOD 漂移问题。</li>
+      <li><strong>多教师与跨阶段蒸馏</strong>按任务类型选择教师，或保留早期训练阶段的 Checkpoint 作为教师。MOPD2 还利用固定历史前缀，减少长轨迹偏离教师训练分布的程度。</li>
     </ul>
   </section>
 
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 在 On-Policy Distillation 中，教师模型比学生大得多，为什么在线请教师逐 Token 打分并不会像 Offline Rejection Sampling 那样被教师的 Decode 速度拖垮？</summary>
-      <div class="q-ans">因为 OPD 中自回归 Decode 由<strong>轻量级学生</strong>完成；学生吐出的完整序列 <var>ŷ</var> 交给教师时，所有 Token 已经全部就绪，教师只需执行<strong>一次高度并行的 Prefill 前向传播</strong>即可同时算出全部位置的 Logits。Prefill 是 Compute-Bound（算力受限），可以充分利用 GPU Tensor Core，而拒绝采样需要教师逐字 Decode（Memory-Bound，且失败样本全部作废），两者吞吐与有效利用率差出数量级。</div>
+      <summary>1. 在 On-Policy Distillation 中，教师模型通常比学生模型大得多。为什么教师逐 Token 在线打分时，受教师 Decode 速度的影响小于 Offline Rejection Sampling？</summary>
+      <div class="q-ans">学生已经生成了完整的候选序列，教师可以在一次带因果掩码的前向传播中并行计算所有位置的 Logits。相比教师自己逐 Token 生成多份候选，这一过程更容易利用矩阵乘法的并行性。实际耗时还取决于教师规模、序列长度和批大小。</div>
     </details>
     <details>
       <summary>2. 为什么 GLM-5 在最后的跨阶段在线蒸馏阶段可以把 GRPO 的 group_size 从 32 直接降到 1？</summary>
@@ -607,7 +607,7 @@
     </details>
     <details>
       <summary>3. 结合第 35.4 节，解释 MiMo-V2.6 的 MOPD2 为什么要把 k 轮长轨迹拆成 k 个固定前缀只让学生续写单轮，而不是直接像 Standard MOPD 那样让学生从头跑到尾？</summary>
-      <div class="q-ans">在长程开放域或难验证任务（如游戏开发、复杂网页搜索）中，教师往往是用合成示范做 SFT 训出来的，并没有在海量自主偏离轨迹上跑过 RL。如果让学生从头自主跑几十轮，轻微偏差不断累积，会把对话历史拖进 SFT 教师从未见过的 OOD 区域，教师此时给出的 Logits 反而不可靠。Prefix-Conditioned OPD 用教师或 SFT 提供的固定历史前缀 <var>h<sub>i</sub></var> 把起点“锚住”，只让学生在当前轮自主采样并接受纠错，既防 OOD 漂移，又避免退化成死抄固定回复的 Offline SFT。</div>
+      <div class="q-ans">多轮任务中，学生从头生成整条轨迹可能访问 SFT 教师很少见到的历史状态，降低教师反馈的可靠性。用教师或 SFT 数据中的前缀 hᵢ 固定当前轮的起点，再让学生自行生成这一轮，可以减少跨轮偏移，同时保留对学生实际输出的反馈。</div>
     </details>
   </div>
 
@@ -662,10 +662,10 @@
 
   // Branches when student makes an error at Step 3: "3x + 10 = 17"
   const STEPS_WRONG = {
-    3: { step: 3, title: '合并失误!', short: '3x + 10 = 17 ✗', prefix: '3x − 12 + 2 = 17 ⇒ ',
-         note: '学生把 −12 + 2 误算成 +10！此时前缀已偏离教师标准轨迹。' },
+    3: { step: 3, title: '符号错误', short: '3x + 10 = 17 ✗', prefix: '3x − 12 + 2 = 17 ⇒ ',
+         note: '学生把 −12 + 2 误算成 +10。此时前缀已偏离教师标准轨迹。' },
     4: { step: 4, title: '分叉关键步', short: '3x = 7 (错)', recShort: '等等，符号写反了!',
-         prefix: '… ⇒ 3x + 10 = 17（学生已写偏）⇒ ',
+         prefix: '… ⇒ 3x + 10 = 17（符号有误）⇒ ',
          cands: ['等等，符号写反了', '检查：−12+2=−10', '移项：3x = 7', '直接得 x = 9'],
          pT: [0.72, 0.20, 0.06, 0.02], pS: [0.08, 0.07, 0.75, 0.10] },
     5: { step: 5, title: '后续推导', short: 'x = 7/3 (错)', recShort: '重写 3x − 10 = 17',
@@ -844,7 +844,7 @@
         </g>`);
       }
     } else {
-      out.push(`<text x="420" y="138" font-size="11.5" fill="#526365" text-anchor="middle">当前学生全程走在正确前缀上。点击上方「注入学生失误 (写偏前缀!)」，观察 Offline SFT 与 OPD 的本质分水岭。</text>`);
+      out.push(`<text x="420" y="138" font-size="11.5" fill="#526365" text-anchor="middle">当前前缀正确。点击“模拟符号错误”，比较 Offline SFT 与 OPD 在错误前缀上的反馈。</text>`);
     }
 
     svg.innerHTML = out.join('');
@@ -874,15 +874,15 @@
           <code>${spec.prefix}</code>
         </div>
         <div class="c35-blind">
-          <strong>无监督盲区（梯度 = 0）：</strong>在 Offline SFT 蒸馏中，训练语料只包含教师的完美前缀 <code>3x − 10 = 17</code>，从未收录学生写偏后的前缀 <code>3x + 10 = 17</code>。因此这一整个分叉在训练期<strong>零样本、零 Loss、零梯度</strong>！模型只能顺着自己的错误先验继续把 <code>3x = 7 → x = 7/3</code> 推到底。请切换到 <strong>On-Policy Distillation (OPD)</strong> 查看教师如何原地拉回。
+        <strong>训练数据未覆盖该前缀。</strong>本例的离线数据只包含 <code>3x − 10 = 17</code>，没有学生生成的 <code>3x + 10 = 17</code>。因此沿 <code>3x = 7 → x = 7/3</code> 的分支没有直接的示范监督。切换到 <strong>OPD</strong> 可查看教师对各个候选的评价。
         </div>`;
-      stMode.textContent = 'Offline (盲区)';
+      stMode.textContent = 'Offline（无示范）';
       stKl.textContent = 'N/A (无监督)';
       stPos.textContent = '0.00';
       stNeg.textContent = '0.00';
-      stRisk.textContent = '极高 (O(εT²))';
+      stRisk.textContent = '未覆盖此前缀';
       cardRisk.classList.add('warn');
-      noteEl.textContent = '这就是 Exposure Bias：学生只在教师的“金光大道”上练过，一旦在 Step 3 掉进草坪，Step 4–6 完全没有恢复示范。';
+      noteEl.textContent = '本例展示了 Exposure Bias。离线训练只包含教师给出的正确前缀。学生在第 3 步出现符号错误后，训练数据没有提供第 4 至 6 步如何纠正这一错误的示范。';
       return;
     }
 
@@ -934,7 +934,7 @@
 
     const extraTag = isOpd
       ? `${klMode === 'rkl' ? 'Reverse KL' : 'Forward KL'} · 已更新 ${gdCount} 步`
-      : '仅给 One-Hot 单标签（丢弃暗知识）';
+      : 'One-Hot 标签（仅保留目标选项）';
 
     panel.innerHTML = `
       <div class="c35-panel-head">
@@ -947,21 +947,21 @@
     stKl.textContent = totalKl.toFixed(3);
     stPos.textContent = (maxPos >= 0 ? '+' : '') + maxPos.toFixed(2);
     stNeg.textContent = maxNeg.toFixed(2);
-    stRisk.textContent = isOpd ? '极低 (On-Policy)' : (hasErr ? '极高' : '潜在 (未见错前缀)');
+    stRisk.textContent = isOpd ? '按学生前缀监督' : (hasErr ? '缺少示范' : '未覆盖错误前缀');
     cardRisk.classList.toggle('warn', !isOpd);
 
     if (isOpd && spec.isWrongBranch && selStep === 4) {
       noteEl.textContent = klMode === 'rkl'
-        ? `OPD + Reverse KL（Mode-Seeking）：哪怕学生已在 Step 3 写偏，教师仍给「等等，符号写反了」高达 ${(pT[0] * 100).toFixed(0)}% 概率（Â = +${Math.log(pT[0] / pS[0]).toFixed(2)}），同时重罚「移项：3x = 7」（Â = ${Math.log(pT[2] / pS[2]).toFixed(2)}）。连续点击「执行 1 步蒸馏更新」，看学生如何被迅速拉向高概率纠错峰！`
-        : `OPD + Forward KL（Mode-Covering）：Forward KL 要求学生同时覆盖「等等，符号写反了」(72%) 与「检查：−12+2=−10」(20%) 两个教师峰，梯度为 p_S − p_T，拉起低概率备选峰更快；但在模型容量不足时更容易把概率摊平。`;
+        ? `OPD + Reverse KL（Mode-Seeking）：第 3 步符号有误时，教师给「等等，符号写反了」 ${(pT[0] * 100).toFixed(0)}% 概率（Â = +${Math.log(pT[0] / pS[0]).toFixed(2)}），而「移项：3x = 7」的优势为 Â = ${Math.log(pT[2] / pS[2]).toFixed(2)}。连续点击「执行 1 步蒸馏更新」，观察纠正符号的候选概率如何变化。`
+        : `OPD + Forward KL（Mode-Covering）：教师为「等等，符号写反了」和「检查：−12+2=−10」分别分配 72% 和 20% 的概率。Forward KL 对学生 Logits 的梯度为 p_S − p_T，有助于提高学生低估的候选概率。若模型容量有限，学生分布可能过于平缓。`;
     } else if (isOpd && selStep === 1) {
-      noteEl.textContent = 'Step 1 是典型的双峰示例：教师同时认可「先展开括号」(56%) 与「两边先减 2」(40%)。切换 Reverse KL 与 Forward KL 并连点「执行 1 步蒸馏更新」，观察两者收敛轨迹的差异！';
+      noteEl.textContent = '第 1 步中，教师分布有两个峰，分别对应「先展开括号」（56%）与「两边先减 2」（40%）。切换 Reverse KL 与 Forward KL，连续点击「执行 1 步蒸馏更新」，比较两者的收敛过程。';
     } else if (isOpd && hasErr && selStep === 3) {
-      noteEl.textContent = '在 Step 3 本身，学生实际采样出了「3x + 10 = 17」（仅获教师 3% 认可），教师会立刻给该错 Token 施加负向 Advantage；即便它已经写入前缀，点击 Step 4 也能看到教师如何继续原地补救。';
+      noteEl.textContent = '第 3 步中，学生采样得到「3x + 10 = 17」。教师对这一候选的初始概率为 3%，低于学生给出的 20%，因此初始 Advantage 为负。点击第 4 步，查看教师如何在已有错误的前缀上提供纠正信号。';
     } else if (isOpd) {
-      noteEl.textContent = '在正确前缀上，OPD 依然比 Offline SFT 信息量更大：不仅强化第 1 名，还通过 Soft Logits 告诉学生第 2 名是合理备选、第 3–4 名是错误禁区。';
+      noteEl.textContent = '前缀正确时，OPD 也能提供单个示范标签以外的信息，包括教师对第 2 至第 4 个候选分配的相对概率。';
     } else {
-      noteEl.textContent = 'Offline SFT 只能看到单一 One-Hot 目标（100% 押在教师采出的那 1 个 Token 上），其余合理思路全部被当作 0。点击「注入学生失误」即可暴露盲区！';
+      noteEl.textContent = '本例的离线 SFT 使用单个 One-Hot 目标。点击“模拟符号错误”，查看训练数据是否包含这一前缀。';
     }
   }
 
@@ -970,7 +970,7 @@
     const spec = currentSpec();
     btnOff.classList.toggle('is-active', !isOpd);
     btnOpd.classList.toggle('is-active', isOpd);
-    btnErr.textContent = hasErr ? '恢复正确前缀 (Step 3 ✓)' : '注入学生失误 (写偏前缀!)';
+    btnErr.textContent = hasErr ? '恢复正确前缀 (Step 3 ✓)' : '模拟符号错误（第 3 步）';
     btnErr.classList.toggle('is-active', hasErr);
     btnRkl.classList.toggle('is-active', klMode === 'rkl');
     btnFkl.classList.toggle('is-active', klMode === 'fkl');

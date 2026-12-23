@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 23 章　SSM 与 Linear Attention · 从 GPT-2 到前沿 LLM</title>
+<title>第 23 章　SSM 与 Linear Attention 的状态表示 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c23-presets {
@@ -50,9 +50,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 05 篇 · 第 23 章</div>
-    <h1>SSM 与 Linear Attention：把历史压进固定大小的状态</h1>
-    <p class="lead-q"><strong>核心问题：</strong>能不能像 RNN 一样，不管前面读了 100 万字，脑子里永远只存一个固定大小的矩阵？</p>
-    <p class="ch-intro">Standard Attention 像开卷考试，每答一题都要回头翻整本笔记；Recurrent Neural Network (RNN) 像闭卷考试，边读边把重点写进一张固定大小的草稿纸。老一代 RNN 之所以在十年前输给 Transformer，核心原因是训练时无法跨时间步并行。Linear Attention 与 State Space Model (SSM) 用极其漂亮的矩阵代数，重新夺回了并行训练的能力。</p>
+    <h1>SSM 与 Linear Attention 的状态表示</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何用大小固定的状态记录历史信息，使推理时的状态占用不随序列长度增长？</p>
+    <p class="ch-intro">全量注意力保留每个历史位置的 Key 和 Value。循环神经网络（RNN）则把已读信息汇总到固定大小的状态中，生成时只更新状态。怎样同时保留递推的存储优势和矩阵计算的并行性？本章从 Linear Attention 和状态空间模型（SSM）两种方法入手。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 03、10、22 章</b></span>
@@ -61,9 +61,9 @@
     </div>
   </div>
 
-  <p>上一章的 Sliding Window Attention (SWA) 选择把窗口之外的历史直接丢弃，但只要留下哪怕一层 Global Attention，它的 KV Cache 依然会随长度 <var>N</var> 线性增长。这一章我们换一条更彻底的路线：<strong>不丢弃历史，而是把全部历史压缩进一个与序列长度 <var>N</var> 无关的固定尺寸状态矩阵里</strong>。</p>
+  <p>上一章的滑动窗口只保留最近的 K 和 V。如果模型仍含全局注意力层，缓存大小就会随序列增长。另一种做法是让每个历史位置都参与状态更新，但将状态矩阵的尺寸固定下来。</p>
 
-  <h2 id="s1"><span class="sec-tag">23.1</span>Linear Attention：去掉 Softmax 换结合律</h2>
+  <h2 id="s1"><span class="sec-tag">23.1</span>Linear Attention 与矩阵乘法结合律</h2>
 
   <p>标准 Softmax Attention 的公式写成矩阵形式非常简单，假设单个注意力头的 <var>Q</var>, <var>K</var>, <var>V</var> ∈ ℝ<sup><var>N</var> × <var>d</var></sup>：</p>
 
@@ -72,46 +72,46 @@
     <div class="eq-note"><strong>左乘（Left Product）：</strong>[<var>N</var>, <var>d</var>] × [<var>d</var>, <var>N</var>] → <span class="hl-w">[<var>N</var>, <var>N</var>]</span>，再 × [<var>N</var>, <var>d</var>] → [<var>N</var>, <var>d</var>]。忽略 Softmax 本身，两次矩阵乘法的计算量为 2<var>N</var><sup>2</sup><var>d</var> + 2<var>N</var><sup>2</sup><var>d</var> = <strong>4<var>N</var><sup>2</sup><var>d</var> FLOPs</strong>（因果掩码下约减半）。</div>
   </div>
 
-  <p>为什么我们不能利用矩阵乘法结合律，先算右边的 <var>K</var><sup>⊤</sup><var>V</var>？<strong>罪魁祸首正是夹在中间的非线性函数 Softmax</strong>（以及指数核 exp(<var>q</var><sup>⊤</sup><var>k</var>)）。它把 <var>Q</var> 和 <var>K</var><sup>⊤</sup> 死死锁在一起，逼得我们必须先生成巨大的 <var>N</var> × <var>N</var> 注意力矩阵。</p>
+  <p>能否先算 K<sup>⊤</sup>V？标准公式中的 Softmax 作用于 QK<sup>⊤</sup> 的每一行，使得权重还依赖该行的其他分数。矩阵乘法结合律不能直接跨过这一非线性操作。第 11 章的分块计算可以避免保存完整矩阵，但仍需计算这些分数。</p>
 
-  <p>2020 年 <em>Transformers are RNNs</em>（Katharopoulos et al., 2020）提出：如果用可分解的核特征映射 <var>φ</var>(·) 取代 Softmax（即用 <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 近似 exp(<var>q</var><sub><var>i</var></sub><sup>⊤</sup><var>k</var><sub><var>j</var></sub>)，典型选择为 <code>elu(x) + 1</code> 以保证非负），原本的归一化公式就可以写成分子、分母两个独立的累加器：分子累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)<var>v</var><sub><var>j</var></sub><sup>⊤</sup>，分母累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)，括号从此得以瞬间右移！</p>
+  <p>2020 年 <em>Transformers are RNNs</em>（Katharopoulos et al., 2020）提出：如果用可分解的核特征映射 <var>φ</var>(·) 取代 Softmax（即用 <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 近似 exp(<var>q</var><sub><var>i</var></sub><sup>⊤</sup><var>k</var><sub><var>j</var></sub>)，典型选择为 <code>elu(x) + 1</code> 以保证非负），原本的归一化公式就可以写成分子、分母两个独立的累加器：分子累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)<var>v</var><sub><var>j</var></sub><sup>⊤</sup>，分母累计 <var>φ</var>(<var>k</var><sub><var>j</var></sub>)，因此可以先汇总 K 和 V，再与 Query 计算。</p>
 
-  <p>然而，早期带显式分母的 Linear Attention 在训练规模稍大时就频繁崩溃。TransNormer（Qin et al., 2022）指出了背后的“无界梯度”陷阱：分母 ∑<sub><var>j</var></sub> <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 一旦非常接近 0，除法就会产生剧烈的梯度尖峰；此外，没有指数函数 Softmax 的尖锐化效果，注意力分布过于平坦，容易出现“注意力稀释（Attention Dilution）”。为此，现代 Lightning Attention 干脆<strong>彻底去掉分母</strong>，改在每个注意力头的输出端加上 <strong>RMSNorm / GroupNorm</strong> 来稳定幅值，并辅以随距离衰减的斜率权重防止远距噪声无休止累积。</p>
+  <p>TransNormer（Qin et al., 2022）指出，显式归一化可能带来数值问题。分母 ∑<sub><var>j</var></sub> <var>φ</var>(<var>q</var><sub><var>i</var></sub>)<sup>⊤</sup><var>φ</var>(<var>k</var><sub><var>j</var></sub>) 接近 0 时，除法可能引起梯度突增。此外，省去 Softmax 的指数运算后，注意力分布可能过于平坦，出现注意力稀释（Attention Dilution）。为此，Lightning Attention <strong>省去显式分母</strong>，改在每个注意力头的输出端加上 <strong>RMSNorm / GroupNorm</strong> 来稳定幅值，并辅以随距离衰减的斜率权重减小远处无关内容的影响。</p>
 
   <div class="eq">
     <var>O</var> = <var>Q</var> · (<var>K</var><sup>⊤</sup><var>V</var>)
-    <div class="eq-note"><strong>右乘（Right Product）：</strong>[<var>d</var>, <var>N</var>] × [<var>N</var>, <var>d</var>] → <span class="hl-a">[<var>d</var>, <var>d</var>]</span>，再由 [<var>N</var>, <var>d</var>] × [<var>d</var>, <var>d</var>] → [<var>N</var>, <var>d</var>]。总计算量为 2<var>N</var><var>d</var><sup>2</sup> + 2<var>N</var><var>d</var><sup>2</sup> = <strong>4<var>N</var><var>d</var><sup>2</sup> FLOPs</strong>！</div>
+    <div class="eq-note"><strong>右乘（Right Product）：</strong>[<var>d</var>, <var>N</var>] × [<var>N</var>, <var>d</var>] → <span class="hl-a">[<var>d</var>, <var>d</var>]</span>，再由 [<var>N</var>, <var>d</var>] × [<var>d</var>, <var>d</var>] → [<var>N</var>, <var>d</var>]。总计算量为 2<var>N</var><var>d</var><sup>2</sup> + 2<var>N</var><var>d</var><sup>2</sup> = <strong>4<var>N</var><var>d</var><sup>2</sup> FLOPs</strong>。</div>
   </div>
 
-  <p>对比 4<var>N</var><sup>2</sup><var>d</var> 与 4<var>N</var><var>d</var><sup>2</sup>，两者的精确交叉点就在 <strong><var>N</var> = <var>d</var></strong>（通常 <var>d</var> = 128）。只要序列长度超过 128 个 Token，Linear Attention 就在理论计算量上全面反超；当 <var>N</var> = 1M（1,048,576）时，二者相差整整 <var>N</var>/<var>d</var> = <strong>8,192 倍</strong>！</p>
+  <p>比较 4N²d 与 4Nd²，在<strong>N = d</strong>处两者相等。取 d = 128、N = 1M（1,048,576），两种计算顺序的理论 FLOPs 之比为 N/d = 8,192。这只比较矩阵乘法的运算量，实际运行时间还取决于访存、并行度和因果掩码的实现。</p>
 
   <p>在自回归 Decode 阶段，我们只需要把右乘写成因果累加递推形式（为与第 24 章 Kimi Linear 保持一致，我们采用列向量约定 <var>q</var><sub><var>t</var></sub>, <var>k</var><sub><var>t</var></sub>, <var>v</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var></sup>，状态矩阵 <var>S</var><sub><var>t</var></sub> ∈ ℝ<sup><var>d</var> × <var>d</var></sup>）：</p>
 
   <div class="eq">
     <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>，&emsp;
     <var>o</var><sub><var>t</var></sub><sup>⊤</sup> = <var>q</var><sub><var>t</var></sub><sup>⊤</sup><var>S</var><sub><var>t</var></sub>
-    <div class="eq-note">这就是一个不折不扣的 <strong>线性 RNN</strong>！每来一个新 Token，只需用外积 <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup> 更新状态 <var>S</var><sub><var>t</var></sub>，再用 <var>q</var><sub><var>t</var></sub> 查询。无论前面读了 1K 还是 100M Token，显存里永远只存一个 <var>d</var> × <var>d</var> 矩阵，单步 Decode 时间与显存均为 <strong><var>O</var>(1)</strong>（相对 <var>N</var>）。</div>
+    <div class="eq-note">这一递推可以写成<strong>线性 RNN</strong> 的形式。每来一个新 Token，只需用外积 <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup> 更新状态 <var>S</var><sub><var>t</var></sub>，再用 <var>q</var><sub><var>t</var></sub> 查询。每个头只需保留一个 <var>d</var> × <var>d</var> 矩阵，单步 Decode 时间与显存均为 <strong><var>O</var>(1)</strong>（相对 <var>N</var>）。</div>
   </div>
 
   <div class="callout detail">
-    <div class="callout-title">数值算账：KV Cache vs 固定状态矩阵（<var>L</var> = 64, <var>H</var> = 32, <var>d</var> = 128, BF16）</div>
-    • <strong>标准 MHA 的 KV Cache</strong>：每 Token 占 2 × 64 × 32 × 128 × 2 B = 1,048,576 B = <strong>1 MiB/Token</strong>。当 <var>N</var> = 1K 时为 <strong>1 GiB</strong>；<var>N</var> = 128K 时为 <strong>128 GiB</strong>；<var>N</var> = 1M 时暴涨到 <strong>1,024 GiB = 1 TiB</strong>！<br>
+    <div class="callout-title">显存比较 · KV Cache vs 固定状态矩阵（<var>L</var> = 64, <var>H</var> = 32, <var>d</var> = 128, BF16）</div>
+    • <strong>标准 MHA 的 KV Cache</strong>：每 Token 占 2 × 64 × 32 × 128 × 2 B = 1,048,576 B = <strong>1 MiB/Token</strong>。当 <var>N</var> = 1K 时为 <strong>1 GiB</strong>；<var>N</var> = 128K 时为 <strong>128 GiB</strong>；<var>N</var> = 1M 时为 <strong>1,024 GiB = 1 TiB</strong>。<br>
     • <strong>Linear Attention 状态</strong>：<var>L</var> · <var>H</var> · <var>d</var> · <var>d</var> × 2 B = 64 × 32 × 128 × 128 × 2 B = 67,108,864 B = <strong>64 MiB</strong>（即使为了数值稳定用 FP32 保存，也仅 <strong>128 MiB</strong>）。<br>
     在 <var>N</var> = 1M 时，BF16 固定状态比 MHA KV Cache 小了 <strong>16,384 倍</strong>（1 TiB / 64 MiB）；即便换用 4× 压缩的 GQA（8 KV 头，256 GiB），也依然小了 4,096 倍。
   </div>
 
   <h2 id="s2"><span class="sec-tag">23.2</span>Lightning Attention 与 Chunkwise 并行</h2>
 
-  <p>既然 2020 年就有了 Linear Attention，为什么直到 2025 年才出现 456B 级别的超大规模工业模型？答案卡在<strong>因果掩码（Causal Mask）与 GPU 硬件利用率</strong>上。</p>
+  <p>线性复杂度能否转化为更短的训练时间，取决于如何在满足因果约束的同时利用 GPU 的并行计算能力。</p>
 
-  <p>在语言模型训练时，每个位置 <var>t</var> 只能看到 <var>j</var> ≤ <var>t</var> 的历史，不能偷看未来。一旦加上下三角掩码 <var>M</var>，完整公式变成 [(<var>Q</var><var>K</var><sup>⊤</sup>) ⊙ <var>M</var>] <var>V</var>——这又把结合律破坏了！你不能先把整条序列的 <var>K</var><sup>⊤</sup><var>V</var> 乘起来；而如果退回递推形式 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>，就必须做 <var>N</var> 步串行累加（<code>cumsum</code>）。每步都在 HBM 里读写一个 <var>d</var> × <var>d</var> 状态矩阵，GPU 上每秒能跑上千 TFLOPs 的 Tensor Core 几乎全在干等显存带宽，实际墙钟速度甚至比 FlashAttention-2 还慢！</p>
+  <p>语言模型要求位置 t 只能访问 j ≤ t 的历史。加入下三角掩码 M 后，公式为 <code>[(QK⊤) ⊙ M] V</code>。若先计算整段序列的 K⊤V，就会包含未来位置。另一种极端是按 Sₜ = Sₜ₋₁ + kₜvₜ<sup>⊤</sup> 串行更新 N 次。每步从 HBM 读写 d × d 的状态矩阵，算术强度较低，实际耗时可能超过 FlashAttention-2。</p>
 
-  <p><strong>Lightning Attention-2</strong>（Qin et al., 2024）与 <strong>MiniMax-01</strong>（2025）用一套经典的“分而治之”策略打通了最后一公里——<strong>Chunkwise 分块并行（Tiling）</strong>。把长度为 <var>N</var> 的序列切成 <var>N</var>/<var>B</var> 个长度为 <var>B</var> 的连续块（如 <var>B</var> = 64 或 256），第 <var>c</var> 块的输出严格拆成两项之和：</p>
+  <p>Lightning Attention-2（Qin et al., 2024）和 MiniMax-01（2025）采用<strong>分块并行（Chunkwise）</strong>。把长度为 N 的序列按 B 个 Token 一组切分，例如取 B = 64 或 256。第 c 块的输出由块内因果注意力和前面各块的历史状态共同决定。</p>
 
   <div class="eq">
     <var>O</var><sub><var>c</var></sub> = <span class="hl-a"><var>Q</var><sub><var>c</var></sub> <var>S</var><sub><var>c</var>−1</sub></span><sub>（块间 · 右乘）</sub> + <span class="hl-w">[(<var>Q</var><sub><var>c</var></sub><var>K</var><sub><var>c</var></sub><sup>⊤</sup>) ⊙ <var>M</var><sub><var>B</var></sub>] <var>V</var><sub><var>c</var></sub></span><sub>（块内 · 左乘）</sub>，&emsp;
     <var>S</var><sub><var>c</var></sub> = <var>S</var><sub><var>c</var>−1</sub> + <var>K</var><sub><var>c</var></sub><sup>⊤</sup><var>V</var><sub><var>c</var></sub>
-    <div class="eq-note">块内因为 <var>B</var> 很小（如 128），直接用标准<strong>左乘</strong>在 SRAM 与 Tensor Core 里高效并行算出局部因果依赖（Lightning Attention-2 还会乘上指数衰减掩码 <var>λ</var>）；块间因为一整块都在当前块之前、无需掩码，直接用<strong>右乘</strong>查询上一块传来的状态 <var>S</var><sub><var>c</var>−1</sub>，并用一次完整的 <var>K</var><sub><var>c</var></sub><sup>⊤</sup><var>V</var><sub><var>c</var></sub> 矩阵乘把状态推进到 <var>S</var><sub><var>c</var></sub>。总复杂度为 <strong><var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)</strong>，完全是线性的！</div>
+    <div class="eq-note">块内因为 <var>B</var> 很小（如 128），直接用标准<strong>左乘</strong>在 SRAM 与 Tensor Core 里高效并行算出局部因果依赖（Lightning Attention-2 还会乘上指数衰减掩码 <var>λ</var>）；块间因为一整块都在当前块之前、无需掩码，直接用<strong>右乘</strong>查询上一块传来的状态 <var>S</var><sub><var>c</var>−1</sub>，并用一次完整的 <var>K</var><sub><var>c</var></sub><sup>⊤</sup><var>V</var><sub><var>c</var></sub> 矩阵乘把状态推进到 <var>S</var><sub><var>c</var></sub>。总复杂度为 <strong><var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)</strong>，当 B 和 d 固定时，随 N 线性增长。</div>
   </div>
 
   <figure class="svg-fig">
@@ -119,7 +119,7 @@
       <rect x="0" y="0" width="860" height="320" rx="12" fill="#ffffff" stroke="#dde1dc"/>
 
       <!-- Top half: Associativity -->
-      <text x="26" y="30" font-size="14.5" font-weight="700" fill="#162425">(a) 矩阵结合律：如何消灭 N × N 中间矩阵</text>
+      <text x="26" y="30" font-size="14.5" font-weight="700" fill="#162425">(a) 利用矩阵结合律避免生成 N × N 中间矩阵</text>
 
       <!-- Left product -->
       <rect x="26" y="44" width="385" height="106" rx="8" fill="#f8ede6" stroke="#e4c5b8"/>
@@ -132,14 +132,14 @@
       <text x="150" y="109" font-size="13" fill="#a64624">→</text>
       <rect x="168" y="76" width="58" height="58" rx="3" fill="#a64624"/>
       <text x="197" y="103" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">N × N</text>
-      <text x="197" y="118" text-anchor="middle" font-size="9.5" fill="#fde9e0">瓶颈!</text>
+      <text x="197" y="118" text-anchor="middle" font-size="9.5" fill="#fde9e0">中间矩阵</text>
       <text x="234" y="109" font-size="12" fill="#162425">×</text>
       <rect x="248" y="76" width="22" height="58" rx="3" fill="#4d7c76"/>
       <text x="259" y="109" text-anchor="middle" font-size="10" fill="#fff">V</text>
       <text x="278" y="109" font-size="13" fill="#162425">=</text>
       <rect x="294" y="76" width="22" height="58" rx="3" fill="#162425"/>
       <text x="305" y="109" text-anchor="middle" font-size="10" fill="#fff">O</text>
-      <text x="326" y="100" font-size="10.5" fill="#7c2f15">Softmax 锁死</text>
+      <text x="326" y="100" font-size="10.5" fill="#7c2f15">逐行归一化</text>
       <text x="326" y="116" font-size="10.5" fill="#7c2f15">左乘顺序</text>
 
       <!-- Right product -->
@@ -166,7 +166,7 @@
       <text x="752" y="116" font-size="10.5" fill="#0f534b">仅 d × d !</text>
 
       <!-- Bottom half: Chunkwise -->
-      <text x="26" y="182" font-size="14.5" font-weight="700" fill="#162425">(b) Lightning Attention Chunkwise 并行（块内左乘吃满 Tensor Core，块间递推传状态）</text>
+      <text x="26" y="182" font-size="14.5" font-weight="700" fill="#162425">(b) Lightning Attention 的分块计算（块内并行，块间递推）</text>
 
       <!-- Chunks -->
       <rect x="26" y="200" width="165" height="96" rx="8" fill="#ffffff" stroke="#0f6b61" stroke-width="1.5"/>
@@ -208,11 +208,11 @@
     <figcaption><strong>图 23.1</strong>　(a) 去掉 Softmax 后利用矩阵结合律把中间张量从 <var>N</var>×<var>N</var> 压缩到 <var>d</var>×<var>d</var>；(b) Chunkwise 分块并行把因果线性注意力拆为“块内左乘 + 块间右乘”，同时兼得 <var>O</var>(<var>N</var>) 复杂度与高 Tensor Core 利用率。参考原图：<a class="fig-src" href="../LLM/MiniMax/2025-01-14.%20MiniMax-01/source/figures/softmax_vs_linear.pdf" target="_blank" rel="noopener">MiniMax-01 Softmax vs Linear PDF ↗</a> <a class="fig-src" href="../LLM/MiniMax/2025-01-14.%20MiniMax-01/source/figures/latency_real.pdf" target="_blank" rel="noopener">MiniMax-01 实测 Prefill 延迟 PDF ↗</a></figcaption>
   </figure>
 
-  <p>凭借这项 IO 感知的分块实现，2025 年 1 月发布的 <strong>MiniMax-Text-01</strong> 首次在超大规模 MoE 上跑通了 Linear Attention：它拥有 <strong>456B 总参数、45.9B 每 Token 激活参数</strong>（32 个专家，Top-2 路由，隐藏维度 6144，专家 FFN 维度 9216），共 <strong>80 层</strong>，采用 <strong>7:1</strong> 混合排布——每 7 层 Lightning Attention 后插入 1 层 Softmax Attention（即 70 层 Lightning + 10 层 Softmax；64 头、<code>head_dim = 128</code>，Softmax 层配 GQA 分组大小为 8、半维度 RoPE）。它的上下文窗口在训练期就达到了 <strong>1M Token</strong>，推理期更能外推到 <strong>4M Token</strong>！</p>
+  <p>2025 年 1 月发布的 <strong>MiniMax-Text-01</strong> 将 Linear Attention 用于 MoE 模型。它拥有 <strong>456B 总参数、45.9B 每 Token 激活参数</strong>（32 个专家，Top-2 路由，隐藏维度 6144，专家 FFN 维度 9216），共 <strong>80 层</strong>，采用 <strong>7:1</strong> 混合排布——每 7 层 Lightning Attention 后插入 1 层 Softmax Attention（即 70 层 Lightning + 10 层 Softmax；64 头、<code>head_dim = 128</code>，Softmax 层配 GQA 分组大小为 8、半维度 RoPE）。它的上下文窗口在训练时为 <strong>1M Token</strong>，推理时扩展到 <strong>4M Token</strong>。</p>
 
   <div class="callout detail">
     <div class="callout-title">硬件与分布式细节：为什么 MiniMax-01 把总参数定在 456B？</div>
-    这并非拍脑袋的数字，而是从部署边界倒推出来的：团队希望用<strong>单台 8 卡 GPU 服务器（总显存 640 GiB）配合 8-bit 权重量化</strong>，就能流畅推理超过 100 万 Token 的上下文。按 456B 权重占约 456 GiB 计算，剩下的显存还要容纳 10 层 Softmax 的 KV Cache 与 70 层 Lightning Attention 的状态矩阵——如果全部 80 层都是 Softmax Attention，根本塞不进单机。在多卡训练的序列并行（Sequence Parallelism）上，Lightning Attention 也展现出惊人优势：因为块间传递的只有一个小小的 <var>d</var> × <var>d</var> 状态矩阵，不需要像 Ring Attention 那样把整段 <var>K</var>, <var>V</var> 历史在机器间来回搬运，大幅降低了长序列跨卡通信开销。
+    MiniMax-01 的部署目标之一，是在单台 8 卡服务器上使用 8 位权重处理百万 Token 的输入。456B 参数本身约需 456 GB（按十进制计算），还需为 10 层 Softmax Attention 的 KV Cache 与 70 层 Lightning Attention 的状态分配显存。减少全局层数量可以明显降低长序列的缓存需求。在序列并行中，线性层的块间通信只需传递 d × d 的状态矩阵，也能减少跨卡传输量。
   </div>
 
   <p>下面这段约 25 行的 PyTorch 代码完整演示了带常数衰减的 Chunkwise 前向计算（以及 Decode 时的等价单步递推）：</p>
@@ -292,7 +292,7 @@ def decode_step(q_t, k_t, v_t, S):
 
   <h2 id="s3"><span class="sec-tag">23.3</span>Mamba：Selective SSM 的选择性遗忘</h2>
 
-  <p>几乎在同一时期，来自控制论与信号处理阵营的 <strong>State Space Model (SSM)</strong> 也沿着另一条山路爬到了山顶。连续时间 SSM 用两个线性微分方程描述输入信号 <var>x</var>(<var>t</var>) 到输出 <var>y</var>(<var>t</var>) 的映射：</p>
+  <p>状态空间模型（State Space Model，SSM）源于控制论和信号处理。连续时间 SSM 用下列方程描述状态如何随输入 x(t) 演化，以及怎样得到输出 y(t)。</p>
 
   <div class="eq">
     <var>h′</var>(<var>t</var>) = <var>A</var><var>h</var>(<var>t</var>) + <var>B</var><var>x</var>(<var>t</var>)，&emsp;
@@ -300,18 +300,18 @@ def decode_step(q_t, k_t, v_t, S):
     <div class="eq-note">处理离散文本时，引入步长参数 <var>Δ</var> 通过零阶保持（Zero-Order Hold, ZOH）离散化，得到 <var>Ā</var> = exp(<var>Δ</var><var>A</var>)、<var>B̄</var> ≈ <var>Δ</var><var>B</var>（精确为 (<var>Δ</var><var>A</var>)<sup>−1</sup>(exp(<var>Δ</var><var>A</var>) − <var>I</var>) · <var>Δ</var><var>B</var>），递推为 <strong><var>h</var><sub><var>t</var></sub> = <var>Ā</var><var>h</var><sub><var>t</var>−1</sub> + <var>B̄</var><var>x</var><sub><var>t</var></sub></strong>。</div>
   </div>
 
-  <p>早期 SSM（如 S4）的矩阵 (<var>A</var>, <var>B</var>, <var>C</var>, <var>Δ</var>) 是<strong>线性时不变（LTI）</strong>的——对序列里每一个词都用一模一样的常数衰减和写入强度。好处是训练时可以展开成一条长卷积核，用快速傅里叶变换（FFT）并行计算；致命坏处是它<strong>分不清重点和废话</strong>！面对“把这段文本里标了 <code>[重点]</code> 的词抄下来，忽略所有乱码”的选择性复制任务（Selective Copying），LTI SSM 彻底失灵。</p>
+  <p>早期 SSM（如 S4）采用线性时不变（LTI）的参数 A、B、C、Δ。固定的转移规则使它可以展开为长卷积，用快速傅里叶变换（FFT）并行计算。但在选择性复制（Selective Copying）任务中，模型要保留标记为“重点”的词并忽略其他内容，固定的写入与衰减规则难以根据输入调整。</p>
 
-  <p><strong>Mamba</strong>（Gu &amp; Dao, 2023，核心层 S6）做出了一个看似微小却极具威力的改动：<strong>让 <var>B</var><sub><var>t</var></sub>、<var>C</var><sub><var>t</var></sub> 和步长 <var>Δ</var><sub><var>t</var></sub> 成为当前输入 <var>x</var><sub><var>t</var></sub> 的函数</strong>（同时保持 <var>A</var> 为负值对角矩阵，确保衰减稳定）：</p>
+  <p><strong>Mamba</strong>（Gu &amp; Dao, 2023，核心层 S6）采用输入相关的参数，<strong>让 <var>B</var><sub><var>t</var></sub>、<var>C</var><sub><var>t</var></sub> 和步长 <var>Δ</var><sub><var>t</var></sub> 成为当前输入 <var>x</var><sub><var>t</var></sub> 的函数</strong>（同时保持 <var>A</var> 为负值对角矩阵，确保衰减稳定）：</p>
   <ul>
-    <li><strong>当遇到重要新信息</strong>：模型把 <var>Δ</var><sub><var>t</var></sub> 调大 → <var>Ā</var><sub><var>t</var></sub> = exp(<var>Δ</var><sub><var>t</var></sub><var>A</var>) 变小（主动清空部分旧状态），同时 <var>B̄</var><sub><var>t</var></sub> ≈ <var>Δ</var><sub><var>t</var></sub><var>B</var><sub><var>t</var></sub> 变大（用力写入当前 <var>x</var><sub><var>t</var></sub>）。</li>
-    <li><strong>当遇到填充符或废话</strong>：模型把 <var>Δ</var><sub><var>t</var></sub> 压向 0 → <var>Ā</var><sub><var>t</var></sub> → 1（原封不动保住旧记忆），同时 <var>B̄</var><sub><var>t</var></sub> → 0（直接忽略当前 Token）。</li>
+    <li>当步长 Δₜ 增大且 A 的对角元素为负时，Āₜ = exp(ΔₜA) 减小，旧状态衰减更快。在近似 B̄ₜ ≈ ΔₜBₜ 下，当前输入的相对贡献可以增加。</li>
+    <li>当 Δₜ 接近 0 时，Āₜ 接近 1，B̄ₜ 接近 0。此时旧状态基本保留，当前输入对更新的影响较小。</li>
   </ul>
 
   <div class="callout intuition">
-    <div class="callout-title">Mamba-2 的大一统：State Space Duality (SSD)</div>
-    Mamba 变成时变后失去了 FFT 卷积，只能靠手写硬件感知的并行扫描（Parallel Scan）算子。到了 2024 年的 <strong>Mamba-2</strong>（Dao &amp; Gu, 2024），作者把对角转移矩阵 <var>Ā</var><sub><var>t</var></sub> 进一步简化为<strong>标量乘单位阵</strong> <var>a</var><sub><var>t</var></sub><var>I</var>（其中 <var>a</var><sub><var>t</var></sub> ∈ (0, 1)），惊人地证明了 SSM 与 Linear Attention 在数学上是<strong>完全等价的对偶关系</strong>：<br>
-    <code>Y = (L ⊙ (C B⊤)) X</code>，其中 <var>L</var> 是下三角 1-半可分衰减矩阵（<var>L</var><sub><var>ij</var></sub> = ∏<sub><var>k</var>=<var>j</var>+1</sub><sup><var>i</var></sup> <var>a</var><sub><var>k</var></sub>）。对照一下字母表：<strong><var>C</var> ↔ <var>Q</var>、<var>B</var> ↔ <var>K</var>、<var>X</var> ↔ <var>V</var></strong>！从此 SSM 和 Linear Attention 两条路线彻底合流，全部都能用 Chunkwise 矩阵乘法吃满 GPU Tensor Core。
+    <div class="callout-title">Mamba-2 与 State Space Duality（SSD）</div>
+    输入相关的参数使 Mamba 难以直接使用固定卷积核，通常采用并行扫描（Parallel Scan）。在 <strong>Mamba-2</strong>（Dao &amp; Gu, 2024）中，作者把对角转移矩阵 <var>Ā</var><sub><var>t</var></sub> 进一步简化为<strong>标量乘单位阵</strong> <var>a</var><sub><var>t</var></sub><var>I</var>（其中 <var>a</var><sub><var>t</var></sub> ∈ (0, 1)），由此得到<strong>这类 SSM 与结构化线性注意力的对偶形式</strong>。<br>
+    <code>Y = (L ⊙ (C B⊤)) X</code>，其中 <var>L</var> 是下三角 1-半可分衰减矩阵（<var>L</var><sub><var>ij</var></sub> = ∏<sub><var>k</var>=<var>j</var>+1</sub><sup><var>i</var></sup> <var>a</var><sub><var>k</var></sub>）。相应的变量对应关系为 <strong><var>C</var> ↔ <var>Q</var>、<var>B</var> ↔ <var>K</var>、<var>X</var> ↔ <var>V</var></strong>。这一形式允许使用与线性注意力类似的分块矩阵乘法。
   </div>
 
   <div class="tbl-wrap">
@@ -365,27 +365,27 @@ def decode_step(q_t, k_t, v_t, S):
     </table>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">23.4</span>固定状态的天然天花板</h2>
+  <h2 id="s4"><span class="sec-tag">23.4</span>固定大小状态的容量限制</h2>
 
-  <p>既然 Linear Attention 和 Mamba-2 在 1M 上下文下快出几千倍、显存省出上万倍，为什么今天的顶尖 LLM 没有把 Softmax Attention 全部淘汰掉？答案藏在信息论最朴素的<strong>鸽巢原理</strong>里。</p>
+  <p>固定大小的状态节省了显存。为什么 MiniMax-01 等模型仍保留一部分 Softmax Attention 层？</p>
 
-  <p>一个大小为 <var>d</var> × <var>d</var> 的状态矩阵 <var>S</var><sub><var>t</var></sub>，容量是严格有限的（即便不考虑精度误差，一个 <var>d</var> = 128 的空间里最多也只能放 128 个互相正交的 Key 向量）。当任务是概括文章主旨、追踪语义氛围或处理代码语法时，历史可以被高度有损压缩，固定状态游刃有余；但当任务是<strong>多查询联想召回（Associative Recall）</strong>——比如“在 10 万字日志里随机藏着 500 个 <code>订单号 → 验证码</code>，现在把第 317 号一字不差背出来”——固定大小的草稿纸就会被彻底写满，不同键值对在矩阵里发生严重叠加与串扰（Interference）。</p>
+  <p>一个 d × d 状态矩阵可以汇总历史特征，但未必能精确区分大量独立记录。在 d = 128 的空间中，最多有 128 个相互正交的非零 Key。若日志包含 500 对随机的订单号和验证码，任务要求准确返回第 317 对中的验证码，不同记录在同一矩阵上的叠加就可能产生干扰（Interference）。这类任务称为<strong>联想召回（Associative Recall）</strong>。</p>
 
-  <p>实验也反复印证了这一点：纯线性模型在 Needle-In-A-Haystack、长文档精确抄写和某些上下文学习（In-Context Learning, ICL）任务上会明显落后于 Full Attention。这里还有一个常被忽略的工程细节：状态矩阵 <var>S</var> 的<strong>数值精度</strong>。因为所有历史都要反复累加或乘衰减，如果把 <var>S</var> 存成只有 7 位尾数的 BF16，几千步后的微小更新会直接被舍入吞掉（“下溢失忆”）；因此几乎所有工业级线性注意力都会在 Tensor Core 里用 BF16/FP16 做乘加，但将跨块传递的持久状态矩阵 <var>S</var><sub><var>t</var></sub> 用 <strong>FP32</strong> 累加保存——好在 <var>S</var><sub><var>t</var></sub> 本身极小，翻倍成 FP32 也完全承受得起。即便如此，容量上限依然无法靠精度突破。因此，2025–2026 年的工业界几乎全部收敛到了两个方向：</p>
+  <p>在长文精确复制、Needle-in-a-Haystack 和部分上下文学习任务中，纯线性模型可能落后于全量注意力。实现时还需注意状态的数值精度。若持续用 BF16 存储和累加，小幅更新可能因舍入而丢失。常见做法是使用 BF16 或 FP16 做矩阵乘法，再用 FP32 累加和保存跨块状态。提高精度可以减小舍入误差，但状态容量仍然有限。以下两种方法分别从架构和更新规则入手。</p>
   <ol>
-    <li><strong>架构层面走向 Hybrid</strong>：保留绝大多数极快的线性层，同时每隔几层穿插少量 Softmax Attention（如 MiniMax-01 的 7:1，或后文的 3:1）负责精确回查原文；</li>
-    <li><strong>算法层面升级“写记忆”的方式</strong>：仔细看 <var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>——这其实是一个<strong>只能做加法、永远不会擦除旧值</strong>的死板草稿纸！就算只有 10 个键值对，只要同一个键被改写三次，旧值和新值就会糊成一团。</li>
+    <li><strong>混合架构</strong>在多个线性层之间插入全局 Softmax Attention 层，例如 MiniMax-01 的 7∶1 配置，保留直接访问历史位置的能力。</li>
+    <li><strong>改变写入规则。</strong>基础递推 Sₜ = Sₜ₋₁ + kₜvₜ<sup>⊤</sup> 只累加新信息。如果同一个键被多次更新，旧值仍会影响读出结果。</li>
   </ol>
 
-  <p>如何把一张“只会累加”的草稿纸，升级成一块能“精准擦旧写新”的白板？下一章，我们走进 Gated DeltaNet 与 Kimi Delta Attention (KDA)。</p>
+  <p>能否在写入新值前，先估计该键的旧值，再根据差异更新？下一章将介绍 Gated DeltaNet 和 Kimi Delta Attention（KDA）。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>Linear Attention 与结合律</strong>：去掉 Softmax 后可将 (<var>Q</var><var>K</var><sup>⊤</sup>)<var>V</var>（4<var>N</var><sup>2</sup><var>d</var>）改写为 <var>Q</var>(<var>K</var><sup>⊤</sup><var>V</var>)（4<var>N</var><var>d</var><sup>2</sup>），交叉点为 <var>N</var> = <var>d</var>；Decode 时等价于固定大小 <var>d</var> × <var>d</var> 状态的线性 RNN，<var>S</var><sub><var>t</var></sub> = <var>S</var><sub><var>t</var>−1</sub> + <var>k</var><sub><var>t</var></sub><var>v</var><sub><var>t</var></sub><sup>⊤</sup>。</li>
-      <li><strong>Chunkwise 分块并行</strong>：Lightning Attention 把序列切成长度 <var>B</var> 的块，块内用左乘吃满 GPU Tensor Core，块间用右乘递推状态，总复杂度 <var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)。MiniMax-01（456B/45.9B，80 层，7:1 混合）借此实现 1M 训练 / 4M 推理上下文。</li>
-      <li><strong>Mamba 与 SSD 对偶</strong>：Mamba 让 <var>B</var><sub><var>t</var></sub>, <var>C</var><sub><var>t</var></sub>, <var>Δ</var><sub><var>t</var></sub> 依赖输入 <var>x</var><sub><var>t</var></sub>，实现选择性写入与遗忘；Mamba-2 的 SSD 证明标量衰减 SSM 等价于结构化掩码 Linear Attention（<var>Y</var> = (<var>L</var> ⊙ (<var>C</var><var>B</var><sup>⊤</sup>))<var>X</var>），两条路线正式合流。</li>
-      <li><strong>有限状态天花板</strong>：固定 <var>d</var> × <var>d</var> 矩阵无法无损塞下远超其维度的随机键值对，这推动了 Hybrid 混合架构与下一章 Delta Rule 改写机制的诞生。</li>
+      <li><strong>Chunkwise 分块并行</strong>：Lightning Attention 把序列切成长度 <var>B</var> 的块，块内用左乘利用 Tensor Core 并行计算，块间用右乘递推状态，总复杂度 <var>O</var>(<var>N</var><var>d</var><sup>2</sup> + <var>N</var><var>B</var><var>d</var>)。MiniMax-01（456B/45.9B，80 层，7:1 混合）借此实现 1M 训练 / 4M 推理上下文。</li>
+      <li><strong>Mamba 与 SSD 对偶</strong>：Mamba 让 <var>B</var><sub><var>t</var></sub>, <var>C</var><sub><var>t</var></sub>, <var>Δ</var><sub><var>t</var></sub> 依赖输入 <var>x</var><sub><var>t</var></sub>，实现选择性写入与遗忘；Mamba-2 的 SSD 证明标量衰减 SSM 等价于结构化掩码 Linear Attention（<var>Y</var> = (<var>L</var> ⊙ (<var>C</var><var>B</var><sup>⊤</sup>))<var>X</var>），可复用分块计算方法。</li>
+      <li><strong>状态容量</strong>限制了模型对大量独立键值对的精确召回。混合架构保留部分全局注意力，Delta Rule 则改变了状态的更新方式。</li>
     </ul>
   </section>
 
@@ -397,7 +397,7 @@ def decode_step(q_t, k_t, v_t, S):
     </details>
     <details>
       <summary>2. 在 Lightning Attention 的 Chunkwise 算法中，块大小 <var>B</var> 为什么不能设得太大（如 <var>B = N</var>），也不能设得太小（如 <var>B = 1</var>）？</summary>
-      <div class="q-ans">算法总复杂度是 <code>O(N d² + N B d)</code>。若 <code>B = N</code>，退化为纯左乘 <code>O(N² d)</code>，失去线性复杂度；若 <code>B = 1</code>，退化为纯串行 RNN，每步都要在 HBM 反复读写状态矩阵，算术强度（Arithmetic Intensity）极低、吃不满 Tensor Core。通常取 <code>B ≈ 64 ~ 256</code>（与 <code>d</code> 同量级），既保证 <code>N B d ≈ N d²</code> 的线性开销，又让块内矩阵乘刚好塞进 SRAM 并跑满 Tensor Core。</div>
+      <div class="q-ans">总复杂度为 O(Nd² + NBd)。当 B = N 时，块内计算量恢复为 O(N²d)。当 B = 1 时，逐步递推频繁访问状态矩阵，很难充分利用 Tensor Core。常用 B = 64–256，使其与 d 接近，既保持线性增长，又便于在片上并行计算。</div>
     </details>
     <details>
       <summary>3. 在 Mamba 中，为什么对角矩阵 <var>A</var> 通常被约束为负数？如果把某个 Token 的 <var>Δ</var><sub><var>t</var></sub> 设为 0，会发生什么？</summary>
@@ -539,7 +539,7 @@ def decode_step(q_t, k_t, v_t, S):
         <rect x="${192}" y="${midY - 22}" width="44" height="44" rx="5" fill="#0f6b61" stroke="#162425" stroke-width="2"/>
         <text x="214" y="${midY - 1}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">S</text>
         <text x="214" y="${midY + 12}" text-anchor="middle" font-size="8.8" fill="#eaf2ee">${D}×${D}</text>
-        <text x="214" y="160" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61">恒定常数!</text>
+        <text x="214" y="160" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61">大小固定</text>
         <text x="247" y="${midY + 4}" font-size="13" fill="#162425">×左</text>
         <rect x="278" y="${qy}" width="${dPx}" height="${nPx}" rx="4" fill="#0f6b61" class="c23-shape-box"/>
         <text x="${278 + dPx/2}" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">Q</text>
@@ -550,7 +550,7 @@ def decode_step(q_t, k_t, v_t, S):
         <text x="${338 + dPx/2}" y="160" text-anchor="middle" font-size="9.5" fill="#162425">[${nLabel},${D}]</text>
       `;
       const stateBytesHead = D * D * (useFp32 ? 4 : 2);
-      pipeNote.textContent = `单头状态矩阵 S 仅含 ${D * D} = 16,384 个元素（${useFp32 ? 'FP32' : 'BF16'} 仅 ${fmtBytes(stateBytesHead)}）！无论你把 N 拖到 1K 还是 1M，绿色方块 S 纹丝不动。`;
+      pipeNote.textContent = `单头状态矩阵 S 仅含 ${D * D} = 16,384 个元素（${useFp32 ? 'FP32' : 'BF16'} 仅 ${fmtBytes(stateBytesHead)}）。将 N 从 1K 调到 1M 时，绿色方块 S 的大小保持不变。`;
     }
 
     // FLOPs & memory calculations
@@ -629,7 +629,7 @@ def decode_step(q_t, k_t, v_t, S):
     if (N < D) {
       noteEl.textContent = `当前 N = ${N} < d = ${D}：序列极短时，右乘反而多算 ${(D / N).toFixed(1)}×；超过 N = 128 后才会发生反转。`;
     } else if (N === D) {
-      noteEl.textContent = `恰好位于交叉点 N = d = 128！左乘与右乘理论 FLOPs 完全相等（${fmtFlops(flLeft)}）。继续向右拖动观察差距爆发！`;
+      noteEl.textContent = `恰好位于交叉点 N = d = 128。左乘与右乘理论 FLOPs 完全相等（${fmtFlops(flLeft)}）。继续增大 N，比较两条曲线的增长趋势。`;
     } else {
       noteEl.textContent = `当前 N = ${nLabel}：右乘 FLOPs 仅为左乘的 1 / ${flopRatio.toFixed(flopRatio >= 100 ? 0 : 1)}；Linear 状态显存比 ${useGqa ? 'GQA' : 'MHA'} KV Cache 省 ${memRatio.toFixed(memRatio >= 100 ? 0 : 1)}×（若采用 7:1 混合架构总显存约 ${fmtBytes(hyb71Bytes)}）。`;
     }

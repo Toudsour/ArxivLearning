@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 43 章　重塑深度通路：mHC、AttnRes 与 Gated Residual · 从 GPT-2 到前沿 LLM</title>
+<title>第 43 章　层间信息传递：mHC、AttnRes 与 Gated Residual · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   #c43-demo1 .c43-layout {
@@ -79,9 +79,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 10 篇 · 第 43 章</div>
-    <h1>重塑深度通路：mHC、AttnRes 与 Gated Residual</h1>
-    <p class="lead-q"><strong>核心问题：</strong>过去八年大家都在卷“序列方向”的 Attention，为什么 2026 年突然开始改最基础的 <code>x + f(x)</code>？</p>
-    <p class="ch-intro">从第 4 章起，我们把残差连接 <code>x<sub>l+1</sub> = x<sub>l</sub> + F<sub>l</sub>(x<sub>l</sub>)</code> 当成了天经地义的公理。但当网络叠到近百层时，所有早期层的输出被粗暴地等权加进同一条向量，浅层细粒度特征早已被淹没；而如果直接把残差改成任意可学习的多路混合，梯度又会像脱缰野马一样爆炸。2026 年，DeepSeek、Kimi 与 Qwen 分别交出了三条优雅的答卷。</p>
+    <h1>层间信息传递：mHC、AttnRes 与 Gated Residual</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在标准残差连接 x + f(x) 的基础上，如何调整不同深度之间的信息传递？</p>
+    <p class="ch-intro">第 04 章的标准残差连接把每层的增量加到同一条残差流中。网络加深后，后续层怎样有选择地利用早期特征？引入多条残差流后，怎样控制混合矩阵的尺度和显存读写量？本章比较 DeepSeek 的 mHC、Kimi 的 AttnRes 和 Qwen 的 Gated Residual。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 4 章（Residual / Pre-LN）、第 6 章（Attention）</b></span>
@@ -91,18 +91,18 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">43.1</span>标准残差的瓶颈</h2>
-  <p>把一个带有 <code>Pre-LN</code> 的 <var>L</var> 层 Transformer 从输入一路展开到第 <var>l</var> 层，标准 Residual 连接写出来只有一行：</p>
+  <p>对于带有 Pre-LN 的 L 层 Transformer，将残差连接从输入展开到第 l 层，可以得到下式。</p>
   <div class="eq">
     <var>x</var><sub><var>l</var></sub> = <var>x</var><sub>0</sub> + ∑<sub><var>i</var>=0</sub><sup><var>l</var>−1</sup> <var>F</var><sub><var>i</var></sub>(<var>x</var><sub><var>i</var></sub>)
     <span class="eq-note"><var>x</var><sub>0</sub> ∈ ℝ<sup><var>d</var></sup> 为 Token Embedding，<var>F</var><sub><var>i</var></sub> 为第 <var>i</var> 个子层（Attention 或 FFN）。</span>
   </div>
-  <p>这条公式成就了现代深度学习：反向传播时梯度可以直接沿着权重恒为 <code>1</code> 的“高速公路”无损回传到浅层，训练极其稳定。但一旦我们把模型深度推到 60 层、93 层甚至更高，这条“单车道”的结构瓶颈就暴露无遗：</p>
+  <p>反向传播时，加法路径为梯度提供了系数为 1 的直接通路。深度增加到 60 层、93 层甚至更深时，使用同一条残差流也会限制后续层访问已有表示的方式。</p>
   <ul>
-    <li><strong>固定等权累加，无法按需检索</strong>：第 50 层读取的永远是前面所有子层的<strong>等权和</strong>。它想单独回看第 0 层刚提取出的局部词法信号，却不得不连同第 1–49 层写入的全部语义一起吞下。</li>
-    <li><strong>单一衰减率与通道拥挤</strong>：随着 <var>l</var> 增大，残差流 <var>x</var><sub><var>l</var></sub> 的范数不断累加，再经过 <code>RMSNorm</code> 除以它的均方根（Root Mean Square, RMS）时，早期写入的向量被一视同仁地稀释。浅层无法同时“紧贴第 2 层强读取”又“跨过 15 层弱衰减保留”。</li>
-    <li><strong>深度方向仍是 RNN</strong>：序列方向上，Transformer 早在 2017 年就用 Attention 取代了把历史压进单一隐藏状态的 RNN；可在<strong>深度方向</strong>上，标准 Residual 至今仍在把所有先验层压缩进单个状态向量 <var>x</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup>。</li>
+    <li><strong>各层增量直接相加。</strong>第 50 层接收的是此前各层输出的累加结果。如果希望单独使用第 0 层提取的词法特征，标准残差路径没有直接选择这一层的机制。</li>
+    <li><strong>不同深度的特征共用尺度。</strong>若残差流的范数随层数增加，经过 RMSNorm 后，较早写入的单个增量所占的相对比例可能减小。相邻层与相距较远的层也难以分别选择保留强度。</li>
+    <li><strong>历史特征被汇总到单一状态。</strong>沿序列维度，Attention 可以直接访问多个位置。沿深度维度，标准残差连接仍以一个 d 维向量 xₗ 递推，类似 RNN 对历史的汇总。</li>
   </ul>
-  <p>要打破单车道瓶颈，直观思路有两类：一是把“车道数”从 1 条拓宽到 <var>n</var> 条并行流，代表是 <strong>Hyper-Connections (HC)</strong> 与 <strong>Manifold-Constrained Hyper-Connections (mHC)</strong>、<strong>Gated Residual (GR)</strong>；二是干脆把 Attention 旋转 90 度搬到深度轴上，代表是 <strong>Attention Residuals (AttnRes)</strong>。下图先给出五种拓扑的全局鸟瞰。</p>
+  <p>可以从两个方向调整这一结构。Hyper-Connections（HC）和 Manifold-Constrained Hyper-Connections（mHC）使用多条并行残差流。Attention Residuals（AttnRes）则沿深度方向计算注意力，选择较早层的输出。下图比较本章涉及的五种连接方式。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 820 308" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五种残差连接架构对比图">
@@ -260,24 +260,24 @@
     <figcaption><strong>图 43-1　五种深度残差通路对比。</strong>从单车道等权累加到 4 路流形约束（mHC）、按块深度检索（Block AttnRes）与去混合门控（GR），2026 年的演进主线是在“跨层路由表达力”“深层数值稳定”与“残差流访存带宽”三者之间寻找最优平衡点。<a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/basic_arch.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4 原图 PDF ↗</a></figcaption>
   </figure>
 
-  <h2 id="s2"><span class="sec-tag">43.2</span>mHC：把多路混合锁进双随机流形</h2>
+  <h2 id="s2"><span class="sec-tag">43.2</span>mHC 的双随机矩阵约束</h2>
   <p>我们先看 <strong>Hyper-Connections (HC)</strong>。它把残差流的宽度放大 <var>n</var><sub>hc</sub> 倍，把单向量 <var>x</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup> 扩成矩阵 <var>X</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×<var>d</var></sup>，同时引入三个线性映射：读取权重 <var>H</var><sub><var>l</var></sub><sup>pre</sup>（V4 论文记为 <var>A</var><sub><var>l</var></sub> ∈ ℝ<sup>1×<var>n</var><sub>hc</sub></sup>）、流间混合矩阵 <var>H</var><sub><var>l</var></sub><sup>res</sup>（<var>B</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×<var>n</var><sub>hc</sub></sup>）和写回权重 <var>H</var><sub><var>l</var></sub><sup>post</sup>（<var>C</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×1</sup>）：</p>
   <div class="eq">
     <var>X</var><sub><var>l</var>+1</sub> = <span class="hl-a"><var>B</var><sub><var>l</var></sub></span> <var>X</var><sub><var>l</var></sub> + <var>C</var><sub><var>l</var></sub> <var>F</var><sub><var>l</var></sub>(<var>A</var><sub><var>l</var></sub> <var>X</var><sub><var>l</var></sub>)
     <span class="eq-note">内部子层 <var>F</var><sub><var>l</var></sub> 的输入 <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> 与输出仍保持 ℝ<sup><var>d</var></sup>，不改变 Attention 与 MoE 的矩阵尺寸。</span>
   </div>
-  <p>HC 看似完美——用极小 FLOPs 解耦了“残差流宽度”和“主干隐藏维 <var>d</var>”。但在大规模深层训练中，连续展开 <var>L</var> 层会出现乘积 <var>B</var><sub><var>L</var>−1</sub>⋯<var>B</var><sub>0</sub>。只要每层 <var>B</var><sub><var>l</var></sub> 的最大奇异值（谱范数）仅比 1 大一点点（比如 1.12），叠满 60 层后 <code>1.12<sup>60</sup> ≈ 898</code>，前向激活与反向梯度都会剧烈爆炸，频繁引发 <code>Loss Spike</code> 甚至发散。</p>
+  <p>HC 可以在保持主干隐藏维度 d 的同时扩大残差流宽度。但连续 L 层的混合会产生矩阵乘积 B<sub>L−1</sub>⋯B₀。若每层的谱范数为 1.12，60 层乘积的范数上界为 1.12⁶⁰ ≈ 898。若相邻矩阵放大的方向接近，激活和梯度就可能持续增大，引发训练不稳定。</p>
 
   <h3 id="s2-1">Birkhoff Polytope 与 Sinkhorn-Knopp 投影</h3>
-  <p>DeepSeek 在 <strong>mHC</strong>（并部署于 <strong>DeepSeek-V4-Flash</strong> 284B/13B 与 <strong>DeepSeek-V4-Pro</strong> 1.6T/49B）中给出的解法极其干净：强行把 <var>H</var><sub><var>l</var></sub><sup>res</sup> = <var>B</var><sub><var>l</var></sub> 投影到<strong>双随机矩阵流形（Birkhoff Polytope）</strong> ℳ 上——即每个元素非负，且每一行之和、每一列之和都严格等于 1：</p>
+  <p>DeepSeek-V4-Flash（284B/13B）和 DeepSeek-V4-Pro（1.6T/49B）采用 mHC，将层间混合矩阵 H<sub>res</sub> = Bₗ 约束在<strong>双随机矩阵集合（Birkhoff Polytope）</strong>中。这个集合要求每个元素非负，且每一行、每一列的元素之和均为 1。</p>
   <div class="eq">
     ℳ ≔ { <var>M</var> ∈ ℝ<sup><var>n</var>×<var>n</var></sup> ∣ <var>M</var><b>1</b><sub><var>n</var></sub> = <b>1</b><sub><var>n</var></sub>, &nbsp; <b>1</b><sub><var>n</var></sub><sup>⊤</sup><var>M</var> = <b>1</b><sub><var>n</var></sub><sup>⊤</sup>, &nbsp; <var>M</var> ≥ 0 }
   </div>
-  <p>为什么双随机约束如此神奇？它同时送来三条硬核数学保证：</p>
+  <p>理想的双随机约束有三项与残差传播相关的性质。</p>
   <ol>
-    <li><strong>非扩张性（Non-expansive）</strong>：任意双随机矩阵的谱范数满足 ‖<var>B</var><sub><var>l</var></sub>‖<sub>2</sub> ≤ 1，前向信号和反向梯度都绝不会被放大。</li>
-    <li><strong>乘法封闭性</strong>：若 <var>B</var><sub>1</sub>, <var>B</var><sub>2</sub> ∈ ℳ，则乘积 <var>B</var><sub>2</sub><var>B</var><sub>1</sub> ∈ ℳ。哪怕堆叠 61 层（V4-Pro）或上百层，连乘矩阵依然严格双随机，稳定度不随深度退化。</li>
-    <li><strong>跨流均值守恒</strong>：由 Birkhoff–von Neumann 定理，任意双随机矩阵都是置换矩阵的凸组合。<var>B</var><sub><var>l</var></sub> 只是把 4 条流的信息做<strong>凸重排与重新分配</strong>，既能交换又能保持总均值不变。</li>
+    <li><strong>非扩张性。</strong>双随机矩阵满足 ‖Bₗ‖₂ ≤ 1，因此单独考虑混合这一步时，Bₗ 与它的转置都不会放大输入向量的二范数。</li>
+    <li><strong>乘法封闭性。</strong>若 B₁ 和 B₂ 都是双随机矩阵，B₂B₁ 仍是双随机矩阵。对多层混合矩阵的乘积可以重复应用这一性质。</li>
+    <li><strong>跨流均值守恒。</strong>按 Birkhoff–von Neumann 定理，双随机矩阵可表示为置换矩阵的凸组合。混合改变了流之间的特征分配，但保持跨流均值。</li>
   </ol>
   <p>具体参数化上，先将 <var>X</var><sub><var>l</var></sub> 展平并做归一化得到 <var>X̂</var><sub><var>l</var></sub> = RMSNorm(vec(<var>X</var><sub><var>l</var></sub>)) ∈ ℝ<sup>1×<var>n</var><sub>hc</sub><var>d</var></sup>，再用“动态输入相关项 + 静态偏置项”生成未约束的原始参数（<var>α</var><sub><var>l</var></sub><sup>*</sup> 为初始化为小值的可学习标量）：</p>
   <div class="eq eq-left">
@@ -286,11 +286,11 @@
     <var>B̃</var><sub><var>l</var></sub> = <var>α</var><sub><var>l</var></sub><sup>res</sup> Mat(<var>X̂</var><sub><var>l</var></sub><var>W</var><sub><var>l</var></sub><sup>res</sup>) + <var>S</var><sub><var>l</var></sub><sup>res</sup>, &nbsp;&nbsp; <var>M</var><sup>(0)</sup> = exp(<var>B̃</var><sub><var>l</var></sub>), &nbsp;&nbsp; <var>M</var><sup>(<var>t</var>)</sup> = 𝒯<sub>r</sub>(𝒯<sub>c</sub>(<var>M</var><sup>(<var>t</var>−1)</sup>))
     <span class="eq-note"><var>A</var><sub><var>l</var></sub>、<var>C</var><sub><var>l</var></sub> 用 Sigmoid 保持非负有界，避免正负号互相抵消；𝒯<sub>c</sub>、𝒯<sub>r</sub> 分别为列归一化与行归一化。</span>
   </div>
-  <p>在 DeepSeek-V4-Flash（43 层，<var>d</var> = 4096）与 V4-Pro（61 层，<var>d</var> = 7168）中，扩张倍数均设为 <strong><var>n</var><sub>hc</sub> = 4</strong>，Sinkhorn-Knopp 迭代次数 <strong><var>t</var><sub>max</sub> = 20</strong>。以 V4-Pro 为例，展平后的 <var>X̂</var><sub><var>l</var></sub> 维度为 <code>4 × 7168 = 28,672</code>，每个 Token 的 4×4 矩阵只有 16 个数，20 次迭代在寄存器里就能瞬间算完。</p>
+  <p>DeepSeek-V4-Flash（43 层，d = 4096）和 V4-Pro（61 层，d = 7168）均采用 4 条残差流，Sinkhorn-Knopp 迭代次数设为 20。以 V4-Pro 为例，展平后的输入维度为 4 × 7168 = 28,672，每个 Token 需要归一化的 4×4 混合矩阵则只有 16 个元素，可在寄存器中处理。</p>
 
   <div class="callout detail">
     <div class="callout-title">数值稳定性细节：为什么先减最大值再做 exp？</div>
-    直接算 <code>exp(B̃)</code> 在 <code>BF16</code> 或病态大 logit 下极易上溢成 <code>inf</code>。把 <code>B̃</code> 减去全局常数 <code>m = max(B̃)</code>，等价于给 <code>M<sup>(0)</sup></code> 整体乘以正标量 <code>e<sup>−m</sup></code>，会在第一次列归一化 𝒯<sub>c</sub> 时<strong>精确抵消</strong>，结果完全不变且彻底杜绝溢出。
+    直接对较大的矩阵元素计算 exp 可能上溢。先减去全局最大值 m = max(B̃)，相当于给初始矩阵整体乘以 e<sup>−m</sup>。这个因子在第一次列归一化时抵消，且指数的自变量都不大于 0，可以避免指数上溢。
   </div>
 
   <div class="code-wrap">
@@ -308,7 +308,7 @@
   <section class="widget" id="c43-demo1">
     <span class="widget-kicker">交互实验 · 43.1</span>
     <h3>Sinkhorn-Knopp 双随机投影可视化</h3>
-    <p class="widget-desc">从正矩阵 <code>M<sup>(0)</sup> = exp(H̃)</code> 出发，反复执行 <code>M ← 𝒯<sub>r</sub>(𝒯<sub>c</sub>(M))</code>。拖动滑块或单步推进，观察右侧行和与底部列和如何迅速锁死到 <code>1.0000</code>；再打开“对比未约束 HC”，直观感受 60 层连乘后的尺度分叉。</p>
+    <p class="widget-desc">从正矩阵 M⁽⁰⁾ = exp(H̃) 出发，交替对列与行归一化。拖动滑块或单步推进，观察右侧行和与底部列和如何接近 1。再打开“对比未约束 HC”，比较 60 层连乘后的尺度变化。</p>
     <div class="widget-controls">
       <label>
         <span>迭代次数 <var>t</var> = <b id="c43-t-val" class="mono">0</b> / 20</span>
@@ -348,26 +348,26 @@
       <div class="stat-card"><small>谱范数 ‖M<sup>(t)</sup>‖₂</small><strong id="c43-st-spec">—</strong></div>
       <div class="stat-card" id="c43-card-gain"><small>L=60 叠乘增益 (M<sup>(t)</sup>)</small><strong id="c43-st-gain">—</strong></div>
     </div>
-    <p class="widget-note">提示：普通随机矩阵通常 5–8 步就逼近 <code>10<sup>−4</sup></code>；切换到“极端病态初始化”（元素跨度超过 10<sup>4</sup> 倍）后，你会看到前几步误差下降缓慢，正是 <code>t<sub>max</sub> = 20</code> 提供了充足的工程安全余量。注：因每步末尾执行的是行归一化 𝒯<sub>r</sub>，<code>t ≥ 1</code> 时行和恒精确为 <code>1.0000</code>，残余误差全部体现在列和上。</p>
+    <p class="widget-note">本例的普通随机矩阵通常在 5–8 步后达到约 10⁻⁴ 的误差。若初始元素相差超过 10⁴ 倍，前几步收敛可能更慢。每次迭代最后执行行归一化，因此显示的行和接近 1，剩余误差主要反映在列和上。</p>
   </section>
 
-  <h2 id="s3"><span class="sec-tag">43.3</span>AttnRes：把 Attention 旋转 90 度搬到深度</h2>
-  <p>mHC 仍在“相邻层之间”做递推，只是把 1 个状态扩成了 4 个。Kimi K3 走了另一条路线：既然标准残差把深度压缩成单一状态就像时间上的 RNN，那为什么不直接<strong>沿深度做 Attention</strong>，让每一层自己去“挑”最需要的历史层输出？</p>
-  <p>在 <strong>Full AttnRes</strong> 中，第 <var>l</var> 层拥有一个专属的可学习伪查询向量（Pseudo-Query）<var>q</var><sub><var>l</var></sub> = <var>w</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup>；所有前面层的输出则充当 Key 和 Value：<var>k</var><sub>0</sub> = <var>v</var><sub>0</sub> = <var>h</var><sub>1</sub>（Token Embedding），<var>k</var><sub><var>i</var></sub> = <var>v</var><sub><var>i</var></sub> = <var>f</var><sub><var>i</var></sub>(<var>h</var><sub><var>i</var></sub>)（1 ≤ <var>i</var> ≤ <var>l</var>−1）。注意力权重采用带 <code>RMSNorm</code> 的 Softmax 核，防止某些范数特别大的层“声音盖过全场”：</p>
+  <h2 id="s3"><span class="sec-tag">43.3</span>AttnRes 沿深度选择历史层输出</h2>
+  <p>mHC 将相邻层之间传递的状态从一条扩展到多条。Kimi K3 的 AttnRes 进一步让当前层根据需要为较早层的表示分配不同权重。</p>
+  <p>在 <strong>Full AttnRes</strong> 中，第 <var>l</var> 层拥有一个专属的可学习伪查询向量（Pseudo-Query）<var>q</var><sub><var>l</var></sub> = <var>w</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup>；所有前面层的输出则充当 Key 和 Value：<var>k</var><sub>0</sub> = <var>v</var><sub>0</sub> = <var>h</var><sub>1</sub>（Token Embedding），<var>k</var><sub><var>i</var></sub> = <var>v</var><sub><var>i</var></sub> = <var>f</var><sub><var>i</var></sub>(<var>h</var><sub><var>i</var></sub>)（1 ≤ <var>i</var> ≤ <var>l</var>−1）。注意力权重采用带 <code>RMSNorm</code> 的 Softmax 核，防止某些范数特别大的层在分数中占据过大的比重：</p>
   <div class="eq">
     <var>α</var><sub><var>i</var>→<var>l</var></sub> = <span class="frac"><span>exp(<var>w</var><sub><var>l</var></sub><sup>⊤</sup> RMSNorm(<var>k</var><sub><var>i</var></sub>))</span><span>∑<sub><var>j</var>=0</sub><sup><var>l</var>−1</sup> exp(<var>w</var><sub><var>l</var></sub><sup>⊤</sup> RMSNorm(<var>k</var><sub><var>j</var></sub>))</span></span>,
     &nbsp;&nbsp;&nbsp;&nbsp;
     <var>h</var><sub><var>l</var></sub> = ∑<sub><var>i</var>=0</sub><sup><var>l</var>−1</sup> <var>α</var><sub><var>i</var>→<var>l</var></sub> · <var>v</var><sub><var>i</var></sub>
   </div>
-  <p>因为模型深度远小于序列长度（通常 <var>L</var> &lt; 100），Full AttnRes 的 <code>O(L<sup>2</sup>d)</code> 计算量几乎可以忽略；真正要命的是<strong><code>O(Ld)</code> 的激活显存</strong>，以及 Pipeline Parallelism 跨阶段必须把所有历史层输出原封不动传来传去的通信开销。</p>
+  <p>模型深度 L 通常小于 100，远小于序列长度。Full AttnRes 的 O(L²d) 运算量相对有限，但保存历史层输出需要 O(Ld) 的空间。在流水线并行下，历史输出还要跨阶段传输。</p>
 
   <h3 id="s3-1">Block AttnRes：按块汇总 + Online Softmax</h3>
   <p>为控制显存和通信，<strong>Block AttnRes</strong> 将 <var>L</var> 层划分为 <var>N</var> 个块，每块含 <var>S</var> = <var>L</var>/<var>N</var> 层。块内恢复最省事的逐层求和：<var>b</var><sub><var>n</var></sub> = ∑<sub><var>j</var>∈ℬ<sub><var>n</var></sub></sub> <var>f</var><sub><var>j</var></sub>(<var>h</var><sub><var>j</var></sub>)，用 <var>b</var><sub><var>n</var></sub><sup><var>i</var></sup> 表示块内前 <var>i</var> 层的部分和，并把 <var>b</var><sub>0</sub> = <var>h</var><sub>1</sub> 始终保留为独立源块。跨块时，只在这 <var>N</var> 个块摘要（加上当前块内最新的部分和）上做 Full Attention：</p>
   <div class="eq">
     <b>V</b> = [<var>b</var><sub>0</sub>, …, <var>b</var><sub><var>n</var>−1</sub>]<sup>⊤</sup>（<var>i</var> = 1）&nbsp;&nbsp;|&nbsp;&nbsp; <b>V</b> = [<var>b</var><sub>0</sub>, …, <var>b</var><sub><var>n</var>−1</sub>, <var>b</var><sub><var>n</var></sub><sup><var>i</var>−1</sup>]<sup>⊤</sup>（<var>i</var> ≥ 2）
   </div>
-  <p>如此一来，显存与跨阶段通信从 <strong><code>O(Ld)</code> 骤降到 <code>O(Nd)</code></strong>。经验上 <var>N</var> ≈ 8 就能拿回绝大部分 Full AttnRes 的收益。在 <strong>Kimi K3</strong>（2.78T 总参数 / 104.2B 激活，93 层，<var>d</var> = 7168）中，团队将 93 层按每块 12 层划分为 <strong>8 个块</strong>（最后一块为 9 层的不完整块），连同 Embedding 块 <var>b</var><sub>0</sub> 共 <strong>9 个块</strong>。算一笔显存账（<code>BF16</code> = 2 B）：保存全部 93 层输出需 <code>93 × 7168 × 2 B ≈ 1.33 MB/tok</code>，而 Block AttnRes 只需 <code>9 × 7168 × 2 B ≈ 129 KB/tok</code>，立省超过 <strong>10×</strong>。</p>
-  <p>更巧妙的是 Kimi K3 的<strong>两阶段推理调度</strong>：因为块内所有层看到的“已封存历史块” [<var>b</var><sub>0</sub>, …, <var>b</var><sub><var>n</var>−1</sub>] 完全相同，系统在进入新块时一次性批量算完跨块 Attention（Decode 阶段放到 side stream 与主计算重叠），随后每层只需用 <strong>Online Softmax</strong> 把刚更新的块内部分和 <var>b</var><sub><var>n</var></sub><sup><var>i</var>−1</sup> 并入，且该合并与后续 <code>RMSNorm</code> 直接融合进前置的 Tensor Parallel all-reduce；Prefill 阶段则配合 Sequence Parallelism，让每个 Token 的块摘要只在单一 rank 上驻留。</p>
+  <p>按块保存摘要，可以将每个 Token 的存储与跨阶段通信量从 O(Ld) 降至 O(Nd)。Kimi K3（2.78T 总参数、104.2B 激活参数，93 层，d = 7168）每 12 层分一块，前 7 块各 12 层，最后一块 9 层。加上 Embedding 共保留 9 份表示。按 BF16 计算，保存全部层输出需要 93 × 7168 × 2 B ≈ 1.33 MB/Token，保留块摘要约需 9 × 7168 × 2 B ≈ 129 KB/Token。</p>
+  <p>同一块中的各层可以访问相同的历史块摘要。Kimi K3 进入一个新块时批量计算跨块 Attention，Decode 阶段使用独立执行流与主计算重叠。随后，各层通过 Online Softmax 合并最新的块内部分和，并将合并与 RMSNorm 融入前置的 TP All-Reduce。Prefill 阶段配合序列并行，使每个 Token 的块摘要只驻留在一个 Rank 上。</p>
 
   <div class="code-wrap">
     <div class="code-bar"><span>PYTHON · BLOCK ATTNRES 核心逻辑（两阶段合并）</span><button type="button" class="code-copy">复制</button></div>
@@ -385,17 +385,17 @@
     return torch.einsum("btm,btmd-&gt;btd", alpha, V) # [B, T, d]</pre>
   </div>
 
-  <h2 id="s4"><span class="sec-tag">43.4</span>Gated Residual 与残差访存的冷静算账</h2>
-  <p>如果把 mHC 和 Block AttnRes 放在一起，Qwen3.8-Flash-Next（125B / 6B 激活）提出了一个犀利的问题：在拓宽到 <var>n</var><sub>r</sub> = 4 条分支后，<strong>到底哪一块真在干活，哪一块只是在烧显存带宽？</strong></p>
-  <p>他们在 25B-A3B MoE（560B Tokens）上做了逐项消融，得出五个颠覆直觉的结论：</p>
+  <h2 id="s4"><span class="sec-tag">43.4</span>Gated Residual 与残差分支的访存开销</h2>
+  <p>Qwen3.8-Flash-Next（125B 总参数、6B 激活参数）研究了残差扩展为 4 条分支后，读取、写入和跨流混合分别对模型表现和带宽需求产生哪些影响。</p>
+  <p>团队在 25B-A3B MoE 上用 560B Token 进行消融，主要观察到以下五项结果。</p>
   <ol>
-    <li><strong>Sigmoid 门控优于 <code>tanh</code></strong>：有界非负门控在 Loss 与稳定性上全面胜出，与 mHC 的观察一致。</li>
-    <li><strong>Loss 与 Benchmark 严重分歧</strong>：相比 Pre-norm 基线（Loss <code>1.617</code>，均分 <code>50.91</code>），静态 mHC 把 Loss 降了 <code>0.021</code> 到 <code>1.596</code>，均分涨 <code>+1.58</code>（<code>52.49</code>）；而改为动态预测后，Loss 只再降 <code>0.002</code>（<code>1.594</code>），均分却猛涨 <strong><code>+1.98</code></strong>（<code>54.47</code>）！只看 Loss 几乎会错杀这个改动。</li>
-    <li><strong>“读”的粒度远比“写”重要</strong>：把读权重从每分支一个标量细化到<strong>逐分支逐通道（elementwise）</strong>收益显著；而把写权重细化几乎没用，保持每分支一个标量即可。</li>
-    <li><strong>去掉 <var>H</var><sub>res</sub> 几乎无损</strong>：只要“读”和“写”足够有表达力，4×4 的流间混合矩阵 <var>H</var><sub>res</sub> 并没有带来显著提升，去掉它反而既省了每块一次全量读取，又消除了 Sinkhorn-Knopp 的必要性和潜在不稳定源。</li>
-    <li><strong>顺手吸收 <code>Pre-LN</code></strong>：先对每条分支独立做分组 <code>RMSNorm</code> 得到 <var>R̂</var><sub><var>i</var></sub> = RMSNorm(<var>R</var><sub><var>i</var></sub>; <var>γ</var><sub><var>i</var></sub>)，再用低秩瓶颈（<var>r</var> = <var>d</var>/8）生成逐维门控 <var>G</var> ∈ ℝ<sup><var>n</var><sub>r</sub>×<var>d</var></sup>，读出后的输入已经同时归一化并门控，直接省掉子层原有的 <code>Pre-LN</code>。</li>
+    <li><strong>门控函数。</strong>在本组实验中，Sigmoid 的损失和稳定性指标优于 tanh。Sigmoid 输出有界且非负。</li>
+    <li><strong>预训练损失与下游评测的变化幅度不同。</strong>Pre-norm 基线的损失为 1.617，平均分为 50.91。静态 mHC 分别为 1.596 和 52.49。动态预测进一步将损失降低 0.002 至 1.594，平均分则提高 1.98 至 54.47。只看预训练损失会低估后一次改动对评测结果的影响。</li>
+    <li><strong>读取与写入粒度。</strong>将读取权重从每个分支一个标量细化为每个通道一个权重，收益较明显。细化写入权重带来的改善有限，因此保留每个分支一个标量。</li>
+    <li><strong>流间混合。</strong>在使用上述读写门控时，移除 4×4 混合矩阵 H<sub>res</sub> 后，实验表现变化较小，同时省去一次完整读取和 Sinkhorn-Knopp 迭代。</li>
+    <li><strong>合并 <code>Pre-LN</code></strong>：先对每条分支独立做分组 <code>RMSNorm</code> 得到 <var>R̂</var><sub><var>i</var></sub> = RMSNorm(<var>R</var><sub><var>i</var></sub>; <var>γ</var><sub><var>i</var></sub>)，再用低秩瓶颈（<var>r</var> = <var>d</var>/8）生成逐维门控 <var>G</var> ∈ ℝ<sup><var>n</var><sub>r</sub>×<var>d</var></sup>，读出后的输入已经同时归一化并门控，直接省掉子层原有的 <code>Pre-LN</code>。</li>
   </ol>
-  <p>这就是 <strong>Gated Residual (GR)</strong> 的完整公式（最终均分 <code>54.66</code>，Loss <code>1.590</code>，MATH 从 <code>53.92</code> 飙至 <code>61.18</code>；且在 48 层对比中，GR 的 <code>1.707</code> 也优于 Block AttnRes <var>S</var>=4 的 <code>1.711</code>）：</p>
+  <p>这就是 <strong>Gated Residual (GR)</strong> 的完整公式（最终均分 <code>54.66</code>，Loss <code>1.590</code>，MATH 从 <code>53.92</code> 提高到 <code>61.18</code>；且在 48 层对比中，GR 的 <code>1.707</code> 也优于 Block AttnRes <var>S</var>=4 的 <code>1.711</code>）：</p>
   <div class="eq eq-left">
     <var>G</var> = unvec <var>σ</var>(<var>W</var><sub>u</sub> SiLU(<span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span><var>W</var><sub>d</sub> vec(<var>R̂</var>))), &nbsp;&nbsp; <var>x</var> = <span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span>∑<sub><var>i</var>=1</sub><sup><var>n</var><sub>r</sub></sup> <var>G</var><sub><var>i</var></sub> ⊙ <var>R̂</var><sub><var>i</var></sub>, &nbsp;&nbsp; <var>y</var> = <var>F</var>(<var>x</var>)<br>
     <var>s</var> = 2<var>σ</var>(<span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span><var>W</var><sub>w</sub> vec(<var>R̂</var>)) ∈ ℝ<sup><var>n</var><sub>r</sub></sup>, &nbsp;&nbsp; <var>R′</var><sub><var>i</var></sub> = <var>R</var><sub><var>i</var></sub> + <var>s</var><sub><var>i</var></sub> · <var>y</var>
@@ -403,25 +403,25 @@
   </div>
 
   <div class="callout paper">
-    <div class="callout-title">论文透视：GR 的 4 条分支到底学到了什么？</div>
-    因为去掉了 <var>H</var><sub>res</sub>，每条分支都是纯粹的历史累加器，Qwen 得以做精确归因（20 层 MoE，780 个有序层对）。结果极其惊人：跨越 5 个独立 Checkpoint，模型总是自发把 <strong>1 条分支</strong>用作“长程快车道”（典型跨度 <strong>10.9 层</strong>），其余 <strong>3 条分支</strong>保持局部（典型跨度 <strong>3.4–3.9 层</strong>）。例如第 0 层 Gated DeltaNet (GDN) → 第 15 层 Softmax Attention 的输入占比，从单路基线的 <code>0.020</code> 暴涨近 7 倍至 <code>0.138</code>，且在第 10–19 层全程维持在 <code>0.072–0.138</code> 不衰减。<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/paper_gr_excess_paths.pdf" target="_blank" rel="noopener">查看 GR 跨层路径原图 PDF ↗</a>
+    <div class="callout-title">四条残差分支分别保留多远的信息？</div>
+    移除 H<sub>res</sub> 后，可以分别分析各分支的历史贡献。团队在 20 层 MoE 的 780 个有序层对上比较了 5 个 Checkpoint。其中一条分支的典型跨度为 10.9 层，其余三条为 3.4–3.9 层。第 0 层 GDN 对第 15 层 Softmax Attention 输入的贡献比例由单路基线的 0.020 提高到 0.138，在第 10–19 层之间为 0.072–0.138。<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/paper_gr_excess_paths.pdf" target="_blank" rel="noopener">查看 GR 跨层路径原图 PDF ↗</a>
   </div>
 
-  <h3 id="s4-1">访存陷阱：为什么 V4.1-Flash 推出了 Single-Pass mHC？</h3>
-  <p>在 Decode 阶段，GPU 是严重的<strong>显存带宽受限（Memory-Bound）</strong>。多路残差虽然几乎不增加 FLOPs，却会把 HBM 上的激活读写量（Memory Traffic）放大数倍。DeepSeek-V4.1-Flash（40 层，<var>d</var> = 5120，<var>n</var> = 4）专门算了一笔硬核账：</p>
+  <h3 id="s4-1">Single-Pass mHC 如何减少访存？</h3>
+  <p>小批量 Decode 常受显存带宽限制。多路残差增加的 FLOPs 有限，但会增加 HBM 中激活的读写量。以 DeepSeek-V4.1-Flash 的 40 层、d = 5120、n = 4 为例，下面按每个子层的读取与写入次数估算。</p>
   <p>理想情况下，两个子层之间的残差映射只是把 (<var>X</var><sub><var>l</var>−1</sub>, <var>Y</var><sub><var>l</var>−1</sub>) 变成 (<var>X</var><sub><var>l</var></sub>, <var>X̂</var><sub><var>l</var></sub>)，读 (<var>n</var>+1)<var>d</var>、写 (<var>n</var>+1)<var>d</var>，理论下界是 <strong><code>(2n + 2)d</code></strong>。但 DeepSeek-V4 原版因为数据依赖，必须串行跑 3 个 Kernel：</p>
   <ol>
     <li>残差更新：<var>X</var><sub><var>l</var></sub> = <var>B</var><sub><var>l</var>−1</sub><var>X</var><sub><var>l</var>−1</sub> + <var>C</var><sub><var>l</var>−1</sub><var>Y</var><sub><var>l</var>−1</sub>（读 (<var>n</var>+1)<var>d</var>）</li>
     <li>系数预测：(<var>A</var><sub><var>l</var></sub>, <var>B</var><sub><var>l</var></sub>, <var>C</var><sub><var>l</var></sub>) = ℋ(<var>X</var><sub><var>l</var></sub>)（<strong>必须再读一遍 <var>X</var><sub><var>l</var></sub></strong>，即 <var>nd</var>，对全部 <var>nd</var> 维做归约）</li>
     <li>输入混合：<var>X̂</var><sub><var>l</var></sub> = <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub>（等 <var>A</var><sub><var>l</var></sub> 归约完，<strong>第三次读 <var>X</var><sub><var>l</var></sub></strong>，又 <var>nd</var>）</li>
   </ol>
-  <p>再算上 <var>F</var><sub><var>l</var></sub> 里的 <code>Pre-LN</code>，原版 4-Kernel 实现的总访存量高达 <strong><code>(4n + 4)d</code></strong>——整整是理论下界的 <strong>2 倍</strong>！即使把第 1、2 步合并（按 tile 边算 <var>X</var><sub><var>l</var></sub> 边累加投影与平方和），第 3 步仍卡在“<var>A</var><sub><var>l</var></sub> 还没归约完”，两趟融合也只能降到 <code>(3n + 2)d</code>。</p>
-  <p>V4.1-Flash 的 <strong>Single-Pass mHC</strong> 只改了一个下标——把读取系数 <var>A</var> <strong>错位延迟一个块</strong>，用上一块算好的 <var>A</var><sub><var>l</var>−1</sub>：</p>
+  <p>计入 Fₗ 中的 Pre-LN，原来的四内核实现需要读写 (4n + 4)d 个元素，是理论下界的两倍。即使将前两步融合，计算 Xₗ 时同步累加投影和平方和，第三步仍要等待 Aₗ 的归约结束。两次遍历的读写量约为 (3n + 2)d。</p>
+  <p>Single-Pass mHC 让输入混合使用前一块已算出的读取系数 A<sub>l−1</sub>，使该步骤不必等待当前块的系数计算。</p>
   <div class="eq">
     <var>X</var><sub><var>l</var>+1</sub> = <var>B</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> + <var>C</var><sub><var>l</var></sub> <var>F</var><sub><var>l</var></sub>(<span class="hl-w"><var>A</var><sub><var>l</var>−1</sub></span><var>X</var><sub><var>l</var></sub>), &nbsp;&nbsp;&nbsp;&nbsp; (<var>A</var><sub><var>l</var></sub>, <var>B</var><sub><var>l</var></sub>, <var>C</var><sub><var>l</var></sub>) = ℋ(<var>X</var><sub><var>l</var></sub>)
-    <span class="eq-note">性能损失几乎可忽略，却彻底斩断了输入混合对 <var>X</var><sub><var>l</var></sub> 全维归约的依赖。</span>
+    <span class="eq-note">这一调整消除了输入混合对当前 Xₗ 全维归约的依赖。论文报告的模型质量变化较小。</span>
   </div>
-  <p>部署时，配合单融合内核 <strong>Mega-mHC</strong>（沿隐藏维分 tile，同时完成残差更新、输入混合、下一块系数累积、<code>Pre-LN</code> 与 <code>FP8</code> 转换），<var>X</var><sub><var>l</var></sub> 只需从 HBM 读一次、写一次，精准贴合 <strong><code>(2n + 2)d</code></strong> 理论下界！</p>
+  <p>融合内核 Mega-mHC 沿隐藏维切分，在同一次遍历中完成残差更新、输入混合、下一块系数的累积、Pre-LN 和 FP8 转换。对 Xₗ 的 HBM 访问只需读写各一次，读写量达到上述估算的 (2n + 2)d。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 780 182" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Single-Pass mHC 访存量对比">
@@ -439,7 +439,7 @@
       <!-- Row 3: 10d -->
       <text x="14" y="126" font-size="10.5" font-weight="700" fill="#0a4f47">Single-Pass mHC</text>
       <rect x="195" y="110" width="230" height="24" rx="4" fill="#0f6b61"/>
-      <text x="310" y="126" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">(2n+2)d = 10d · 减半!</text>
+      <text x="310" y="126" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">(2n+2)d = 10d · 减少 50%</text>
       <text x="435" y="126" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">100 KiB (下界)</text>
       <!-- Row 4: 4d -->
       <text x="14" y="162" font-size="10.5" fill="#526365">标准单路参考 (n=1)</text>
@@ -449,12 +449,12 @@
       <!-- Ideal lower bound dashed line at 10d = 425 -->
       <line x1="425" y1="30" x2="425" y2="174" stroke="#0f6b61" stroke-width="1.2" stroke-dasharray="4,3"/>
     </svg>
-    <figcaption><strong>图 43-2　Single-Pass mHC 与 Mega-mHC 融合访存收益。</strong>将 <code>A<sub>l</sub></code> 替换为 <code>A<sub>l−1</sub></code> 后，<code>X<sub>l</sub></code> 只需一次读、一次写，总访存从 <code>20d</code>（<code>200 KiB/tok</code>）腰斩至理论下界 <code>10d</code>（<code>100 KiB/tok</code>）。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4.1-Flash 架构原图 PDF ↗</a></figcaption>
+    <figcaption><strong>图 43-2　Single-Pass mHC 与 Mega-mHC 融合访存收益。</strong>将 <code>A<sub>l</sub></code> 替换为 <code>A<sub>l−1</sub></code> 后，<code>X<sub>l</sub></code> 只需一次读、一次写，总访存从 <code>20d</code>（<code>200 KiB/tok</code>）降至理论下界 <code>10d</code>（<code>100 KiB/tok</code>）。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4.1-Flash 架构原图 PDF ↗</a></figcaption>
   </figure>
 
   <div class="callout warn">
-    <div class="callout-title">工程避坑：预训练指标 ≠ 后训练表现</div>
-    Qwen3.8-Flash-Next 为压缩 GR 访存尝试了两个方案：<strong>① 只读 Top-2 门控分支</strong>——预训练 Loss 与 Benchmark 几乎无损，但 Post-Training 后质量明显下滑，只能放弃；<strong>② 把 4 条残差分支存成 <code>FP8</code></strong>——得益于 GR、Gated Attention 与 GDN 的门控把数值范围压得很窄，直接省掉一半字节且几乎无损，再把读（含分组 <code>RMSNorm</code>）与写各融合成 1 个 Kernel。
+    <div class="callout-title">如何同时检查预训练和后训练表现？</div>
+    Qwen3.8-Flash-Next 尝试只读取门控权重最高的两条分支。预训练损失和基准分数变化较小，但后训练后质量下降，因此未采用。另一方案将 4 条残差分支保存为 FP8，并把读取（含分组 RMSNorm）与写入各融合成一个内核。在报告的门控配置下，这使存储位数减半，评测表现接近原方案。
   </div>
 
   <div class="tbl-wrap">
@@ -479,15 +479,15 @@
     </table>
   </div>
 
-  <p>重塑深度通路解决的是“层与层之间如何高效传话”。但哪怕残差流再宽敞，大模型内部仍有一个惊人的浪费：每次碰到“亚历山大大帝”这种死记硬背的固定实体，GPU 都要动用几百亿参数重新算一遍矩阵乘。下一章，我们看 2026 年的另一大范式突破——把静态记忆搬出计算层。</p>
+  <p>本章关注模型如何在不同深度之间传递信息。下一章转向另一类问题。识别“亚历山大大帝”这样的固定短语时，能否通过条件查表减少重复的特征计算？</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
       <li><strong>单路残差的局限</strong>：<var>x</var><sub><var>l</var></sub> = <var>x</var><sub>0</sub> + ∑<var>F</var><sub><var>i</var></sub>(<var>x</var><sub><var>i</var></sub>) 等权累加导致早期特征被稀释，本质上仍是深度方向的 RNN。</li>
-      <li><strong>mHC 的数学优雅</strong>：把 4×4 流间混合矩阵投影到双随机流形（Birkhoff Polytope），兼得 ‖<var>B</var><sub><var>l</var></sub>‖<sub>2</sub> ≤ 1、乘法封闭与均值守恒；<code>Single-Pass mHC</code> 借下标错位 <var>A</var><sub><var>l</var>−1</sub> 配合 <code>Mega-mHC</code> 将访存从 <code>(4n+4)d</code> 腰斩到 <code>(2n+2)d</code>。</li>
+      <li><strong>mHC 的约束</strong>：把 4×4 流间混合矩阵投影到双随机流形（Birkhoff Polytope），兼得 ‖<var>B</var><sub><var>l</var></sub>‖<sub>2</sub> ≤ 1、乘法封闭与均值守恒；<code>Single-Pass mHC</code> 借下标错位 <var>A</var><sub><var>l</var>−1</sub> 配合 <code>Mega-mHC</code> 将访存从 <code>(4n+4)d</code> 降至 <code>(2n+2)d</code>。</li>
       <li><strong>Block AttnRes 的直觉</strong>：用伪查询 <var>w</var><sub><var>l</var></sub> 沿深度做 Softmax Attention，按块汇总将显存与流水线通信从 <code>O(Ld)</code> 压到 <code>O(Nd)</code>（Kimi K3 共 9 块），推理期用 Online Softmax 增量合并。</li>
-      <li><strong>Gated Residual 的减法</strong>：去掉 <var>H</var><sub>res</sub> 与 <code>Pre-LN</code>，把表达力集中在逐维门控读与标量门控写；4 条分支会自发分化为 1 条长程通路 + 3 条局部通路，且残差状态可安全降至 <code>FP8</code>。</li>
+      <li><strong>Gated Residual</strong>使用逐通道门控读取与标量门控写入。在 Qwen 的消融中，4 条分支呈现不同的跨层跨度，FP8 可用于降低分支存储开销。</li>
     </ul>
   </section>
 
@@ -499,11 +499,11 @@
     </details>
     <details>
       <summary>2. Block AttnRes 中，为什么要在计算 w<sub>l</sub><sup>⊤</sup>k<sub>i</sub> 之前先对 k<sub>i</sub> 做 RMSNorm？</summary>
-      <div class="q-ans">不同层（尤其是多个层累加后的块摘要 <var>b</var><sub><var>n</var></sub>）的输出向量范数差异很大。如果不做 <code>RMSNorm</code>，范数最大的块会无条件获得最大的点积 logit，导致 Softmax 权重被少数高幅值块垄断，浅层小幅值特征依然无法被选中；归一化后，Attention 权重只由<strong>方向相关性</strong>决定，再乘回原始的 <var>v</var><sub><var>i</var></sub> 保留幅度。</div>
+      <div class="q-ans">不同层和块摘要的向量范数可能相差较大。直接计算点积时，较大的范数可能影响分数，使部分层的权重偏高。对 Key 使用 RMSNorm 可以减小这一影响，Value 仍保留原始幅度。</div>
     </details>
     <details>
       <summary>3. 为什么 Single-Pass mHC 仅把 A<sub>l</sub> 改成 A<sub>l−1</sub> 就能让 Mega-mHC 减少整整一趟 HBM 读取？</summary>
-      <div class="q-ans">计算 <var>A</var><sub><var>l</var></sub> 需要对整个 <var>X</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var>×<var>d</var></sup> 做全隐藏维归约（投影 + RMS 平方和），而 <var>X</var><sub><var>l</var></sub> 太大无法整张留在寄存器/SRAM 里。因此等 <var>A</var><sub><var>l</var></sub> 算完时，早期 tile 早已被写回 HBM，想算 <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> 只能再从 HBM 重读一遍（多出 <var>nd</var> 读）。改用上一块已算好的 <var>A</var><sub><var>l</var>−1</sub> 后，每个 tile 刚算出 <var>X</var><sub><var>l</var></sub> 的一小段，就能趁热同时完成输入混合与下一块系数的部分归约。</div>
+      <div class="q-ans">计算 <var>A</var><sub><var>l</var></sub> 需要对整个 <var>X</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var>×<var>d</var></sup> 做全隐藏维归约（投影 + RMS 平方和），而 <var>X</var><sub><var>l</var></sub> 太大无法整张留在寄存器/SRAM 里。因此等 <var>A</var><sub><var>l</var></sub> 算完时，早期 tile 早已被写回 HBM，想算 <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> 只能再从 HBM 重读一遍（多出 <var>nd</var> 读）。改用上一块已算好的 <var>A</var><sub><var>l</var>−1</sub> 后，每个 tile 刚算出 <var>X</var><sub><var>l</var></sub> 的一小段，就可以同时完成输入混合与下一块系数的部分归约。</div>
     </details>
   </div>
 

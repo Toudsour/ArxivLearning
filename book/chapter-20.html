@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第 20 章　计算与通信重叠：DualPipe 与大规模流水线调度 · 从 GPT-2 到前沿 LLM</title>
+<title>第 20 章　DualPipe 与计算、通信重叠 · 从 GPT-2 到前沿 LLM</title>
 <link rel="stylesheet" href="assets/book.css">
 <style>
   .c20-modes { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.8rem; }
@@ -42,9 +42,9 @@
 <article class="chapter-article">
   <div class="ch-hero">
     <div class="ch-eyebrow">第 04 篇 · 第 20 章</div>
-    <h1>计算与通信重叠：DualPipe 与大规模流水线调度</h1>
-    <p class="lead-q"><strong>核心问题：</strong>为什么 MoE 跨节点跑 Expert Parallelism (EP) 时，GPU 经常一半时间都在发呆等网卡？</p>
-    <p class="ch-intro">上一章我们看到 DeepSeek-V3 用 64 路跨节点 EP 甩掉了昂贵的 Tensor Parallelism (TP)，却把压力甩给了跨机 <code>All-to-All</code>。卡越堆越多，决定训练速度的往往不再是算力峰值，而是<strong>能不能把网卡传数据的时间严丝合缝地藏进矩阵乘法的缝隙里</strong>。本章拆解 Node-Limited Routing、Zero Bubble 与 DualPipe 三层协同。</p>
+    <h1>DualPipe 与计算、通信重叠</h1>
+    <p class="lead-q"><strong>核心问题：</strong>MoE 的专家并行需要跨节点通信。如何安排计算和数据传输，减少 GPU 的等待时间？</p>
+    <p class="ch-intro">第 19 章介绍了 DeepSeek-V3 的 64 路专家并行。它减少了层内张量并行的同步需求，却增加了跨节点 All-to-All 通信。本章分别讨论如何通过节点受限路由减少传输量、拆分反向计算减少流水线空闲，以及用 DualPipe 使计算与通信重叠。</p>
     <div class="meta-strip">
       <span>阅读约 <b>22 min</b></span>
       <span>前置：<b>第 18、19 章</b></span>
@@ -54,42 +54,42 @@
   </div>
 
   <h2 id="s1"><span class="sec-tag">20.1</span>MoE 的 All-to-All 通信瓶颈与 Node-Limited Routing</h2>
-  <p>在每层 MoE 中，每个 Token 都要经历一次 <code>All-to-All Dispatch</code>（从本地发往目标专家所在 GPU）和一次 <code>All-to-All Combine</code>（算完专家 FFN 后加权回收）。听起来只是“传个向量”，一旦 EP 跨越了多台服务器，<strong>硬件带宽鸿沟</strong>就会瞬间暴露出来。</p>
+  <p>在专家分布于不同设备的 MoE 层中，Dispatch 将 Token 发往目标专家，Combine 把结果送回原设备。两次 All-to-All 的耗时与节点内、节点间的带宽及专家分布有关。</p>
 
-  <p>以 DeepSeek-V3 的 <strong>2,048 张 H800</strong> 集群为例（每节点 8 卡，共 256 节点）：在实测通信拓扑下，机内 <strong>NVLink</strong> 单卡有效带宽为 <strong>160 GB/s</strong>，而跨机 <strong>InfiniBand (IB)</strong> 单卡带宽仅为 <strong>50 GB/s</strong>——两者相差整整 <strong>3.2 倍</strong>！当 DeepSeek-V3 采用跨 8 节点的 <strong>64 路 EP</strong>（每卡放 4 个路由专家）时，如果没有通信隐藏，论文实测其<strong>计算与通信耗时比大约只有 1 : 1</strong>——也就是说，价值数百万美元的 Tensor Core 有一半时间都在干等网卡！</p>
+  <p>DeepSeek-V3 的集群有 256 个节点，每个节点 8 张 H800，共 2,048 张。论文给出的单卡有效带宽为机内 NVLink 160 GB/s、跨机 InfiniBand（IB）50 GB/s，前者约为后者的 3.2 倍。64 路 EP 跨越 8 个节点，每卡放置 4 个路由专家。若计算与通信串行执行，两部分的耗时之比约为 1∶1。</p>
 
-  <p>第一道防线是算法与拓扑协同：<strong>Node-Limited Routing（节点受限路由）</strong>。与其允许一个 Token 任性地把 Top-8 专家随机撒到全部 8 个节点上，DeepSeek-V3 在路由时硬性规定：<strong>每个 Token 最多只能发往 <var>M</var> = 4 个节点</strong>（先按每个节点内最高 2 个专家的亲和度之和挑出 Top-4 节点，再在这 4 个节点里选 Top-8 专家）。配合“两跳流水转发”，魔法就出现了：</p>
+  <p><strong>节点受限路由（Node-Limited Routing）</strong>限定每个 Token 最多访问 4 个节点。DeepSeek-V3 先根据各节点内得分最高的两个专家的亲和度之和选择 4 个节点，再从中选择 8 个专家。数据传输可以分两步完成。</p>
 
   <ol>
-    <li><strong>第一跳（IB 跨机）</strong>：Token 只通过 IB <strong>发送 1 份</strong>到目标节点上与自己<strong>机内编号相同</strong>的 GPU（例如 Node 0 的 GPU 3 只发给 Node 2 的 GPU 3），而不是给目标节点上的 3 个专家各发 1 份！</li>
-    <li><strong>第二跳（NVLink 机内转发）</strong>：目标节点上的 GPU 3 一收到该 Token，立刻不等待后续包，通过高速 NVLink 原地复制转发给本机真正托管目标专家的 GPU。</li>
+    <li><strong>第一步通过 IB 跨节点发送。</strong>同一 Token 只向每个目标节点发送一份。例如，节点 0 的 GPU 3 将数据发到节点 2 的 GPU 3，即使节点 2 上有多个专家需要这份数据。</li>
+    <li><strong>第二步在节点内通过 NVLink 分发。</strong>目标节点的 GPU 3 收到数据后即可转发给持有对应专家的 GPU，转发可以和后续 IB 接收重叠。</li>
   </ol>
 
   <div class="eq">
-    单节点免费承载专家数 ≈ <span class="frac"><span>NVLink 160 GB/s</span><span>IB 50 GB/s</span></span> = <strong>3.2 个专家/节点</strong>
+    单节点可重叠转发的专家数 ≈ <span class="frac"><span>NVLink 160 GB/s</span><span>IB 50 GB/s</span></span> = <strong>3.2 个专家/节点</strong>
     &nbsp;⇒&nbsp; <var>M</var> = 4 节点最多 4 × 3.2 ≈ <strong>12.8（至多 13 个）专家</strong>
-    <span class="eq-note">只要每个节点平均命中 ≤ 3.2 个专家，第二跳 NVLink 转发就能完全被第一跳 IB 传输掩盖！</span>
+    <span class="eq-note">在理想流水条件下，若每个目标节点平均接收不超过 3.2 个专家的工作量，NVLink 转发时间可以由 IB 传输时间覆盖。</span>
   </div>
 
-  <p>DeepSeek-V3 实际每 Token 激活 <strong>8 个</strong>路由专家（平均每目标节点 2 个），远低于 13 个的上限——这意味着只要保持 <var>M</var> = 4，把激活专家从 8 个扩到 13 个几乎<strong>不增加任何额外通信时间</strong>，同时相比无限制发往 8 个节点直接把最坏情况的跨机 IB 流量砍掉一半。</p>
+  <p>DeepSeek-V3 每个 Token 选择 8 个路由专家。若分布在 4 个节点，平均每节点 2 个。按 3.2 倍的带宽比估算，4 个节点可支持约 13 次专家分发，再增加时机内转发更可能成为瓶颈。与最多访问 8 个节点的方案相比，最坏情况下跨机发送的数据量减半。</p>
 
   <div class="callout warn">
-    <div class="callout-title">易错点 · 为什么不能直接用普通 NCCL All-to-All？</div>
-    <p>如果把一个同时去往 Node 2 上 GPU 1、GPU 4、GPU 7 三个专家的 Token 交给朴素 <code>All-to-All</code>，它会经由 IB 把同一个 Token 向量重复发 3 次到 Node 2，白白浪费 3 倍最稀缺的跨机带宽。分层“IB 去重发送 + NVLink 即时扇出（Fan-out）”才榨干了 3.2× 的带宽差。</p>
+    <div class="callout-title">同一节点有多个目标专家时，怎样避免重复发送？</div>
+    <p>如果节点 2 的 GPU 1、4、7 都需要同一个 Token，按目标 GPU 分别发送时，这个向量会经过 IB 三次。按节点合并后，向量只经过 IB 一次，再由 NVLink 分发给三张 GPU。</p>
   </div>
 
   <h2 id="s2"><span class="sec-tag">20.2</span>把反向传播拆成 B<sub>x</sub> 和 B<sub>w</sub>（Zero Bubble）</h2>
-  <p>就算把 IB 流量砍了一半，流水线气泡（Bubble）和剩余的 <code>All-to-All</code> 依然摆在面前。先看经典流水线的瓶颈：在 <strong>GPipe</strong> 中，所有 <var>M</var> 个 Micro-batch 必须全部跑完前向（<var>F</var>），才能开始跑反向（<var>B</var>），导致第 0 张卡峰值要缓存全部 <strong><var>M</var> 份</strong>激活；<strong>1F1B</strong>（PipeDream-Flush）通过“预热 → 1 前向 1 反向交替 → 收尾”把峰值激活降到了 <strong><var>P</var> 份</strong>（与 <var>M</var> 无关），但气泡时间依然是 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span>，一毫秒都没少。</p>
+  <p>减少 IB 流量后，流水线仍会出现空闲时段（Bubble）。GPipe 先完成全部 M 个微批次的前向计算，再执行反向传播，首段最多要保存 M 份激活。1F1B 在预热后交替执行前向和反向，峰值激活降至 P 份，但在相同的时间模型下，两者的气泡时长都是 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span>。</p>
 
-  <p><strong>Zero Bubble Pipeline Parallelism (Qi et al., 2024)</strong> 戳破了一个被忽视多年的事实：人们一直把一层的反向传播 <var>B</var> 当成一个不可分割的黑盒，但它其实包含<strong>两个完全独立的矩阵乘法</strong>！对线性层 <var>Y</var> = <var>X</var><var>W</var>：</p>
+  <p>Zero Bubble Pipeline Parallelism（Qi et al., 2024）将反向传播拆成输入梯度和权重梯度两部分。以线性层 Y = XW 为例，两项计算都依赖输出梯度，但彼此可以独立调度。</p>
 
   <div class="eq">
     <span class="hl-w">B<sub>x</sub></span>：∇<var>X</var> = ∇<var>Y</var> · <var>W</var><sup>⊤</sup>（输入梯度，<strong>必须立刻传给上一层</strong>）
     &emsp;|&emsp;
-    <span style="color:#235789;font-weight:700">B<sub>w</sub> (W)</span>：∇<var>W</var> = <var>X</var><sup>⊤</sup> · ∇<var>Y</var>（权重梯度，<strong>零下游依赖！</strong>）
+    <span style="color:#235789;font-weight:700">B<sub>w</sub> (W)</span>：∇<var>W</var> = <var>X</var><sup>⊤</sup> · ∇<var>Y</var>（权重梯度，<strong>可延后计算</strong>）
   </div>
 
-  <p><code>B<sub>x</sub></code> 卡在流水线的关键路径上——上一层必须拿到 ∇<var>X</var> 才能继续往回算；但 <code>B<sub>w</sub></code> 只是把本层梯度累加到 <code>W.grad</code>，整个反向链条里<strong>没有任何一层在等它</strong>，只要在当前 Step 末尾调用 <code>optimizer.step()</code> 之前算完就行！于是，<code>ZB-H1</code>（又称 <code>ZB1P</code>）可以把 <code>B<sub>w</sub></code> 像俄罗斯方块一样<strong>往后延迟，精准塞进流水线的空白气泡里</strong>，在不突破 <var>P</var> 份激活峰值的前提下，把气泡从 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span> 骤降为 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var> − 2<var>W</var>)</span>。</p>
+  <p>上一层的反向传播需要先得到 ∇X，因此 B<sub>x</sub> 位于关键路径上。B<sub>w</sub> 负责将权重梯度累加到 <code>W.grad</code>，只需在当前步的参数更新前完成。ZB-H1（ZB1P）将部分 B<sub>w</sub> 调整到原本空闲的时间段。在峰值激活保持 P 份的条件下，气泡时长从 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span> 减少至 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var> − 2<var>W</var>)</span>。</p>
 
   <figure class="svg-fig">
     <svg viewBox="0 0 820 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="B_x 与 B_w 依赖解耦及 DualPipe 前反向成对重叠示意图">
@@ -129,7 +129,7 @@
         <!-- Bx -->
         <rect x="372" y="28" width="190" height="36" rx="5" fill="#a64624"/>
         <text x="467" y="44" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">Bₓ : ∇X = ∇Y · Wᵀ</text>
-        <text x="467" y="57" font-size="9.2" fill="#f8ede6" text-anchor="middle">阻塞上一层，必须立刻执行！</text>
+        <text x="467" y="57" font-size="9.2" fill="#f8ede6" text-anchor="middle">上一层依赖输入梯度</text>
         <line x1="564" y1="46" x2="622" y2="46" stroke="#a64624" stroke-width="1.8" marker-end="url(#c20-arrw)"/>
         <rect x="626" y="31" width="144" height="30" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
         <text x="698" y="50" font-size="10.5" font-weight="600" fill="#a64624" text-anchor="middle">送往第 l−1 层 Bₓ</text>
@@ -193,22 +193,22 @@
     <figcaption><strong>图 20-1　反向传播解耦与 DualPipe 块内重叠原理。</strong> 上图展示 Zero Bubble 的依赖拆解；下图复绘自 DeepSeek-V3 论文，将无关的 △ 前向 chunk 与 ▲ 反向 chunk 配对（Transformer Block 边界刻意错开），实现双流并行。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/overlap.pdf" target="_blank" rel="noopener">查看 overlap.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/dualpipe.pdf" target="_blank" rel="noopener">查看 dualpipe.pdf ↗</a></figcaption>
   </figure>
 
-  <p>顺带提醒一个容易忽略的现实现象：流水线气泡并不只在“前向转反向”的边界出现——只要<strong>不同 Micro-batch 或 Chunk 的耗时不均匀</strong>，哪怕只有前向阶段，中间也会撕裂出气泡。如图 20-2 所示，在 Qwen2.5-1M 的长文本 Chunked Prefill 推理中，虽然每个 Chunk 都是 2,048 Token，但越靠后的 Chunk 要 Attend 的历史 KV Cache 越长、计算越慢，导致下游 Stage 不断出现红框所示的等待气泡（BladeLLM 为此改用动态切分长度的 Dynamic Chunked PP 来拉平耗时）。</p>
+  <p>流水线空闲也可能源自微批次或分块之间的负载差异。图 20-2 展示了 Qwen2.5-1M 的 Chunked Prefill。虽然每个块都包含 2,048 个 Token，后面的块需要访问更多历史 KV，处理时间更长。BladeLLM 的 Dynamic Chunked PP 通过动态调整块长来平衡各阶段耗时。</p>
 
   <figure class="paper-fig">
     <img src="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/source/figures/pp_bubble.png" alt="Qwen2.5-1M 中 Chunked Prefill 因各块耗时递增导致的流水线气泡" loading="lazy">
-    <figcaption><strong>图 20-2　负载均衡失衡也会在流水线内部制造气泡（Qwen2.5-1M 原图）。</strong> 注意这是推理期的 Chunked Prefill（仅前向，无反向）：<code>chunk 0/1/2</code> 虽同为 2,048 Token，但因前缀增长计算时间递增，Stage 1–3 之间被迫插入越来越宽的斜线 Bubble。</figcaption>
+    <figcaption><strong>图 20-2　分块负载差异产生的流水线空闲（Qwen2.5-1M 原图）。</strong>图中仅包含推理前向阶段。随着前缀变长，三个等长块的计算时间依次增加，斜线区域表示下游阶段等待数据的时间。</figcaption>
   </figure>
 
   <h2 id="s3"><span class="sec-tag">20.3</span>DualPipe 双向流水线</h2>
-  <p>回到图 20-1(b)：既然想把 △ 的 <code>DISPATCH (F)</code> 藏在 ▲ 的 <code>MLP (B<sub>x</sub>) + MLP (W)</code> 后面，那每张 GPU 在同一个时刻<strong>必须同时手握一个独立的就绪前向 chunk △ 和一个独立的就绪反向 chunk ▲</strong>！在传统 1F1B 的单向流水线中，一端的预热/收尾阶段或相邻 Micro-batch 之间存在依赖，很难稳定凑齐这样的配对。</p>
+  <p>图 20-1(b) 中，要让前向块的 Dispatch 与反向块的 MLP 计算重叠，同一张 GPU 需要同时有可独立执行的前向和反向任务。单向 1F1B 在预热和收尾阶段较难持续满足这一条件。</p>
 
-  <p>DeepSeek-V3 的 <strong>DualPipe</strong> 给出了一个极其对称的解法：<strong>从流水线两端同时喂入 Micro-batch！</strong> 设总流水线级数为 <var>P</var>（偶数），总 Micro-batch 数为 <var>M</var>（偶数且 <var>M</var> ≥ 2<var>P</var>）：</p>
+  <p>DeepSeek-V3 的<strong>DualPipe</strong>从流水线两端同时送入微批次。设流水线级数 P 和微批次数 M 都为偶数，且 M ≥ 2P。</p>
   <ul>
-    <li>一半 Micro-batch（<var>M</var>/2 个）从 <strong>Rank 0 → Rank <var>P</var>−1</strong> 跑前向，再反向回来；</li>
-    <li>另一半 Micro-batch（<var>M</var>/2 个）<strong>同时</strong>从 <strong>Rank <var>P</var>−1 → Rank 0</strong> 跑前向，再反向回去！</li>
+    <li>一半微批次从 Rank 0 到 Rank P−1 执行前向计算，再沿相反方向反向传播。</li>
+    <li>另一半微批次从 Rank P−1 到 Rank 0 执行前向计算，再反向传播。</li>
   </ul>
-  <p>为此，每张物理 GPU 上同时驻留<strong>两份互补位置的模型层块</strong>（例如 Rank 0 同时持有最浅的 Embedding 附近层和最深的 Output Head 附近层）。两股数据流在流水线中迎面交汇，让几乎整个稳态区间都被严丝合缝的 <strong><code>F&amp;B</code> 重叠块</strong>填满！相比早年的双向流水线 <strong>Chimera</strong>（强制要求 <var>M</var> 必须是 <var>P</var> 的整数倍，调参极为僵硬），DualPipe <strong>只要求 <var>P</var> 与 <var>M</var> 均为偶数</strong>，且随着 <var>M</var> 继续增大，它的<strong>气泡绝对时长与峰值激活显存都不会增长</strong>。同时，它还附赠了一个极爽的显存福利：因为最浅层与最深层落在同一张 Rank 上，Multi-Token Prediction (MTP) 模块与主模型可以<strong>物理共享 Embedding 与 Output Head 权重及梯度</strong>，零额外复制。</p>
+  <p>每张 GPU 保存位于互补位置的两组模型层。例如，Rank 0 同时持有靠近 Embedding 和 Output Head 的层。两股数据流使稳态阶段更容易配对出可并行调度的 F&amp;B 块。Chimera 要求 M 是 P 的整数倍，DualPipe 在满足上述条件后可以更灵活地选择 M。首尾层位于同一 Rank 时，MTP 模块还可以与主模型共享 Embedding 和 Output Head 的权重及梯度。</p>
 
   <div class="tbl-wrap">
     <table class="book-tbl">
@@ -248,29 +248,29 @@
           <td class="mono">(<var>P</var>/2 − 1)(<var>F&amp;B</var> + <var>B</var> − 3<var>W</var>)</td>
           <td class="num">2×</td>
           <td class="num"><var>P</var> + 1</td>
-          <td><strong>近零暴露</strong>（稳态全由 F&amp;B 覆盖）</td>
+          <td>稳态通信可与计算重叠</td>
         </tr>
       </tbody>
     </table>
   </div>
 
-  <p>拿 <strong>DeepSeek-V3 的真实 <var>P</var> = 16</strong> 代入算一笔账：设纯计算耗时 <var>F</var> = 1、<var>B</var><sub>x</sub> = 1、<var>W</var> = 1（故 <var>B</var> = 2），重叠块 <var>F&amp;B</var> = 3：</p>
+  <p>取 DeepSeek-V3 的 P = 16。设前向 F、输入梯度 B<sub>x</sub> 和权重梯度 W 的计算时间各为 1 个单位，则反向 B = 2，重叠块 F&amp;B = 3。</p>
   <ul>
     <li><strong>1F1B</strong> 气泡 = 15 × (1 + 2) = <strong>45</strong> 单位；</li>
-    <li><strong>ZB-H1</strong> 气泡 = 15 × (1 + 2 − 2) = <strong>15</strong> 单位（砍掉 2/3！）；</li>
+    <li><strong>ZB-H1</strong> 气泡 = 15 × (1 + 2 − 2) = <strong>15</strong> 单位（减少 2/3）；</li>
     <li><strong>DualPipe</strong> 气泡 = (8 − 1) × (3 + 2 − 3) = <strong>14</strong> 单位，且峰值激活仅比 1F1B 多 1 份（16 → 17，即 +1/<var>P</var>）。</li>
   </ul>
-  <p>更震撼的差距在<strong>加上跨机通信</strong>之后：若独立的 <var>F</var> 和 <var>B</var><sub>x</sub> 各自因暴露 <code>All-to-All</code> 多耗 0.5 单位（<var>F</var> = 1.5, <var>B</var> = 2.5），1F1B 和 ZB-H1 的每个 Micro-batch 都会膨胀到 4.0 单位；而 DualPipe 稳态里的 <code>F&amp;B</code> 把通信藏进了计算流，依然只占 <strong>3.0</strong> 单位！至于 DualPipe 多出来的 <strong>2× 权重副本</strong>，我们在第 19 章已经算过——因为 64 路 EP 把 97.5% 的路由专家切得极碎，2× 权重每卡只多花几 GB，完全划得来。只要随着模型继续放大，单层的计算-通信比保持大致恒定，这套设计就能在跨节点细粒度 MoE 上维持近乎为零的 <code>All-to-All</code> 暴露开销。</p>
+  <p>再计入跨机通信。假设独立执行的 F 和 B<sub>x</sub> 各增加 0.5 个时间单位，则 1F1B 和 ZB-H1 中每个微批次的耗时为 1.5 + 2.5 = 4.0。若 DualPipe 的稳态重叠块能覆盖这些传输，耗时仍为 3.0。代价是两份权重副本。第 19 章的例子中，64 路 EP 分担了约 97.5% 的路由专家参数，因此额外副本每卡只占数 GB。实际能覆盖多少通信，取决于每层的计算量、网络带宽和负载分布。</p>
 
   <div class="callout intuition">
-    <div class="callout-title">工程配套 · 为什么 DualPipe 能同时把单卡显存压到极低？</div>
-    <p>为了让 2,048 张 80 GB H800 彻底告别 TP，DeepSeek-V3 在 DualPipe 之外还搭配了两项零/微开销的省显存招式：第一，在反向传播时<strong>重算所有 RMSNorm 与 MLA 的上投影</strong>，不长期保存它们的输出激活，用极少算力换回大片 HBM；第二，用于监控学习率衰减后收敛趋势的 <strong>EMA（Exponential Moving Average，指数移动平均）权重</strong>完全卸载到 <strong>CPU 主存</strong>，每个 Training Step 结束后异步更新，既不占一字节 HBM，也不阻塞 GPU 计算流。</p>
+    <div class="callout-title">DeepSeek-V3 如何控制额外显存占用？</div>
+    <p>DeepSeek-V3 在 2,048 张 80 GB H800 上使用 DualPipe，并采取两项措施减少显存占用。一是在反向传播时重算 RMSNorm 和 MLA 上投影，缩短中间激活的保留时间。二是把监测收敛趋势的 EMA（指数移动平均）权重放在 CPU 主存中，在每个训练步结束后异步更新。</p>
   </div>
 
   <section class="widget" id="c20-demo1">
     <span class="widget-kicker">交互实验 · 20.1</span>
     <h3>流水线甘特图对比（PP = 4）</h3>
-    <p class="widget-desc">切换四种调度算法并拖动 Micro-batch 数量 <var>M</var>（8–16，偶数）。建议先看“纯计算基准”观察气泡与 <code>B<sub>w</sub></code> 填空，再勾选<strong>“含跨机 MoE 通信”</strong>——看看 <code>F&amp;B</code> 重叠块如何把整条时间线硬生生压缩一大截！</p>
+    <p class="widget-desc">切换四种调度算法，将微批次数 M 设为 8–16 之间的偶数。先在纯计算模式下比较空闲时段与 B<sub>w</sub> 的位置，再计入跨机 MoE 通信，观察 F&amp;B 重叠块对总时间的影响。</p>
 
     <div class="c20-modes" role="group" aria-label="调度模式">
       <button type="button" class="btn-w is-active" data-mode="gpipe">GPipe</button>
@@ -312,13 +312,13 @@
   </section>
 
   <h2 id="s4"><span class="sec-tag">20.4</span>系统与算子协同：SM 划分、Warp Specialization 与 2026 演进</h2>
-  <p>在甘特图里画两条并行的“计算流”和“通信流”很容易，落地到真实 GPU 上却要解决一个尖锐冲突：<strong>谁去驱动网卡搬运数据？</strong> 传统的 NCCL 通信 Kernel 同样要占用 GPU 的 Streaming Multiprocessor (SM) 来发包、拷贝和做 <code>Combine</code> 归约；如果占得太多，Tensor Core 算力缩水；占得太少，IB 和 NVLink 带宽又打不满。</p>
+  <p>计算和通信可以放在不同的执行流上，但驱动通信也需要 GPU 资源。为通信分配过多 SM，会减少可用于矩阵计算的资源。分配过少，又可能无法充分利用 IB 和 NVLink 带宽。</p>
 
-  <p>DeepSeek-V3 在 H800（共 <strong>132 个 SM</strong>）上做了极致的手工切分：固定划出 <strong>20 个 SM</strong>（约占 15.2%）专门做跨节点 <code>All-to-All</code> 通信，其余 112 个 SM 全力跑矩阵乘法。这 20 个 SM 被分成 <strong>10 条通信通道（Channel）</strong>，并采用 <strong>Warp Specialization（线程束特化）</strong>：</p>
+  <p>DeepSeek-V3 在 H800（共 <strong>132 个 SM</strong>）上采用固定的 SM 分工：固定划出 <strong>20 个 SM</strong>（约占 15.2%）专门做跨节点 <code>All-to-All</code> 通信，其余 112 个 SM 全力跑矩阵乘法。这 20 个 SM 被分成 <strong>10 条通信通道（Channel）</strong>，并采用 <strong>Warp Specialization（线程束特化）</strong>：</p>
   <ul>
     <li><strong>Dispatch 阶段</strong>：同一通道内不同 Warp 分别专职 (1) IB 发送、(2) IB→NVLink 即时转发、(3) NVLink 接收；</li>
     <li><strong>Combine 阶段</strong>：不同 Warp 分别专职 (1) NVLink 发送、(2) NVLink→IB 转发与累加、(3) IB 接收与累加；各角色的 Warp 数量还会根据实时负载动态调配。</li>
-    <li><strong>底层防干扰</strong>：工程师甚至直接手写了定制 <strong>PTX</strong> 汇编指令并自动调优通信分块大小，尽量绕开或压缩 L2 Cache 占用，防止通信流把正在跑 GEMM 的 112 个 SM 的权重缓存挤掉。</li>
+    <li><strong>减少缓存干扰。</strong>通信内核使用定制 PTX 指令和自动调优的分块大小，控制 L2 Cache 的占用，减少对另外 112 个 SM 执行 GEMM 的影响。</li>
   </ul>
 
   <div class="code-wrap">
@@ -339,21 +339,21 @@ def run_one_bw_in_bubble():
         weight.grad += dy.transpose(-1, -2) @ x   # 累加到主梯度，释放 x/dy</pre>
   </div>
 
-  <p>走到 <strong>2026 年</strong>，计算-通信重叠的粒度还在继续下潜。DualPipe 依赖“双向两份 Micro-batch 交错”，在大批次预训练时如鱼得水，但在 <strong>强化学习（RL）Rollout 或长尾小 Batch</strong> 场景下很难凑出足够多 Micro-batch 来填满流水线。为此，<strong>DeepSeek-V4 (2026)</strong> 在单层 MoE 内部提出了更细粒度的 <strong>Wave-based Mega-Kernel</strong>：不再以整个层或整个 Micro-batch 为单位，而是把专家切成若干小 <em>Wave（波次）</em>——只要第 <var>i</var> 波专家的 Token 到达，立刻开始计算 <code>Linear</code>，同时并行执行第 <var>i</var>+1 波的 <code>Dispatch</code> 和第 <var>i</var>−1 波的 <code>Combine</code>，把整套流水线融进单个 Kernel 里。与此同时，<strong>UltraEP (2026)</strong> 等工作进一步通过动态负载均衡消除最慢卡（<strong>Straggler</strong>）拖后腿的问题，避免全群 64 张卡因为 1 张热点卡而空转。</p>
+  <p>RL Rollout 或小批量任务可能缺少足够的微批次来维持双向流水。DeepSeek-V4（2026）的 Wave-based Mega-Kernel 将重叠安排在单个 MoE 层内，把专家分成多个波次。第 i 波到达后开始线性层计算，同时执行第 i+1 波的 Dispatch 和第 i−1 波的 Combine。UltraEP 等工作还利用动态负载均衡减小慢设备对同步时间的影响。</p>
 
   <div class="callout paper">
-    <div class="callout-title">来自论文的硬件呼声 · 把那 20 个 SM 还给计算</div>
-    <p>DeepSeek-V3 在论文的“未来硬件建议”中坦言：划走 132 个 SM 中的 20 个来当“通信搬运工”，本质上是当前 GPU 缺乏异步通信协处理器的无奈之举（直接损失了约 15% 的可用算力）。如果未来硬件能内建硬件级 IBGDA / RDMA 转发引擎与 FP32 累加支持，就能把这 20 个 SM 全部解放回 Tensor Core。</p>
+    <div class="callout-title">通信硬件如何减少 SM 占用？</div>
+    <p>DeepSeek-V3 为通信分配了 132 个 SM 中的 20 个。报告建议为 IBGDA、RDMA 转发和 FP32 累加提供专用硬件支持，以减少通信对通用计算资源的占用。</p>
   </div>
 
-  <p>至此，我们在 2,048 张 H800 上同时搞定了显存切分（第 19 章）和通信隐藏（第 20 章）。最后一块把训练成本压到 <strong>2.788M H800 GPU 小时</strong>的王牌，藏在每个数字的比特位数里——下一章，我们拆解 DeepSeek-V3 如何用 <strong>FP8</strong> 训练 671B 模型却几乎零掉点。</p>
+  <p>前两章分别分析了 DeepSeek-V3 在 2,048 张 H800 上如何分配显存并重叠计算与通信。下一章将考察其 2.788M H800 GPU 小时训练开销中的另一项设计，即哪些计算适合采用 FP8，哪些操作仍需保留较高精度。</p>
 
   <section class="summary-box" id="summary">
     <h2>本章小结</h2>
     <ul>
-      <li><strong>带宽鸿沟与节点受限路由：</strong>H800 机内 NVLink (160 GB/s) 是跨机 IB (50 GB/s) 的 <strong>3.2×</strong>；跨 8 节点 64 路 EP 原始计算/通信比仅约 <strong>1 : 1</strong>。限制每 Token 至多去 <strong><var>M</var> = 4</strong> 个节点并采用“IB 去重发送 + NVLink 即时转发”，最多可免费激活约 13 个专家。</li>
+      <li><strong>节点受限路由</strong>利用 H800 机内 NVLink（160 GB/s）与跨机 IB（50 GB/s）的带宽差。将每个 Token 的目标限制在 4 个节点以内，先通过 IB 发送一次，再通过 NVLink 分发。</li>
       <li><strong>Zero Bubble 的本质：</strong>将反向传播拆为关键路径 <code>B<sub>x</sub></code>（∇<var>X</var>）与无下游依赖的 <code>B<sub>w</sub></code>（∇<var>W</var>），把 <code>B<sub>w</sub></code> 拖入气泡槽位，在不增加峰值激活（<var>P</var> 份）下将气泡降至 <span class="mono">(<var>P</var>−1)(<var>F</var>+<var>B</var>−2<var>W</var>)</span>。</li>
-      <li><strong>DualPipe 双向流水线：</strong>从两端同时注入 Micro-batch，让无关的前向 △ 与反向 ▲ 配对成 <code>F&amp;B</code> 块，在块内用计算流完全掩盖 <code>All-to-All</code> 与 <code>PP</code> 通信；气泡降至 <span class="mono">(<var>P</var>/2−1)(<var>F&amp;B</var>+<var>B</var>−3<var>W</var>)</span>，代价是 2× 权重副本与 <var>P</var>+1 峰值激活（在大 EP 下极廉价）。</li>
+      <li><strong>DualPipe</strong>从两端送入微批次，将独立的前向与反向任务配对，减少未被计算覆盖的通信时间。气泡时长为 <span class="mono">(<var>P</var>/2−1)(<var>F&amp;B</var>+<var>B</var>−3<var>W</var>)</span>，代价是两份权重副本与 P+1 份峰值激活。</li>
       <li><strong>算子协同与演进：</strong>DeepSeek-V3 用 20/132 个 SM（10 通道 + Warp Specialization + 定制 PTX）驱动通信；DeepSeek-V4 进一步将重叠细化到单层 MoE 内的 Wave-based Mega-Kernel，以适配 RL 等小 Batch 场景。</li>
     </ul>
   </section>
@@ -361,9 +361,9 @@ def run_one_bw_in_bubble():
   <h2 id="quiz">自测思考题</h2>
   <div class="quiz">
     <details>
-      <summary>1. 如果一个 4 级流水线（P=4）跑 M=8 个 Micro-batch，GPipe 与 1F1B 的气泡占比都是 27.3%，那 1F1B 究竟赢在哪里？</summary>
+      <summary>1. 如果一个 4 级流水线（P=4）跑 M=8 个 Micro-batch，GPipe 与 1F1B 的气泡占比都是 27.3%，两者的峰值激活有何差异？</summary>
       <div class="q-ans">
-        赢在<strong>峰值激活显存</strong>。GPipe 必须把全部 <var>M</var> = 8 个 Micro-batch 的前向激活都憋在显存里，才能开始跑第一个反向；而 1F1B 在第 0 张卡上最多只同时滞留 <var>P</var> = 4 份激活（且越往后的卡越少）。在真实训练中 <var>M</var> 往往高达 64–256，1F1B 能把激活显存压缩十几倍，从而允许开更大的 <var>M</var> 来间接压低气泡占比。
+        差异在于<strong>峰值激活显存</strong>。GPipe 在反向开始前需要保留 M = 8 个微批次的激活。1F1B 在第一张卡上最多同时保留 P = 4 份，后续阶段需要的份数更少。当 M 增至 64–256 时，这种差异更加明显。较低的显存需求也允许继续增加 M，减小空闲时间占比。
       </div>
     </details>
     <details>
@@ -685,10 +685,10 @@ def run_one_bw_in_bubble():
     const theo = mode === 'gpipe' || mode === '1f1b'
       ? `理论气泡公式：(P−1)/(M+P−1) = ${P - 1}/${M + P - 1} = ${(((P - 1) / (M + P - 1)) * 100).toFixed(1)}%（纯计算下）。${mode === '1f1b' ? '1F1B 气泡与 GPipe 相同，但峰值激活从 M 降为 P。' : 'GPipe 必须全部前向结束才开始反向，激活显存随 M 线性膨胀。'}`
       : mode === 'zbh1'
-      ? `理论气泡：(P−1)(F+B−2W) = ${(P - 1) * (1 + 2 - 2)} 槽（纯计算基准下总耗时 ${3 * M + P - 1} t，与左图完全一致）。蓝色 B_w 填掉了收尾阶段大量气泡！`
+      ? `理论气泡：(P−1)(F+B−2W) = ${(P - 1) * (1 + 2 - 2)} 槽（纯计算基准下总耗时 ${3 * M + P - 1} t，与左图完全一致）。蓝色 B_w 表示延后到收尾阶段的权重梯度计算。`
       : `DualPipe 双向注入（${M / 2} 个 ↓ 与 ${M / 2} 个 ↑）。DeepSeek-V3 表 1 理论公式给出气泡 (P/2−1)(F&B+B−3W) = 2 槽（本图按原子 F&B 块结束统一释放依赖模拟，为 3 槽）。`;
     const commNote = withComm
-      ? ` 已开启通信开销：全群暴露的 All-to-All 总耗时 ${totalComm.toFixed(1)} t（${mode === 'dualpipe' ? '稳态 F&B 中已完全隐藏，单步耗时远低于单向调度！' : '无 F&B 重叠，每块 F/B_x 的斜线区均被迫等待网卡。'}）。`
+      ? ` 已开启通信开销：全群暴露的 All-to-All 总耗时 ${totalComm.toFixed(1)} t（${mode === 'dualpipe' ? '本例稳态 F&B 中的通信已由计算覆盖' : '无 F&B 重叠，斜线区域表示 F/B_x 的通信等待。'}）。`
       : '';
     $('c20-note').textContent = theo + commNote;
   }

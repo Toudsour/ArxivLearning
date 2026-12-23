@@ -11,7 +11,7 @@
   <div class="ch-hero essay-hero">
     <div class="ch-eyebrow">第 08 篇 · 篇导读（第 36–39 章）</div>
     <h1>多模态、Tool Use 与 Agent</h1>
-    <p class="essay-sub">一个只会看文字、写答案的模型，哪怕再聪明也只能算“缸中之脑”。这一篇先给它装上眼睛、耳朵和嘴巴，再接上检索与工具，最后把它放进真实世界里练成能干活的 Agent。</p>
+    <p class="essay-sub">如果输入是一张报错截图，目标是修复代码并通过单元测试，模型需要读懂图像、检索相关文件、调用工具，并根据执行结果继续操作。本篇按这一顺序介绍多模态模型和 Agent。</p>
     <div class="meta-strip">
       <span>阅读约 <b>5 min</b></span>
       <span>本篇共 4 章</span>
@@ -19,74 +19,74 @@
     </div>
   </div>
 
-  <h2 id="recap">打开纯文字的盒子</h2>
+  <h2 id="recap">从文本输入扩展到多模态任务</h2>
 
-  <p>到<a href="part-07.html">第 07 篇</a>结束为止，我们已经拥有了一个会对话、会打草稿、会自己纠错的推理大脑。不过在前面三十五章里，它接触世界的唯一渠道就是一串串文字 Token——就像把一位极聪明的学者关在一间没有窗户的书房里，只能通过门缝递进来的纸条和他交流。</p>
+  <p><a href="part-07.html">第 07 篇</a>讨论了模型如何利用中间步骤完成推理并检查答案。此前的例子大多把输入和输出表示成一串文本 Token。对于图像、音频和视频，首先要确定哪些信息需要保留，以及怎样把它们表示成模型能处理的向量。</p>
 
-  <p>真实世界可不止有文字。你工作时要看报错截图、翻财务报表、听语音留言、在浏览器里查资料、在终端里跑命令改代码。本篇的四章就是一步步把这位学者请出书房：先给他<strong>感官</strong>（视觉与实时音视频），再给他<strong>外设与双手</strong>（知识库检索与工具调用），最后让他在真实可交互的环境里<strong>自己把一件几十步的长任务做完</strong>。</p>
+  <p>实际任务还可能要求模型查阅最新文档、执行命令或修改代码。这些操作要由外部系统完成，返回结果再决定下一步。本篇前两章讨论信息如何输入和输出，后两章讨论如何与工具和环境交互。</p>
 
-  <h2 id="sense">先装上眼睛，再装上耳朵、嘴巴，并搬进手机</h2>
+  <h2 id="sense">图像表示、实时音视频与端侧部署</h2>
 
-  <p>好消息是，给 Transformer 装“眼睛”并不需要重新发明一套架构。既然 Transformer 本质上只吃一排向量，那把一张图片切成一块块小方格（Patch），通过编码器变成一排“视觉 Token”，和文字 Token 拼在一起送进去，大脑就能同时看图读字了。<a href="chapter-36.html">第 36 章</a>会沿着这条统一思路，讲清视觉融合的三代演变：最早最省事的是 LLaVA 式的“外挂路线”——训好视觉编码器（ViT）和语言模型后，中间加一个小投影器把两者接起来；接着为了看清高清图里的小字，大家用动态分辨率（AnyRes / Native Resolution）取代了硬压成 224×224 的粗糙做法，但也得小心算账：高分辨率图片非常吃 Context Window；到了 Gemini 1.0、Llama 4 和 Kimi K2.5，大家索性在预训练阶段就让图文交错联合训练（Native Multimodal），甚至像 Gemma 4 12B 还探索了连独立 ViT 都省掉的 Encoder-Free 路线。</p>
+  <p>图像可以先划分为小块（Patch），由编码器映射成视觉 Token，再与文本 Token 一起输入 Transformer。<a href="chapter-36.html">第 36 章</a>从 LLaVA 的投影器讲起，说明如何连接视觉编码器（ViT）与语言模型。为保留高清图像中的小字，AnyRes 和 Native Resolution 等方法允许输入采用不同分辨率，同时需要控制视觉 Token 数量。随后比较 Gemini 1.0、Llama 4、Kimi K2.5 在预训练阶段联合学习图文的方式，以及 Gemma 4 12B 省去独立 ViT 的 Encoder-Free 设计。</p>
 
-  <p>如果只是看静态图片，一切还很从容；可一旦升级到“一边看着实时摄像头、一边听你说话、还能随时被打断并立刻语音回话”，真正的难题立刻变成了<strong>时间同步和极低延迟</strong>。<a href="chapter-37.html">第 37 章</a>会拆解全模态 Omni 模型的设计：音频和视频怎么打上时间戳对齐在一条时间轴上；为什么像 Qwen3.8-Omni 要采用 Thinker-Talker 解耦架构——让 Thinker 专心当“大脑”做理解和推理，让 Talker 像“嘴巴”一样流式把隐藏表示转成语音波形，互不拖累；以及当用户在半路插话时，系统怎么干净地清掉缓冲、切回倾听。这一章的最后，我们还会把视线从机房收回到口袋里，看看像 Gemma 4、Gemma 3n、Llama 3.2 这些端侧轻量多模态模型，如何在几 GB 内存的手机和笔记本上做取舍。</p>
+  <p>在实时对话中，音频与视频需要按时间对齐，语音输出还要能在用户插话时中断。<a href="chapter-37.html">第 37 章</a>以 Qwen3.8-Omni 为例，介绍 Thinker 如何完成理解与推理，Talker 如何将隐藏表示转换成流式语音，以及中断时怎样处理缓冲区。最后比较 Gemma 4、Gemma 3n 和 Llama 3.2 等模型在手机、笔记本等内存有限的设备上如何取舍。</p>
 
   <figure class="svg-fig">
-    <svg viewBox="0 0 760 226" role="img" aria-label="给推理大脑逐步装上感官、工具与真实环境">
+    <svg viewBox="0 0 760 226" role="img" aria-label="多模态输入、实时交互、知识检索与 Agent 训练之间的联系">
       <rect x="0" y="0" width="760" height="226" rx="10" fill="#ffffff" stroke="#dde1dc"/>
-      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">四章一步步把“缸中之脑”变成能感知、能行动的 Agent</text>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">多模态表示与环境交互</text>
 
       <!-- Center brain -->
       <rect x="292" y="82" width="176" height="72" rx="10" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
-      <text x="380" y="112" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">推理大脑（第 07 篇）</text>
-      <text x="380" y="132" text-anchor="middle" font-size="10" fill="#0f6b61">懂对话 · 会反思 · 读长文</text>
+      <text x="380" y="112" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">文本推理（第 07 篇）</text>
+      <text x="380" y="132" text-anchor="middle" font-size="10" fill="#0f6b61">对话、推理与验证</text>
 
       <!-- Left top: Ch 36 -->
       <rect x="34" y="54" width="206" height="58" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
-      <text x="50" y="77" font-size="12" font-weight="700" fill="#162425">装上眼睛　<tspan font-size="10" fill="#0f6b61">第 36 章</tspan></text>
-      <text x="50" y="96" font-size="10" fill="#5e6b6c">图像 Patch · 外挂到原生融合</text>
+      <text x="50" y="77" font-size="12" font-weight="700" fill="#162425">视觉表示　第 36 章</text>
+      <text x="50" y="96" font-size="10" fill="#5e6b6c">图像分块与图文融合</text>
       <line x1="244" y1="88" x2="288" y2="106" stroke="#0f6b61" stroke-width="1.3"/>
 
       <!-- Left bottom: Ch 37 -->
       <rect x="34" y="134" width="206" height="58" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
-      <text x="50" y="157" font-size="12" font-weight="700" fill="#162425">耳朵、嘴巴与端侧　<tspan font-size="10" fill="#0f6b61">第 37 章</tspan></text>
+      <text x="50" y="157" font-size="12" font-weight="700" fill="#162425">实时音视频与端侧　第 37 章</text>
       <text x="50" y="176" font-size="10" fill="#5e6b6c">实时音视频 · Thinker-Talker</text>
       <line x1="244" y1="158" x2="288" y2="132" stroke="#0f6b61" stroke-width="1.3"/>
 
       <!-- Right top: Ch 38 -->
       <rect x="520" y="54" width="206" height="58" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="536" y="77" font-size="12" font-weight="700" fill="#162425">接上外设与双手　<tspan font-size="10" fill="#a64624">第 38 章</tspan></text>
+      <text x="536" y="77" font-size="12" font-weight="700" fill="#162425">检索与工具调用　第 38 章</text>
       <text x="536" y="96" font-size="10" fill="#5e6b6c">RAG · Tool Use · 交错思考</text>
       <line x1="516" y1="88" x2="472" y2="106" stroke="#a64624" stroke-width="1.3"/>
 
       <!-- Right bottom: Ch 39 -->
       <rect x="520" y="134" width="206" height="58" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
-      <text x="536" y="157" font-size="12" font-weight="700" fill="#162425">放进真实环境练　<tspan font-size="10" fill="#a64624">第 39 章</tspan></text>
+      <text x="536" y="157" font-size="12" font-weight="700" fill="#162425">环境交互训练　第 39 章</text>
       <text x="536" y="176" font-size="10" fill="#5e6b6c">Agentic RL · 多智能体协作</text>
       <line x1="516" y1="158" x2="472" y2="132" stroke="#a64624" stroke-width="1.3"/>
 
-      <text x="380" y="206" text-anchor="middle" font-size="10" fill="#6f7c7d">左边拓宽输入输出感官（感知），右边连上外部知识、程序与沙盒（行动）</text>
+      <text x="380" y="206" text-anchor="middle" font-size="10" fill="#6f7c7d">左侧为多模态输入与输出，右侧为检索、工具调用和环境反馈</text>
     </svg>
-    <figcaption>第 36–37 章解决“看得见、听得清、说得快”，第 38–39 章解决“查得到、调得动、能独自干完几十步活”。</figcaption>
+    <figcaption>第 36–37 章讨论视觉、音频和视频的表示与生成。第 38–39 章讨论如何获取外部信息、执行操作和评估多步任务。</figcaption>
   </figure>
 
-  <h2 id="act">接上知识库与工具，再放进真实沙盒里磨炼</h2>
+  <h2 id="act">检索、工具调用与 Agent 训练</h2>
 
-  <p>有了感官，接下来还要补上大脑的两个天然短板：它记不住昨天刚发生的新闻，也没法自己去改数据库或跑一段代码。与其把所有会过时的信息硬塞进权重，不如让它当“调度中枢”。<a href="chapter-38.html">第 38 章</a>讲两套最常用的外挂：需要查资料时走 RAG (Retrieval-Augmented Generation)，先切块检索、重排再拼进上下文；需要算账、搜网页、执行脚本时走 Tool Use，让模型吐出一段结构化的调用请求，外部程序暂停生成、跑完工具、再把结果（Observation）贴回上下文。这里藏着一个呼应第 27 章 SFT 的关键细节：训练时<strong>工具返回的结果必须把 Loss Mask 设成 0</strong>，否则模型会学会“自己编造工具返回”。而在 2025–2026 年，DeepSeek-V3.2 和 MiniMax-M2 等还普及了 Interleaved Thinking（交错思考）——不再只在开头想一次，而是每次拿到工具结果后都再停下来想一想，随时修正计划。</p>
+  <p><a href="chapter-38.html">第 38 章</a>区分两种外部交互方式。检索增强生成（Retrieval-Augmented Generation，RAG）将文档切块，检索、重排后放入上下文。Tool Use 由模型生成结构化调用请求，外部程序执行并返回结果（Observation）。训练时通常将工具返回部分的 Loss Mask 设为 0，避免让模型学习代替工具生成结果。DeepSeek-V3.2 和 MiniMax-M2 等模型采用交错推理（Interleaved Thinking），允许模型在获得新结果后重新判断下一步。</p>
 
-  <p>不过，会调单个工具，离“自己修好一个大型开源项目的 Bug”还差得很远。2026 年大模型竞争最激烈的主战场，正是<a href="chapter-39.html">第 39 章</a>的 Agentic RL。把模型放进可重置的 Linux 终端、浏览器和代码仓库里连续跑几十上百轮，你会立刻遇到三个全新问题：人工造环境太慢，怎么大规模自动合成可执行任务（比如 Kimi K2、DeepSeek-V3.2、MiniMax-M2 的做法）？两条轨迹都改对了 Bug，一条干脆利落只改三行，另一条乱试二十次留下一堆垃圾文件，只给 0/1 终态分太粗糙了，怎么像 MiMo-V2.6 的 GRS/GAR 那样给出更细的判分？以及，面对一个庞杂任务，单个 Agent 串行干太慢，怎么像 Kimi K2.5 的 Agent Swarm 那样自主拆成几个子问题，派出一群子 Agent 并行去做再汇总？</p>
+  <p>修复代码仓库中的 Bug 可能需要多次检索、编辑和测试。<a href="chapter-39.html">第 39 章</a>讨论 Agentic RL 如何利用可重置的终端、浏览器和代码仓库训练这些行为。Kimi K2、DeepSeek-V3.2 和 MiniMax-M2 的实践涉及如何生成可执行任务。MiMo-V2.6 的 GRS/GAR 则有助于区分同样通过测试、但修改范围或操作成本不同的轨迹。对于可拆分的复杂任务，Kimi K2.5 的 Agent Swarm 还展示了如何组织多个子 Agent 并行工作并汇总结果。</p>
 
-  <h2 id="end">能干活了，但上线账单先吓人一跳</h2>
+  <h2 id="end">多轮任务的部署成本</h2>
 
-  <p>读完第 39 章，我们甚至还附了一张多模态 Agent 失败归因清单——真遇到任务翻车时，能一步步查清锅到底在感知、检索、工具调用还是评分器。可当你兴冲冲地想把这个会看、会听、会跑几十轮工具的超级 Agent 推向真实用户时，一个冷冰冰的现实拦在门口：它的上下文动辄几十万 Token、思考链又长、并发一高首字要等很久、每百万 Token 的算力成本贵得惊人。下一篇——<a href="part-09.html">第 09 篇</a>——我们就走进线上推理机房，看看怎么把速度提上去、把成本打下来。</p>
+  <p>第 39 章末尾提供一份排查清单，帮助判断任务失败与感知、检索、工具调用还是评分有关。即使任务能够完成，多轮交互仍会增加上下文长度和生成量，影响并发能力、首个 Token 的延迟和服务成本。<a href="part-09.html">第 09 篇</a>将从这些指标出发，介绍在线推理优化。</p>
 
   <div class="essay-index">
     <h3>本篇章节</h3>
     <ul>
-      <li><span class="ei-num">36</span><a href="chapter-36.html">视觉与多模态融合：从外挂投影到 Native Multimodal</a></li>
-      <li><span class="ei-num">37</span><a href="chapter-37.html">全模态 Omni 与端侧模型：实时音视频与轻量部署</a></li>
-      <li><span class="ei-num">38</span><a href="chapter-38.html">RAG 与 Tool Use：给模型接上外部知识与工具</a></li>
-      <li><span class="ei-num">39</span><a href="chapter-39.html">Agentic RL 与多智能体协作：在环境中完成长任务</a></li>
+      <li><span class="ei-num">36</span><a href="chapter-36.html">视觉编码与原生多模态架构</a></li>
+      <li><span class="ei-num">37</span><a href="chapter-37.html">Omni 与端侧模型的实时音视频处理</a></li>
+      <li><span class="ei-num">38</span><a href="chapter-38.html">用 RAG 和 Tool Use 访问外部知识与工具</a></li>
+      <li><span class="ei-num">39</span><a href="chapter-39.html">Agentic RL 与多智能体协作</a></li>
     </ul>
   </div>
 
