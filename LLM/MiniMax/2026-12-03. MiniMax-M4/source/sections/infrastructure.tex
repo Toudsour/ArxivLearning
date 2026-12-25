@@ -1,0 +1,415 @@
+\section{General Infrastructures}
+\label{sec:infrastructure}
+
+\subsection{System Design for MSA2}
+\label{sec:infra-msav2}
+\label{sec:msa-kernel}
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/sparse-attention-relative-to-msa-v3.pdf}
+    \caption{Relative sparse attention kernel TFLOP/s for QSA, GLM DSA, DeepSeek-V4-Pro Compressed Sparse Attention (CSA), MSA, and MSA2 (MSA = $1\times$). Left: BF16 training. Right: FP8 prefill and decode.}
+    \label{fig:msa-v2-tflops}
+\end{figure}
+
+Selecting fewer tokens does not necessarily make sparse attention faster. Sparsity reduces useful attention computation, but execution time still depends on memory traffic and matrix computation efficiency. Limited KV reuse lowers arithmetic intensity, while underutilized MMA tiles and additional computation from padding or masking can diminish the benefits of sparsity. 
+MSA2 is designed to align with GPU hardware characteristics, accounting for data reuse, MMA shapes, and the relative costs of MMA and special-function unit (SFU) operations. We examine four design choices in order: the Q/KV head ratio, head dimension, shared-KV representation, and KV block size.
+
+
+\paragraph{Q/KV head ratio.}
+In MSA2, query heads sharing a KV head at the same position also share the selected KV blocks. Packing these query heads along the row dimension of the score matrix allows them to reuse the same KV data. With too few query heads per KV head, this dimension may require padding to meet MMA shape requirements. Increasing the Q/KV head ratio therefore boosts both KV reuse and MMA tile utilization.
+
+Let $N$ denote the sequence length, $H_q$ and $H_{kv}$ the numbers of query and KV heads, and $G=H_q/H_{kv}$ the Q/KV head ratio. Each query position selects $k$ KV blocks per KV head, with $B_k$ tokens per block. Let $d_k$ and $d_v$ denote the query/key and value dimensions. Counting each multiply-accumulate as two FLOPs, the two forward matrix multiplications require
+
+\begin{equation}
+\label{eq:msa-v2-arithmetic-intensity}
+\begin{aligned}
+F_{\mathrm{MMA}}
+&=2H_qNkB_kd_k+2H_qNkB_kd_v\\
+&=2H_qNkB_k(d_k+d_v).
+\end{aligned}
+\end{equation}
+Assuming one read per query vector, one write per output vector, and reuse of selected KV data across query heads sharing the same KV head, the memory traffic is
+\begin{equation}
+\mathrm{IO}=H_qN(s_Q+s_O)+H_{kv}NkB_k s_{\mathrm{KV}},
+\end{equation}
+where $s_Q$, $s_O$, and $s_{\mathrm{KV}}$ are the bytes per query vector, output vector, and selected KV token, respectively; $s_{\mathrm{KV}}$ accounts for the shared KV representation. When selected KV reads dominate,
+\[
+\frac{F_{\mathrm{MMA}}}{\mathrm{IO}}
+\approx \frac{2G(d_k+d_v)}{s_{\mathrm{KV}}}.
+\]
+At fixed dimensions and precision, increasing $G$ raises the amount of matrix computation supported by each KV read. To increase KV reuse and meet the MMA shape requirements for efficient matrix unit execution, MSA2 uses $G=128$.
+
+\paragraph{Head dimension.}
+Matrix unit throughput has grown faster than the throughput of non-matrix operations such as exponential evaluation, shifting attention bottlenecks toward softmax~\citep{zadouri2026flashattention4}. Lower-precision MMA further cuts matrix-compute latency without a matching increase in SFU exponential throughput, which can limit the end-to-end speedup of low-precision inference. Across all query positions and heads, the number of score exponentials and the matrix FLOPs per exponential are
+\begin{equation}
+\label{eq:msa-v2-mma-exp-ratio}
+N_{\exp}=H_qNkB_k,
+\qquad
+\frac{F_{\mathrm{MMA}}}{N_{\exp}}=2(d_k+d_v).
+\end{equation}
+A larger head dimension increases matrix work per score without increasing $N_{\exp}$.
+At the same time, the head dimension must fit within the on-chip resource budgets of training and inference. In particular, the backward pass holds operands, intermediate results, and gradient accumulators concurrently on chip; enlarging the head dimension expands these buffers and can force smaller compute tiles, reducing data reuse, MMA throughput, and overall training efficiency.
+MSA2 adopts a head dimension of $256$ to balance MMA work against exponential evaluation, preserve large backward tiles, and support efficient shared-KV reuse during inference.
+
+
+\paragraph{Shared KV.}
+The backward traversal order determines which data can be reused on chip and which gradients require cross-workgroup reduction. 
+With Q-outer/KV-inner traversal, each workgroup processes the query heads sharing a KV head at one query position, reuses $Q$ and $dO$ across the selected KV blocks, and accumulates $dQ$ on chip, whereas contributions from different queries to the same KV positions require global accumulation.
+With KV-outer/Q-inner traversal, tasks are assigned by logical KV block: $K$, $V$, and their gradients are reused and reduced locally within each block, while contributions from different blocks to the same $dQ$ require global accumulation.
+
+Let $T=kB_k$ denote the number of selected KV tokens. Under Q-outer/KV-inner traversal, $Q$ and $dO$ are reused, $dQ$ is accumulated on chip and written once, and $dK$ and $dV$ are accumulated through global atomics:
+\begin{equation}
+\label{eq:msa-v2-q-outer-io}
+\begin{aligned}
+\mathrm{IO}_{Q\text{-outer}}
+={}&\underbrace{2H_qN(2d_k+d_v)}_{\mathrm{read}\ Q,dO+\mathrm{write}\ dQ}\\
+&+\underbrace{2H_{kv}NT(d_k+d_v)}_{\mathrm{read}\ K,V}\\
+&+\underbrace{8H_{kv}NT(d_k+d_v)}_{\mathrm{atomic}\ dK,dV}.
+\end{aligned}
+\end{equation}
+\Needspace{6\baselineskip}
+Under KV-outer/Q-inner traversal with one logical KV block per task, $K$, $V$, and their gradients are reused and reduced locally, while queries and output gradients are reloaded for each selected block and $dQ$ is accumulated globally across blocks:
+\begin{equation}
+\label{eq:msa-v2-kv-outer-io}
+\begin{aligned}
+\mathrm{IO}_{KV\text{-outer}}
+={}&\underbrace{4H_{kv}N(d_k+d_v)}_{\mathrm{read}\ K,V+\mathrm{write}\ dK,dV}\\
+&+\underbrace{2H_qN\frac{T}{B_k}(d_k+d_v)}_{\mathrm{read}\ Q,dO}\\
+&+\underbrace{8H_qN\frac{T}{B_k}d_k}_{\mathrm{atomic}\ dQ}.
+\end{aligned}
+\end{equation}
+\Needspace{6\baselineskip}
+At fixed $G$ and selected-token budget $T$, the Q-outer traffic above is independent of the logical block size $B_k$, whereas the repeated $Q,dO$ reads and atomic $dQ$ updates in KV-outer traversal scale as $1/B_k$. The ratio of inner-loop operand reads is
+\begin{equation}
+\frac{\mathrm{IO}_{\mathrm{read}\ Q,dO}^{KV\text{-outer}}}
+{\mathrm{IO}_{\mathrm{read}\ K,V}^{Q\text{-outer}}}
+=\frac{G}{B_k}.
+\end{equation}
+Q-outer traversal therefore lowers repeated memory traffic under our large Q/KV head ratio and small logical block size. It also enables a sparse gather to pack multiple logical blocks into a larger compute tile, whereas tying each compute tile to a single small KV block constrains the MMA shape and limits matrix-unit throughput.
+
+These advantages come at the cost of global KV-gradient accumulation. Because different query tiles can contribute gradients to the same KV positions, updates must be performed atomically, consuming atomic throughput and introducing contention under concurrent writes to the same locations. In Equation~\ref{eq:msa-v2-q-outer-io}, the logical read--modify--write traffic for FP32 $dK,dV$ atomics is four times the inner-loop $K,V$ read traffic.
+
+To reduce this accumulation overhead, MSA2 shares a single underlying tensor for keys and values. The kernel combines the two gradient contributions on chip before issuing a single atomic accumulation into the shared KV-gradient buffer. Under the same Q-outer traversal, the logical atomic traffic decreases from
+\begin{equation}
+\begin{aligned}
+\mathrm{IO}_{\mathrm{atomic}}^{\mathrm{separate}}
+&=8H_{kv}NT(d_k+d_v),\\
+\mathrm{IO}_{\mathrm{atomic}}^{\mathrm{shared}}
+&=8H_{kv}NTd_k,
+\end{aligned}
+\end{equation}
+cutting atomic traffic to a fraction $d_k/(d_k+d_v)$ of the separate-KV baseline. Shared KV thus lowers global atomic-accumulation overhead while preserving the data reuse and flexible compute tiling of Q-outer traversal.
+
+\paragraph{KV block size.}
+Decoupling logical selection blocks from compute tiles lets both forward and backward use fine-grained selection while retaining larger matrix tiles. At a fixed context length and selected-token budget, smaller KV blocks increase both the candidate count and the number of blocks TopK must select. MSA2 adopts 16-token blocks to balance selection granularity against TopK overhead. Although index-key compression shrinks the index cache and indexer GEMM work, TopK still operates over blocks of the original sequence and thus sees an unchanged candidate count. In addition, with a block size of 16 and a head dimension of 256, each block of the 8-bit KV cache aligns exactly with a single 4~KiB SSD page, eliminating read amplification.
+
+To accelerate TopK computation, MSA2 uses FP16 selection scores. At a 1M-token context length, 16-token blocks yield $65{,}536$ candidates, whose block IDs fit in 16 bits. We further pack each score's order-preserving 16-bit encoding together with its block ID into a single 32-bit key, enabling native 32-bit comparisons and subgroup-level reductions to process scores and IDs jointly.
+
+Finally, we compare the achieved throughput (TFLOP/s) of the sparse attention kernels for QSA~\citep{qiu2026qwen38next}, GLM DSA~\citep{glm2026v5}, DeepSeek-V4-Pro CSA~\citep{deepseek2026v4}, MSA~\citep{lai2026minimaxsparseattention}, and MSA2 (Figure~\ref{fig:msa-v2-tflops}). Timings cover only the attention kernels (excluding indexer computation and TopK selection), with each method retaining its native head configuration. Throughput is computed from useful attention FLOPs, including attention-probability recomputation in the backward pass. Relative to MSA, MSA2 delivers $3.98\times$ the throughput in BF16 forward, $1.54\times$ in BF16 backward, $4.48\times$ in FP8 prefill, and $8.00\times$ in FP8 decode. Across all four workloads, MSA2 achieves the highest throughput among the tested implementations and configurations.
+
+
+\subsection{Training Infrastructure}
+\label{sec:infra-training}
+\begingroup
+\titleformat{\paragraph}[hang]{\normalfont\normalsize\bfseries}{}{0pt}{#1}
+\titlespacing*{\paragraph}{0pt}{2.2ex plus 1ex minus .5ex}{0.8ex}
+\titleformat{\subparagraph}[runin]{\normalfont\normalsize\bfseries}{}{0pt}{#1}
+\titlespacing*{\subparagraph}{0pt}{1.2ex plus .5ex minus .3ex}{0.6em}
+We optimize our training infrastructure for scalability, enabling reliable scaling across model size, cluster size, and context length. In large-scale training, any imbalance in execution time is amplified by synchronization overhead. Below, we present our load-balancing strategies for the MoE, vision-encoder, and attention components to sustain high Model FLOPs Utilization (MFU), together with an agent-driven fault-tolerance architecture that ensures training stability and maintains a high Effective Training Time Ratio (ETTR)~\citep{kokolis2025reliability}.
+
+Figure~\ref{fig:combined-1f1b-overview} provides an overview of our training scheduler. We decouple ViT execution from the LLM backbone~\citep{meituanlongcatteam2025longcatflashomnitechnicalreport,kimi2026k25}. The ViT is replicated across all ranks, and its forward pass processes all visual inputs in the global batch before the LLM forward--backward schedule begins. Once the LLM schedule completes, we recompute the ViT activations and execute the ViT backward pass. ViT computation overlaps with the LLM's parameter all-gather and gradient-reduction operations. The LLM backbone uses an interleaved combined-1F1B pipeline schedule together with expert parallelism (EP) and context parallelism (CP). To reduce activation memory, we employ selective recomputation~\citep{chen2016sublinear,korthikanti2023reducing} rather than activation offloading, as host--device transfers would compete with RDMA-based MoE token dispatch and combine for shared interconnect and memory bandwidth. We further lower peak memory by releasing MoE activations, FC1 outputs, EP communication buffers, and permutation gradients immediately after their last use. We bound host submission lookahead relative to pipeline receive dependencies during the cooldown phase to prevent pending allocations from accumulating.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/combined-1f1b-schedule_v4.pdf}
+    \caption{Overview of our training scheduler. (a) Interleaved combined-1F1B pipeline schedule for one training step with $\mathrm{PP}=4$, $\mathrm{VPP}=2$, and $8$ micro-batches, where numbers denote micro-batch IDs. (b) Detailed view of the boxed forward-and-backward (F\&B) segment, illustrating the UltraEP replica operations and computation--communication overlap.}
+    \label{fig:combined-1f1b-overview}
+\end{figure}
+
+
+\subsubsection{Real-Time Redundant Experts}
+\label{sec:infra-moe-lb}
+We adopt UltraEP~\citep{wei2026ultraep}, which replicates hot experts and reroutes tokens for every micro-batch and layer based on the exact post-gating load. Its original design keeps replication on the critical path: dispatch waits for replica weights, and compute kernels must reduce replica gradients before the next MoE layer begins. Both constraints conflict with interleaved combined-1F1B overlap, so we redesign the replica data path to support asynchronous weight synchronization and compute-light gradient reduction. The redesign remains compatible with DeepEP~\citep{zhao2025deepep} by obtaining its communicator from the framework, while eliminating the memory imbalance on ranks hosting hot experts.
+
+\paragraph{Asynchronous weight synchronization.} Replica weights are needed only by the expert GEMM, not by dispatch. We therefore send them during the paired attention forward and wait for them only before the expert GEMM. Because dispatch no longer serves as an implicit barrier, a per-peer release/acquire protocol confirms that all incoming transfers have completed.
+
+\paragraph{Compute-light gradient reduction.} Replica gradients must be reduced into the master's buffer while compute-intensive attention backward is running. We batch these chunked transfers through the GPU's DMA copy engines and pipeline them with a local reduction driven by an asynchronous bulk-copy unit, which leaves most of the compute capacity to the overlapped attention backward. This reduction starts only after the expert's weight gradients are complete, including under delayed weight-gradient computation~\citep{qi2024zerobubble}. We also remove the cross-rank wait before replicas clear their buffers, which was the main source of long-tail delays.
+
+\subsubsection{Adaptive Load Balancing for Vision Encoder}
+\label{sec:infra-vit-lb}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/vit-load-balance_v2.pdf}
+    \caption{Three-tier load balancing for the vision encoder, following one example through all tiers: DP-level sample reassignment, image-level LPT placement, and token-level ViT-CP for tail inputs. Each tier starts from the result of the previous one. Dashed lines mark the average load per rank. One bar per rank; each block is one input, labeled by its sample.}
+    \label{fig:vit-load-balance}
+\end{figure}
+
+Even with ViT decoupled from the LLM backbone, ViT load imbalance can still hurt end-to-end efficiency. We therefore cascade three independently toggleable tiers from coarse to fine, each resolving residual imbalance from the tier above (Figure~\ref{fig:vit-load-balance}).
+
+\paragraph{DP-level balancing.} Instead of binding samples to DP ranks by global batch position, we pre-assign samples to DP replicas and ranks by estimated ViT cost before loading, exchanging only per-sample metadata. Optional step-rotating, cross-node tie-breaking prevents large inputs from repeatedly landing on rank 0 or node 0.
+
+\paragraph{Image-level balancing.} When resolutions and video lengths vary widely, whole samples remain too coarse. We migrate individual images from overloaded to underloaded ranks using min-heap longest-processing-time-first (LPT) scheduling~\citep{graham1969bounds}, with a cost model quadratic in patch count to reflect attention compute.
+
+\paragraph{Token-level balancing.} Because a single high-resolution image or long video can still dominate, we avoid the always-on overhead of static context-parallel splitting by using virtual CP groups that evaluate token load and tail severity each iteration and activate ViT-CP only when needed. Active groups shard only the transformer blocks along tokens and scale replicated weight gradients by the active CP degree.
+
+\subsubsection{Load-Balanced Long-Context Training with MSA2}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/execution-schedule-msa_v2.pdf}
+    \caption{
+        Communication--computation overlap within MSA2 in the forward and backward passes.
+    }
+    \label{fig:execution-schedule}
+\end{figure}
+
+
+\label{sec:infra-msa-v2}
+\paragraph{Context-Parallel framework for sparse attention.}
+We use CP in both pre-training and post-training. Building on MagiAttention~\citep{magiattention2025}, we design MagiSparse, a CP framework tailored to the indexer--sparse--KL attention pattern~\citep{msav2}. It achieves balanced CP computation without padding tokens and fully overlaps communication with computation through volume reduction and topology-aware collectives with low compute-unit overhead.
+
+Figure~\ref{fig:execution-schedule} illustrates the basic computation--communication schedule. Each of the two MSA2 branches---the Index Branch and the Main Branch---contains computation stages that do not depend on remote history, which we use to overlap communication.
+In the forward pass, the index-$K$ exchange runs in parallel with main-branch projections, and the main-$KV$ exchange runs in parallel with indexer scoring and block selection.
+Once both complete, the Main Branch immediately executes sparse attention.
+The backward pass likewise exploits this cross-branch dependency structure, overlapping history exchanges and gradient reductions of one branch with the backward computation of the other.
+
+
+\paragraph{KL backward prefetch.}
+\label{sec:kl-backward-prefetch}
+
+With core-attention recomputation enabled, we extend communication overlap to interleaved combined-1F1B pipeline scheduling under inter-node MoE load imbalance and EP communication bottlenecks (Figure~\ref{fig:kl-backward-prefetch}). Because the indexer KL backward pass depends only on forward tensors and saved statistics, it can execute before downstream attention gradients become available.
+Without prefetching, attention recomputation and KL-gradient computation wait on the MoE dispatch-backward dependency, leaving limited overlap for KV communication. Prefetching moves these operations ahead of the MoE dependency: it overlaps $K$/$KV$ exchanges with the MLP forward pass, and overlaps attention recomputation and KL backward with MoE dispatch-backward communication.
+The main attention backward pass then reuses the prefetched results, while $dK$ and $dKV$ reductions overlap with the remaining backward computation to reduce communication-induced stalls.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/execution-schedule-kl-prefetch_v2.pdf}
+    \caption{
+        KL backward prefetch enables computation--communication overlap in 1F1B scheduling; timings are schematic, and dashed boxes mark exposed waits.
+    }
+    \label{fig:kl-backward-prefetch}
+\end{figure}
+
+
+\subsubsection{Training Stability}
+\label{sec:infra-stability}
+
+Failures are routine rather than exceptional~\citep{llama2024llama3,kokolis2025reliability,wan2025byterobust,salpekar2026fthsdp}: expert-parallel and collective-communication timeouts, hardware ECC errors, and numerical NaNs, some caused by silent data corruption~\citep{ma2025sdc,lei2026aegis}, all interrupt the job and force a restart. Each interruption wastes cluster time, and the total waste depends on how often failures occur and how long each one takes to resolve. We break down the time lost per failure as
+\begin{equation}
+\label{eq:infra-time-lost}
+T_{\text{lost}} = T_{\text{detect}} + T_{\text{diagnose}} + T_{\text{restart}} + T_{\text{reload}},
+\end{equation}
+where $T_{\text{detect}}$ is the time to notice the failure, $T_{\text{diagnose}}$ the time to find its root cause, $T_{\text{restart}}$ the time to bring the job back up, and $T_{\text{reload}}$ the time to reload the last checkpoint and recover the progress lost since it was saved. Agent-driven root-cause analysis reduces $T_{\text{detect}}$ and $T_{\text{diagnose}}$, and removes recurring faults at their source. Fast recovery reduces $T_{\text{restart}}$ and $T_{\text{reload}}$. 
+
+\paragraph{Agent-Driven Root-Cause Analysis.}
+\label{sec:infra-rca}
+
+Preventing recurring failures requires detecting faults and eliminating their root causes. Following prior production systems~\citep{llama2024llama3,wan2025byterobust,jiang2024megascale}, we build full-stack visibility through a three-layer telemetry infrastructure:
+\begin{itemize}
+    \item \textbf{Hardware layer.} Performs hardware fault inspection, network diagnostics, and high-precision node monitoring to catch degraded GPUs, links, and nodes, including fail-slow anomalies~\citep{xiong2024superbench,wu2025greyhound}.
+    \item \textbf{Middleware layer.} Deploys collective-communication and expert-parallel inspectors, py-spy~\citep{frederickson2026pyspy}, a GPU kernel debugger, and the PyTorch Flight Recorder~\citep{pytorch2026flightrecorder} to capture transient execution and hang states that persist after job exit~\citep{deng2025mycroft,gu2026ccld}.
+    \item \textbf{Application layer.} Integrates structured logging and periodic, fine-grained GPU event profiling into the training framework, timing every pipeline operation on every rank under a globally aligned clock~\citep{jiang2024megascale,zhou2026argus}.
+\end{itemize}
+
+Because manually correlating this heterogeneous telemetry does not scale, we pair an LLM agent—encoding expert diagnostic workflows as reusable skills—with specialized analysis tools to autonomously query metrics, inspect logs, and cross-check evidence across layers.
+
+A central tool is \textbf{MGraph}~\citep{ao2026mgraph}, our all-rank dependency-graph execution analyzer. In synchronous training, one degraded GPU stalls dependent peers, making waiting ranks victims rather than root causes~\citep{wu2025greyhound,yao2025holmes}. MGraph maps runtime latencies onto an all-rank execution dependency graph, sharing graph templates across structurally identical ranks for fast full-cluster analysis. Using critical-path analysis and what-if replay~\citep{lin2025stragglers}—resetting suspect operation latencies to healthy baselines to estimate recoverable step time—MGraph isolates root-cause operations and ranks while also supporting step-level profiling and optimization. Pairing the LLM agent's cross-layer reasoning with MGraph's precise execution modeling makes root-cause analysis fast and largely automated.
+
+\paragraph{Minimizing Failure-Recovery Overhead.}
+\label{sec:infra-recovery}
+
+After resolving the root cause, recovery incurs job startup overhead ($T_{\text{restart}}$) plus checkpoint reload and lost progress ($T_{\text{reload}}$). To shrink these costs, we prebuild C++ extensions into the container image, load compiled Triton~\citep{tillet2019triton} kernels and autotuning results from a shared cache, fetch dataset indices once per node, and prefetch checkpoints into the page cache during initialization. Finally, a startup warm-up pass initializes collective communication and JIT kernels so one-time setup latency does not slow down the first iterations.
+
+Because lost progress per failure is bounded by the checkpoint interval, we move checkpointing off the training critical path via asynchronous saving~\citep{mohan2021checkfreq,wan2025bytecheckpoint}. Training stalls only while parameters and optimizer states are copied into pinned \texttt{/dev/shm} buffers; the trainer then passes buffer references to a background worker, avoiding costly inter-process GPU memory sharing under expandable allocator segments. These buffers also serve as a node-local, in-memory checkpoint tier~\citep{wang2023gemini} flushed asynchronously to persistent storage. Combined with cached metadata, skipped redundant validation, and iterative state-dict traversal, this supports much more frequent checkpointing and reduces progress lost per failure.
+
+\endgroup
+
+
+\subsection{Inference Framework}
+\label{sec:infra-inference}
+
+\begingroup
+\titleformat{\paragraph}[hang]{\normalfont\normalsize\bfseries}{}{0pt}{#1}
+\titlespacing*{\paragraph}{0pt}{2.2ex plus 1ex minus .5ex}{0.8ex}
+\titleformat{\subparagraph}[runin]{\normalfont\normalsize\bfseries}{}{0pt}{#1}
+\titlespacing*{\subparagraph}{0pt}{1.2ex plus .5ex minus .3ex}{0.6em}
+
+Through the hardware-aware design of its MSA2 and MoE modules, M4 supports efficient deployment across diverse hardware platforms and can leverage DRAM or SSDs for runtime KV storage. In this section, we first present kernel- and execution-level optimizations, illustrated by our implementations on the Zhenwu M890 and Ascend 950DT supernodes. We then introduce MFlashKV, which alleviates HBM capacity constraints in long-context serving via SSD-backed KV storage while overlapping data fetching with model computation. Next, we describe attention--FFN disaggregation (AFD), which boosts concurrent decoding throughput on non-supernode devices by coordinating attention and expert batching, and power-aware tuning, which mitigates frequency throttling on downstream kernels under sustained high utilization. Finally, we present Fast MegaEngine for ultra-low-latency decoding.
+
+
+\subsubsection{Kernel and Deployment Optimization on Domestic Supernodes}
+\label{sec:infer-domestic}
+At the kernel and execution level, inference efficiency depends on both operator cost and the work exposed on the critical path. Using our deployments on the Zhenwu M890 and Ascend 950DT supernodes---where inter-device communication is extremely fast and compute and memory bandwidth are tightly balanced---we illustrate three complementary optimizations targeting sparse-attention computation, indexer scheduling, and tensor-parallel memory traffic. Together, these optimizations reduce redundant computation, overlap index selection with main-branch execution, and eliminate intermediate memory transfers, improving both kernel efficiency and end-to-end inference latency.
+
+\paragraph{Speculative online softmax for MSA2 sparse attention.} This optimization exploits an empirical property of the indexer: tokens receiving high indexer scores largely coincide with those receiving high scores in main attention. Moreover, because TopK emits selected KV blocks in descending order of indexer score, the blocks visited first during sparse traversal almost always contain the true maximum, so the running maximum of the softmax rarely changes after the first block. Online softmax is in fact invariant to the choice of this reference value---as long as the numerator and denominator share the same reference $m$, the result is independent of whether $m$ is the true maximum. Exploiting this property, our kernel speculatively accumulates unnormalized weights $P=\exp(S-m)$ (where $S$ denotes the main-attention logits) under the assumption that $m$ requires no further updates, thereby eliminating per-block max reductions and output rescaling, the latter being particularly costly in long-sequence, many-block sparse regimes. The kernel falls back to the full online softmax update only when this assumption is violated. This fallback preserves numerical accuracy while accelerating the MSA2 kernel by roughly 10\%.
+
+\paragraph{Standalone placement of the 2-layer lookahead indexer.} M4 employs a 2-layer lookahead indexer originally designed to overlap indexer computation with communication. On domestic supernodes, however, inter-device communication is already so fast that such overlap yields limited benefit, leaving the indexer as a serialized step on the main model's critical path. We therefore decouple the indexer from the main model and place it on a separate group of devices, using a device allocation ratio that allows indexer computation to proceed independently and in parallel with the main model's forward path. This layout reduces end-to-end inference latency by about 10\%, with less than a 2\% reduction in throughput.
+
+\paragraph{Fusing computation and communication in TP GEMMs.} In small-batch decoding, both the QK and O GEMMs are memory-bound because weight shards dominate memory traffic while the token count is small. We shard the QK GEMM along its output dimension and the O GEMM along its input dimension. Unlike a standard tensor-parallel (TP) setup, each device initially belongs to a different data-parallel (DP) group and therefore holds a different set of input tokens, requiring an additional token layout transformation and input quantization. We overlap this preprocessing with inter-device communication and launch the GEMM only once all input data is in place and the TP group has synchronized. To avoid repeated HBM traffic for intermediate results and the overhead of separate kernel launches, we fuse post-GEMM RMSNorm, RoPE, FP8 quantization, and KV-cache writes directly into the QK GEMM. Because the columns of a single 256-dimensional head are distributed across ranks and tiles, the kernel must wait until all tiles have been written before reading the peer-written columns to apply per-head RMSNorm. Similarly, we fuse the O GEMM with the subsequent reduce-scatter, eliminating the round trip in which each device's partial sums are first written to HBM and then read back by a standalone reduction kernel. Overall, this optimization reduces end-to-end latency by approximately 8\%.
+
+\subsubsection{Scaling Long-Context Serving with MFlashKV}
+\label{sec:infer-mflashkv}
+
+Beyond kernel efficiency, long-context concurrency depends on the capacity available for retained KV state. Even with M4's compact KV representation, multi-turn sessions must preserve complete histories for changing sparse selections. MFlashKV extends this capacity through model--storage co-design. In its SSD-backed configuration, complete histories reside on local or remote SSDs, while HBM holds active sessions' compressed indices, pinned sink and local blocks, and cached historical KV. This organization retains frequently accessed state close to computation while allowing cold histories to grow beyond HBM capacity.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/infrastructure/MFLashKV-overview.pdf}
+    \caption{MFlashKV execution timeline. The lookahead indexer selects blocks for layer $n$ during layer $n-2$. Separate I/O submission and completion kernels overlap asynchronous SSD reads with intervening computation, making selected KV available before attention consumes it. No I/O polling kernel remains resident while reads are in flight.}
+    \label{fig:mflashkv-overview}
+\end{figure}
+
+\paragraph{Cache planning and early fetching.}
+Figure~\ref{fig:mflashkv-overview} illustrates the overlap between model execution, index selection, and SSD reads.
+MFlashKV uses the actual block selections produced by MSA2's lookahead (Equation~\ref{eq:msav2-lookahead}) to plan reads before target-layer attention. Within each request and layer, the planner deduplicates selections across query positions, resolves cache hits, and reserves HBM slots for distinct missing historical blocks. Prefill selections warm the decode cache to reduce initial miss traffic. The compressed index remains in HBM, while the page-aligned KV layout (Section~\ref{sec:infra-msav2}) provides a common 4~KiB unit for reads and cache allocation. Reserved slots remain protected through attention's last use. Attention starts only after all selected blocks are ready, so late reads cause waiting without changing the model's selection.
+
+\paragraph{GPU-driven asynchronous I/O.}
+Our GPU-driven I/O engine batches accesses to local and remote SSDs without per-I/O CPU processing at either endpoint. A submission kernel issues the planned reads and returns, allowing model computation to proceed without a continuously resident I/O polling kernel. Before the consuming attention executes, a separate completion kernel validates completions and establishes data visibility in the reserved HBM slots. This separation uses the lookahead window to overlap storage access with preceding computation while limiting interference with model execution. MFlashKV thereby expands long-context storage capacity and confines transfers to the selected working set. Our companion paper, MFlashKV, further details the cache management policies, local and remote I/O protocols, and evaluation of the integrated serving system.
+
+
+\subsubsection{Attention-FFN Disaggregation for Decoding}
+\label{sec:infer-afd}
+
+For concurrent decoding, we improve aggregate throughput on non-supernode devices by batching tokens across requests. Colocation of attention and MoE couples their batch sizes and parallel configurations, despite their different efficient operating points. Attention--FFN disaggregation (AFD) separates them into GPU pools connected by micro-batch pipelining, allowing small attention micro-batches to feed larger expert batches. Earlier designs assume memory-bound full attention with KV traffic growing linearly with context length, using heterogeneous GPUs~\citep{zhu2025megascaleinfer} or relaxed MoE sparsity without speculative decoding~\citep{stepfun2025step3}. 
+
+\paragraph{Architectural Asymmetry in Saturation}
+\label{sec:infer-afd-asymmetry}
+
+Each routed expert has hidden dimension $h{=}7168$ and intermediate dimension $f{=}5120$ (Section~\ref{sec:pretraining-setups}). Block-scaled FP4 quantization uses $\beta_4$ per element, including scaling metadata. A SwiGLU routed expert processing $n_e$ tokens performs $6hf\,n_e$ FLOPs against $3\beta_4hf$ weight bytes. With gate/up projection, SwiGLU, and FP4 output quantization fused in FC1, followed by FC2 with BF16 output, the modeled activation traffic is $c=\beta_4h+2\beta_4f+2h$ bytes per token: one FP4 FC1 input read, one FP4 intermediate write/read, and one BF16 FC2 output write. The resulting arithmetic intensity is
+\begin{equation}
+    I_{\mathrm{FFN}}(n_e)=\frac{6hf\,n_e}{3\beta_4hf+c\,n_e}=\frac{I_{\max}\,n_e}{n_e+n_{1/2}},
+    \label{eq:iffn}
+\end{equation}
+where $I_{\max}=6hf/c$ is the asymptotic arithmetic intensity and $n_{1/2}=3\beta_4hf/c$ tokens is the half-saturation scale. For $n_e\ll n_{1/2}$, expert weight traffic dominates, so the FFN can process substantially more tokens with only a modest increase in latency. 
+
+Under colocated decoding with expert-parallel width $D$, each data-parallel attention rank serves $B_{\mathrm{co}}$ concurrent requests. Top-$K$ routing activates $K{=}4$ experts per token out of $E{=}384$ routed experts, giving mean expert load $n_e^{\mathrm{co}}=sKDB_{\mathrm{co}}/E$ under balanced routing. Increasing expert load toward the compute-bound regime therefore admits three approaches. Increasing $B_{\mathrm{co}}$ enlarges each attention rank's batch, but is constrained by latency SLOs. Increasing $D$ aggregates tokens from more ranks, but also increases inter-node communication fan-out; particularly at large batches, dispatch and combine can become bottlenecks and reduce throughput. AFD instead aggregates tokens from multiple attention ranks into a fixed-width FFN group, allowing the FFN to process larger batches without increasing the attention-side batch or widening the expert group.
+
+Specifically, let $b$ be the micro-batch request count per attention rank, $R_A$ the number of attention ranks, and $g$ the number of EP16 FFN groups, containing $R_F=16g$ FFN ranks in total. Balanced aggregation gives
+\begin{equation}
+    n_e^{\mathrm{AFD}}=\frac{sK b(R_A/g)}{E}\approx\frac{bR_A}{12g},
+    \label{eq:ne-afd}
+\end{equation}
+where $n_e^{\mathrm{AFD}}$ is the mean token count per expert in an aggregated micro-batch. Attention micro-batches can thus remain near their efficient saturation range while aggregation improves FFN utilization with only a modest latency increase. Useful aggregation is ultimately bounded by combine throughput before the FFN reaches compute saturation.
+
+
+\paragraph{Co-Design with Model and Runtime}
+\label{sec:infer-afd-overhead}
+
+With sufficient micro-batches in flight and full stage overlap, steady-state throughput is determined by the slowest of attention, FFN computation, and communication, with respective stage times $T_A$, $T_F$, and $T_C$ and a pipeline interval governed by $\max(T_A,T_F,T_C)$. GPU-direct dispatch and combine, however, contend with local kernels for compute units and HBM bandwidth. Four co-designed optimizations translate improved expert utilization into net throughput gains:
+\begin{itemize}
+    \item \emph{Cross-micro-batch shared-expert fusion.} Unlike pure-routed MoEs, M4 runs a local shared expert on each attention rank. Its output is not consumed until the routed dispatch--FFN--combine path completes, before the \emph{next layer's} attention. This permits shared-expert inputs from multiple micro-batches to be fused into a single GEMM, amortizing weight reads and reducing per-micro-batch execution cost.
+
+    \item \emph{Small-batch MSA2 kernels and INT8 combine.} The attention pool executes MSA2 kernels tuned for small batches near compute saturation, while INT8 quantization halves combine traffic relative to 16-bit transfers, reducing attention and communication latency.
+
+    \item \emph{Two-level balancing.} Coarse provisioning matches attention and FFN processing capacities. Runtime tuning adjusts micro-batch count and size within the FFN's flat memory-bound latency regime to maximize throughput without exposing communication overhead.
+
+    \item \emph{EP16 FFN groups.} We choose the FFN group width to balance layer latency against attention-side batching efficiency. EP8 doubles the FFN weight-read time relative to EP16, increasing per-layer latency and limiting decoding TPS. Across the relevant EP configurations, combine becomes the bottleneck before the FFN reaches its compute roofline, limiting the useful token count per expert. Figure~\ref{fig:afd-ffn-combine} illustrates this constraint: EP32 provides no larger useful per-expert token batch than EP16, while approximately halving the FFN--combine crossover time. To benefit from the shorter FFN stage time $T_F$, attention time $T_A$ must also decrease; otherwise attention becomes the pipeline bottleneck. Reducing $T_A$ requires smaller per-rank attention micro-batches in this operating regime, which pushes attention below its efficient saturation range and reduces GPU utilization and end-to-end throughput. EP16 therefore keeps FFN layer latency low while retaining sufficiently large attention micro-batches for efficient execution.
+\end{itemize}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/infrastructure/ffn_vs_combine_ep_v2.pdf}
+   \caption{Relative FFN and INT8 combine costs across EP widths. \textbf{(a)} Increasing EP width reduces the FFN--combine crossover load and stage time. \textbf{(b)} Expressing load per expert and dividing stage time by the local expert count reveal a common communication-limited crossover, before the FFN reaches its compute roofline. Wider EP thus shortens the stage time without increasing the useful per-expert token limit. Axes are normalized within each panel; absolute token counts and latency scales are omitted. Curves are analytical estimates using the fused activation-traffic accounting in Equation~\ref{eq:iffn}, rather than measurements.}
+    \label{fig:afd-ffn-combine}
+\end{figure*}
+
+
+\subsubsection{Power-Aware Kernel and Pipeline Optimization}
+\label{sec:infer-power}
+
+By eliminating memory stalls and pipeline bubbles, the designs in Sections~\ref{sec:infra-msav2} and~\ref{sec:infer-afd} keep accelerators continuously busy, so sustained prefill runs reach the device power limit before they reach the compute roofline. Under this power wall, isolated operator latencies cease to predict end-to-end latency additively, which motivates a shift from isolated latency tuning to
+\emph{power-aware programming} across the inference workflow.
+
+\paragraph{From Throttling Observations to Cross-Operator Coupling}
+\label{sec:infer-throttling}
+
+During sustained prefill, compute-intensive QKV and output projections run at
+a constrained frequency from the first layer, whereas medium-intensity
+kernels, MSA2 attention and MoE grouped GEMMs, begin near the nominal
+boost frequency and slow down progressively over subsequent layers.
+Microbenchmarks attribute this behavior to two interacting timescales of
+hardware power management: a fast protection mechanism that limits frequency
+under high instantaneous power demand and a slower adaptive control mechanism
+that adjusts operating frequency based on accumulated power consumption over
+multiple observation windows. Because the resulting frequency state is shared
+across processing resources, power-hungry projections leave a reduced
+frequency state that penalizes subsequent attention and MoE kernels.
+Multi-layer prefill ablations isolate this coupling. Replacing the
+projections with duration-matched placeholders-sustained tensor computation
+and memory activity maintained below the effective power constraint
+accelerates the \emph{unchanged} downstream operators by approximately
+$10\%$ through higher operating frequencies, exceeding what bypassing the
+projections altogether achieves. Shaping a kernel's power can thus benefit its successors more than removing its work. Its pipeline cost includes a \emph{power externality} through the frequency state inherited by subsequent kernels.
+
+
+\paragraph{Power-Aware Programming across the Inference Workflow}
+\label{sec:infer-energy}
+
+Treating frequency as a shared pipeline state reshapes how we write, schedule,
+and benchmark inference kernels:
+\begin{itemize}
+    \item \emph{Accepting hardware throttling rather than dodging it.} Dynamic
+    power scales approximately as
+    $P_{\mathrm{dyn}}\propto f_{\mathrm{clk}}^{\kappa}$, where
+    $f_{\mathrm{clk}}$ is operating frequency and $\kappa>2$ is the
+    effective exponent over the voltage--frequency range considered.
+    For frequency-scaling workloads, energy per operation therefore scales as
+    $E_{\mathrm{op}}\propto P_{\mathrm{dyn}}/f_{\mathrm{clk}}
+    \propto f_{\mathrm{clk}}^{\kappa-1}$:
+    allowing hardware-managed frequency reduction provides an efficient
+    means of reducing power demand. Empirically, it also preserves throughput
+    more effectively than explicit resource restrictions. Limiting active
+    compute resources or serializing the pipeline can eliminate operation
+     at the power limit, but increases the constrained kernels' own latency
+    by approximately $60$--$150\%$; idle bubbles sacrifice more computational
+    throughput than subsequent stages can recover. In our measurements,
+    these alternatives yield strict performance regressions.
+
+    \item \emph{Energy-centric kernel tuning for spillover gains.} Rather than
+    chasing isolated speed on frequency-insensitive, power-constrained
+    projections, we minimize their $E_{\mathrm{op}}$ at fixed arithmetic
+    workload via tile ordering, data-layout transformations, and cooperative
+    data reuse to reduce off-chip memory traffic and cache accesses.
+    Lowering memory traffic and energy consumption in the attention output
+    projection frees power budget that the hardware power-management
+    mechanism can translate into higher operating frequencies for subsequent
+    MSA2 and MoE kernels, reducing multi-layer prefill latency by nearly
+    $6\%$, with over half of the improvement coming from faster downstream
+    operators.
+
+    \item \emph{Pipeline-level power budgeting and evaluation.} In multi-stream compute--communication overlap (Section~\ref{sec:infer-afd}), whenever communication lies on the critical path, deliberately reducing the concurrent compute stream's resource utilization lowers its power demand and preserves operating-frequency headroom for critical-path execution.
+    Correspondingly, candidate kernels are evaluated at full-stage or
+    end-to-end scope rather than in isolation, interleaved in ABBA order
+    to mitigate thermal and frequency-history drift, and profiled against
+    measured operating frequencies: a locally neutral or slightly slower
+    kernel is adopted whenever the downstream frequency recovery it enables
+    outweighs its local cost.
+\end{itemize}
+
+
+\subsubsection{Fast MegaEngine for Small-Batch Decoding}
+\label{sec:infra-small-batch-decoding}
+
+The preceding discussion focuses on maximizing aggregate throughput through request batching. Interactive and agentic serving also requires high per-request token generation rates at small batch sizes, where weight traffic and fixed execution overheads have limited amortization across requests. We address this regime through persistent megakernels and GPU specialization.
+
+Our implementation uses eight-way tensor parallelism to partition the weight traffic, executes the decoding step as one chain of persistent kernels to reduce launch and synchronization overheads, and dedicates one of the eight GPUs to the indexer so that block selection runs one layer ahead of the attention it serves.
+
+\paragraph{Persistent Megakernels.}
+In the implementation described here, each layer executes as two persistent kernels per GPU, an attention-side and an MoE-side kernel, each a grid of one workgroup per compute unit (Figure~\ref{fig:megakernel-schedule}). Workgroups take fixed roles per phase and split into consumer thread groups that drive the matrix unit MMAs and producer thread groups that stream weight pages and KV rows through the asynchronous bulk-copy engine into a \texttt{barrier} ring and carry the cross-rank records. Tensor parallelism is folded into the kernels: the all-reduce of the output projection and of the MoE output is a reduce-scatter and an all-gather over the slice that each rank owns, carried out by pushing 16-byte epoch-tagged records straight into the destination rank's arena, a buffer mapped into the address space of every GPU; the receiving workgroup polls only the tags it needs and reads data and tag in one single-copy-atomic load. No kernel uses a grid barrier or a collective library, and no step synchronizes with the host. The 136 kernels of a 68-layer step (137 on the indexer rank) form one chain of early dependent kernel launches: a kernel's consumer threads wait for the predecessor grid just before they trigger the successor rather than at kernel entry, so the workgroups that finish early hand their compute units to the next kernel while the predecessor drains, and the next layer's normalization workgroups rebuild their input from the owners' all-gather records without waiting for the predecessor grid. The step replays as two captured execution graphs with no host work between them.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{figures/infrastructure/execution-schedule-megakernel_v2.pdf}
+\caption{Decoding timeline of the persistent kernel chain, illustrated for single-request decoding ($B=1$). From layer~2 on, each layer is two persistent kernels per GPU (outlined), chained by early kernel launch; hand-offs across GPUs are epoch-tagged records pushed into peer-mapped GPU memory (within a GPU also release/acquire counters and per-token stamps), and the tensor-parallel all-reduces (hatched boxes marked AR) run inside the kernels. Rank0 serves the Index Branch: in the kernels of layer $n$ it scores and selects the blocks of layer $n{+}1$ from $\boldsymbol{x}'_{n-1}$ and pushes the block IDs to other ranks, whose attention kernel of layer $n{+}1$ prefetches exactly the selected KV blocks while its consumers normalize and project.}
+\label{fig:megakernel-schedule}
+\end{figure}
+
+\paragraph{Dedicated Indexer Rank.}
+
+The 2-layer indexer lookahead provides the dependency slack needed to overlap index selection and KV loading. In the ultra-low-latency configuration, we exploit this lookahead by running the Index Branch on a dedicated GPU ahead of the Main Branch. Rank0 holds the index projections and the compressed index cache of all 68 layers and serves the index heads alone; other ranks share the 128 query heads of the Main Branch. The Index Branch of layer $n{+}1$ takes $\boldsymbol{x}'_{n-1}$, which is final once the MoE kernel of layer $n{-}1$ has formed it, so rank0 computes the index of layer $n{+}1$ inside the kernels of layer $n$ (Figure~\ref{fig:megakernel-schedule}): its attention-side kernel normalizes $\boldsymbol{x}'_{n-1}$ from a three-slot residual ring, projects, quantizes and appends the index keys.
+
+The exact top-128 selection runs on MoE workgroups that have no routed-expert work, and the block IDs are pushed as records into the attention ranks' arenas of layer $n{+}1$. When their attention kernel of layer $n{+}1$ starts, its producer thread groups find the block IDs already published and, once the predecessor MoE has drained, prefetch exactly the 2{,}048 recalled tokens while the consumers normalize and project. The first two layers select blocks from their own inputs on the critical path. From layer~2 on, context-dependent index selection largely overlaps with Main Branch attention.
+
+\endgroup

@@ -1,0 +1,202 @@
+\section{Architecture}
+\label{sec:architecture}
+\subsection{MiniMax Sparse Attention 2 (MSA2)}
+\label{sec:architecture-attention}
+
+M4 employs MSA2~\citep{msav2} across all attention layers (Figure~\ref{fig:msav2-overview}). MSA2 retains the two-branch paradigm of MSA~\citep{lai2026minimaxsparseattention}, where a lightweight Index Branch scores the causal context at block granularity to select a sparse subset of key-value blocks, and a Main Branch computes exact softmax attention over the selected tokens. To overcome the KV-cache capacity, kernel arithmetic intensity, and long-context indexing bottlenecks of MSA, MSA2 introduces four architectural advances: (1) shared-KV Multi-Query Attention (MQA)~\citep{shazeer2019fasttransformerdecodingwritehead} with rotary-free values, (2) fine-grained block-sparse attention, (3) a compressed multi-head indexer, and (4) indexer lookahead. We formulate MSA2 below and defer the roofline analyses and system co-design to Section~\ref{sec:infrastructure}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/architecture/M4_arch_v2.pdf}
+    \caption{Overview of M4 architecture. Text embeddings and MiniMax ViT features are processed by stacked MSA2 and MoE layers. For $n\ge2$, the Main Branch performs sparse attention on $x_n$, while the lookahead Index Branch uses $x'_{n-2}$, compresses index keys by $4\times$, and selects top-$k$ attention blocks. The MoE router combines shared and routed experts, routing each text token to its selected experts and applying block-wise expert-choice routing to visual tokens.}
+    \label{fig:msav2-overview}
+\end{figure}
+
+\paragraph{Shared-KV MQA and Rotary-Free Values.}
+The Main Branch of MSA2 adopts MQA with $H_q = 128$ query heads sharing a single key-value head ($H_{kv} = 1$), where each token caches one shared vector $\vc_j \in \R^{d_h}$ of dimension $d_h = 256$ per layer for both key and value. Concentrating 128 query heads onto a single shared vector reduces the per-token KV footprint by $4\times$ relative to MSA while raising kernel arithmetic intensity by over an order of magnitude, amortizing softmax overhead, and reducing global gradient-accumulation traffic in the backward pass (Section~\ref{sec:infra-msav2}). Rotary Position Embedding (RoPE)~\citep{su2023roformerenhancedtransformerrotary} is applied to $d_R = 64$ dimensions of each head, partitioning $\vc_j$ into rotary and non-rotary subspaces $\vc^{R}_j \in \R^{d_R}$ and $\vc^{N}_j \in \R^{d_h - d_R}$:
+\begin{equation}
+  \vc_j = [\vc^{R}_j; \vc^{N}_j], \qquad
+  \vk_j = [\mR_j\vc^{R}_j; \vc^{N}_j], \qquad
+  \vv_j = \vc^{N}_j \in \R^{d_h - d_R},
+  \label{eq:msav2-value}
+\end{equation}
+where $\mR_j$ denotes the rotary transformation at position $j$. If the value instead reused the full rotated vector $\vk_j$, the attention output would inherit absolute positional information; DeepSeek-V4~\citep{deepseek2026v4} cancels this term via VO-RoPE~\citep{su25vorope} by inversely rotating the output rotary subspace. Such cancellation holds only in exact arithmetic: when intermediate representations are stored in BF16 or FP8 between the two rotations, outlier channels within a rotary pair cause irreversible rounding errors, particularly on self-attended positions ($j = i$) where trailing-token value gradients suffer severe relative error. Restricting $\vv_j$ to the $192$ non-rotary dimensions avoids any inverse rotation while retaining the full 256-dimensional key without increasing the shared-KV footprint.
+
+\paragraph{Fine-Grained Block-Sparse Attention.}
+The causal context is partitioned into contiguous blocks $\mathcal{B}_b$ of $B_k$ tokens. For each query token $i$, the Index Branch selects a set $\mathcal{A}_i$ of $k$ blocks shared across all $H_q$ query heads, and the Main Branch computes exact softmax attention over the selected tokens:
+\begin{equation}
+  \vo_{h,i} = \sum_{j \in \mathcal{S}_i}
+    \operatorname{softmax}_{j \in \mathcal{S}_i}\!\Big(\frac{\langle \vq_{h,i}, \vk_j \rangle}{\sqrt{d_h}}\Big)\,\vv_j,
+  \qquad
+  \mathcal{S}_i=
+\left\{
+  j : j \leq i,\ 
+  j \in \bigcup_{b \in \mathcal{A}_i} \mathcal{B}_b
+\right\},
+  \label{eq:msav2-attn}
+\end{equation}
+where $\vq_{h,i} \in \R^{d_h}$ is the $h$-th query head after per-head normalization and partial RoPE, and the $H_q$ head outputs are concatenated and projected back to the hidden size. Whereas MSA relied on large blocks ($B_k = 128$, $k = 16$) to sustain kernel arithmetic intensity~\citep{lai2026minimaxsparseattention}, shared-KV MQA achieves high compute density across the query-head dimension independently of the block size. This decoupling allows MSA2 to set $B_k = 16$ and $k = 128$, retaining the 2,048-token attention budget at an $8\times$ finer selection granularity to capture dispersed relevant tokens more precisely. Conversely, compared with token-level selection ($B_k = 1$), retaining a 16-token block avoids severe indexing and I/O fragmentation: it substantially shrinks the candidate pool and index bit-width for long-context top-$k$ selection, while ensuring contiguous memory segments that align with hardware transfer granularities across both HBM and offloaded SSD storage (Sections~\ref{sec:infra-msav2} and~\ref{sec:infra-inference}).
+
+\paragraph{Compressed Multi-Head Indexer.}
+Because all 128 query heads share one block selection $\mathcal{A}_i$, the Index Branch uses $H_I = 16$ index query heads alongside a single index key head of dimension $d_I = 128$ to capture diverse retrieval patterns across heads. Given the indexer input $\vx^{I}$ (specified in Equation~\ref{eq:msav2-lookahead}), index queries and keys are projected as
+\begin{equation}
+  [\vq^{I}_{1,i}; \dots; \vq^{I}_{H_I,i}] = \mathrm{RoPE}\big(\mathrm{Norm}(\mW^{IQ}\vx^{I}_i)\big), \qquad
+  \vk^{I}_j = \mathrm{RoPE}\big(\mathrm{Norm}(\mW^{IK}\vx^{I}_j)\big),
+  \label{eq:msav2-index-proj}
+\end{equation}
+with RoPE applied to $d_R = 64$ of the $d_I$ dimensions. Since full-context indexing still grows quadratically in computation, MSA2 applies key-sequence compression~\citep{deepseek2026v4,qiu2026qwen38next}, pooling each window $\mathcal{W}$ of four consecutive index keys within a document into one representative key via a learned per-layer query $\hat{\vq} \in \R^{d_I}$:
+\begin{equation}
+  \bar{\vk}^{I}_{\mathcal{W}} = \sum_{j \in \mathcal{W}} w_j \vk^{I}_j, \qquad
+  w_j = \frac{\exp\big(\hat{\vq}^{\top}\vk^{I}_j / \sqrt{d_I}\big)}
+    {\sum_{t \in \mathcal{W}} \exp\big(\hat{\vq}^{\top}\vk^{I}_t / \sqrt{d_I}\big)},
+  \label{eq:msav2-compress}
+\end{equation}
+which reduces both indexer computation and key-cache storage by $4\times$ (leaving four compressed keys per 16-token block) while the Main Branch attends to uncompressed keys and values. Each candidate block $b$ is then scored by the maximum scaled dot product over index heads and compressed windows, and the top-$k$ blocks are selected:
+\begin{equation}
+  \mathrm{score}(i, b) = \max_{h \le H_I}\ \max_{\mathcal{W} \subseteq \mathcal{B}_b}
+    \frac{\langle \vq^{I}_{h,i}, \bar{\vk}^{I}_{\mathcal{W}} \rangle}{\sqrt{d_I}}, \qquad
+  \mathcal{A}_i = \mathrm{TopK}_{b}\big(\mathrm{score}(i, b),\ k\big),
+  \label{eq:msav2-score}
+\end{equation}
+where the first block of the sequence and the local blocks of the query are always included in $\mathcal{A}_i$. Inference scoring thus relies solely on matrix multiplications and max reductions without exponential evaluations. During training, the Index Branch is detached from the backbone and optimized with a KL loss that aligns each index head with the averaged attention distribution of its group of $H_q / H_I = 8$ query heads over the selected tokens.
+
+\paragraph{Indexer Lookahead.}
+To move index scoring and offloaded KV-block transfers off the decoding critical path, MSA2 computes the block selection for layer $n$ at layer $n-m$, with a lookahead distance of $m=2$.
+For layer $n \ge m$, the Index Branch takes the residual stream $\vx'_{n-m}$ of layer $n-m$ after its attention block and before its MoE block:
+\begin{equation}
+  \vx^{I}_n =
+  \begin{cases}
+    \mathrm{RMSNorm}_n\big(\vx'_{n-m}\big), & n \ge m, \\[2pt]
+    \mathrm{RMSNorm}_n\big(\vx_n\big), & n < m,
+  \end{cases}
+  \label{eq:msav2-lookahead}
+\end{equation}
+where $\mathrm{RMSNorm}_n$ is the attention-input normalization of layer $n$. Layer $n$ retains its own indexer parameters ($\mW^{IQ}$, $\mW^{IK}$, normalizations, and $\hat{\vq}$) and still feeds $\vx_n$ to the Main Branch, while the first $m$ layers ($n < m$) use their own attention inputs without lookahead. Tapping the pre-MoE state $\vx'_{n-2}$ provides a scheduling window of two MoE blocks and one attention block to overlap indexer computation with expert-parallel communication and asynchronously prefetch selected KV blocks from host memory or SSDs (Figure~\ref{fig:mflashkv-overview}).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/architecture/m4_vision_arch_v2.pdf}
+    \caption{Vision pathway of M4. Images and video frames are resized to multiples of 28 pixels,
+    grouped into $2 \times 14 \times 14$ spatio-temporal patches, encoded by a 32-layer ViT with 3D
+    RoPE, projected and merged $2 \times 2$ into language-model tokens, and interleaved with text. }
+    \label{fig:mm-overview}
+\end{figure}
+
+\subsection{Multimodal Architecture}
+\label{sec:architecture-multimodal}
+M4 is a native multimodal model jointly trained on text, images, and videos from the outset of pretraining. Its visual pathway processes images and videos within a unified spatiotemporal framework. It supports dynamic input resolutions, uses a Vision Transformer (ViT) with cross-frame attention and 3D rotary position embeddings, and compresses visual tokens along both spatial and temporal dimensions. The resulting continuous visual embeddings are interleaved with text embeddings in a single input sequence and processed by a shared backbone (Figure~\ref{fig:mm-overview}).
+
+\paragraph{Dynamic-Resolution Input.}
+We support dynamic-resolution inputs for images and videos. During training, each image or sampled video frame is resized to approximately preserve its aspect ratio, subject to a data-source-specific maximum pixel budget. The resized height and width are aligned to multiples of $28$ pixels, corresponding to the $14 \times 14$ patch size and the $2 \times 2$ spatial merge window.
+
+\paragraph{Vision Encoder.}
+Our MiniMax ViT follows the backbone dimensions of ViT-H~\citep{dosovitskiy2021image}
+and contains approximately 631M parameters. Its Transformer blocks use GELU feed-forward layers, with pre-LayerNorm and residual connections around both the attention and feed-forward sublayers. The linear projections in both sublayers include biases. The encoder uses neither absolute positional embeddings nor a class token.
+Self-attention is bidirectional within each \emph{visual segment}. Each image forms one segment, while videos are partitioned into segments containing at most $F_{\max}=4$ compressed frames, corresponding to at most $8$ sampled input frames. A video segment also does not cross boundaries with text or images. All patches within a segment attend jointly across spatial locations and temporal groups, enabling cross-frame interactions while preventing attention across segment boundaries. For frames sharing a resized resolution of $H \times W$, each segment contains at most $F_{\max}(H/14)(W/14)$ encoder patches. Segments are packed with explicit boundaries and processed using variable-length attention, allowing different resolutions and frame counts within the same batch.
+
+\paragraph{3D Rotary Position Embedding.}
+Each encoder patch is assigned a coordinate $(t,h,w)$, where $h$ and $w$ denote its spatial indices on the $14$-pixel patch grid, and $t$ denotes the index of its compressed frame within the visual segment. Static images use $t=0$, while video segments use consecutive temporal indices starting from zero.
+We apply RoPE to queries and keys along the temporal, height, and width axes. Within each $80$-dimensional attention head, $26$ rotary dimensions are allocated to each axis, while the remaining $2$ dimensions are left unchanged. Each axis uses the frequencies
+  \begin{equation}
+    \theta_j = 10000^{-2j/26}, \qquad j=0,\ldots,12,
+    \label{eq:mm-rope}
+  \end{equation}
+with rotation angles $t\theta_j$, $h\theta_j$, and $w\theta_j$ for the corresponding coordinate axes. This formulation makes the positional contribution to query--key interactions depend on relative temporal and spatial offsets. Computing rotations directly from grid coordinates supports variable resolutions and aspect ratios without interpolating learned positional embeddings. Temporal indices restart at each segment boundary, while cross-segment ordering is preserved through the placement of visual embeddings in the language-model input sequence.
+
+\paragraph{Spatio-Temporal Token Compression.}
+Temporal compression takes place at the encoder input. Within each video
+segment, we group consecutive sampled frames into pairs, repeating the final
+frame if the frame count is odd. For a static image, we form a pair from two
+copies of the image. At each spatial patch location, we flatten the RGB values
+in the $2 \times 14 \times 14$ spatiotemporal volume and apply a bias-free
+linear projection. This projection is equivalent to a 3D convolution
+with kernel size and stride $2 \times 14 \times 14$. The encoder represents
+each frame pair as a single grid of patch embeddings, which we call a
+\emph{compressed frame}.
+Spatial compression takes place at the encoder output. Patches are serialized
+in $(t,h_{\mathrm{blk}},w_{\mathrm{blk}},h_m,w_m)$ order, where $(h_m,w_m)$
+indexes a position within a $2 \times 2$ merge window. The four outputs for
+each window are therefore consecutive. A GELU MLP projects each encoder
+output $\mathbf{h}_i$ to the language-model width. We concatenate the four projected
+vectors and fuse them with a second GELU MLP, giving
+\begin{equation}
+  \mathbf{z}_i = \mathrm{MLP}_{\mathrm{proj}}(\mathbf{h}_i), \qquad
+  \mathbf{e}_m = \mathrm{MLP}_{\mathrm{merge}}\bigl(
+    [\mathbf{z}_{4m},\ldots,\mathbf{z}_{4m+3}]
+  \bigr).
+  \label{eq:mm-merge}
+\end{equation}
+Each fused embedding corresponds to a $28 \times 28$ input region in an image
+or the same region across two video frames. Relative to one token per
+$14 \times 14$ patch per input frame, this gives a $4\times$ reduction for
+images and an $8\times$ reduction for full video frame pairs.
+In the decoder sequence, the fused embeddings fill the visual placeholder
+positions in order. Image boundary special tokens delimit the visual token sequence of each image or compressed video frame. We omit textual video timestamps during pretraining. The decoder applies its standard 1D RoPE across the full sequence, including visual segments and intervening text.
+
+\subsection{Muon Optimizer}
+\label{sec:architecture-muon}
+We use Muon~\citep{jordan2024muon} throughout training, adapting its update scaling, parameter selection, and matrix orthogonalization to our training setup. These adaptations ensure stable updates across the model's heterogeneous parameter groups and yield stronger downstream performance. 
+
+\paragraph{Update Scaling and Attention Stability.}
+We scale the orthogonalized update for each $m \times n$ matrix by $0.2\sqrt{\max(m,n)}$~\citep{liu2025muon}. This targets the update root-mean-square (RMS) magnitude of approximately $0.2$ observed for our AdamW~\citep{loshchilov2017decoupled} parameters, facilitating hyperparameter tuning. We combine Muon with per-head QK-Norm~\citep{henry2020qknorm} to normalize query and key magnitudes.
+
+\paragraph{Parameter Selection.}
+Muon updates all two-dimensional matrix parameters except embeddings, the language-model heads, and ViT parameters. These exceptions and non-matrix parameters use AdamW. We initialize M4's vision encoder with a ViT pretrained using AdamW. During pretraining, we retain AdamW for the ViT, as switching to Muon degrades downstream performance.
+
+\paragraph{Semantic Matrix Boundaries.}
+We separate the QKV projections by head, MLP \texttt{fc1} into \texttt{gate} and \texttt{up} projections, MTP embedding-hidden fusion projection into embedding projection and hidden projection, and the MSA2 index-query projection by head. Each block is orthogonalized and rescaled using its own dimensions before being reassembled.
+
+\paragraph{Small singular values.}
+Even with 10 Polar Express iterations~\citep{amsel2026polar} under TF32, the update RMS in a few early and late layers remains substantially below $0.2$. Their momentum matrices contain very small normalized singular values that the iteration does not bring sufficiently close to 1. We develop a 10-step Newton-Schulz schedule (Table~\ref{tab:m4-coefficients} in Appendix~\ref{app:ns_polynomials}) that amplifies these smaller singular values while retaining comparable accuracy near $1$. Figure~\ref{fig:sv-maps} compares this schedule with Polar Express and the hybrid schedule used in DeepSeek-V4~\citep{deepseek2026v4}. The new schedule maps normalized singular values as small as $10^{-5}$ close to $1$ and brings the observed update RMS of all Muon parameters close to $0.2$. 
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\textwidth]{figures/architecture/singular_value_maps_v2.pdf}
+    \caption{Left: the M4 schedule maps singular values as small as $10^{-5}$ close to $1$. Right: precision around one is similar for all three schedules under TF32.}
+    \label{fig:sv-maps}
+\end{figure}
+
+\subsection{Additional Architectural Details}
+\subsubsection{Modality-Separated MoE Load Balancing}
+\paragraph{Text Routing and Stateful Load Balancing.}
+For text tokens, M4 uses per-expert routing biases to balance expert loads~\citep{wang2024lossfreebalancing}. Let $s_{i,e}=\sigma(\ell_{i,e})$ denote the bias-free affinity of token $i$ for expert $e$. The router selects $k$ experts according to the bias-adjusted scores $s_{i,e}+b_e$, while the routing weights are computed by renormalizing the bias-free scores over the selected experts:
+\begin{equation}
+  \mathcal{E}_i = \mathrm{TopK}_{e}\big(s_{i,e} + b_e,\ k\big), \qquad
+  g_{i,e} = \gamma \frac{s_{i,e}}{\sum_{e' \in \mathcal{E}_i} s_{i,e'}},
+  \quad e \in \mathcal{E}_i.
+  \label{eq:mm-text-routing}
+\end{equation}
+We further regulate the update magnitude of $b_e$ using a bounded signed imbalance counter. If the imbalance persists in the same direction across consecutive steps, the counter increases and the update step grows up to a preset cap. When the direction reverses, we apply a corrective update and reset the counter. 
+
+\paragraph{Block-Wise Expert Choice for Vision.}
+The similarity among visual tokens can cause them to share routing destinations and concentrate on a small subset of experts, creating expert hotspots, especially during long-context training. We address this issue through block-wise expert-choice routing, which bounds each expert's visual load while avoiding causal leakage.
+A \emph{visual block} $\mathcal{B}$ is defined as a maximal contiguous span of visual tokens. Within each block, every expert independently selects the $c_{\mathcal{B}}$ tokens with the highest bias-free affinity scores. The selected scores are normalized over experts for each token:
+  \begin{equation}
+    c_{\mathcal{B}} = \min\left(\left\lceil \frac{k|\mathcal{B}|}{E} \right\rceil, |\mathcal{B}|\right),
+    \quad
+    \mathcal{S}_{e} = \mathrm{TopK}_{i \in \mathcal{B}}\big(s_{i,e}, c_{\mathcal{B}}\big),
+    \quad
+    g^{\mathrm{EC}}_{i,e} = \gamma \frac{s_{i,e}}{\sum_{e' : i \in \mathcal{S}_{e'}} s_{i,e'}},
+    \quad i \in \mathcal{S}_e .
+    \label{eq:mm-expert-choice}
+  \end{equation}
+Gates for unselected token--expert pairs are zero. To prevent visual token distributions from perturbing the text routing state, only text tokens contribute to the expert load statistics that drive the bias update $b_e$ and the auxiliary load-balancing loss.
+
+\subsubsection{Quantization Aware Training}
+\label{sec:fp4-qat}
+We apply quantization-aware training (QAT) starting from the 1M-token mid-training stage and continuing through SFT and RL. Training forward passes, RL rollouts, and inference deployment share the same quantization scheme, allowing the model to adapt to low-precision computation throughout these stages.
+Linear transformations in routed MoE experts use block-scaled FP4 quantization. 
+We use one-dimensional (1D) block-wise quantization without randomized Hadamard transforms. 
+Supported non-routed-expert linears in the FP8 scope include attention projections and shared-expert linears.
+For FP4 linears, per-token scaling and FP4 packing are fused to avoid intermediate memory traffic. Linear layers execute BF16 backward GEMMs using dequantized forward operands. This keeps backward computation consistent with the quantized forward pass.
+Sparse attention uses FP8 E4M3 qkv without block scaling. Both indexer queries and keys undergo block-scaled FP4 quantization. Their dequantized representations are used for BF16 score computation, exposing sparse selection to index quantization error during training. For the value gradient, backward reconstructs the probability operand $P$ from recomputed scores, log-sum-exp, and replayed scaling statistics, reproducing forward scaling and FP8 rounding. We use a forward–backward precision-matching idea similar to that in Attn-QAT~\citep{zhang2026attnqat}.
+
+\subsubsection{Draft Model}
+\label{sec:architecture-draft}
+We equip M4 with a single multi-token prediction (MTP) module that is trained from scratch jointly with the main model, following the MTP design of our MiniMax-M2 series~\citep{chen2026minimax}, to speed up the convergence of the main model. We then replace the MTP module with a five-layer dense DSpark draft model~\citep{cheng2026dspark}, which is trained jointly with the main model from the 1M-token long-context training stage through all post-training stages. Following DeepSeek-V4.1-Flash~\citep{deepseek2026v41}, the gradients of the DSpark loss are not backpropagated into the main model, so that the draft model is optimized independently and cannot perturb the representations learned by the main model.
+
+\subsubsection{Positional Encoding}
+\label{sec:positional-encoding}
+All text and visual tokens use unified 1D positions in the language-model backbone, with RoPE~\citep{su2023roformerenhancedtransformerrotary} applied to a subset of channels in each head while leaving the remaining channels position-free. For long-context extension, we rescale rotary frequencies using YaRN~\citep{peng2024yarn}.
+We omit YaRN's attention temperature scaling because the number of tokens selected by MSA2 does not grow with sequence length.
+In addition, the Main Branch and the Index Branch share the same rescaled frequencies.

@@ -1,0 +1,101 @@
+
+\documentclass[11pt, logo, onecolumn, copyright]{minimax}
+\usepackage[authoryear, sort&compress, round]{natbib}
+\usepackage{booktabs}
+\usepackage[normalem]{ulem}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+\usepackage{adjustbox}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{cleveref}
+\usepackage{placeins}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\captionsetup{justification=justified, singlelinecheck=true, font={color=black}, labelfont={color=black}}
+\input{math_commands.tex}
+\emergencystretch=3em
+
+
+\newcolumntype{L}[1]{>{\raggedright\let\newline\\\arraybackslash\hspace{0pt}}m{#1}}
+\newcolumntype{C}[1]{>{\centering}m{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\let\newline\\\arraybackslash\hspace{0pt}}m{#1}}
+\newcommand{\std}[1]{{\tiny\(\pm\)#1}}
+\newcommand{\etal}{\textit{et al.}}
+
+\bibliographystyle{hardware-review}
+
+
+\title{MiniMax-M4: Scaling Model Intelligence Under Compute Constraints}
+
+\reportnumber{}
+\paperurl{}
+\correspondingauthor{}
+\author{MiniMax\textsuperscript{1}}
+\hypersetup{pdftitle={MiniMax-M4: Scaling Model Intelligence Under Compute Constraints}, pdfauthor={MiniMax}}
+\hypersetup{linkcolor=blue, urlcolor=blue, citecolor=blue}
+\color{black}
+
+\begin{abstract}
+\vspace{-1em}
+\input{sections/abstract}
+\end{abstract}  
+
+\begin{document}
+\maketitle
+\color{black}
+\footnotetext[1]{Please send correspondence to model@minimax.io.}
+\setcounter{footnote}{1} % so the first body footnote is numbered 2
+
+\par\vspace{1em}
+
+\begin{figure}[!ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/intro/overview_v13.pdf}
+    \caption{\textbf{Overview of MiniMax-M4 agentic performance and serving efficiency.} \textbf{(a)} M4 sets a new open-weight state of the art across six core agentic benchmarks, closely approaching frontier proprietary models and surpassing them in certain domains. \textbf{(b)} Our architecture enables the 2.7T M4 on Huawei Ascend 950DT to match smaller peer models on NVIDIA's flagship GPUs. With 0.50$\times$ GB300's HBM capacity/bandwidth and 0.13$\times$ its FP4 peak computation (inset), M4 reaches 1,589~tps/chip at 100~tps/user, matching GB300 peers and beating all GB200 baselines\protect\footnotemark.}
+    \label{fig:overview}
+\end{figure}
+\footnotetext{NVIDIA GB200/GB300 data are sourced from \href{https://inferencex.semianalysis.com}{SemiAnalysis InferenceX}.}
+\hypersetup{linkcolor=black, urlcolor=black, citecolor=black}
+\makeatletter
+\renewcommand*\l@subsection{\@dottedtocline{2}{1.5em}{2.3em}}
+\renewcommand*\l@subsubsection{\@dottedtocline{3}{3.8em}{3.2em}}
+\makeatother
+\begingroup
+\color{black}
+\setlength{\parskip}{5.2pt}
+
+\endgroup
+\clearpage
+\tableofcontents
+\clearpage
+\hypersetup{linkcolor=blue, urlcolor=blue, citecolor=blue}
+\color{black}
+
+\input{sections/introduction}
+\input{sections/architecture}
+\input{sections/infrastructure}
+\input{sections/pretraining}
+\input{sections/midtraining}
+\input{sections/posttraining}
+\input{sections/limitations}
+
+\bibliography{references}
+
+\clearpage
+% Appendix: one top-level "Appendix" heading; A, B, C, ... are subsections under
+% it. The contents lists only "Appendix" and links to this heading. The tocdepth
+% reset is written into the .toc file so it takes effect while the contents is
+% being typeset, after the "Appendix" line has been printed.
+\phantomsection
+\addcontentsline{toc}{section}{Appendix}
+\addtocontents{toc}{\protect\setcounter{tocdepth}{0}}
+\section*{Appendix}
+\label{app:appendix}
+\setcounter{subsection}{0}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\renewcommand{\theHsubsection}{appendix.\Alph{subsection}}
+\input{sections/appendix}
+\end{document}

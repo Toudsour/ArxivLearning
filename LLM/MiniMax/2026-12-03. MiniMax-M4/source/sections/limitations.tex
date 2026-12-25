@@ -1,0 +1,43 @@
+\section{Conclusion, Limitations, and Future Directions}
+\label{sec:limitations}
+
+In this work, we present MiniMax-M4, an open-weight, natively multimodal MoE model with 2.74T total parameters, 66B active parameters, and a 1M-token context window. Efficient support for diverse accelerators allows both model development and commercial deployment to draw on heterogeneous hardware pools, providing flexibility in scaling compute and serving a broad user base. Powered by our inference stack, M4 delivers higher throughput and lower latency on domestic accelerators than several leading open-weight models running on GB300 in the evaluated serving configurations.
+
+While M4 advances the capabilities of open-weight models, several limitations remain:
+
+\begin{itemize}
+
+    \item \textbf{Pre-training.}
+    Substantial headroom remains for scaling pre-training further, and our corpus still exhibits gaps in specialized-domain coverage. We will continue pushing pre-training to larger scales by closing these gaps through a comprehensive data meta-system alongside ongoing improvements in model architecture and training strategy.
+
+
+    \item \textbf{Mid-Training.}
+    Our mid-training data remains limited in scale, leaving room for
+    substantial expansion. Evaluation coverage within the data pipeline
+    is also incomplete: individual stages need more targeted assessments
+    to determine how processing decisions affect data quality and
+    downstream capabilities. 
+
+    \item \textbf{Gap to frontier proprietary models.}
+    M4 achieves leading open-weight performance on a broad range of coding benchmarks, but a capability gap relative to frontier proprietary models remains. Closing this gap in software development remains an important objective of our continued scaling efforts.
+
+    \item \textbf{Effort allocation and agent reliability.}
+    M4 has room to improve in matching reasoning effort and token consumption to task demands. It also needs more reliable control over fine-grained requirements in expert tasks and stronger consistency between the artifacts it produces and the claims it makes about them. Future work will improve these aspects of execution reliability while strengthening the model's ability to proactively formulate goals and explore complex environments.
+
+    \item \textbf{Practical computer use and human--agent collaboration.}
+    Strong benchmark performance does not yet translate into consistently efficient real-world computer use. Multi-turn perception and reasoning overhead can make routine tasks slower to complete than manual human operation. Although some browser-based workflows support background execution, many desktop harnesses---particularly on Windows---still contend with the user for input and window focus, leaving users waiting while the agent operates. Improving practical usability requires greater token efficiency and lower interaction overhead, alongside coordinated improvements to models, harnesses, and operating systems for non-intrusive human--agent collaboration.
+
+    \item \textbf{Realism, physical fidelity, and production scale in code-driven design.}
+    In code-driven 3D modeling and video generation, organic subjects such as humans and animals remain challenging, particularly in visual realism and natural motion. Faithful physical behavior also remains difficult to maintain in complex dynamics and multi-object interactions. In game development, although M4 can reduce production effort, achieving AAA-grade quality still requires substantial advances in high-fidelity modeling, gameplay design, and the integration of these elements into complete productions.
+
+    \item \textbf{Breadth and depth of scientific capabilities.}
+    Our efforts to scale training for scientific tasks are still at an early stage. Although initial scaling has yielded substantial gains, scientific domains encompass a broad range of specialized knowledge, methods, and research workflows. Expanding coverage across this space and developing deeper domain-specific expertise remain important directions for future work.
+
+    \item \textbf{Hero Run \& Expert Consolidation.}
+    There remains substantial room to scale RL data and
+    environment complexity. In addition,
+    different teachers can exhibit conflicting behaviors during expert consolidation, and the
+    consolidated M4 model does not always match the best performance and token efficiency achieved by the corresponding expert capabilities, leaving substantial room for improvement in future generations. 
+\end{itemize}
+
+Across the training stages and scales explored in this work, M4 continued to gain capabilities without clear signs of saturation. Together with our ability to train efficiently across diverse accelerators, these results provide a strong foundation for further scaling. We will continue to push the scaling frontier across pre-training, mid-training, and post-training, while addressing the limitations above to improve practical efficiency, execution reliability, and domain expertise.

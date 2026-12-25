@@ -1,0 +1,13 @@
+\section{Pre-Training}
+\label{sec:pretraining}
+
+\subsection{Data Construction}
+\label{sec:pretraining-data}
+
+Our pre-training corpus spans web documents, books, scholarly literature, PDFs, code, video, and domain-specific visual data. We enhance all text-data pipelines with image-aware processing, including heuristic image filtering, image deduplication, image--text relevance assessment, and model-based image--text quality scoring. To further strengthen the model's visual understanding, we construct large-scale, task- and domain-specific visual datasets covering alt-text generation, image captioning, visual grounding, OCR, video understanding, GUI interaction, and visual coding. By jointly training on these unified text, code, and interleaved visual--text sequences from the outset of pre-training, the corpus establishes a strong native multimodal foundation for subsequent long-context mid-training and agentic post-training.
+
+\subsection{Training Setups}
+\label{sec:pretraining-setups}
+\paragraph{Model Architecture.} M4 has a hidden size of 7,168 and comprises 68 layers, of which the first four are dense layers. All attention layers adopt MSA2, with the first two layers omitting indexer lookahead. Each attention layer uses 128 query heads and a single KV head with a head dimension of 256; in the Main Branch, the block size is 16 and 2,048 tokens are retrieved per query. The Index Branch uses 16 query heads and a single key head with a head dimension of 128. Each MoE layer comprises 384 routed experts with top-4 routing alongside one shared expert, where each expert has an FFN intermediate size of 5,120.
+
+\paragraph{Training Strategy.} We use zero-centered RMSNorm and apply weight decay to the QK-Norm parameters. Optimization follows a Warmup--Stable--Decay (WSD)~\citep{hu2024minicpmunveilingpotentialsmall} learning-rate schedule with a peak learning rate of $2\times 10^{-4}$ and a weight decay of 0.1. For the visual branch, the ViT is first pre-trained on in-house image--text data following the CoCa framework~\citep{yu2022coca}, jointly optimizing image--text contrastive and autoregressive captioning objectives while progressively increasing input resolution. The encoder is subsequently integrated into a VLM for further multimodal training, during which its absolute positional embeddings are replaced with 3D RoPE. For M4, we transfer only the vision encoder weights from this VLM checkpoint and initialize the multimodal projector from scratch; both the vision encoder and projector are then trained jointly with the LLM, with the ViT learning rate set to one-tenth of the LLM learning rate. The pre-training context length is 24K tokens.

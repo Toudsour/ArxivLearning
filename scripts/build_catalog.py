@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 from discover_llm import entries
+from llm_library import CUTOFF
 
 ROOT=Path(__file__).resolve().parents[1]
 LIB=ROOT/'LLM'
@@ -94,14 +95,14 @@ for model,repo,date in [('Hunyuan-A13B','Hunyuan-A13B','2025-06-27'),('Hy3-previ
 
 def main():
     existing=LIB/'catalog.extra.json'
-    extra=json.loads(existing.read_text()) if existing.exists() else []
+    extra=json.loads(existing.read_bytes()) if existing.exists() else []
     included=items+extra
     patch_file=LIB/'catalog.patches.json'
-    patches=json.loads(patch_file.read_text()) if patch_file.exists() else {}
+    patches=json.loads(patch_file.read_bytes()) if patch_file.exists() else {}
     for item in included:item.update(patches.get(item['key'],{}))
     ids={x.get('arxiv') for x in included if x.get('arxiv')}
     excluded=[]
-    for path in sorted((LIB/'_sources').glob('arxiv-*.xml')):
+    for path in sorted((LIB/'_sources').glob('arxiv-*.xml'), key=lambda p: p.name):
         try:data=entries(path)
         except Exception:continue
         for e in data:
@@ -110,11 +111,11 @@ def main():
             reason='非入选厂商的原始通用模型系统报告（第三方应用、评测、方法或同名领域论文）'
             if re.search(r'Coder|Math|Vision|\bVL\b|Audio|OCR|TTS|ASR|Image|Robot|Embedding|Scope|Prover|Game|Music|Drive|VLA|3D',e['title'],re.I):reason='专项分支或通用技术/应用论文，不在本次收录范围'
             if aid=='2601.11659':reason='非 Meta 官方报告；作者字段为 Redacted by arXiv，摘要说明为公开资料汇编'
-            excluded.append({'arxiv':aid,'title':e['title'],'reason':reason,'evidence':str(path.relative_to(LIB))})
+            excluded.append({'arxiv':aid,'title':e['title'],'reason':reason,'evidence':path.relative_to(LIB).as_posix()})
     excluded=list({x['arxiv']:x for x in excluded}.values())
     keys=[x['key'] for x in included]
     if len(keys)!=len(set(keys)):raise ValueError('Duplicate stable keys')
-    (LIB/'catalog.json').write_text(json.dumps({'cutoff':'2026-11-29','included':included,'excluded':excluded},ensure_ascii=False,indent=2)+'\n')
+    (LIB/'catalog.json').write_text(json.dumps({'cutoff':CUTOFF,'included':included,'excluded':excluded},ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print('included',len(included),'excluded',len(excluded))
 
 if __name__=='__main__':main()

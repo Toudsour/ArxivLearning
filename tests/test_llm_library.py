@@ -94,6 +94,38 @@ class LibraryTests(unittest.TestCase):
             m,skip=lib.download(item,client)
             self.assertFalse(skip);self.assertEqual(client.calls,2)
 
+    def test_windows_checkout_preserves_archived_hash(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(lib.os,'linesep','\r\n'):
+            path=Path(td)/'main.tex'
+            path.write_bytes(b'first\nlast\n')
+            record={'bytes':path.stat().st_size,'sha256':lib.digest(path)}
+            path.write_bytes(b'first\r\nlast\r\n')
+            self.assertTrue(lib.matches_file(path,record))
+            path.write_bytes(b'first\r\nlost\r\n')
+            self.assertFalse(lib.matches_file(path,record))
+            path.write_bytes(b'\x00binary\n')
+            record={'bytes':path.stat().st_size,'sha256':lib.digest(path)}
+            path.write_bytes(b'\x00binary\r\n')
+            self.assertFalse(lib.matches_file(path,record))
+
+    def test_source_links_and_paths_are_portable(self):
+        class LocalClient:
+            events=[]
+            def get(self,url):
+                return archive({'main.tex':br'\documentclass{article}'}),{'final_url':url}
+        with tempfile.TemporaryDirectory() as td,patch.object(lib,'LIB',Path(td)):
+            sources=Path(td)/'_sources';sources.mkdir()
+            (sources/'arxiv-test.xml').write_bytes(b'<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+                 b'<id>https://arxiv.org/abs/2501.00001v1</id><title>Example</title>'
+                 b'<published>2025-01-01</published><updated>2025-01-01</updated></entry></feed>')
+            item={'key':'paper','arxiv':'2501.00001','family':'F','model':'Example'}
+            m,_=lib.download(item,LocalClient())
+            self.assertEqual(m['directory'],'F/2025-01-01. Example')
+            self.assertEqual(m['metadata_evidence'],'_sources/arxiv-test.xml')
+            self.assertIn('source/main.tex',[f['path'] for f in m['files']])
+            self.assertEqual((Path(td)/m['directory']/'source.url').read_bytes(),
+                             b'https://arxiv.org/abs/2501.00001\n')
+
     def test_pdf_only(self):
         class PDFClient:
             events=[]
@@ -102,5 +134,6 @@ class LibraryTests(unittest.TestCase):
             item={'key':'pdf','family':'F','model':'PDF','date':'2020-01-01','pdf_url':'https://example.org/paper.pdf'}
             m,_=lib.download(item,PDFClient())
             self.assertEqual(m['status'],'pdf')
+            self.assertEqual(m['urls'],[item['pdf_url']])
 
 if __name__=='__main__':unittest.main()

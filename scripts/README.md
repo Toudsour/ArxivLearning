@@ -8,7 +8,9 @@
 - python3 scripts/llm_library.py refresh：应用人工审核后的日期、名称和模型映射，不重新联网。下载地址改变的条目仍需 download。
 - python3 -m unittest discover -s tests -v：运行测试。
 
-清单维护：build_catalog.py 定义初始核实条目，LLM/catalog.extra.json 保存补充，LLM/catalog.patches.json 保存纠正。修改后运行 build_catalog.py，再运行 download 或 refresh，最后 index 和 verify。
+维护清单时，在 `llm_library.py` 中设置 `CUTOFF`。`build_catalog.py` 定义初始条目，`LLM/catalog.extra.json` 保存补充，`LLM/catalog.patches.json` 保存纠正。修改后运行 `build_catalog.py`，再运行 `download` 或 `refresh`，最后运行 `index` 和 `verify`。
+
+清单使用 UTF-8 和 `/` 分隔的相对路径。Windows 上若 Git 将文本换行转为 CRLF，校验程序在内存中还原 LF，并核对原始字节数和 SHA-256。磁盘上的文件保持原样。
 
 检索程序 discover_llm.py 和 expand_discovery.py 保存官方候选和发布目录。输出只是候选，不自动决定收录；不能仅凭标题把第三方材料认定为模型作者报告。
 

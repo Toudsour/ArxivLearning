@@ -1,0 +1,37 @@
+\section{Introduction}
+\label{sec:introduction}
+\setlength{\parindent}{0pt}
+
+Recent advances in large language models (LLMs) have ushered in an era of long-horizon agents~\citep{openai2026gpt6astra,anthropic2026opus55systemcard}. Driving this progress, scaling both model size and compute across pre-training, mid-training, and post-training continues to accelerate~\citep{openai2026pplandintelligence}, raising the ceiling of intelligence ever higher. Scaling both model size and reinforcement learning (RL) remains critical for pushing generalization and peak performance in specialized domains to their limits. However, this poses a new challenge for compute scale. Moreover, inference accounts for a growing share of compute throughout model development, making inference efficiency a central priority.
+Together, these realities motivate a dual objective: pushing the boundaries of open intelligence while maximizing the intelligence gained per unit of compute across both training and inference.
+
+To this end, we seek to alleviate compute bottlenecks across heterogeneous compute pools, harnessing diverse accelerators to speed up model development and support production-scale deployment. Accordingly, when designing large-parameter models, we need to simultaneously preserve high training and inference efficiency across a broad range of hardware configurations. However, many accelerators have limited HBM capacity. Meanwhile, in long-horizon agent workloads, each active request accumulates a progressively larger KV cache as its trajectory grows, reducing the number of requests that fit in HBM and limiting request concurrency. Larger models exacerbate this problem: their weights consume more HBM, leaving even less memory for active requests and further constraining serving throughput. This bottleneck impedes not only online serving, but also rollouts during model development.
+
+To overcome this challenge, we introduce MiniMax-M4, developed through a co-design effort that jointly optimizes model quality, inference latency, deployment cost, and hardware utilization during training. Specifically, to mitigate the HBM bottleneck across diverse hardware configurations, we design MiniMax Sparse Attention 2 (MSA2) alongside MFlashKV, enabling runtime KV caches to be offloaded directly to SSDs without compromising latency. To further alleviate compute bottlenecks, we adopt a highly sparse, long-context-efficient architecture that accounts for module-level operator efficiency across diverse workloads and precision settings. Alongside this architecture, we build a complete training and inference stack that drives most execution scenarios to the accelerator power wall, enabling us to fully utilize available compute. 
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/intro/Intro_rl_v4.pdf}
+    \caption{\textbf{Overview of MiniMax-M4 post-training and RL scaling.} \textbf{Left:} Built upon model--system--hardware co-design, post-training \emph{scales out} 28 domain-specialized RL experts across multiple domains and \emph{scales in} via multi-teacher on-policy distillation (MOPD) into a single model with frontier coding and agency at low latency and high throughput. \textbf{Right:} \emph{Scaling up} RL compute from small- to large-scale regimes yields non-saturating gains on the Composite Benchmark Index, with ongoing training (dashed arrow and shaded band) projecting continued scaling into the unexplored compute regime.}
+    \label{fig:intro-rl}
+\end{figure}
+
+We pre-train M4 on a large-scale multimodal corpus, applying sparse attention from scratch at a 24K sequence length. Mid-training then proceeds in three stages: the first two stages extend the context window to 192K and then to 1M tokens while introducing curated agentic trajectories at scale to smoothly bridge pre-training and post-training distributions, and the third stage performs supervised fine-tuning (SFT) on a trajectory-dominated mixture to cold-start the policy. For post-training, we adopt a scale-out-then-scale-in strategy: we first train 28 domain-specialized RL experts in parallel across multiple clusters, followed by multi-teacher on-policy distillation (MOPD)~\citep{ma2026mopd} to consolidate them into a single model. In terms of compute allocation, mid-training and RL amount to 20\% and 21\% of the pre-training compute budget, respectively. Training remained stable throughout, with no loss spikes, and the model continued to gain capabilities across all stages---most notably during RL---without clear signs of saturation. 
+
+So far, M4 has delivered broad advances in coding and agentic capabilities: 
+\begin{itemize}
+    \item \textbf{Agentic Coding.}
+    M4 delivers functionally correct and maintainable solutions, from everyday issue resolution to end-to-end application development, with strong performance on FrontierCode-AA 2.0, ProgramBench, and Vibe Code Bench. Its capabilities also extend to design, as demonstrated on Code Arena (WebDev Overall) and Design Arena (HTML). Beyond web interfaces and SVG, M4 uses code as a unified interface to produce complex artifacts across 3D modeling, game development, and video generation.
+
+    \item \textbf{Research \& Systems Engineering.}
+    M4 combines deep reasoning, strategic planning, and long-horizon execution to tackle complex research and systems engineering tasks. Its performance on Posttrain Bench v1.2, Terminal Bench Science, and RSI-Infra Bench complements broader improvements across data processing, model training, kernel optimization, and challenging terminal-based workflows.
+
+    \item \textbf{General Agent Capabilities.}
+    M4 demonstrates strong performance on Agent Arena and OSWorld v2.1, with improved adaptability and tool-use accuracy in complex agent environments. It delivers higher-quality outputs across knowledge-work tasks and reliably executes long-horizon desktop workflows across multiple applications, combining GUI interaction with tool use.
+
+    \item \textbf{Finance \& Business.}
+    M4 applies its agentic capabilities to specialized financial and business workflows, with strong performance on Finance Agent v2, Frontier Finance, and Banker Tool Bench, as well as Tax Agent Bench and YC-Bench.
+\end{itemize}
+
+As shown in Figure~\ref{fig:intro-rl}, through the co-design of systems, model architectures, data, and algorithms, we can efficiently leverage a diverse set of accelerators for model development, while continuing to push the RL scaling frontier and hence the model intelligence. 
+

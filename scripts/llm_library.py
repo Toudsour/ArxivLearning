@@ -9,6 +9,7 @@ from html import unescape, escape
 from html.parser import HTMLParser
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -21,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / 'LLM'
-CUTOFF = '2026-11-29'
+CUTOFF = '2026-12-25'
 NS = {'a': 'http://www.w3.org/2005/Atom'}
 STATUS = {'source':'LaTeX 源码', 'pdf':'仅 PDF', 'html':'官方 HTML', 'pending':'待补'}
 
@@ -31,7 +32,7 @@ def now():
 def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     temp.replace(path)
 
 def digest(path):
@@ -196,12 +197,29 @@ def cached_arxiv(identifier):
         for e in root.findall('a:entry',NS):
             if re.search('/'+re.escape(identifier)+r'v\d+$',e.findtext('a:id','',NS)):
                 wrapper=ET.Element('{http://www.w3.org/2005/Atom}feed');wrapper.append(e)
-                return arxiv_entry(ET.tostring(wrapper)),str(file.relative_to(LIB))
+                return arxiv_entry(ET.tostring(wrapper)),file.relative_to(LIB).as_posix()
     return None,None
+
+def matches_file(path, record):
+    if not path.is_file():
+        return False
+    size = path.stat().st_size
+    expected = record.get('bytes', size)
+    if size == expected:
+        return digest(path) == record['sha256']
+    # Git for Windows may expand LF to CRLF in a checkout. Only accept a
+    # reconstruction that matches both the archived length and SHA-256.
+    if os.linesep != '\r\n' or not expected < size <= 2 * expected:
+        return False
+    data = path.read_bytes()
+    if b'\0' in data:
+        return False
+    original = data.replace(b'\r\n', b'\n')
+    return len(original) == expected and hashlib.sha256(original).hexdigest() == record['sha256']
 
 def verified(path,meta):
     return meta.get('status') in ('source','pdf','html') and bool(meta.get('files')) and all(
-        (path/f['path']).is_file() and digest(path/f['path'])==f['sha256'] for f in meta['files'])
+        matches_file(path/f['path'], f) for f in meta['files'])
 
 def make_readme(m):
     links='\n'.join('- '+u for u in dict.fromkeys(m.get('urls',[])))
@@ -221,11 +239,11 @@ def make_readme(m):
 
 def refresh_verified():
     """Apply reviewed labels/dates to verified bytes without downloading again."""
-    items={m['key']:m for m in json.loads((LIB/'catalog.json').read_text())['included']}
+    items={m['key']:m for m in json.loads((LIB/'catalog.json').read_bytes())['included']}
     transport=('arxiv','page_url','pdf_url','article_api','token_url','cached_page','cached_pdf','discover_pdf','attachments')
     refreshed=0
     for p in list(LIB.glob('*/*/metadata.json')):
-        old=json.loads(p.read_text());item=items.get(old['key'])
+        old=json.loads(p.read_bytes());item=items.get(old['key'])
         if not item or not verified(p.parent,old):continue
         definition=old.get('definition',old)
         if any(definition.get(k)!=item.get(k) for k in transport):continue
@@ -234,15 +252,15 @@ def refresh_verified():
         if target!=p.parent:
             if target.exists():raise ValueError('Destination exists: '+str(target))
             p.parent.rename(target)
-        m['directory']=str(target.relative_to(LIB))
-        dump(target/'metadata.json',m);(target/'README.md').write_text(make_readme(m));refreshed+=1
+        m['directory']=target.relative_to(LIB).as_posix()
+        dump(target/'metadata.json',m);(target/'README.md').write_text(make_readme(m),encoding='utf-8');refreshed+=1
     return refreshed
 
 def download(item,client,retry=False):
     # Find stable identity before resolving dates; changing dates must not create duplicates.
     old=None; old_meta=None
     for p in (LIB/item['family']).glob('*/metadata.json'):
-        m=json.loads(p.read_text())
+        m=json.loads(p.read_bytes())
         if m.get('key')==item['key']:
             old=p.parent
             old_meta=m
@@ -323,7 +341,7 @@ def download(item,client,retry=False):
                         if len(markdown)<200:raise ValueError('Article body missing')
                         (staging/'original-page.html').write_bytes(shell)
                         (staging/'article-tokens.json').write_bytes(raw)
-                        (staging/'article.md').write_text(markdown)
+                        (staging/'article.md').write_text(markdown,encoding='utf-8',newline='\n')
                         page_data=('<!doctype html><html><head><meta charset="utf-8"><title>'+escape(item['model'])+'</title></head><body><h1>'+escape(item['model'])+'</h1><p>官方正文的本地文本呈现；原始页面与文章 token 同目录保存。</p><pre style="white-space:pre-wrap">'+escape(markdown)+'</pre></body></html>').encode()
                         m['urls'].append(item['token_url'])
                         m['html_representation']='Local readable rendering of official article tokens; original shell preserved'
@@ -364,7 +382,8 @@ def download(item,client,retry=False):
                     event={'final_url':pdf_url,'cache_evidence':item['cached_pdf']}
                 else:data,event=client.get(pdf_url)
                 if not valid_pdf(data):raise ValueError('Official report URL did not return a complete PDF')
-                (staging/'paper.pdf').write_bytes(data);m['urls'].append(pdf_url)
+                (staging/'paper.pdf').write_bytes(data)
+                if pdf_url not in m['urls']:m['urls'].append(pdf_url)
                 m.update(status='pdf',availability_note=item.get('availability_note','官方发布页提供 PDF 报告；在已核对的官方报告入口未发现公开 LaTeX 源码链接。'))
             elif page_data:
                 m.update(status='html',availability_note=item.get('availability_note','已保存官方介绍页；在已核对的官方入口及系列论文候选中未找到对应公开论文。'))
@@ -401,19 +420,19 @@ def download(item,client,retry=False):
         if dest.is_dir():shutil.rmtree(dest)
         shutil.move(str(f),str(dest))
     shutil.rmtree(staging)
-    (path/'source.url').write_text('\n'.join(dict.fromkeys(m['urls']))+'\n')
-    m['files']=[{'path':str(f.relative_to(path)),'bytes':f.stat().st_size,'sha256':digest(f)}
+    (path/'source.url').write_text('\n'.join(dict.fromkeys(m['urls']))+'\n',encoding='utf-8',newline='\n')
+    m['files']=[{'path':f.relative_to(path).as_posix(),'bytes':f.stat().st_size,'sha256':digest(f)}
                 for f in sorted(path.rglob('*')) if f.is_file() and f.name not in ('metadata.json','README.md')]
-    m['directory']=str(path.relative_to(LIB))
-    dump(path/'metadata.json',m);(path/'README.md').write_text(make_readme(m))
+    m['directory']=path.relative_to(LIB).as_posix()
+    dump(path/'metadata.json',m);(path/'README.md').write_text(make_readme(m),encoding='utf-8')
     unresolved=LIB/'_sources'/'unresolved'/(item['key']+'.json')
     if unresolved.exists():unresolved.unlink()
     return m,False
 
 def index():
-    records=[json.loads(p.read_text()) for p in LIB.glob('*/*/metadata.json')]
-    unresolved=[json.loads(p.read_text()) for p in (LIB/'_sources'/'unresolved').glob('*.json')]
-    catalog=json.loads((LIB/'catalog.json').read_text())['included']
+    records=[json.loads(p.read_bytes()) for p in LIB.glob('*/*/metadata.json')]
+    unresolved=[json.loads(p.read_bytes()) for p in (LIB/'_sources'/'unresolved').glob('*.json')]
+    catalog=json.loads((LIB/'catalog.json').read_bytes())['included']
     recorded={m['key'] for m in records+unresolved}
     unresolved.extend(dict(m,status='pending',error_kind='not_attempted',error='尚未获取')
                       for m in catalog if m['key'] not in recorded)
@@ -433,7 +452,7 @@ def index():
     for m in records:
         url=urllib.parse.quote(m['directory']+'/README.md')
         rows.append(f"| {m['date']} | {m['family']} | [{m['model']}]({url}) | {STATUS[m['status']]} |")
-    (LIB/'TIMELINE.md').write_text('# 按时间阅读\n\n'+'\n'.join(rows)+'\n')
+    (LIB/'TIMELINE.md').write_text('# 按时间阅读\n\n'+'\n'.join(rows)+'\n',encoding='utf-8')
     text=intro+'[按时间阅读](TIMELINE.md) · [机器可读索引](index.json)\n\n## 按系列阅读\n\n'
     for family in sorted({m['family'] for m in records}):
         text+='### '+family+'\n\n'
@@ -441,7 +460,7 @@ def index():
             if m['family']==family:text+=f"- {m['date']} [{m['model']}]({urllib.parse.quote(m['directory']+'/README.md')}) — {STATUS[m['status']]}\n"
         text+='\n'
     text+='## 重新运行\n\n```bash\npython3 scripts/llm_library.py download\npython3 scripts/llm_library.py verify\npython3 -m unittest discover -s tests -v\n```\n\n从工作区根目录执行。已通过校验的条目自动跳过；失败条目自动重试。可用 `--key` 指定单项。\n'
-    (LIB/'README.md').write_text(text)
+    (LIB/'README.md').write_text(text,encoding='utf-8')
     missing='# 待补清单\n\n'
     pending=[m for m in records+unresolved if m['status']=='pending']
     for m in pending:missing+=f"- **{m['family']} / {m['model']}**：{m.get('error_kind','')}；{m.get('error','')}。来源：{', '.join(m.get('urls',[]))}\n"
@@ -455,8 +474,8 @@ def index():
         missing+='\n## 日期核实限制\n\n'
         for m in provisional:missing+=f"- **{m['model']}**：{m['date_basis']}，目录日期 {m['date']}。\n"
     coverage=LIB/'_sources'/'coverage-limitations.md'
-    if coverage.exists():missing+='\n## 历史覆盖说明\n\n'+coverage.read_text().strip()+'\n'
-    (LIB/'MISSING.md').write_text(missing)
+    if coverage.exists():missing+='\n## 历史覆盖说明\n\n'+coverage.read_text(encoding='utf-8').strip()+'\n'
+    (LIB/'MISSING.md').write_text(missing,encoding='utf-8')
     return counts
 
 def main():
@@ -467,7 +486,7 @@ def main():
     p.add_argument('--no-index',action='store_true')
     args=p.parse_args()
     if args.command=='download':
-        catalog=json.loads((LIB/'catalog.json').read_text());client=Client(args.delay)
+        catalog=json.loads((LIB/'catalog.json').read_bytes());client=Client(args.delay)
         for item in catalog['included']:
             if args.key and item['key'] not in args.key:continue
             if args.family and item['family'] not in args.family:continue
@@ -480,9 +499,9 @@ def main():
     elif args.command=='refresh':print({'refreshed':refresh_verified()})
     else:
         failures=[];total=0;keys=set();paper_ids=set();pending=[]
-        catalog=json.loads((LIB/'catalog.json').read_text())['included']
+        catalog=json.loads((LIB/'catalog.json').read_bytes())['included']
         for path in LIB.glob('*/*/metadata.json'):
-            m=json.loads(path.read_text());total+=1
+            m=json.loads(path.read_bytes());total+=1
             if m['key'] in keys:failures.append('Duplicate key: '+m['key'])
             keys.add(m['key'])
             if path.parent.name!=m['date']+'. '+m['model']:failures.append('Directory mismatch: '+str(path))

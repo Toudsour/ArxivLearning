@@ -216,3 +216,15 @@
 | 2026-11-18 | Gemini | [Gemini 4 Neon](Gemini/2026-11-18.%20Gemini%204%20Neon/README.md) | 仅 PDF |
 | 2026-11-23 | GLM | [GLM-5.4](GLM/2026-11-23.%20GLM-5.4/README.md) | 官方 HTML |
 | 2026-11-23 | GPT | [GPT-6.2 in ChatGPT](GPT/2026-11-23.%20GPT-6.2%20in%20ChatGPT/README.md) | 仅 PDF |
+| 2026-12-03 | MiniMax | [MiniMax-M4](MiniMax/2026-12-03.%20MiniMax-M4/README.md) | LaTeX 源码 |
+| 2026-12-04 | Qwen | [Qwen4-35B-A3B](Qwen/2026-12-04.%20Qwen4-35B-A3B/README.md) | 官方 HTML |
+| 2026-12-08 | Muse | [Muse Ember 1.1](Muse/2026-12-08.%20Muse%20Ember%201.1/README.md) | 仅 PDF |
+| 2026-12-11 | GPT | [GPT-6.3 Astra](GPT/2026-12-11.%20GPT-6.3%20Astra/README.md) | 仅 PDF |
+| 2026-12-14 | DeepSeek | [DeepSeek-V4.1-Flash-1214](DeepSeek/2026-12-14.%20DeepSeek-V4.1-Flash-1214/README.md) | 官方 HTML |
+| 2026-12-17 | Mistral | [Mistral 5 Nano and Flash Preview](Mistral/2026-12-17.%20Mistral%205%20Nano%20and%20Flash%20Preview/README.md) | 官方 HTML |
+| 2026-12-18 | Gemini | [Gemini Helium](Gemini/2026-12-18.%20Gemini%20Helium/README.md) | 仅 PDF |
+| 2026-12-18 | Muse | [Muse Glimmer 1.5](Muse/2026-12-18.%20Muse%20Glimmer%201.5/README.md) | 仅 PDF |
+| 2026-12-21 | Claude | [Claude Opus 5.6 and Sonnet 5.6](Claude/2026-12-21.%20Claude%20Opus%205.6%20and%20Sonnet%205.6/README.md) | 仅 PDF |
+| 2026-12-21 | GPT | [GPT-Ada](GPT/2026-12-21.%20GPT-Ada/README.md) | 仅 PDF |
+| 2026-12-22 | Kimi | [Kimi K3.2 Flash](Kimi/2026-12-22.%20Kimi%20K3.2%20Flash/README.md) | 官方 HTML |
+| 2026-12-24 | Hunyuan | [Hy4.1-flash](Hunyuan/2026-12-24.%20Hy4.1-flash/README.md) | 官方 HTML |

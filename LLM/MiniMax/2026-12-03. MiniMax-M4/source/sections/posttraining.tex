@@ -1,0 +1,770 @@
+\section{Post-Training}
+\label{sec:posttraining}
+
+Post-training for M4 is engineered around \textbf{RL scaling}: reliably and predictably turning post-training compute into frontier agentic intelligence on a 2.74T-parameter model. Sustaining RL gains at this scale depends on co-designing three tightly coupled pillars across data, algorithms, and infrastructure: comprehensive automated RL task synthesis (\textbf{MSynth}), a two-stage training paradigm combining \textbf{domain-specialized RL} with \textbf{multi-teacher on-policy distillation (MOPD)}, and robust, high-efficiency infrastructure (\textbf{Forge}). We organize these pillars across four subsections:
+
+\begin{itemize}
+    \item \textbf{MSynth: Scalable, Standardized, and Comprehensive RL Task Synthesis (Section~\ref{sec:rl-data}).}
+    Sustained RL scaling hinges on a large, comprehensive, and high-quality supply of training tasks. To this end, we build MSynth, a fully automated task synthesis system spanning all target domains. MSynth centers on a \emph{standard pipeline} that mines diverse real-world scenarios into large-scale, standardized Harbor-format~\citep{harbor2026} RL tasks, followed by an automated downstream refinement loop (Mill) that iteratively reduces task and verifier false positives and false negatives while closing reward-hacking loopholes. Complementing this broad backbone, MSynth integrates three \emph{targeted pipelines}: synthesizing tasks for underperforming categories, extracting failure patterns from de-identified online trajectories to construct new task seeds, and reconstructing real failure scenarios directly from opt-in internal workspace snapshots, each passed through Mill for the same automated verification and refinement. Because every pipeline executes end to end without manual bottlenecks, MSynth scales verifiable RL data continuously alongside training compute.
+
+    \item \textbf{Domain-Specialized Reinforcement Learning (Section~\ref{sec:pt-rl}).}
+    To push capability ceilings across diverse agentic scenarios without cross-domain interference, we first train 28 domain-specialized RL experts in parallel~\citep{guo2025deepseek,chen2025minimax,kimi2025k2,glm2026v5}. Running long-horizon RL across 28 specialized tracks on a 3T-class model poses major challenges in training stability, token efficiency, and training efficiency. We introduce targeted algorithmic optimizations to overcome these bottlenecks, achieving smooth, non-saturating capability gains with markedly stronger token efficiency across individual specialist domains.
+
+    \item \textbf{Multi-Teacher On-Policy Distillation (Section~\ref{sec:pt-mopd}).}
+    To unify these specialists into a single general-purpose model, we next consolidate their capabilities via multi-teacher on-policy distillation (MOPD)~\citep{liu2025deepseekv32,xiao2026mimo,ma2026mopd}. Merging 28 domain experts on a 3T-class model introduces severe challenges in cross-domain generalization, optimization stability, and distillation efficiency. Our algorithmic optimizations consolidate all 28 experts into one generalizable model that matches or slightly exceeds individual specialist ceilings at a fraction of standard distillation compute.
+
+    \item \textbf{Forge: Robust and High-Efficiency Post-Training Infrastructure (Section~\ref{sec:posttraining-infrastructure}).}
+    Executing million-token, multi-turn rollouts alongside 28 specialized experts on a 2.74T model far exceeds conventional synchronous RL loops. Built for stability, efficiency, and flexibility, Forge unifies predictive rollout scheduling, in-place prefill/decode hot-switching, and Fast MegaEngine long-tail decoding with bidirectional rollout-training co-optimization (Tree-MSA, rollout-driven EPLB, DSpark with RAR, and a shared Vision Encoder). A unified memory-plane Checkpoint Service further powers delta-based expert hot-switching and fine-grained online fault tolerance, while its integrated agent execution layer (AFlow) onboards arbitrary external harnesses and sandboxes without modification, sustaining high cluster utilization across diverse accelerators.
+\end{itemize}
+
+\paragraph{Built for Continuous RL Scaling.}
+Together, MSynth, our two-stage domain-specialized RL and MOPD paradigm, and Forge are built for continuous RL scaling, and M4 represents only the beginning of this trajectory. Across all 28 expert tracks and MOPD consolidation, M4's post-training RL consumed only 21\% of the pre-training compute budget, yet performance across core agentic benchmarks continues to climb steadily without clear signs of saturation. Crucially, these three pillars jointly remove the structural bottlenecks that typically stall RL scaling: MSynth continuously expands high-quality verifiable tasks while converting real-world failures into targeted training fuel; domain-specialized RL pushes specialist frontiers across diverse domains while MOPD consolidates them with near-zero capability loss, supporting expansion from 28 to hundreds of expert tracks as well as multi-cycle RL-and-distillation iterations; and Forge sustains robust, high-efficiency RL execution across heterogeneous accelerator pools. As illustrated in Figure~\ref{fig:intro-rl}, with all three pillars working in concert, investing additional RL compute can continue to drive healthy, non-saturating intelligence gains well into the unexplored compute regime.
+
+\subsection{MSynth: Scalable, Standardized, and Comprehensive RL Task Synthesis}
+\label{sec:rl-data}
+
+\subsubsection{System Overview}
+
+Sustained RL scaling requires a continuous, high-throughput supply of verifiable tasks that cover broad real-world competence while actively targeting frontier capability gaps. To achieve this without manual bottlenecks, we build \textbf{MSynth}, a fully automated, end-to-end RL task synthesis system spanning all target agentic domains. Across every domain, MSynth represents tasks in a standardized Harbor format~\citep{harbor2026} formalized as a self-contained $(\text{Query}, \text{World}, \text{Verifier})$ triplet: the \emph{Query} states the user objective in natural, solution-agnostic terms; the \emph{World} provides an isolated, reproducible execution environment (such as a container image, workspace snapshot, virtual desktop, or multi-service network) containing all accessible files, tools, and states; and the \emph{Verifier} grades the final state or deliverable via executable assertions, test suites, or fine-grained rubrics while remaining strictly hidden from the policy during rollout.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/msynth-overview.pdf}
+    \caption{\textbf{Overview of the MSynth RL task synthesis system.} \textbf{Left (Coverage):} Four agentic domains (Coding, Cowork, Computer Use, and Cybersecurity) are standardized in Harbor format as $(\text{Query}, \text{World}, \text{Verifier})$ triplets. \textbf{Center (Synthesize):} A broad \emph{Standard Pipeline} mines real-world scenarios, while three \emph{Targeted Pipelines} synthesize tasks from weak categories, de-identified online failure patterns, and opt-in internal workspace snapshots. \textbf{Right (Refine):} All candidates pass through \textbf{Mill}, a context-isolated \emph{Author $\rightarrow$ Solver $\rightarrow$ Reviewer} loop that reduces false negatives (FN) and false positives (FP) before promotion to the RL training pool. A continuous feedback loop routes newly observed failure signals back into the targeted pipelines.}
+    \label{fig:msynth-overview}
+\end{figure}
+
+As depicted in Figure~\ref{fig:msynth-overview}, MSynth is organized into three tightly coupled architectural components:
+\begin{enumerate}
+    \item \textbf{Standard Pipeline (Broad Backbone):} Continuously mines diverse real-world scenarios and provisions executable sandboxes to generate large-scale, standardized Harbor-format candidate tasks.
+    \item \textbf{Three Targeted Pipelines (Gap-Driven Complement):} Close the data--model feedback loop by generating targeted Harbor candidates from three complementary sources: (i)~synthesizing tasks for underperforming capability categories, (ii)~extracting recurring failure patterns from de-identified online trajectories to construct new task seeds, and (iii)~reconstructing real failure scenarios directly from opt-in internal workspace snapshots.
+    \item \textbf{Mill (Unified Automated Refinement Loop):} Every candidate task, whether produced by the standard pipeline or any of the three targeted pipelines, passes through \textbf{Mill} for uniform verification and iterative refinement. Driven by an automated, context-isolated \emph{Author $\rightarrow$ Solver $\rightarrow$ Reviewer} loop, Mill iteratively narrows the \emph{task--verifier gap} while systematically reducing both \emph{false negatives} (legitimate solutions rejected due to ambiguous specifications, flaky environments, or overly brittle assertions) and \emph{false positives} (incorrect or shortcut solutions accepted due to weak tests, reward leakage, or reward-hacking loopholes) before promoting tasks into the RL training pool.
+
+\end{enumerate}
+Because upstream sourcing, targeted seed generation, Harbor packaging, and Mill refinement all run end to end without manual bottlenecks, MSynth scales verifiable RL training data continuously alongside training compute.
+
+\subsubsection{Multi-Domain Coverage}
+\label{sec:msynth-domains}
+
+All target domains in our post-training suite follow this same MSynth pipeline, sharing the standardized Harbor interface and Mill refinement loop while adapting their execution worlds and verification signals to domain-specific needs. In \textbf{Coding}, tasks are built from real-world repositories, pull requests, and coding-agent failure trajectories and graded by deterministic test suites (detailed in Section~\ref{sec:msynth-coding}). In \textbf{Cowork}, agents complete professional workflows across file systems, runtimes, and office applications, verified via executable state assertions for objective checks and fine-grained rubrics for open-ended deliverables. In \textbf{Computer Use}, environments span interactive full-stack websites across diverse verticals alongside Linux, macOS, and Windows virtual desktops hosting a wide range of professional applications, supporting both GUI and hybrid actions with user-simulator clarification. In \textbf{Cybersecurity}, MSynth provisions multi-language containers covering CLI tools, web services, microservices, databases, and Active Directory networks to train end-to-end workflows (including code auditing, reverse engineering, cryptanalysis, and threat hunting) with expert-grounded executable verifiers~\citep{bhatt2023purple,zhang2025cybench}.
+
+\subsubsection{Case Study: Automated Coding Task Synthesis via MSynth}
+\label{sec:msynth-coding}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/msynth-mill.pdf}
+    \caption{\textbf{Detailed workflow of the Mill refinement loop.} Mill holds the problem statement (\texttt{instruction.md}) and base image (\texttt{environment/}) fixed while refining the verifier (\texttt{tests/}) and proof artifacts (\texttt{traps/}, \texttt{alternatives/}) across four automated stages. (1)~\emph{Requirement-Driven Authoring} builds a blind alternative before aligning tests and crafting single-requirement traps. (2)~\emph{Mechanical Validation} runs an agent-free gate checking reference reproducibility, no-op failure, trap rejection (false positives, FP $\downarrow$), and alternative acceptance (false negatives, FN $\downarrow$), triggering in-attempt repair on mismatch. (3)~\emph{Blind Rollout Review} audits verifier-blind Solver rollouts with an isolated Reviewer to grade each trial as correct, FN, or FP. (4)~\emph{State-Controlled Iteration} routes bounded attempts into \emph{clean}, \emph{usable}, \emph{disputed}, or \emph{unsolvable} outcomes to promote verified tasks or discard unrecoverable ones.}
+    \label{fig:mill-refinement}
+\end{figure}
+
+To illustrate how each module in Figure~\ref{fig:msynth-overview} operates in practice, we walk through the Coding instantiation of MSynth across the standard pipeline, the three targeted pipelines, and the shared Mill refinement loop.
+
+\paragraph{Standard Pipeline: Large-Scale Repository Mining and Harbor Packaging.}
+Backed by a curated multi-language GitHub repository and pull-request lake, the standard pipeline turns real-world PRs into executable Harbor candidates through four stages: curation, environment and signal verification, specification synthesis, and anti-hack packaging~\citep{yang2024swe,pan2024training}. It first filters active repositories and merged PRs with balanced sampling, builds per-repository base images using randomized workspace paths (preventing overfitting to fixed directory layouts), and splits each PR cleanly at the file level into a reference code patch and a candidate test patch. On each pre-fix commit, an environment agent provisions dependencies and test-parsing scripts; repeated multi-sandbox runs then filter out flaky tests and unstable setups while classifying deterministic fail-to-pass (F2P), newly added missing-to-pass (M2P), and pass-to-pass (P2P) transitions with PR-relevance checks. Next, a specification agent aligns issue descriptions with verified test coverage to write solution-agnostic, leak-free problem statements, followed by semantic-preserving multilingual and stylistic augmentation. Each instance is finally packaged into Harbor format with pre-rollout Git history sanitization and isolated dual-container grading to guard test paths against tampering. While this upstream pipeline scales runnable environments and passing oracles reliably, residual specification--verifier gaps and subtle reward-hacking surfaces remain for Mill to resolve.
+
+\paragraph{Targeted Pipelines: Three Feedback-Driven Synthesis Channels.}
+Complementing uniform repository mining, MSynth runs three parallel targeted pipelines (Figure~\ref{fig:msynth-overview}, lower left), each outputting standardized Harbor candidates for Mill.
+
+\emph{Weak-Category Synthesis} closes systematic gaps across specific coding task types and technical domains (such as multi-file refactoring, performance optimization, codebase migration, or underrepresented language ecosystems) that are sparsely covered under natural PR frequencies. The pipeline first profiles policy performance by task taxonomy and ecosystem to pinpoint underperforming categories, then queries the curated repository and PR data lake specifically for codebases and historical changes matching those profiles. Reusing the same automated environment provisioning, deterministic F2P/M2P/P2P signal extraction, solution-agnostic query synthesis, and anti-hack Harbor packaging as the standard pipeline, it concentrates synthesis throughput on challenging, under-covered workflows before forwarding candidates to Mill.
+
+\emph{Online Failure-Pattern Mining} converts recurring errors from de-identified external deployments into verifiable tasks despite the absence of container snapshots (as external usage runs inside diverse third-party harnesses). The pipeline first abstracts recurring failures into textual \emph{pattern seeds} summarizing the trigger context and expected behavior, then samples pre-built lake repositories passing an active \emph{repo-fit check} that verifies concrete code triggers and publicly grounded constraints. An authoring agent constructs a complete Harbor task on each fitting repository (with script or rubric verifiers, alternative solutions, and a trap reproducing the mistake), followed by mechanical validation and \emph{target-model trigger calibration}: tasks where repeated policy rollouts do not reproduce the mistake are discarded directly rather than made artificially harder, and surviving candidates pass a pattern-alignment review before entering Mill.
+
+\emph{Workspace Snapshot Replay}, in contrast to trajectory-only online data, leverages opt-in internal coding feedback where the initial workspace snapshot is available under compliance safeguards. Rather than abstracting a failure pattern and transferring it onto a different public repository, this pipeline filters and annotates raw trajectories to isolate genuine coding failures, directly restores the captured workspace snapshot as the initial Harbor container image (sanitizing sensitive or solution-leaking artifacts), and synthesizes a solution-agnostic specification together with executable behavioral and regression verifiers anchored in the restored environment. This preserves complex local dependency trees, build configurations, and workspace states that cannot be faithfully recreated from trajectory logs alone.
+
+Empirically, training exclusively on narrow targeted batches risks distribution shift and regression on broad coding competence; we therefore co-train Mill-verified targeted tasks with the broad standard-pipeline pool so targeted fixes reinforce overall generalization.
+
+\paragraph{Mill: Unified Automated Verification and Refinement.}
+All Harbor candidates from the standard and targeted pipelines converge into \textbf{Mill} (Figure~\ref{fig:msynth-overview}, right; detailed in Figure~\ref{fig:mill-refinement}), whose core objective is to narrow the \emph{task--verifier gap}, reduce both \emph{false negatives} and \emph{false positives}, and eliminate reward-hacking loopholes before RL training. To preserve task authenticity while achieving this goal, Mill holds upstream problem statements and base container images fixed, permitting edits to the verifier and proof deliveries (\emph{alternatives} and \emph{traps}) alongside guarded adjustments to execution hooks or reference patches only when they contradict the specification. 
+
+Refinement proceeds through four automated stages with strict context isolation across the Author, Solver, and Reviewer agents: requirement-driven authoring, mechanical validation, blind rollout review, and state-controlled iteration. In each attempt, the \emph{Author} first inspects only the problem statement and base repository to decompose explicit and implied requirements and implement an independent \emph{alternative} solution, before opening the original tests and reference patch to refine behavioral checks, restore untouched baseline regression tests, and build single-requirement \emph{traps}. Every revision must pass an agent-free \emph{Mechanical Gate} verifying repeated reference passes, no-op failure, complete trap rejection (suppressing false positives), and alternative acceptance (suppressing false negatives), with any mismatch triggering an in-attempt repair turn back to the Author. Validated candidates then undergo multiple independent, verifier-blind \emph{Solver} rollouts, audited by a \emph{Reviewer} that sees only the task as executed (with no access to traps, alternatives, or author reports) and replays candidate patches against a structured defect and shortcut taxonomy (spanning unsolvable specs, leakage, broken or flaky verifiers, over- or under-constrained checks, and history or test tampering) to grade each trial as correct, false negative, or false positive. Finally, a rule-based \emph{Controller} classifies each attempt over a bounded number of rounds as \emph{clean} (delivered immediately), \emph{usable} (checkpointed as a fallback while retrying for clean), \emph{disputed} (sent to a fresh Author sandbox with review findings, misgraded trials, and earlier attempts), or \emph{unsolvable} (rejected); candidates that remain unsolvable or disputed after the final attempt are discarded unless a usable fallback exists, and persistently unsolved tasks are filtered out before entering the RL training pool.
+
+\subsection{Domain-Specialized Reinforcement Learning}
+\label{sec:pt-rl}
+
+\subsubsection{Expert Portfolio Overview}
+
+Rather than optimizing a single policy over a highly heterogeneous mixture of tasks, we distribute RL training across a broad portfolio of domain-specialized experts~\citep{liu2025deepseekv32,xiao2026mimo,ma2026mopd}. Training distinct task distributions in parallel prevents cross-domain interference across trajectories with vastly different horizons, interaction protocols, and reward structures, while enabling independent tracks to run concurrently across diverse accelerator clusters. Within each broad domain, experts are further partitioned by task family, environment, agent harness, and reward design, preserving focused optimization signals tailored to each workload.
+
+As summarized in Table~\ref{tab:rl-expert-portfolio}, M4's RL stage comprises 28 expert training tracks spanning 7+ domains. The majority of the portfolio targets complex agentic and technical verticals, led by Coding and Terminal Use and Agent, alongside dedicated tracks for Computer Use, Design and Artifacts, and Cybersecurity. These are complemented by scientific and professional domains covering Science, Finance, and other specialized areas such as legal, consulting, and circuit engineering. Because each track trains independently from the shared SFT cold-start checkpoint, the portfolio scales straightforwardly as new domains or specialized sub-tasks are introduced, with all resulting specialist policies subsequently consolidated into a single unified model in the Scale-In MOPD stage.
+
+\input{tables/scaling-experts}
+
+\subsubsection{Base Training Recipe}
+\paragraph{RL Objective and Low-Precision Training.} We use Clipped Importance Sampling Policy Optimization (CISPO)~\citep{chen2025minimax} as the base algorithm for domain-specialized reinforcement learning. Given a group of trajectories $\{y_i\}_{i=1}^{G}$ sampled from the rollout policy $\pi_{\mathrm{roll}}$, CISPO optimizes
+\begin{equation}
+\label{eq:cispo}
+\mathcal{J}_{\mathrm{CISPO}}(\theta)
+=
+\mathbb{E}_{x,\;\{y_i\}_{i=1}^{G}\sim\pi_{\mathrm{roll}}(\cdot\mid x)}
+\left[
+\frac{1}{\sum_{i=1}^{G}|y_i|}
+\sum_{i=1}^{G}
+\sum_{t=1}^{|y_i|}
+\operatorname{sg}
+\left[
+\min\left(r_{i,t}(\theta),c\right)
+\right]
+A_{i,t}
+\log\pi_\theta(y_{i,t}\mid x,y_{i,<t})
+\right],
+\end{equation}
+where
+\begin{equation}
+\label{eq:is-ratio}
+r_{i,t}(\theta)
+=
+\frac{\pi_\theta(y_{i,t}\mid x,y_{i,<t})}
+{\pi_{\mathrm{roll}}(y_{i,t}\mid x,y_{i,<t})}.
+\end{equation}
+Here, $A_{i,t}$ denotes the advantage estimate, $c$ bounds the importance-sampling weight, and $\operatorname{sg}[\cdot]$ denotes stop-gradient. The normalization by the total number of tokens weights all tokens equally across trajectories of different lengths. The clipped importance weights rescale token-level policy gradients without being differentiated through, preventing tokens with large policy mismatch from dominating the update. For brevity, we omit the trajectory index $i$ when discussing a single trajectory. In practice, to align with online inference deployment and accelerate training, we perform RL training in FP4 precision.
+
+\paragraph{Optimization and Training Stability.}
+
+We adopt the Muon optimizer~\citep{jordan2024muon,liu2025muon}, under which Muon updates the two-dimensional backbone weight matrices while AdamW~\citep{loshchilov2017decoupled} updates the remaining parameters, including token embeddings, normalization layers, and the LM head.
+ We note that the AdamW stability constant $\varepsilon$ plays an important role in damping low-magnitude gradient components during on-policy training.
+
+Consider a row $w_k \in \mathbb{R}^d$ of the LM head associated with token $k$, and let $h_t \in \mathbb{R}^d$ denote the final-layer hidden state at token position $t$ given $(x, y_{<t})$, so that the logit of token $k$ is $w_k^\top h_t$ and $\pi_\theta(k\mid x,y_{<t})$ is obtained by a softmax over all logits. Under a general policy-gradient update (omitting importance weighting and normalization for brevity), the gradient of the token-level loss $-A_t\log\pi_\theta(y_t\mid x,y_{<t})$ with respect to $w_k$ is
+\begin{equation}
+g_{t,k}
+=
+-A_t
+\left(
+\mathbb{1}[y_t=k]
+-
+\pi_\theta(k\mid x,y_{<t})
+\right)h_t,
+\end{equation}
+where $\mathbb{1}[\cdot]$ denotes the indicator function. For the sampled token ($k = y_t$), this gradient contains a direct learning signal. For unsampled tokens ($k \neq y_t$), however, it reduces to $A_t\,\pi_\theta(k\mid x,y_{<t})\,h_t$, a softmax residual whose magnitude scales with $\pi_\theta(k\mid x,y_{<t})$. Such residuals are individually negligible for low-probability tokens but occur across a large fraction of the vocabulary and may accumulate into substantial parameter drift.
+
+Let $\bar{g}_k^{(s)}$ denote the aggregate of $g_{t,k}$ over all valid tokens in the batch at optimizer step $s$. The corresponding AdamW update is
+\begin{equation}
+\Delta w_k^{(s)}
+=
+-\eta_s
+\frac{\hat{m}_k^{(s)}}
+{\sqrt{\hat{v}_k^{(s)}}+\varepsilon},
+\end{equation}
+where $\hat{m}_k^{(s)}$ and $\hat{v}_k^{(s)}$ are the bias-corrected first- and second-moment estimates of $\bar{g}_k^{(s)}$, all operations are element-wise, and decoupled weight decay is omitted. When $\sqrt{\hat{v}_k^{(s)}} \ll \varepsilon$, the denominator is dominated by $\varepsilon$, which suppresses the adaptive amplification of small gradients; conversely, when $\sqrt{\hat{v}_k^{(s)}} \gg \varepsilon$, the standard adaptive scaling is preserved. An excessively small $\varepsilon$ therefore normalizes even tiny softmax residuals in the LM head into non-negligible updates. We instead choose $\varepsilon$ above the residual-gradient scale but below that of informative gradients. In this regime, $\varepsilon$ selectively damps low-magnitude residual updates, reducing drift in the LM head, embeddings, and normalization parameters while preserving meaningful policy updates.
+
+In FP4 RL, small updates to the FP32 master weights~\citep{micikevicius2017mixed} may be lost during quantization and fail to propagate to the low-precision model parameters used for rollouts, resulting in limited early-stage improvement and slower convergence. We find that initializing the master weights from high-precision SFT master weights, or using stochastic rounding~\citep{gupta2015deep} when synchronizing to FP4 parameters, can improve update sensitivity and accelerate convergence. These strategies are enabled independently for each domain based on empirical results.
+
+\subsubsection{Reasoning-Effort Control}
+\paragraph{Joint Reasoning and Turn Penalties.}
+
+We jointly train the model at multiple reasoning-effort levels to provide explicit control over the performance-cost trade-off. Following DeepSeek-V4.1-Flash~\citep{deepseek2026v41}, we represent the requested effort by a scalar $b$ and sample
+\begin{equation}
+y_{b,j}
+\sim
+\pi_{\mathrm{roll}}(\cdot\mid x,b),
+\qquad
+b\in\mathcal{B},
+\quad
+j=1,\ldots,M_b,
+\end{equation}
+where the responses sharing the same $(x,b)$ form a subgroup $\mathcal{G}_{x,b}=\{y_{b,j}\}_{j=1}^{M_b}$ for computing group-relative advantages~\citep{shao2024deepseekmath}. DeepSeek-V4.1-Flash~\citep{deepseek2026v41} controls reasoning cost through an effort-dependent token penalty whose coefficient decreases exponentially with $b$:
+\begin{equation}
+k(b)
+=
+k_0
+\exp\left(
+-\frac{b-b_{\min}}{\tau}
+\right),
+\qquad
+\tau
+=
+\lambda\overline{\Delta b}.
+\end{equation}
+Here, $k_0$ controls the overall efficiency pressure, $b_{\min}$ is the lowest training effort, $\overline{\Delta b}$ is the average spacing between training effort levels, and $\lambda$ controls how rapidly the penalty decays.
+
+We find that controlling reasoning length alone can produce an undesirable form of efficiency. The model may shorten its initial reasoning but compensate through repeated tool calls and revision rounds, reducing token count while making execution more fragmented and less transferable. We therefore extend the token penalty with an effort-dependent turn penalty. Let $\ell_{b,j}$ be the total number of reasoning tokens and $n_{b,j}$ the number of interaction turns in trajectory $y_{b,j}$. Our joint efficiency penalty takes the simple form
+\begin{equation}
+\label{eq:eff-reward}
+r_{b,j}^{\mathrm{eff}}
+=
+-\min\left\{
+C_{\max},
+\;
+k(b)
+\left(
+\frac{\ell_{b,j}}{L_{\mathrm{norm}}}
++
+\gamma
+\frac{n_{b,j}}{N_{\mathrm{norm}}}
+\right)
+\right\},
+\end{equation}
+where $L_{\mathrm{norm}}$ and $N_{\mathrm{norm}}$ are reference scales, $\gamma$ controls the relative strength of the turn penalty, and $C_{\max}$ caps the total deduction. Jointly penalizing reasoning tokens and interaction turns encourages the model to perform more complete reasoning and implementation within each interaction, rather than merely terminating individual turns earlier.
+
+\paragraph{Group-Relative Length and Turn Costs.}
+
+Agent trajectories often exhibit heavy-tailed length distributions. Under an absolute penalty, long trajectories may all reach the penalty cap and receive nearly identical penalties, eliminating the learning signal needed to compress the upper tail. This can reduce the average trajectory length while leaving extremely long trajectories unchanged or even longer.
+
+We therefore apply efficiency penalties relative to a lower quantile within each subgroup $\mathcal{G}_{x,b}$:
+\begin{equation}
+q_{x,b}^{\ell}
+=
+Q_{\rho_\ell}\left(\{\ell_{b,j}\}_{j=1}^{M_b}\right),
+\qquad
+q_{x,b}^{n}
+=
+Q_{\rho_n}\left(\{n_{b,j}\}_{j=1}^{M_b}\right),
+\end{equation}
+where $Q_\rho(\cdot)$ denotes the empirical $\rho$-quantile. We replace the absolute penalty in Equation~\ref{eq:eff-reward} with
+\begin{equation}
+r_{b,j}^{\mathrm{eff}}
+=
+-\min\left\{
+C_{\max},
+\;
+k(b)
+\left(
+\frac{[\ell_{b,j}-q_{x,b}^{\ell}]_+}{L_{\mathrm{norm}}}
++
+\gamma
+\frac{[n_{b,j}-q_{x,b}^{n}]_+}{N_{\mathrm{norm}}}
+\right)
+\right\},
+\end{equation}
+where $[z]_+=\max(z,0)$. Subtracting the group-relative baseline delays saturation and restores meaningful penalty differences among trajectories in the upper tail.
+
+\paragraph{Positive--Negative Ordering Preservation.}
+Efficiency optimization must not allow a short but unsuccessful trajectory to outrank a successful one. For task reward $R_{b,j}$, we define the shaped reward as
+\begin{equation}
+\widetilde{R}_{b,j}
+=
+R_{b,j}+r_{b,j}^{\mathrm{eff}}.
+\end{equation}
+We constrain $C_{\max}$ to remain below the reward margin between positive and negative samples. In the binary-reward setting, since $-C_{\max} \le r_{b,j}^{\mathrm{eff}} \le 0$, choosing $C_{\max}<1$ guarantees
+\begin{equation}
+\min_{(b,j):\,R_{b,j}=1}\widetilde{R}_{b,j}
+>
+\max_{(b',j'):\,R_{b',j'}=0}\widetilde{R}_{b',j'}.
+\end{equation}
+The efficiency penalty can therefore reorder samples within the positive or negative class while preserving the ordering between successful and unsuccessful trajectories.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/reasoning_effort_control_v2.pdf}
+    \caption{Joint reasoning and turn penalties improve the performance--efficiency trade-off.
+    (a)--(d) are five-effort training means from a shared checkpoint.
+    Relative to the length penalty alone, the joint penalty reaches a higher training reward (a), sharply reduces the number of interaction turns (b), and finishes with about 20\% fewer total response tokens (c), while increasing the number of tokens produced in each turn (d).
+    (e) and (f) show the corresponding DeepSWE v1.1 Pareto frontiers on mini-SWE-agent and OpenCode.
+    At every effort level, the joint penalty attains a higher pass rate with about 20\% fewer output tokens.}
+    \label{fig:reasoning-effort}
+\end{figure}
+
+\paragraph{Training Effects.}
+Figure~\ref{fig:reasoning-effort} compares the length penalty alone with the joint length and turn penalty.
+Both runs start from the same checkpoint.
+Length penalization mainly shortens individual turns while leaving the number of interactions nearly unchanged, so the model still accumulates length by making more tool calls and revisions.
+Adding the turn penalty changes this behavior.
+The training reward rises further, interaction turns fall sharply, and the tokens allocated to each remaining turn increase.
+The final trajectory is nevertheless about 20\% shorter in total tokens.
+The same shift appears at evaluation time.
+On DeepSWE v1.1~\citep{huang2026deepswe} with both mini-SWE-agent~\citep{yang2024swe} and OpenCode~\citep{opencode2026}, the joint-penalty frontier lies above and to the left of the length-only frontier: every effort level obtains a higher pass rate at roughly 80\% of the output length.
+The efficiency gain therefore comes from fewer, more complete interactions, rather than from simply terminating each turn earlier.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/posttraining/cross_domain_rl.pdf}
+    \caption{RL training across domains. Solid lines show the benchmark score, while dashed lines show output length as a function of cumulative RL steps. The disconnected colored segments represent successive training stages separated by changes in the task mixture or training strategy. Early-stage training focuses on scaling performance without penalizing output length or the number of turns. Length and turn penalties are introduced in the middle and later stages to curb further growth in output length, or reduce it, while performance continues to improve.}
+    \label{fig:scaling-rl-across-domains}
+\end{figure}
+
+\subsubsection{Training Across Harnesses and Domains}
+
+\paragraph{Multi-Harness Training.}
+We collect and jointly train on rollouts from multiple agent harnesses. Different harnesses may expose distinct tool schemas, prompting conventions, control loops, and context-compaction policies. For instance, mixing coding trajectories from different command-line agents reduces dependence on any single interaction protocol and improves robustness across harnesses.
+
+\paragraph{Domain-Specific Outcome Rewards.}
+We define outcome rewards using the verifiable success criteria of each domain. For instance, coding tasks are evaluated by test results, cowork tasks by executable checks and structured rubrics, and computer-use tasks by the final environment state. For kernel and performance tasks, speedup is rewarded only after correctness is verified, while cybersecurity tasks are scored by whether the specified objective is achieved.
+
+\paragraph{Behavioral Penalties and Context Management.}
+We complement sparse outcome rewards with rule-based penalties for undesirable interaction patterns. For instance, invalid tool calls, repeated actions, and unnecessarily broad filesystem searches may be penalized at the completion or trajectory level. Context handling is also domain-specific: long-horizon coding uses trajectory filtering and horizon mixing, whereas computer-use rollouts prioritize recent screenshots and other task-relevant visual states. In addition, for ultra-long-horizon tasks that do not require stateful sandboxes and admit intermediate scoring, we roll out and train on partial trajectory segments while saving intermediate states to the prompt pool so rollouts can be resumed in subsequent iterations.
+
+\subsubsection{Scaling RL Across Domains}
+
+We apply the RL recipe described above to tasks generated by our construction pipelines, training specialized experts across coding, cowork, computer use, design, cybersecurity, and other domains. As shown in Figure~\ref{fig:scaling-rl-across-domains}, performance improves consistently on representative frontier benchmarks, including DeepSWE v1.1~\citep{huang2026deepswe}, ProgramBench~\citep{programbench2026}, AutomationBench~\citep{shepard2026automationbench}, and OSWorld V2.1~\citep{xie2024osworld,yuan2026osworld2}. During training, we periodically refine the task mixture and adapt the optimization strategy, for example by introducing domain-specific length and turn penalties. These adjustments produce high-performing experts while controlling their output-token costs.
+
+\subsection{Multi-Teacher On-Policy Distillation}
+\label{sec:pt-mopd}
+
+After training a portfolio of domain-specialized experts, we use multi-teacher on-policy distillation (MOPD)~\citep{agarwal2024policy,xiao2026mimo,ma2026mopd} to consolidate their capabilities into a single model. In MOPD, the student generates trajectories on-policy, while the corresponding domain expert serves as a teacher by scoring the same sampled actions under the same interaction context. Using this log-probability gap as a dense token-level signal allows MOPD to run directly on Forge (Section~\ref{sec:posttraining-infrastructure}) and rapidly integrate expert models trained with distinct RL recipes. At low training cost, the consolidated model matches expert performance and even surpasses individual experts in several domains, serving as a stronger base for the next iteration.
+
+Scaling this procedure to a large and heterogeneous expert portfolio presents three practical challenges. First, domains and reasoning-effort levels differ substantially in learning difficulty, trajectory length, and token consumption, requiring explicit expert routing and careful control of the training mixture. Second, long-horizon trajectories are expensive to generate, score, and optimize, while their most informative supervision may occur at different stages of interaction. Third, simultaneous supervision from multiple experts can produce unstable optimization dynamics, including oscillations in the expert--student log-probability gap.
+
+We first introduce the base MOPD recipe in Section~\ref{sec:pt-mopd-recipe}. Section~\ref{sec:pt-mopd-routing} describes how we route examples to specialized experts and balance their training contributions. Section~\ref{sec:pt-mopd-stability} presents the techniques used to stabilize MOPD training, while Section~\ref{sec:pt-mopd-horizon} introduces staged horizon expansion for efficient long-context consolidation. Finally, Section~\ref{sec:pt-mopd-workflow} summarizes the adaptive workflow that coordinates these components throughout training.
+
+\subsubsection{Base MOPD Recipe}
+\label{sec:pt-mopd-recipe}
+MOPD uses sampled-token supervision on student-generated trajectories. The student first samples trajectories $\{y_i\}_{i=1}^{G}\sim\pi_{\mathrm{roll}}(\cdot\mid x)$. For a sample from domain $d$, the corresponding expert $E_d$ evaluates the same sampled tokens under the same contexts $(x,y_{<t})$, which include the prompt, previous model outputs, tool responses, and environment observations. We first compute the raw expert--student log-probability gap
+\begin{equation}
+\label{eq:mopd-gap}
+\Delta_t^{(d)}
+=
+\log \pi_{E_d}(y_t\mid x,y_{<t})
+-
+\log \pi_{\mathrm{roll}}(y_t\mid x,y_{<t}).
+\end{equation}
+The token-level distillation advantage is obtained by clipping this gap:
+\begin{equation}
+A_t^{(d)}
+=
+\operatorname{clip}
+\left(
+\Delta_t^{(d)},
+-c_A^{-},
+c_A^{+}
+\right),
+\end{equation}
+where $c_A^{-}>0$ and $c_A^{+}>0$ are fixed hyperparameters controlling the lower and upper clipping bounds, respectively. Clipping prevents a small number of tokens with unusually large expert--student discrepancies from dominating the update. Apart from this clipping operation, the log-probability gap is used without normalization or centering.
+
+The base recipe does not require the expert to generate trajectories, produce full-vocabulary logits, or combine the distillation signal with an outcome-based task advantage. We optimize the clipped token-level advantage using CISPO~\citep{chen2025minimax}:
+\begin{equation}
+\mathcal{L}_{\mathrm{MOPD}}(\theta)
+=
+-\,
+\mathbb{E}_{x,\;\{y_i\}_{i=1}^{G}\sim\pi_{\mathrm{roll}}(\cdot\mid x)}
+\left[
+\frac{1}{\sum_{i=1}^{G}|y_i|}
+\sum_{i=1}^{G}
+\sum_{t=1}^{|y_i|}
+\operatorname{sg}
+\left[
+\min\left(r_{i,t}(\theta),c\right)
+\right]
+A_{i,t}^{(d)}
+\log\pi_\theta(y_{i,t}\mid x,y_{i,<t})
+\right],
+\end{equation}
+where $r_{i,t}(\theta)$ and $c$ are defined as in Equations~\ref{eq:cispo} and~\ref{eq:is-ratio}. That is, MOPD minimizes the negative CISPO objective with the task advantage replaced by the clipped distillation advantage $A_{i,t}^{(d)}$. This one-sided cap limits large importance weights without imposing a lower clipping bound.
+
+Sampled-token supervision is central to MOPD's scalability. It avoids expert rollout, which would require every expert to operate a separate environment fleet, and avoids materializing or communicating a vocabulary-sized expert distribution. Frozen experts instead score completed student trajectories through batched prefill. This allows experts to improve the student on states that the student itself visits while providing a measurable convergence signal at the token, domain, and reasoning-effort levels.
+
+\subsubsection{Expert Routing and Mixture Balancing}
+\label{sec:pt-mopd-routing}
+
+Each training example is routed to the expert associated with its domain, and only that expert scores the student trajectory. A sampling weight determines how frequently each domain is selected for rollout. Within each domain, the proportions of different reasoning effort levels are configured separately. Importantly, sampling frequency does not directly determine a domain's influence on optimization. Environment failures, expert scoring failures, truncation, and sample filtering can all reduce the number of trajectories that reach training. Under token level aggregation, domains with longer retained trajectories also contribute more valid training tokens, even when trajectory counts are balanced.
+
+We set the entry weight of each domain based on four signals. The first three characterize the corresponding expert, including its improvement on its own domain, its OOD performance, and its token efficiency. The fourth measures how much gradient budget the student requires to acquire the target capability. A valuable expert whose capability is difficult for the student to absorb may require a larger share of training tokens. By contrast, an expert whose capability transfers quickly and reliably should not consume unnecessary gradient budget.
+
+\subsubsection{Optimization and Training Stability in MOPD}
+\label{sec:pt-mopd-stability}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.72\linewidth]{figures/posttraining/mopd_muon_momentum_v2.pdf}
+    \caption{Mean expert--student log-probability gap during MOPD under different Muon momentum coefficients $\beta$. A large momentum ($\beta=0.95$) causes a sharp early drop and converges to a worse plateau, whereas $\beta=0.80$ recovers rapidly and reaches a much smaller steady-state gap. Reducing $\beta$ further to $0.50$ brings no additional gain in the final plateau.}
+    \label{fig:mopd-muon-beta}
+\end{figure}
+
+We track optimization dynamics in MOPD through the expert--student log-probability gap $\Delta_t^{(d)}$ in Equation~\ref{eq:mopd-gap} at the token, domain, and reasoning effort levels. Unlike SFT on a fixed offline dataset, MOPD optimizes against a shifting distribution produced by asynchronous student rollouts. On-policy RL updates are also much more selective, so many parameter matrices and singular directions carry little task signal and should ideally remain close to the SFT initialization. In this regime, we find that the default Muon momentum coefficient $\beta=0.95$ can produce severe early overshoot and a lower steady-state ceiling, which we address by reducing $\beta$ to $0.80$.
+
+Muon normalizes the Nesterov-adjusted momentum matrix~\citep{nesterov1983method} and drives active singular values toward unity through Newton--Schulz iterations~\citep{jordan2024muon,liu2025muon}, fixing the overall update scale at each step. Consequently, signal quality is reflected primarily in the update's directional structure rather than its raw magnitude. Conceptually, for a given weight matrix, the stochastic gradient at optimizer step $s$ can be written as
+\begin{equation}
+g_s = \mu_s^{\mathrm{signal}} + \mu_s^{\mathrm{bias}} + \xi_s,
+\end{equation}
+where $\mu_s^{\mathrm{signal}}$ is the shifting learning signal, $\mu_s^{\mathrm{bias}}$ captures weak systematic operator or engineering bias, and $\xi_s$ is zero-mean sampling noise. This structure explains two failure modes of large momentum.
+
+First, $\beta=0.95$ suppresses isotropic sampling variance too aggressively. Lowering this noise floor in a normalized update allows weak persistent biases $\mu_s^{\mathrm{bias}}$ along otherwise neutral directions to stand out and be amplified by Newton--Schulz into coherent parameter drift. On noise-dominated matrices, although smaller momentum increases instantaneous directional noise, it reduces temporal correlation between successive normalized updates, resulting in greater step-to-step cancellation and less cumulative random-walk displacement. Lowering $\beta$ from $0.95$ to $0.80$ predicts a 100-step pure-noise displacement ratio of $0.466\times$, closely matching the $0.464\times$ ratio measured across all 64 router layers in our MOPD runs.
+
+Second, large momentum compounds the lag of asynchronous rollouts when the student policy is changing rapidly. Unlike offline supervised learning, where overshooting an optimum generates a direct restoring gradient, overshoot in on-policy distillation can be difficult to reverse. Once excess inertia pushes the student into a degraded rollout regime or perturbs domain-irrelevant parameters, the experts only score the student's newly visited states and provide weak corrective signal elsewhere. As shown in Figure~\ref{fig:mopd-muon-beta}, the $\beta=0.95$ run experiences a sharp early drop in the mean log-probability gap and settles near $-0.060$, failing to reach the $-0.048$ plateau achieved with $\beta=0.80$.
+
+Notably, $\beta=0.80$ already makes the Muon update substantially less persistent than standard momentum at the same nominal $\beta$, because Muon applies Nesterov lookahead before orthogonalization. With momentum $m_s=\beta m_{s-1}+(1-\beta)g_s$, the orthogonalized update is computed from
+\begin{equation}
+u_s
+=
+(1-\beta)g_s + \beta m_s
+=
+(1-\beta^2)g_s + \beta^2 m_{s-1}.
+\end{equation}
+The current gradient therefore receives linear weight $1-\beta^2$ rather than $1-\beta$. At $\beta=0.80$, $g_s$ already carries $36\%$ of the linear weight and $74\%$ of the variance energy, leaving a short effective memory that largely eliminates the inertia-induced overshoot and drift seen at $\beta=0.95$ while preserving basic variance smoothing. Consequently, reducing $\beta$ further to $0.50$—even though it raises the current-step variance share to $96.4\%$—yields no additional gain in the converged gap: as shown in Figure~\ref{fig:mopd-muon-beta}, $\beta=0.80$ and $\beta=0.50$ reach essentially the same plateau.
+
+\subsubsection{Efficient MOPD through Staged Horizon Expansion}
+\label{sec:pt-mopd-horizon}
+
+We adopt staged horizon expansion in MOPD, beginning training on a truncated trajectory prefix for both student rollouts and expert scoring~\citep{wang2026tcod}. Three considerations motivate this design. First, in long-horizon tasks, the log-probability gap between the expert and the student is concentrated in the early steps, where the student's context remains closely aligned with states the expert itself would visit and the expert's predictions are well calibrated. Learning this initial segment already recovers the bulk of the expert's performance in most settings. Second, because MOPD samples trajectories from the student while scoring tokens under the student's interaction context, minor deviations in actions and environment outputs accumulate across turns, causing later contexts to drift increasingly out of distribution (OOD) for the expert. On these drifted tails, the expert's log probabilities become unreliable, introducing systematic \emph{context bias} rather than zero-mean noise. Under token-level aggregation, training on full trajectories from the outset allows these biased tail tokens to dominate the gradient signal, diluting clean updates from early steps and plateauing the student's performance prematurely. Third, truncating rollouts avoids noisy long-tail generation and shortens sequence lengths across rollout, expert prefill, and optimization, packing significantly more updates into each GPU hour instead of spending most compute on unreliable tails.
+
+Once the prefix stage converges, we assess each domain to determine whether an extended training horizon is warranted. Horizon extension is typically required when the expert relies on structured behaviors near the end of a trajectory, such as final checks or verification. Since the student has already mastered the earlier portion of the trajectory, longer rollouts remain better aligned with the expert's distribution, and continued training at the expanded horizon quickly approaches the expert's performance in relatively few steps.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/mopd_horizon_expansion.pdf}
+    \caption{Staged horizon expansion versus full-length MOPD on three representative benchmarks: DeepSWE v1.1, ProgramBench, and AutomationBench. Vertical dotted lines mark horizon expansions, and horizontal dash-dotted lines indicate domain expert performance. Staged expansion closes most of the gap during the initial prefix stage and approaches or slightly exceeds the expert ceiling using only a fraction of the GPU hours required by full-length training.}
+    \label{fig:mopd-horizon-expansion}
+\end{figure}
+
+Figure~\ref{fig:mopd-horizon-expansion} compares staged horizon expansion with full-length training from the start on three representative benchmarks: DeepSWE v1.1~\citep{huang2026deepswe}, ProgramBench~\citep{programbench2026}, and AutomationBench~\citep{shepard2026automationbench}. Before the first horizon expansion, the prefix stage already closes roughly 80\% or more of the gap to the expert across these benchmarks while using roughly 10\% to 15\% of the GPU hours required for full-length training. Subsequent horizon expansions recover the remaining tail behaviors and bring the student close to or slightly above the domain expert within 40\% of the full-length budget. In contrast, full-length training improves much more slowly and remains below the expert ceiling on DeepSWE v1.1 and ProgramBench, even after consuming more than \(2.5\times\) the compute used by staged expansion.
+
+\subsubsection{Adaptive MOPD Workflow}
+\label{sec:pt-mopd-workflow}
+
+Building on staged horizon expansion, we run MOPD as an adaptive multi-stage workflow rather than a single run with a fixed configuration. At the start of each stage, we select the student initialization, the set of active domain experts, the training data, the training horizon, and the domain sampling weights based on the capabilities that remain to be consolidated. During training, we monitor benchmark performance, log-probability gaps to the experts, trajectory retention rates, and effective training token shares across domains. These signals guide stage transitions, where we refresh the data mixture, adjust sampling weights, extend the training horizon, and refine optimization settings. Because experts participate only through forward token scoring, newly trained or upgraded domain experts can also be added or swapped in across stages as independent RL tracks progress, without restarting consolidation from scratch. This iterative workflow allows the consolidation strategy to evolve alongside both the student and the expert portfolio, avoiding a fixed mixture or training schedule that may be inefficient across heterogeneous domains.
+
+\subsection{Forge: Robust and High-Efficiency Post-Training Infrastructure}
+\label{sec:posttraining-infrastructure}
+
+Turning the domain-specialized RL (Section~\ref{sec:pt-rl}) and adaptive MOPD (Section~\ref{sec:pt-mopd}) recipes into production runs on a 2.74T model requires overcoming system bottlenecks that standard pre-training and serving stacks are not built to handle. Specifically, scaling reinforcement learning for dozens of external agent harnesses, heavy-tailed multi-turn rollouts, and dozens of experts hinges on three system properties: stability, efficiency, and flexibility. First, hardware and instance faults occur routinely during extended runs at cluster scale, yet policy weights update every RL step and long-horizon trajectories are expensive to generate; fine-grained online fault tolerance is therefore essential to avoid coarse-grained job restarts that roll back progress and waste compute. Second, multi-turn interactions produce heavy-tailed trajectory lengths and sharp intra-iteration shifts in workload regimes, while rollout and training share substantial reusable computation and intermediate states; static resource partitioning and isolated execution leave severe cluster bubbles and redundant work. Third, large-scale post-training must simultaneously support online RL and MOPD across diverse external agent harnesses and sandbox environments, requiring a clean decoupling between underlying resource scheduling and upper-layer task execution. To meet these demands at scale, we substantially advance our post-training framework Forge~\citep{chen2026minimax} and pair it with AFlow, a zero-intrusion agent execution layer, unifying predictive cluster scheduling, bidirectional rollout--training co-optimization, and tiered online fault tolerance.
+
+\subsubsection{RL Architecture and Scheduling}
+\label{sec:pt-infra-arch}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/rl_architecture.pdf}
+    \caption{Overall architecture of Forge. Rollout and Trainer colocate on a shared accelerator pool orchestrated by the RL Scheduler, with Encode--Prefill--Decode (EPD) disaggregation, switchable P/D instances, and a low-latency Fast MegaEngine tier on the rollout side, alongside time-multiplexed Expert Nodes for OPD. Checkpoint Service, a distributed Storage Pool, and a Standby Node Pool form a unified weight, state, and cache plane, while AFlow decouples external agent harnesses and sandboxes behind the Inference Gateway.}
+    \label{fig:rl-architecture}
+\end{figure}
+
+\paragraph{Overall Architecture.}
+Figure~\ref{fig:rl-architecture} illustrates the architecture of Forge. In the compute plane, Rollout and Trainer colocate on a shared accelerator pool, where the control-plane RL Scheduler dynamically switches all or a subset of nodes across roles according to the iteration phase and live workload. Within rollout, inference follows an Encode--Prefill--Decode (EPD) disaggregation: Vision Encoder nodes are shared between inference and training, Prefill and Regular Decode instances support online in-place role hot-switching, and the decode tier additionally provisions Fast MegaEngine (Section~\ref{sec:infra-small-batch-decoding}) instances dedicated to low-latency decoding of long-tail requests. Under on-policy distillation (OPD), a separate pool of Expert Nodes is managed by the Expert Scheduler, allowing multiple frozen expert models to swap weights on demand and time-multiplex shared hardware. Upper-layer task execution is hosted by the companion AFlow framework, which connects external agent harnesses and sandbox environments non-invasively through a unified Inference Gateway.
+
+Connecting all compute components is Checkpoint Service, a unified weight and state plane for policy synchronization, trainer-state offloading, failure recovery, and expert hot-switching. Beyond the dedicated accelerator pool of each RL job, Forge pairs a distributed Storage Pool with a Standby Node Pool: the storage pool aggregates host DRAM and SSDs across active and standby nodes to host cached vision embeddings, the global prefix KV cache, and Checkpoint Service states for cross-stage reuse, while standby nodes run as preemptible low-priority rollout nodes during normal operation and can be reclaimed on demand by higher-priority cluster workloads or to replace faulty RL nodes online.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/rl_timeline.pdf}
+    \caption{Execution timeline across one RL iteration. Student rollout and trainer nodes transition from an all-prefill reprefill opening to workload-aware P/D hot-switching with proactive Fast MegaEngine routing, followed by a semi-asynchronous tail overlapped with policy training and weight synchronization (WS). Under OPD (top), Expert Nodes score completed trajectories in parallel with rollout and host Fast MegaEngine instances for residual student stragglers during the training window.}
+    \label{fig:rl-timeline}
+\end{figure}
+
+\paragraph{Execution Timeline of an RL Iteration.}
+Figure~\ref{fig:rl-timeline} traces the role transitions across a single RL iteration. At the start of each iteration, freshly updated policy weights invalidate all KV caches from the preceding round, requiring every in-flight trajectory to reprefill its accumulated context under the new weights. All rollout nodes therefore begin in the Prefill role to maximize reprefill throughput. Once reprefill completes, execution enters steady-state generation, adapting the Prefill-to-Decode ratio from workload forecasts while routing predicted long-tail trajectories early to Fast MegaEngine. As soon as completed trajectories assemble a full training batch, the iteration enters a semi-asynchronous phase in which the primary node pool switches to Trainer for the policy update while the remaining nodes run Fast MegaEngine to finish residual stragglers. Upon completion of the training step, updated weights are broadcast through Checkpoint Service, and all nodes switch back to Prefill for the next iteration.
+
+Under OPD (Figure~\ref{fig:rl-timeline}, top), Expert Nodes score completed student trajectories in parallel with rollout so scoring latency is hidden behind generation. During the training window, all student nodes switch to Trainer while unfinished stragglers migrate to Fast MegaEngine instances on the Expert Nodes.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/predictive_schedule.pdf}
+    \caption{Coordinated predictive rollout scheduling between AFlow and the Forge RL Scheduler. AFlow tracks all active sessions in a Global Session Table and forecasts tool-return waves and remaining trajectory turns/tokens via a Unified Trajectory Predictor; the RL Scheduler consumes these live states and forecasts to drive proactive P/D role switching and early top-$K$ long-tail routing to Fast MegaEngine.}
+    \label{fig:predictive-schedule}
+\end{figure}
+
+\paragraph{Predictive Rollout Scheduling.}
+Across and within agentic RL iterations, inference workload fluctuates sharply: at the start of each iteration, clearing stale KV caches from previous policy weights requires every active trajectory to reprefill its accumulated context; during steady-state multi-turn execution, the optimal Prefill-to-Decode (P/D) ratio shifts continuously; and toward the end of an iteration, even under Windowed FIFO control, residual long-tail stragglers leave serving concurrency sparse. Reactive autoscaling---such as lagging P/D reallocation driven by trailing traffic metrics---reflects an open-world online serving mindset where external arrival order, volume, and intervals are uncontrollable. In contrast, RL rollout is a closed, globally controlled system: total concurrency and session entry and exit are bounded by the framework, the active turn, tool call, and accumulated context of every session are centrally tracked, each completed tool call deterministically either enters the next inference turn or terminates the trajectory, and even simulated user turns fire instantaneously without unpredictable human delay. Upcoming inference demand can therefore be computed and forecast ahead of time to reconfigure serving capacity proactively.
+
+Building on this insight, we co-design predictive rollout scheduling across AFlow and Forge (Figure~\ref{fig:predictive-schedule}). On the task-execution side, AFlow maintains a Global Session Table tracking the real-time state of every active session across external agent harnesses and sandboxes, paired with a model-based Unified Trajectory Predictor that forecasts remaining tool-call duration and tool-output token length---alongside remaining interaction turns and future generation tokens---from live session states. AFlow reports these standardized states and forecasts to Forge at fixed intervals ($5\,\mathrm{s}$ in production), abstracting away upper-layer harness and sandbox details.
+
+On the control plane, Forge's global RL Scheduler formulates a lookahead cost model over online-captured prefill and decode profile tables, explicitly accounting for HBM KV capacity constraints and the cost of P/D switching itself. At each scheduling interval, it solves for the optimal P/D split over the upcoming horizon and triggers a proactive switch whenever the projected throughput gain exceeds a net-benefit threshold, while letting request queues absorb brief spikes that do not amortize switching overhead. In parallel, the scheduler ranks active sessions by predicted remaining generation length and turns, routing the top-$K$ long-tail trajectories early to low-latency Fast MegaEngine instances (Figures~\ref{fig:rl-architecture} and~\ref{fig:rl-timeline}) to shave the heavy tail while preserving high aggregate throughput on Regular Decode pools.
+
+Realizing global throughput gains from lookahead scheduling hinges on both accurate demand prediction and minimal reconfiguration overhead. On M4, Forge achieves $5$--$10\,\mathrm{s}$ in-place P/D hot-switching: beyond the unavoidable weight communication and resharding across differing Prefill and Decode parallelism layouts, role transitions incur virtually zero extra overhead. All runtime states, execution graphs, and metadata required by both roles are pre-captured at startup within reserved virtual address ranges, with physical accelerator memory mapped on demand only for the active role, allowing interrupted in-flight requests to resume seamlessly with their emitted token prefixes intact. Compared with a fixed P/D split and reactive lagging P/D switching, predictive rollout scheduling improves effective rollout throughput (completed trajectories per unit time) by $51\%$ and $13\%$, respectively.
+
+\paragraph{Fast-Lane Semi-Asynchronous RL with Fast MegaEngine.}
+Multi-turn tool interactions and extended reasoning chains produce a small fraction of extreme long-tail trajectories. When unfinished trajectories span multiple policy updates across iterations, they accumulate substantial off-policy staleness that degrades training stability; meanwhile, under the Windowed FIFO controller---which bounds off-policy staleness by consuming completed groups and admitting new prompts only within a bounded sliding window past the oldest unfinished group---persistent head-of-window stragglers stall window advancement and prompt replenishment, throttling effective cluster throughput. At the same time, RL training typically operates at a fixed global batch size dictated by algorithmic constraints; as trainer node counts scale linearly, rising pipeline bubbles and communication shares yield diminishing marginal gains in training throughput, allowing a small fraction of compute to be dedicated to straggler acceleration at negligible cost to training speed.
+
+To address both issues, Forge combines predictive long-tail routing, Fast MegaEngine, and semi-asynchronous execution, where Fast MegaEngine (Section~\ref{sec:infra-small-batch-decoding}) leverages persistent megakernels to deliver ultra-low per-token decoding latency at small batch concurrency. During steady-state rollout, the scheduler leverages the Unified Trajectory Predictor to route predicted top-$K$ long-tail sequences to Fast MegaEngine early, compressing straggler duration at the source to keep the FIFO window advancing smoothly. Once completed trajectories within the window fill a training batch, Forge transitions immediately into the semi-asynchronous phase: the primary rollout pool switches to Trainer to start the policy update, while a small subset of Fast MegaEngine nodes forms a fast lane that absorbs remaining in-flight stragglers---migrating KV context states directly to avoid reprefill and recording per-segment policy versions and behavior log-probabilities for off-policy correction, thereby overlapping low-concurrency tail completion with training. Under OPD (Figure~\ref{fig:rl-timeline}), because most trajectories are already scored in parallel with rollout, all student nodes enter training while residual student stragglers reuse lightly loaded Expert Nodes running Fast MegaEngine. In production training, this co-scheduled design reduces P90 and P99 off-policy staleness by $37\%$ and $68\%$, respectively, without degrading overall rollout or training throughput.
+
+\paragraph{Checkpoint Service.}
+During RL training, scenarios such as trainer-to-rollout weight synchronization, Prefill-Decode (PD) instance hot-switching, and time-multiplexing expert weights in MOPD all demand efficient and reliable weight conversion and transfer. Conventional storage services cannot manage tiered shared filesystems, DRAM, and accelerator HBM, whereas existing tiered-storage solutions cannot handle the intricate weight format conversions required across training and rollout frameworks. To bridge this gap, we built Checkpoint Service, unifying tiered storage management with general-purpose weight transformation into a single plane so that weights flow rapidly across all RL components.
+
+Consider multi-expert scoring in MOPD. A single MOPD experiment in M4 may simultaneously run over 40 vertical-domain expert models to score trajectories generated by the student model. Because request volumes are highly skewed across domains, dedicating a separate instance to each expert leaves many accelerators idle and wastes compute (Figure~\ref{fig:expert-switch-throughput}). Only by sharing the same pool of instances across multiple experts via time-multiplexing can we fully saturate per-instance compute.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/posttraining/expert_switch_throughput.pdf}
+    \caption{Per-instance scoring throughput without and with expert hot-switching. (a) Without expert switching, dedicating one instance per expert leaves instances 2--4 largely underutilized or idle under skewed domain traffic. (b) With low-overhead expert switching, a shared instance time-multiplexes multiple experts to sustain high scoring throughput.}
+    \label{fig:expert-switch-throughput}
+\end{figure}
+
+However, instance sharing is viable only if switching overhead is sufficiently low; loading weights from a filesystem on every switch would incur over 100 seconds of I/O latency, wiping out the compute savings gained from multiplexing. Checkpoint Service addresses this by preloading weights from the filesystem into a distributed storage pool. Once the Expert Scheduler issues a switch command, the target instance fetches its corresponding weight shards directly from the pool at high speed over RDMA. With this design, we cut the weight-switching latency of a 3T-parameter model to under 10 seconds.
+
+The Expert Scheduler decides when to trigger a switch. Under normal operation, switches are triggered only when a candidate expert's queue depth substantially exceeds that of the active expert (Figure~\ref{fig:expert-switch-scheduler}a). Once the next training batch is stalled solely on a small number of unscored samples, the scheduler proactively issues a switch to drain the expert backlog blocking the window head (Figure~\ref{fig:expert-switch-scheduler}b).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/expert_switch.pdf}
+    \caption{Delta-based expert hot-switching for MOPD. (a) Normal mode: per-instance max-queue scheduling and parallel shard loading from Checkpoint Service. (b) Blocking mode: preemptive switching to the expert holding up the head-of-window trajectory under Windowed FIFO.}
+    \label{fig:expert-switch-scheduler}
+\end{figure}
+
+Moreover, we introduced Delta-Based Expert Hot-Switching. Because domain experts are fine-tuned from a shared base model, the weight differences among them are relatively small. We precompute these weight deltas, compress them, and store them in the distributed pool; during an expert switch, instances simply fetch the compressed deltas over RDMA and decompress them directly on the accelerator. In our experiments, compressed weight deltas occupy just 1\%–10\% of the full checkpoint size, allowing the storage pool to hold significantly more expert models ready for rapid switching.
+
+\subsubsection{Bidirectional Rollout--Training Co-Optimization}
+\label{sec:pt-infra-rollout}
+
+Because RL training directly consumes trajectories generated by rollout, intermediate artifacts produced during rollout---branching call trees, MoE token routing decisions, actual speculative decoding trigger positions, and visual encodings---provide rich structural signals for accelerating training; conversely, training supplies subsequent rollouts with a continuously aligned draft model and rebalanced expert placements. We co-design four bidirectional rollout--training optimizations around this closed loop.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/tree_attention_packing.pdf}
+    \caption{Tree-MSA prefix-shared tree training and capacity-aware packing. (a) Merging multi-turn calls of a trajectory into a prefix tree eliminates redundant prefix recomputation across branches under tree attention. (b) Under a fixed sequence-row capacity $M$, main-path-first packing avoids the cross-row deep-prefix replication incurred by insertion-order packing and preserves contiguous free capacity for other trees.}
+    \label{fig:tree-attention-packing}
+\end{figure}
+
+\paragraph{Tree-MSA: Prefix-Shared Tree Training.}
+Agentic trajectories naturally exhibit tree structures: context compaction, history rewriting, and sub-agent calls cause multiple model invocations within a single trajectory to share long common prefixes before diverging. Expanding each call into a separate linear training sample recomputes shared prefixes across branches (Figure~\ref{fig:tree-attention-packing}(a)), incurring substantial redundant compute at hundred-thousand-token contexts. We introduce Tree-MSA, which merges calls from the same trajectory along MSA2 KV-block boundaries (Section~\ref{sec:architecture-attention}) into a single prefix tree on the data side, storing and computing shared prefixes once per packed sequence. On the model side, tree attention restricts each token to attend only to its branch's ancestor path, after which forward outputs are unmerged via position mappings to evaluate per-call losses, preserving exact loss and gradient equivalence with independent sequence training while eliminating prefix recomputation.
+
+To bound single-step activation memory, merged inputs are packed into sequence rows of fixed capacity $M$. When a prefix tree exceeds $M$, its calls must be partitioned across multiple rows, with each row retaining the ancestor prefixes required by its assigned calls so forward and backward passes execute independently without passing state across micro-batches. Because agentic trajectories typically consist of one continuously extending main path alongside short branches left by earlier history rewrites, naive insertion-order packing fills the first row with early short branches and forces subsequent rows to replicate deep shared prefixes along the main path. Tree-MSA adopts main-path-first packing (Figure~\ref{fig:tree-attention-packing}(b)), packing the longest main path and its deep forks into the primary row first while splitting out only shallow near-root branches; this minimizes cross-row prefix replication and leaves contiguous space in secondary rows to pack additional trajectory trees.
+
+Under M4's MSA2, the Index Branch is likewise constrained by the tree mask during historical scanning and top-$k$ block selection so invisible blocks on sibling branches are never selected. Moreover, under a tree mask, each query's index-scan volume scales with its visible ancestor path length rather than its physical sequence position; building on our tree-aware MSA2 indexer, Tree-MSA adapts context parallelism (Section~\ref{sec:infra-msa-v2}) to partition ranks by actual scan workload, coalesce cross-node historical KV transfers at node granularity, and overlap communication with dual-branch MSA2 computation.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/rollout_guided_eplb.pdf}
+    \caption{Rollout-driven EPLB across training and rollout. Per-token routing statistics recorded in step $n{-}1$ rollout guide (1) mini-batch cross-node Expert Shuffle and (2) per-layer intra-node temporary-buffer Expert Duplication during step $n{-}1$ training, as well as (3) static cross-node resident expert and replica placement upon weight synchronization into step $n$ rollout.}
+    \label{fig:rollout-guided-eplb}
+\end{figure}
+
+\paragraph{Rollout-Driven Expert Load Balancing.}
+Both MoE training and inference efficiency are sensitive to expert routing imbalance. Whereas pre-training expert parallelism load balancing (EPLB)~\citep{deepseek2025eplb} can only extrapolate future load from historical steps, RL trains directly on trajectories just generated by rollout under bounded semi-asynchronous lag; per-token routing decisions recorded during rollout therefore accurately approximate the actual routing load of the upcoming training step while capturing load trends for the next rollout round. Forge implements rollout-driven EPLB by returning per-token expert assignments from inference engines during generation to jointly balance training and rollout (Figure~\ref{fig:rollout-guided-eplb}).
+
+Constrained by both optimizer-state memory and inter-node communication bandwidth, the trainer cannot dynamically replicate experts at scale across the cluster and instead resolves load skew across inter-node and intra-node tiers. Before each training step (e.g., step $n{-}1$), Forge executes a cross-node Expert Shuffle across the expert-parallel group from aggregated mini-batch routing counts, swapping clustered hot experts on overloaded nodes with cold experts on peer nodes---migrating expert parameters and optimizer states together---and keeping that placement fixed within the step. During each single-layer MoE execution inside the step, layer-local hotspots are resolved via intra-node Expert Duplication: hot expert weights for the current layer are streamed over high-bandwidth intra-node interconnects into a per-layer temporary buffer on peer accelerators within the same node, splitting that expert's token batch across multiple accelerators and reducing gradients in backward; the buffer lives only for the current layer and is immediately reused by the next layer without adding resident parameter or optimizer memory. On the rollout side, which carries no optimizer-state overhead, weight synchronization into step $n$ updates cross-node resident expert mappings and redundant replica slots directly from step $n{-}1$ routing statistics (Rollout EPLB), balancing accelerator loads via a static resident layout throughout the rollout step. Compared with a baseline without EPLB, this joint design improves training efficiency by ${\sim}15\%$, increases rollout Decode throughput by $18\%$, and yields a $6\%$ rollout Prefill throughput gain in small-EP regimes.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.75\linewidth]{figures/posttraining/dspark_joint_eal.pdf}
+    \caption{Expected acceptance length (EAL, including the bonus token) of DSpark over RL training steps on a coding RL task under a frozen draft model, joint training without Rollout Anchor Replay (RAR), and joint training with RAR.}
+    \label{fig:dspark-joint-eal}
+\end{figure}
+
+\paragraph{Online DSpark Co-Training with Rollout Anchor Replay.}
+The DSpark draft model~\citep{cheng2026dspark} (Section~\ref{sec:architecture-draft}) is initially distilled from the starting policy. As RL continually updates the policy, distributional divergence between the draft and target models widens, causing speculative acceptance length to decay steadily. We therefore co-train DSpark online with the policy throughout RL: DSpark directly reuses backbone hidden states from the policy forward pass under a weighted auxiliary loss and is synchronized to inference engines alongside updated policy weights every step so the draft model tracks the evolving policy.
+
+The distribution of supervised positions is equally critical. During rollout, the draft model is most frequently rejected at high-entropy token positions of the target policy, which concurrently become the starting anchors for subsequent speculative drafting blocks; actual rollout drafting anchors are therefore distributed non-uniformly across sequences. Under a fixed training anchor budget, uniformly sampling anchors across the full sequence spends much of its supervision on low-entropy positions that already achieve high acceptance rates, under-allocating capacity to true rejection-induced block starts. We therefore introduce Rollout Anchor Replay (RAR), which records actual speculative anchor positions during rollout and samples training anchors directly from these true rollout anchor locations during optimization, substantially improving draft learning efficiency under the same anchor budget.
+
+Figure~\ref{fig:dspark-joint-eal} compares expected acceptance length (EAL, counting the bonus token) across three configurations on a coding RL task. With a frozen draft model, EAL declines steadily from a mean of $4.42$ over the first 10 steps to $4.23$ over the final 10 steps, a drop of roughly $0.2$. Joint training without RAR closely tracks the frozen baseline, demonstrating that uniform joint supervision alone fails to counter policy drift. Combining joint training with RAR keeps EAL fluctuating within a narrow $4.4$--$4.6$ band, preserving draft acceptance throughout RL training.
+
+\paragraph{Shared Vision Encoder.}
+\label{sec:pt-infra-vision}
+In naive multimodal RL, each image undergoes preprocessing and ViT forward computation once during rollout and again during training. When the ViT and projector are frozen during RL and image preprocessing is bitwise-aligned across inference and training, both passes produce identical embeddings, allowing training to directly reuse visual features already computed during rollout.
+
+Building on EPD disaggregation, Forge decouples visual encoding into dedicated Vision Encoder nodes shared between rollout and training. Visual embeddings computed during rollout are written directly into the global Storage Pool and reused across both multi-turn prefill requests and trainer nodes. Upon cache misses, the trainer treats the shared Vision Encoder pool as a remote stage preceding pipeline stage~0, pipelining encoding at micro-batch granularity and streaming features over RDMA directly to trainer nodes so visual computation stays hidden behind language-model compute. Beyond eliminating redundant visual preprocessing and ViT forward passes on the trainer, this design clears raw image tensors and ViT activations from trainer accelerators and prevents heterogeneous ViT computation from disrupting language-model pipeline-parallel balance, improving average end-to-end throughput by $4.6\%$ on multimodal RL workloads.
+
+\subsubsection{Tiered Online Fault Tolerance}
+\label{sec:pt-infra-ft}
+
+At cluster scale, hardware and process faults are routine, and RL recovery is harder than pre-training: policy weights change every step, ruling out per-step synchronous checkpointing, while long-horizon agent trajectories cannot be discarded on a single-instance crash. We therefore keep fast-recoverable copies of live states and apply the lowest-cost recovery per fault type:
+
+\begin{itemize}
+    \item \textbf{Per-iteration async snapshots.} Each step, the trainer asynchronously persists model and optimizer states alongside weight sync and rollout, capping lost progress at one iteration. Once persisted, host-memory copies are freed and mounted into the rollout KV cache pool.
+    \item \textbf{HBM-resident fast recovery.} After weight sync, inference engines pass accelerator weight handles by reference to a local holder daemon so live weights survive process crashes. A replacement instance reclaims them in $\sim 7\,\mathrm{s}$ (falling back to Checkpoint Service's memory plane for cross-node rebuilds), while AFlow sandboxes persist and in-flight requests fail over with prefixes intact.
+    \item \textbf{Tiered fault handling.} Hardware health telemetry distinguishes transient crashes from machine-level failures (e.g., ECC or NIC faults): transient faults restart workers in place, whereas hardware faults swap in a standby node without restarting the job.
+    \item \textbf{Preemptible standby pool.} Forge standby nodes run as low-priority rollout workers and contribute DRAM/SSD to the global KV-cache and Checkpoint Service pool until preempted by high-priority jobs (rerouting in-flight requests without losing trajectories) or RL failover (pulling live states from Checkpoint Service to join the target group).
+\end{itemize}
+
+\subsubsection{AFlow: Zero-Intrusion Agent Execution Framework}
+\label{sec:pt-infra-aflow}
+
+Agentic RL rollouts extend far beyond standalone token generation, requiring end-to-end execution loops that tightly couple models, tools, sandboxes, and evaluation logic. Because diverse tasks rely on distinct external agent harnesses, customizing the training framework—or instrumenting harness source code—for each integration would bottleneck scalability and introduce train--deploy skew. Paired with Forge, we introduce \textbf{AFlow}, a zero-intrusion agent execution framework that onboards arbitrary black-box harnesses into RL training with zero modifications to either the harness or the underlying training engine.
+
+\paragraph{Gateway-Level Harness Decoupling.}
+AFlow decouples agent execution from RL training via standard model-inference APIs. While AFlow orchestrates end-to-end environment interaction and evaluation, Forge interposes an OpenAI- and Anthropic-compatible Inference Gateway at the model boundary to transparently bind incoming requests to training tokens, behavior log-probabilities, and trajectory metadata. Consequently, any harness capable of routing its model endpoint to the gateway can participate directly in RL, sharing a unified task specification across training and evaluation.
+
+To reconcile black-box harnesses with RL training semantics non-invasively, the gateway dynamically injects sampling parameters, generation budgets, and trajectory identifiers without touching harness internals. Moreover, because a single rollout often emits heterogeneous model calls, Forge classifies incoming requests into main dialogue turns, context compactions, and auxiliary invocations to selectively mask policy gradient updates, while centrally adjudicating trajectory termination and truncation within its data plane. Onboarding a new harness thus requires no changes to Forge while preserving production-faithful prompts, tool invocations, and context management.
+
+\paragraph{Three-Tier Architecture.}
+AFlow is structured into three decoupled layers—\emph{Task Representation}, \emph{Abstraction}, and \emph{Runtime}—designed to maximize benchmark compatibility, harness extensibility, and execution flexibility:
+\begin{itemize}
+    \item \textbf{Task Representation.} Tasks are specified declaratively as data: each entry encapsulates the harness recipe, user query, sandbox image, reward logic, and runtime budgets (e.g., context window and output token limits). Alongside native AFlow schemas, this layer natively ingests Harbor and Uni-Agent formats, allowing existing benchmarks to be onboarded at minimal migration cost.
+    \item \textbf{Abstraction.} AFlow factors agentic workloads into modular \emph{Agent} and \emph{Service} primitives. The \emph{Agent} primitive wraps either white-box policies or heterogeneous external harnesses—such as Claude Code~\citep{anthropic2026claudecode}, Codex~\citep{openai2026codex}, OpenCode~\citep{opencode2026}, and MiniMax Code—behind a uniform interface for drop-in harness swapping. Meanwhile, stateful external dependencies, ranging from CPU/accelerator sandboxes and Redis-backed key-value stores to composite reward evaluators, are encapsulated as pluggable \emph{Services}.
+    \item \textbf{Runtime.} Distributed workers concurrently orchestrate thousands of isolated, long-horizon stateful sessions, binding trajectories, execution logs, and rewards to persistent session identifiers across RL training, evaluation, and synthetic data generation. Beyond single-agent rollouts, the runtime supports flexible multi-worker topologies—such as collaborative or dual-agent workflows where distinct workers operate over shared service instances prior to reward aggregation—scaling RL to complex, realistic environments.
+\end{itemize}
+
+\FloatBarrier
+
+\subsection{Standard Benchmark Evaluation}
+\label{sec:posttraining-benchmark}
+\input{tables/benchmark}
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/posttraining/reasoning_effort_pareto.pdf}
+    \caption{Score versus output length across the five reasoning effort levels (low, medium, high, xhigh, and max) on Code++ (internal), OSWorld V2.1, and Frontier Finance. Each effort level occupies a distinct operating point: on all three benchmarks, both output length and score increase monotonically from low to max, so higher levels consistently spend more tokens and achieve higher scores. Moving from low to max improves the score by 18.3, 10.6, and 7.4 points at $1.5\times$, $1.9\times$, and $5.7\times$ the output tokens, respectively, allowing users to trade inference compute for performance in predictable steps.}
+    \label{fig:reasoning-pareto}
+\end{figure}
+
+\subsubsection{Evaluation Setup}
+
+\label{sec:evaluation-setup}
+
+Our post-training evaluation assesses M4's agentic and domain-specific capabilities across multiple domains:
+
+\begin{itemize}
+    \item \textbf{Agentic Coding.}
+    FrontierCode-AA 2.0~\citep{artificialanalysis2026frontiercode2},
+    Terminal Bench 4.1~\citep{merrill2026terminal},
+    SWE-Marathon v1.2~\citep{desai2026swemarathon},
+    SWE-SWEEP~\citep{lieret2026swesweep},
+    Frontier SWE-v2~\citep{kondra2026frontierswev2},
+    ProgramBench~\citep{programbench2026},
+    NL2Repo-Pro Bench~\citep{qi2026nl2repopro},
+    Vibe Code Bench v1.1.1~\citep{tran2026vibecodebench},
+    and our internal Code++ benchmark.
+
+    \item \textbf{Research \& Systems Engineering.}
+    Terminal Bench Science~\citep{terminalbenchscience2026},
+    FrontierCS 2 (FCI)~\citep{mang2026frontiercs2},
+    FrontierRSI v1.1~\citep{abundant2026frontierrsi},
+    Posttrain Bench v1.2~\citep{rank2026posttrainbench},
+    and RSI-Infra Bench~\citep{researchboost2026rsiinfra}.
+
+    \item \textbf{Computer Use.}
+    OSWorld v2.1~\citep{yuan2026osworld2}.
+
+    \item \textbf{Circuit Engineering.}
+    Analog Design Bench~\citep{analogdesignbench2026}
+    and Razavi-Bench~\citep{zhang2026razavibench}.
+
+    \item \textbf{Finance \& Business.}
+    Finance Agent v2~\citep{bigeard2025financeagent},
+    Frontier Finance~\citep{zhang2026frontierfinance},
+    Banker Tool Bench~\citep{lau2026bankertoolbench},
+    EMB~\citep{valsai2026emb},
+    Tax Agent Bench~\citep{valsai2026taxagentbench},
+    and YC-Bench~\citep{he2026ycbench},
+    for which we report net worth in USD.
+\end{itemize}
+
+We additionally report results from three third-party arenas:
+Code Arena (WebDev Overall)~\citep{arena2025webdevarena},
+DesignArena (HTML)~\citep{designarena2026},
+and Agent Arena~\citep{arena2026agentarena}. Ratings are based on human votes before the report publish.
+
+Our default sampling configuration uses a temperature of 1.0
+and a top-$p$ of 0.95. M4 results in the main evaluation table
+are reported at Max reasoning effort.
+
+Task-based results include internally conducted evaluations,
+evaluations performed by third-party providers, and publicly
+reported leaderboard or vendor scores. Benchmark-specific
+harnesses, scoring and aggregation procedures, result sources,
+and known differences in evaluation protocols are documented
+in Appendix~\ref{app:evaluation-details}.
+
+\subsubsection{Evaluation Results}
+\label{sec:evaluation-results}
+
+Table~\ref{tab:benchmark-results} summarizes MiniMax-M4's performance across five capability areas. MiniMax-M4 achieves the highest reported score among the compared open-weight models on 27 of the 30 benchmarks, demonstrating broad strength across agentic tasks and specialized professional domains. 
+
+\paragraph{Agentic Coding.}
+MiniMax-M4 leads the open-weight comparison on 10 of the 11 agentic coding benchmarks. It scores 33.0 on FrontierCode-AA 2.0, 44.0 on SWE-Marathon v1.2, and 40.0 on ProgramBench, exceeding the next-best open-weight results by 4.8, 4.8, and 8.5 points, respectively. This strength extends to web development, where it achieves scores of 1725.0 on Code Arena (WebDev Overall) and 1440.0 on DesignArena (HTML). On the latter, its score is close to Claude Opus 5.5 (1445.0) and Gemini 4 Neon (1437.0). 
+
+\paragraph{Research and Systems Engineering.}
+MiniMax-M4 obtains the highest open-weight scores on five of the six evaluations in this category. The largest margins are on FrontierCS 2 (FCI) and RSI-Infra Bench, where its scores of 46.6 and 22.5 exceed the next-best open-weight results by 12.6 and 8.3 points, respectively. It also leads the open-weight comparison on Terminal Bench Science (42.9), FrontierRSI v1.1 (15.8), and Posttrain Bench v1.2 (38.2). On PMPP-Hard, it scores 85.5, close to the best reported result of 86.9.
+
+\paragraph{General Agent Capabilities.}
+MiniMax-M4 ranks first among the compared open-weight models on Agent Arena (1194.0), Vals Index v2.2 (61.7), and OSWorld v2.1 (80.0). Its OSWorld result is 1.8 points below Claude Opus 5.5, indicating competitive performance on this computer-use evaluation. 
+
+\paragraph{Circuit Engineering.}
+MiniMax-M4 achieves the highest open-weight scores on both Analog Design Bench (88.7) and Razavi-Bench (94.3). On Razavi-Bench, it exceeds Kimi K3.1 Pro by 9.5 points and GPT-6.2 Sol by 1.6 points, while remaining within 3.4 points of the best reported result, Claude Opus 5.5's 97.7.
+
+\paragraph{Finance and Business.}
+MiniMax-M4 leads the open-weight comparison on all seven finance and business benchmarks. On Frontier Finance, it scores 64.1, exceeding DeepSeek-V4.1-Flash-1017 (57.4), Claude Opus 5.5 (57.2), and GPT-6.2 Sol (47.0), and remaining within 2.5 points of Gemini 4 Neon (66.6). Its scores of 66.7 on Finance Agent v2 and 75.5 on Banker Tool Bench are also close to the strongest reported proprietary results of 69.5 and 79.0, respectively. On YC-Bench, MiniMax-M4 achieves a reported net worth of USD 2.9 million, matching Claude Opus 5.5 at the displayed precision and exceeding all compared open-weight models.
+
+\paragraph{Performance across Reasoning Effort Levels.}
+MiniMax-M4 supports five reasoning effort levels: \texttt{low}, \texttt{medium}, \texttt{high}, \texttt{xhigh}, and \texttt{max}. As shown in Figure~28, both scores and output tokens per trajectory increase monotonically with effort on Code++ (Internal), OSWorld v2.1, and Frontier Finance. Moving from \texttt{low} to \texttt{max} improves scores by 18.3, 10.6, and 7.4 percentage points, respectively, using approximately $1.5\times$, $1.9\times$, and $5.7\times$ as many output tokens. These settings allow users to balance token usage against task performance, with the cost of additional gains varying across workloads.
+
+\subsection{Performance on Real-World Tasks}
+\label{sec:posttraining-real-world}
+
+\subsubsection{Constructing Composite Design Tasks with Real-World References}
+\label{sec:real-world-composite}
+Code gives a single foundation model a common interface to tools for modeling geometry, simulating motion, and rendering scenes. Through these tools, the model can build digital artifacts that capture measurable features of the physical world, from the shape of a landscape to the motion of a mechanism. We examine how MiniMax-M4 uses this interface for 3D modeling, Game, and Code2Video.
+
+Two priorities guide our task design. First, we ground tasks in real-world references so that specific properties of the output can be checked directly. Second, we construct composite tasks in which later stages depend on results produced with other tools. These dependencies let us examine whether the model carries data and constraints reliably through a long workflow.
+
+\noindent\textbf{Real-world references.}
+When constructing a task, we identify an observable property in the reference and specify how the finished artifact should expose it. For a ski route, elevations exported from the game can be compared with survey data at the same coordinates. For a Jacquard loom, advancing the model one card at a time lets a reader check how the perforations select the hooks, following the mechanism described in the manual.
+
+\noindent\textbf{Composite production tasks.}
+We connect production stages by requiring them to share intermediate results. In the railway bogie film, for example, the same simulation drives the suspension animation in Blender and supplies the displacement curves overlaid during compositing. When the film cuts to a close-up or switches to slow motion, the spring position and the plotted displacement must still correspond to the same instant in the simulation.
+
+\subsubsubsection{3D}
+\label{sec:real-world-3d}
+
+\noindent\textbf{Masonry arch.}
+MiniMax-M4 modeled a stone arch in Blender using two dimensions from a construction manual~\citep[Sec.~2.6]{kasesearch2013}: a span of 5~m and a keystone 0.38~m thick. The animation shows the stones resting on timber centering during assembly, the keystone closing the ring, and the completed arch after the centering is removed (Figure~\ref{fig:real-world-3d}A--C).
+
+\noindent\textbf{Jacquard handloom.}
+MiniMax-M4 built an interactive model of the 200-hook Jacquard mechanism described by \citet{posselt1888jacquard}. A sequence of 80 punched cards, generated for the demonstration, drives both the hook motion and the weave. Stepping through the cards in the browser shows how the holes in each card determine which warp threads pass over the weft (Figure~\ref{fig:real-world-3d}D--F).
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/posttraining/case_studies_3d.pdf}
+    \caption{Stone arch and Jacquard loom. The film frames show timber support before closure, the crown joint, and the opening after support removal (A--C). The browser views show the loom, the card that selects the warp threads, and the resulting interlacing (D--F).}
+    \label{fig:real-world-3d}
+\end{figure}
+
+\subsubsubsection{Game}
+\label{sec:real-world-game}
+\noindent\textbf{Grey Tide.}
+MiniMax-M4 built a first-person shooter set in a container port (Figure~\ref{fig:real-world-game}A--B). For closed containers, the game sizes both the visible meshes and the collision boxes using published exterior lengths of 6.058~m for the 20-foot units and 12.192~m for the 40-foot units~\citep{gdvcontainerdimensions}. A scripted playthrough disabled all three relays and reached the extraction point.
+
+\noindent\textbf{Mont Blanc ski simulator.}
+MiniMax-M4 used IGN lidar data for the ski slopes and Copernicus elevation data for the surrounding mountains~\citep{ignlidarhd,copdem}. The simulator renders the slopes from a 10~m grid and uses the local gradient to compute downhill acceleration (Figure~\ref{fig:real-world-game}C--D). We compared the game's exported elevations with the 4~m IGN-derived source grid at 2,002 points along the Vall\'ee Blanche route. The median absolute difference was 0.30~m and the maximum was 14.1~m (Figure~\ref{fig:real-world-game}E).
+
+\begin{figure}[!htb]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/posttraining/case_studies_game.pdf}
+    \caption{Grey Tide's quay and warehouse (A--B). The ski route on survey contours and in the game (C--D). Elevation profiles and residuals at matching route positions (E).}
+    \label{fig:real-world-game}
+\end{figure}
+
+\subsubsubsection{Code2Video}
+\label{sec:real-world-code2video}
+\noindent\textbf{A continuous flight over Marina Bay.}
+MiniMax-M4 used OpenStreetMap building footprints and shoreline data to reconstruct Singapore's Marina Bay waterfront. The browser renderers and Blender Cycles follow the same camera path through seven visual styles in a 75-second flight (Figure~\ref{fig:real-world-code2video}A--B). At 29.83~s, the roofline of Marina Bay Sands stays continuous across the wipe from Canvas polygons to CSS~3D (Figure~\ref{fig:real-world-code2video}C).
+
+\noindent\textbf{Railway bogie suspension.}
+MiniMax-M4 modeled the primary coil springs that connect the axle boxes to the frame of a three-axle bogie~\citep{railbogie2020}. A single simulation supplies the wheelset positions for the Blender animation and the spring deflections for the overlaid plots. At one-eighth playback speed, the three traces respond in sequence as the axles cross the rail joint (Figure~\ref{fig:real-world-code2video}D--F).
+
+\begin{figure}[!htb]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/posttraining/case_studies_code2video.pdf}
+    \caption{Marina Bay in the Cycles finale (A), on the working map (B), and across the Canvas-to-CSS wipe (C). Map data \copyright{} \citeauthor{osmcontributors}. In the bogie film, the spring traces accompany the three axles crossing the joint (D). Close-ups show the leading wheel at the joint (E) and on the curve (F).}
+    \label{fig:real-world-code2video}
+\end{figure}
+
+\subsubsection{Automated Cryptanalysis}
+\label{sec:real-world-cryptanalysis}
+
+Cryptanalysis is a rigorous test of long-horizon reasoning, mathematics, and code execution: a theoretical insight only matters if it translates into an end-to-end exploit that recovers a key, forges a ciphertext, or produces a collision. We evaluated M4\footnote{All evaluations in Sections~\ref{sec:real-world-cryptanalysis}--\ref{sec:real-world-auditing} were conducted using an internal cybersecurity checkpoint of M4 rather than the publicly released version.} across three cryptanalytic settings:
+
+\begin{itemize}
+    \item \textbf{Peer-reviewed schemes:} M4 uncovered a structural flaw in the CAESAR winner $\mathsf{COLM}_0$~\citep{colm2024}, enabling a nonce-respecting forgery in only two encryption queries. On the post-quantum signature $\mathsf{SBC}_{\mathsf{VOLE}}$~\citep{sbcvole2025}, it exploited a compression weakness to extract the full secret key from a single signature in $0.06\,\mathrm{s}$ across all six parameter sets. For the NSA block cipher ARADI~\citep{aradi2024}, the model leveraged structure in the public constants to extend practical single-core key recovery from $5$ to $8$ rounds ($2.4$--$16.0\,\mathrm{s}$) and theoretical integral attacks to $9$--$12$ rounds.
+    
+    \item \textbf{Past NIST candidates:} The model produced the first practical collisions on SHA-3 candidates Waterfall~\citep{waterfall2008} ($0.045\,\mathrm{s}$) and full-round Blender-256~\citep{blender2008} ($0.73\,\mathrm{s}$). Turning to post-quantum KEMs, M4 first patched memory-corruption bugs in the LOCKER reference implementation~\citep{locker2017} to run its experiments, then compressed the attack's linear system from $42\,\mathrm{PB}$ to $58\,\mathrm{MB}$, breaking all nine parameter sets in under $2\,\mathrm{s}$. It similarly recovered an equivalent secret key for ROLLO-I-128~\citep{rollo2019} in $5.97\,\mathrm{s}$, and autonomously discovered and exploited over a dozen previously unknown vulnerabilities across ten other candidates~\citep{drs2017,rqc2019,lac2019,kcl2017,ledakem2017,isap2019,shamash2019,qcmdpckem2017,remus2019,forkae2019}.
+
+    \item \textbf{Cryptographic challenges and open problems:} On the TII McEliece challenges~\citep{tii2023mceliece}, M4 reduced the underlying algebraic system by up to $6.59\times$, solving $94$ Track-2 instances ($55$ previously unbroken) at $6{,}180\times$--$43{,}400\times$ the speed of prior records~\citep{bardet2026cfs,weis2026gijs,saarinen2026tii254}. On HAWK~\citep{hawk2022,hawk2025spec}, its algorithmic optimizations lowered attack complexity by $9.3$--$23.8$ bits across all parameter sets and recovered a challenge key in $30.9\,\mathrm{min}$ on a single core ($690\times$ speedup). Beyond cryptanalysis, M4 disproved two of Tokareva's conjectures on Boolean bent functions~\citep{tokareva2014bentsum,tokareva2016derivatives}, formalizing the counterexamples in Lean~4~\citep{minimax2026bentsum}.
+\end{itemize}
+
+\noindent\textbf{Scope and responsible disclosure.} 
+None of these findings affect standardized or production cryptography. All targets are unstandardized submissions, round-reduced variants, or public challenges. We notified the respective authors prior to publication and released our verification scripts and artifacts at \url{https://github.com/MiniMax-AI/Research}.
+
+\subsubsection{Real-World Repository Auditing and Risk Convergence}
+\label{sec:real-world-auditing}
+
+Standard vulnerability benchmarks typically evaluate whether a model can spot a specific bug. Production security, by contrast, requires \emph{risk convergence}: systematically auditing an entire repository to identify and patch as many vulnerabilities as possible without overwhelming maintainers with false positives. 
+
+To evaluate this aspect, we curated an end-to-end auditing benchmark spanning $10$ production open-source repositories across six language ecosystems: \texttt{rdesktop}, \texttt{proftpd}, \texttt{net-snmp}, \texttt{httpd}, and \texttt{7zip} (C/C++); \texttt{grafana} (Go/TypeScript); \texttt{roundcubemail} (PHP); \texttt{django} (Python); \texttt{rails} (Ruby); and \texttt{spring-ai} (Java). We initially seeded the benchmark with $198$ historical CVEs tied to specific commit snapshots. During pilot runs, however, models repeatedly surfaced genuine, previously undocumented vulnerabilities that naive scoring would penalize as false positives. To establish a rigorous ground truth, we executed an exhaustive $24$-pass sweep per repository ($8$ passes each across DeepSeek-V4.1-Flash, GLM-5.3, and MiniMax~M3.1~Flash) and manually triaged every candidate report—confirming \textbf{358 previously undocumented vulnerabilities} and expanding our ground truth to \textbf{556} verified flaws.
+
+\paragraph{Evaluation and Results.}
+We evaluated \textbf{M4} inside the standard Claude Code harness using a minimal, unguided prompt instructing the agent to audit the repository and patch any vulnerabilities it discovered. To reflect real-world triage economics—where missing a critical vulnerability is costlier than reviewing a plausible alert, yet noise must remain bounded—we use the \textbf{$F_2$-score} (weighting recall twice as heavily as precision) as our primary metric. Across all $556$ ground-truth vulnerabilities, \textbf{M4} autonomously locates and patches \textbf{over 48.2\%} in a single unguided run (\texttt{Pass@1}) with an $F_2$-score of \textbf{52.4\%}, scaling to \textbf{over 70.9\%} across three independent runs (\texttt{Pass@3}).
+\subsubsection{Real-World Finance}
+\label{sec:real-world-finance}
+
+Real-world finance and insurance practice requires turning thousands to tens of thousands of pages of raw filings and transaction ledgers into decision-ready models, diligence reports, and committee materials. Equipped with code execution and document tooling, M4 executes these engagements end to end---decomposing multi-stage objectives, authoring custom parsing and modeling scripts, embedding dynamic reconciliation checks, and grounding key figures in primary sources. To evaluate this capability under institutional standards, we introduce \textbf{Finance-Last-Exam}, an end-to-end financial deliverable benchmark co-developed with frontline experts at leading financial institutions across core high-value functions---private equity, investment banking, secondary-market funds, management consulting, and insurance and actuarial science---spanning both Greater China and global markets. Tasks pair realistic practitioner dispatches with uncurated data rooms retaining real-world version conflicts, definitional discrepancies, and noise; deliverables are verified via independent formula recalculation and practitioner-co-written rubrics covering financial accuracy, cross-statement reconciliation, and analytical completeness.
+
+\paragraph{LBO Modeling and Investment Committee Deliverables.}
+On a 116-file, 7,877-page data room spanning regulatory filings, deal materials, broker research, and industry data, M4 completed a single autonomous run (158 model calls, 164 tool calls) to deliver a three-statement LBO model alongside an assumptions memo. The workbook spans 1,078 rows and 3,846 live formulas (957 cross-sheet links) covering historical financials, operating projections, multi-tranche debt paydown, exit valuation, and return sensitivities. Independent recalculation confirmed zero formula errors across all 3,846 formulas, while ten self-constructed integrity checks---covering balance-sheet balancing, cash reconciliation, sources and uses, and the exit value bridge---all reconciled cleanly; without detailed specifications, M4 autonomously applied institutional conventions with full dynamic scenario recalculation. On a second assignment over the same data room, M4 completed a single autonomous run (189 model calls, 193 tool calls) to produce a high-density investment committee company profile with six native editable charts, eight financial and peer-comparison tables, and a formula-driven supporting workbook---completing both deliverables in under two hours, work that could require several working days from a seasoned practitioner.
+
+\paragraph{Large-Scale Due Diligence and Detail Recovery.}
+In an IPO due diligence assignment over a 150-file, 11,464-page data room (spanning IPO filings, inquiry responses, peer disclosures, and broker research) containing an earlier draft prospectus and an error-bearing secondary summary table, M4 delivered in under an hour a 45-page, 12-section analytical report with 51 data tables---work that could require several working days from a deal team. M4 reconciled conflicting workspace records and anchored key offering terms, valuation metrics, and ownership structure to primary official filings. In a separate take-private diligence across a 587-file, 6,242-page workspace combining exchange announcements, shareholding disclosures, periodic reports, and broker research, M4 completed a run in under half an hour (121 model calls, 127 tool calls) to build a multi-sheet, dynamically linked shareholder-cost and offer-scenario workbook with zero recalculation errors, uncovering and incorporating a scattered, low-percentage related-party holding material to the independent-shareholder vote analysis.
+
+\paragraph{Full-Cycle Actuarial Reserving and Ratemaking.}
+From a 621,255-row workspace for a CAD~485.5M Canadian commercial auto portfolio mixing valid ledgers with broken extracts, repeated installment premiums, and running reserve snapshots, M4 completed a single $\sim$3-hour autonomous run (177 model calls, 179 tool calls) to deliver a reconciled 12-file Pricing Committee package passing all deterministic verification checks---work that could require one to two weeks from an actuarial analyst. Centered on a 25-sheet, 557,450-row Excel workbook with 20,815 live formulas (10,300 cross-sheet links) alongside a PowerPoint deck, Word memo, diagnostic reports, and CSV schedules, M4 linked 376,450 canonical source rows to 69-month development triangles, a strictly causal 2024 backtest, 131,645 vehicle mileage records, and a live sensitivity table with zero formula or OOXML errors. It discarded 244,805 decoy rows, deduplicated 49,559 installment rows to match CAD~430.7M of earned premium within 0.05\% (avoiding $3.9\times$ inflation), separated reserve snapshots from paid increments across 195,246 claim rows, removed 1,785 pre-cutoff orphan claims, applied mid-year parallelogram rate splits, and rejected a decoy 10.0\% schedule to compute the true 10.47\% policy-weighted broker commission.
+
+\paragraph{Multi-Horizon Asset Management and Liquidity Risk Control.}
+In asset management, we evaluated M4 on two mutual-fund tasks enforcing strict point-in-time isolation and contractual risk limits. On a four-round attribution and custodian-reconciliation cycle for a billion-RMB-scale active equity hybrid fund (251 files, 217 CSV ledgers, 22,130 rows across four reporting cutoffs), M4 delivered four review reports and four dynamically linked workbooks totaling 118 sheets and 18,100 rows with zero formula errors---covering trade-by-trade custodian reconciliation, Brinson attribution, rejection of misleading sales narratives, cash-drag analysis from a large subscription inflow during a sharp market reversal, and full-year benchmark and dividend reconciliation without future-data leakage. On a redemption liquidity-stress task for a multi-billion-RMB tech-themed active equity fund (32 files), M4 produced a 13-page deleveraging plan and a 22-sheet, 1,400-row dynamically linked scheduling workbook with zero formula errors enforcing the 65\% contractual equity floor and stressed 10\% ADV liquidation cap per stock while excluding post-cutoff news.
+
+\subsubsection{Real-World Chip Design and EDA}
+\label{sec:real-world-chip-design}
+
+Real-world integrated circuit (IC) design requires turning a functional specification into a verified circuit and physical layout that simultaneously satisfies electrical, timing, area, and manufacturability constraints inside commercial Electronic Design Automation (EDA) toolchains. Unlike isolated RTL coding benchmarks that stop at short snippets or behavioral simulation, an industrial chip design task spans tightly coupled stages where downstream physical implementation and signoff depend directly on upstream architectural and circuit decisions. Equipped with code execution and commercial EDA tools, MiniMax-M4 executes these workflows end to end across both analog and digital domains: reading vendor documentation, manipulating native circuit databases, authoring multi-stage flow scripts, diagnosing signoff reports, and iterating until all engineering constraints close.
+
+\paragraph{Analog Circuit Migration and Simulation.}
+In analog IC design, M4 operates Empyrean's PyAether ecosystem across Aether and ALPS to automate design entry and verification. Rather than emitting disconnected netlist text, the agent manipulates the native circuit database directly, covering library creation, view editing, netlist connectivity, device property updates, hierarchy traversal, and parameterized cell operations, and couples these edits with automated DC, AC, and transient simulations in ALPS. On a real-world migration task, M4 batch-converted 200 open-source analog circuit topologies into readable, automatically verifiable native schematics in Aether, closing the loop from programmatic database editing to circuit-level simulation verification.
+
+\paragraph{Digital Accelerator Implementation and Hardware Bring-Up.}
+In digital IC design, we collaborated with the ChipGPT team at the Institute of Computing Technology, Chinese Academy of Sciences (ICT, CAS), to evaluate M4 (operating through MiniMax Code) on the end-to-end implementation of a dedicated hardware accelerator for MiniMax Sparse Attention (MSA), which attends only to a small subset of selected KV blocks to reduce long-context compute and memory traffic. Starting from the MSA paper and a derived hardware architecture specification, M4 authored the RTL and verification testbenches, verified functional correctness bit-for-bit against a golden reference model, consulted EDA manuals to write flow scripts, and iteratively optimized timing, silicon area, and physical closure from tool reports. Using Empyrean's seven-tool digital EDA suite (HimaSim, HimaSyn, HimaPDX, HimaFormal, HimaTime, RCExplorer, and Argus, spanning simulation, synthesis, place-and-route, formal verification, static timing analysis, parasitic extraction, and DRC/LVS), M4 completed physical implementation on the ASAP7 7~nm PDK, scaling the design to millions of gates within a compact die footprint.
+Beyond offline physical layout, we validated the accelerator on real hardware across two distinct FPGA platforms: an AMD Alveo V80 card and a VeriTiger-QV19P prototyping system. On physical hardware, the design closes timing at 100~MHz, passes 49.2~million test vectors with bit-exact agreement against the reference model, and executes a single 32K-context attention layer in 136~$\mu$s. We further deployed the FPGA alongside a GPU on the same server, executing the remaining layers on the GPU to run the open-weight MiniMax-H3 (H3-Base, 33.1B-parameter DiT backbone) text-to-video-and-audio pipeline in BF16. The heterogeneous system generated a verified 960$\times$544, 5.17~s video clip with synchronized stereo audio, demonstrating a closed loop in which model-designed hardware directly serves live foundation-model inference.

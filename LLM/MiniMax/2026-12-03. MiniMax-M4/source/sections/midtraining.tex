@@ -1,0 +1,52 @@
+\section{Mid-Training}
+\label{sec:midtraining}
+
+\subsection{Data Construction}
+\label{sec:midtraining-data}
+
+In addition to natural corpora from pre-training, agentic trajectory data is introduced during mid-training and spans the domains targeted by downstream agentic tasks. Before entering the mixture, all trajectories pass through a processing pipeline consisting of filtering, deduplication and decontamination, refinement, and diversity control. Specifically, we filter out sensitive or toxic content, and low-quality samples; apply exact and fuzzy deduplication to remove identical and near-duplicate trajectories; and decontaminate the data against evaluation benchmarks to prevent test-set leakage. Rather than discarding every imperfect sample, we refine trajectories at both the trajectory and turn levels---rewriting low-quality segments or masking flawed turns out of the training loss. Finally, we monitor and rebalance data composition across domains, agent harnesses, and query distributions.
+We construct high-quality trajectory data around four complementary objectives: long-context understanding, broad coverage of capabilities and environments, sufficient depth on frontier-level tasks, and robust generalization across deployment settings.
+
+\paragraph{Long-Context Understanding.}
+To strengthen long-context understanding, we construct data around atomic capabilities, including information retrieval, information aggregation, and reasoning over long inputs.
+Building on these, we use an iterative agentic loop pipeline to construct complex tasks for scenarios such as multi-document understanding and multi-step reasoning.
+Through these tasks, the model learns to combine these capabilities to solve complex long-context problems.
+
+\paragraph{Broad Capability and Environment Coverage.}
+The trajectory data covers both foundational capabilities and downstream agentic tasks.
+For foundational capabilities, we curate diverse data spanning instruction following, multimodal perception, general reasoning, and safety alignment.
+For downstream agentic tasks, we construct executable environments parameterized along three axes (task, file system, and operating system) and collect trajectories within them.
+Together, these sources cover six core verticals: Coding, Cowork, Computer-Use Agents (CUA), Design, Recursive Self-Improvement (RSI), and Cyber.
+
+\paragraph{Frontier-Level Depth and Long-Horizon Planning.}
+Beyond broad coverage, we specifically target complex tasks that require sustained planning over hundreds of interaction turns.
+In close collaboration with leading domain experts, we co-design high-fidelity working environments and curate expert-grade trajectories, so that both the environment dynamics and the task complexity reflect real-world frontier challenges.
+Training on these trajectories equips the model with meaningful exploration priors for tackling difficult problems during post-training.
+
+\paragraph{Generalization Across Harnesses and Reasoning Effort Levels.}
+To remain robust across deployment settings, the model is trained on dozens of external agent harnesses, including Claude Code~\citep{anthropic2026claudecode}, Codex~\citep{openai2026codex}, OpenCode~\citep{opencode2026}, Pi~\citep{zechner2026pi}, and WorkBuddy~\citep{tencent2026workbuddy}, which expose it to a wide range of interfaces and tool-use protocols.
+In parallel, we perform targeted optimization for our native harness, MiniMax Code, to deliver a strong end-to-end experience.
+We further train the model to operate at five explicit reasoning effort levels: low, medium, high, xhigh, and max.
+
+\subsection{Training Recipe}
+\label{sec:midtraining-setup}
+
+Mid-training proceeds in three consecutive stages, each initialized from the final checkpoint of the previous one.
+The context window is extended with YaRN (see Section ~\ref{sec:positional-encoding}).
+In every stage, the YaRN scale factor is set relative to the original 24K pre-training length rather than compounded from the previous stage, and the optimizer state is re-initialized at the start of the stage.
+The target context length grows from 24K in pre-training to 192K in Stage~1 and 1M in Stage~2, and the length distribution of the data mixture is adjusted accordingly.
+In each stage, we tune the sampling ratio of each length bucket so that samples in the newly unlocked length range contribute sufficient training tokens, while shorter samples remain in the mixture.
+
+\paragraph{Stage 1: Long-Context and Agentic Foundation.}
+Starting from the final pre-training checkpoint, Stage~1 extends the context window to 192K tokens and introduces trajectory data at scale, with the learning rate warmed up and then decayed linearly.
+The mixture keeps natural data heavily represented for two reasons: long natural documents provide the long-range dependencies that context extension relies on, and replaying pre-training data limits forgetting of general capabilities as the mixture shifts toward agentic data.
+
+\paragraph{Stage 2: Million-Token Extension.}
+Stage~2 further extends the context window to 1M tokens, holding the learning rate constant at the final value of Stage~1.
+It keeps the same balance between natural and trajectory data as Stage~1, while the length distribution is re-tuned for the 1M target.
+By the end of this stage, the model is expected to handle million-token contexts and to have learned the structure of agentic interactions, so that Stage~3 can concentrate on trajectory quality and coverage rather than on teaching the format from scratch.
+
+\paragraph{Stage 3: Supervised Fine-Tuning.}
+Stage~3 performs SFT~\citep{ouyang2022training} on the trajectory-dominated SFT data in our ChatML format, keeping the same YaRN configuration as Stage~2 and using a short learning rate warmup followed by cosine decay.
+This stage yields a robust and versatile starting point for large-scale post-training~\citep{guo2025deepseek,team2025kimi15,yang2025qwen3}.
+

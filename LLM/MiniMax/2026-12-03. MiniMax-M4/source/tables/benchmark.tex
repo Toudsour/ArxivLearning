@@ -1,0 +1,87 @@
+\begin{table*}[h!]
+\centering
+\caption{Benchmark results across five capability domains.}
+\label{tab:benchmark-results}
+\begingroup
+\small
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.16}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}c|c|*{3}{c}|*{4}{c}@{}}
+\toprule
+\multirow{4}{*}{\textbf{Benchmark}}
+& \multirow{4}{*}{{\normalsize\bfseries MiniMax-M4}}
+& \multicolumn{3}{c|}{\textbf{Open-Weight}}
+& \multicolumn{4}{c@{}}{\textbf{Proprietary}} \\
+\cmidrule(lr){3-5}\cmidrule(l){6-9}
+&
+& \multirow{3}{*}{\shortstack{\textbf{Kimi K3.1}\\\textbf{Pro}}}
+& \textbf{DeepSeek-}
+& \multirow{3}{*}{\textbf{GLM-5.3}}
+& \multirow{3}{*}{\shortstack{\textbf{Claude}\\\textbf{Fable 5.2}}}
+& \multirow{3}{*}{\shortstack{\textbf{Claude}\\\textbf{Opus 5.5}}}
+& \multirow{3}{*}{\shortstack{\textbf{GPT-6.2}\\\textbf{Sol}}}
+& \multirow{3}{*}{\shortstack{\textbf{Gemini 4}\\\textbf{Neon}}} \\
+& & & \textbf{V4.1-Flash-} & & & & & \\
+& & & \textbf{1017} & & & & & \\
+\midrule
+\multicolumn{9}{@{}c@{}}{\textit{Agentic Coding}} \\
+\midrule
+FrontierCode-AA 2.0 & \underline{33.0} & 25.5 & 28.2 & 21.6 & \textbf{48.8} & 46.9 & 44.4 & 44.4 \\
+Terminal Bench 4.1 & 56.6 & \textbf{\underline{68.2}} & 32.3 & 40.9 & 61.6 & 59.1 & 60.1 & 65.2 \\
+SWE-Marathon v1.2 & \underline{44.0} & 39.2 & 29.2 & 32.9 & \textbf{73.3} & 72.5 & 69.2 & 58.3 \\
+SWE-SWEEP & \underline{3.9} & 2.9 & 1.6 & 1.0 & 12.3 & 3.6 & 11.6 & \textbf{12.8} \\
+Frontier SWE-v2 & \underline{38.8} & 34.4 & 33.9 & 30.2 & \textbf{69.9} & 62.3 & --- & 62.4 \\
+ProgramBench & \underline{40.0} & 31.5 & 29.1 & 19.0 & 63.5 & \textbf{65.0} & --- & --- \\
+NL2Repo-Pro Bench & \underline{44.3} & 40.3 & 37.7 & 30.6 & --- & \textbf{61.7} & --- & --- \\
+Vibe Code Bench v1.1.1 & \underline{76.4} & 71.5 & 74.6 & 66.3 & \textbf{83.5} & 78.5 & 79.5 & 80.2 \\
+Code++ (Internal) & \underline{50.3} & 46.5 & 38.3 & 26.8 & --- & \textbf{86.5} & 79.8 & 82.3 \\
+Code Arena (WebDev Overall) & \underline{1725.0} & 1682.0 & 1661.0 & 1623.0 & \textbf{1819.0} & 1818.0 & 1752.0 & 1759.0 \\
+DesignArena (HTML) & \underline{1440.0} & 1402.0 & 1361.0 & 1335.0 & 1460.0 & 1445.0 & \textbf{1466.0} & 1437.0 \\
+\midrule
+\multicolumn{9}{@{}c@{}}{\textit{Research \& Systems Engineering}} \\
+\midrule
+PMPP-Hard & 85.5 & \textbf{\underline{86.9}} & 85.5 & 81.1 & --- & \textbf{86.9} & --- & 85.5 \\
+Terminal Bench Science & \underline{42.9} & 38.1 & 12.9 & 8.1 & \textbf{74.6} & 58.7 & 68.0 & 70.5 \\
+FrontierCS 2 (FCI) & \underline{46.6} & 32.0 & 26.1 & 34.0 & --- & 53.0 & 52.5 & \textbf{56.3} \\
+FrontierRSI v1.1 & \underline{15.8} & 13.7 & --- & --- & 28.1 & 31.1 & 19.5 & \textbf{32.5} \\
+Posttrain Bench v1.2 & \underline{38.2} & 36.5 & 30.5 & 34.5 & \textbf{44.6} & 43.8 & --- & 40.6 \\
+RSI-Infra Bench & \underline{22.5} & 10.0 & 14.2 & 13.8 & --- & 40.0 & 22.2 & \textbf{43.2} \\
+\midrule
+\multicolumn{9}{@{}c@{}}{\textit{General Agent Capabilities}} \\
+\midrule
+Agent Arena & \underline{1194.0} & 1146.0 & 1104.0 & 1098.0 & \textbf{1433.0} & 1350.0 & 1217.0 & 1313.0 \\
+Vals Index v2.2 & \underline{61.7} & 60.9 & 59.7 & 58.4 & \textbf{70.1} & 68.7 & 65.1 & 69.2 \\
+GDPx v1.0 & 5.3 & \underline{6.3} & 5.4 & 2.8 & \textbf{16.4} & 11.9 & 11.5 & 10.1 \\
+OSWorld v2.1 & \underline{80.0} & 79.6 & 69.3 & --- & \textbf{89.3} & 81.8 & --- & --- \\
+\midrule
+\multicolumn{9}{@{}c@{}}{\textit{Chip Engineering}} \\
+\midrule
+Analog Design Bench & \underline{88.7} & 88.0 & 77.3 & 32.7 & 96.0 & 97.3 & \textbf{100.0} & 98.7 \\
+Razavi-Bench & \underline{94.3} & 84.8 & 77.3 & --- & 95.8 & \textbf{97.7} & 92.7 & 97.5 \\
+\midrule
+\multicolumn{9}{@{}c@{}}{\textit{Finance \& Business}} \\
+\midrule
+Finance Agent v2 & \underline{66.7} & 61.5 & 62.9 & 65.0 & \textbf{69.5} & 67.9 & 58.9 & 68.6 \\
+Vals Finance Index & \underline{63.7} & 56.0 & 60.9 & 61.4 & 63.6 & 65.3 & 56.7 & \textbf{68.3} \\
+Frontier Finance & \underline{64.1} & 56.8 & 57.4 & --- & --- & 57.2 & 47.0 & \textbf{66.6} \\
+Banker Tool Bench & \underline{75.5} & 74.5 & 74.8 & --- & --- & 79.0 & 73.3 & \textbf{79.0} \\
+EMB & \underline{72.8} & 70.0 & 69.2 & 69.1 & \textbf{77.4} & 75.8 & 74.3 & 76.5 \\
+Tax Agent Bench & \underline{44.5} & 24.9 & 44.4 & 43.3 & 32.1 & 44.5 & 24.8 & \textbf{54.9} \\
+YC-Bench (Net Worth, USD) & \underline{2.9M} & 2.4M & 1.7M & 1.6M & \textbf{3.5M} & 2.9M & 1.4M & 3.4M \\
+\bottomrule
+\end{tabular}%
+}
+\endgroup
+\par\vspace{4pt}
+\begin{minipage}{\textwidth}
+\footnotesize
+\textit{Notes.} For each benchmark, \textbf{bold} marks overall SOTA and
+\underline{underlining} marks open-weight SOTA among the listed models;
+a result can carry both styles.
+MiniMax-M4 is included in the open-weight comparison.
+Scores are rounded to the nearest tenth (half-up); SOTA markings use the original values.
+An em dash (---) denotes an unavailable or unreported result.
+YC-Bench reports net worth in USD; M denotes million.
+\end{minipage}
+\end{table*}
