@@ -1,0 +1,942 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 03 章　Self-Attention 与 Multi-Head Attention · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 03 scoped styles */
+  .c03-tokbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.38rem;
+    margin-bottom: 0.7rem;
+    align-items: center;
+  }
+  .c03-tokbar-lbl {
+    font: 700 0.76rem/1.3 var(--sans);
+    color: var(--muted);
+    margin-right: 0.2rem;
+  }
+  .c03-tok-pill {
+    border: 1px solid var(--line-strong);
+    background: var(--surface-soft);
+    border-radius: 6px;
+    padding: 0.24rem 0.62rem;
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .c03-tok-pill small {
+    font: 500 0.68rem/1 var(--mono);
+    color: var(--muted);
+    margin-left: 0.24rem;
+  }
+  .c03-tok-pill:hover { border-color: var(--accent); }
+  .c03-tok-pill.is-active {
+    background: var(--accent);
+    border-color: var(--accent-dark);
+    color: #fff;
+  }
+  .c03-tok-pill.is-active small { color: #d6efe9; }
+  .c03-leak {
+    margin-bottom: 0.75rem;
+    padding: 0.55rem 0.8rem;
+    border-radius: 6px;
+    border: 1px solid var(--warm-border);
+    border-left: 4px solid var(--warm);
+    background: var(--warm-bg);
+    color: #7c3016;
+    font-size: 0.84rem;
+    line-height: 1.55;
+  }
+  .c03-leak.is-info {
+    border-color: var(--tint-border);
+    border-left-color: var(--accent);
+    background: var(--tint);
+    color: var(--accent-dark);
+  }
+  .c03-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  .c03-hm-wrap { overflow-x: auto; }
+  table.c03-hm {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 3px;
+    font: 600 0.76rem/1.2 var(--mono);
+    table-layout: fixed;
+    min-width: 310px;
+  }
+  table.c03-hm th {
+    font-family: var(--sans);
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--muted);
+    padding: 0.28rem 0.15rem;
+    text-align: center;
+  }
+  table.c03-hm th.c03-row-h {
+    text-align: right;
+    padding-right: 0.4rem;
+    width: 3.8rem;
+    cursor: pointer;
+    border-radius: 4px;
+  }
+  table.c03-hm th.c03-row-h:hover { background: var(--surface-soft); color: var(--ink); }
+  table.c03-hm th.c03-row-h.is-sel { color: var(--accent-dark); background: var(--tint); }
+  table.c03-hm td {
+    height: 2.25rem;
+    text-align: center;
+    border-radius: 4px;
+    cursor: pointer;
+    border: 1.5px solid transparent;
+    transition: transform 0.1s, border-color 0.12s;
+  }
+  table.c03-hm td:hover { transform: scale(1.04); }
+  table.c03-hm td.is-row-sel { border-color: var(--accent); }
+  table.c03-hm td.is-masked {
+    background: repeating-linear-gradient(
+      -45deg,
+      #eef0ed,
+      #eef0ed 4px,
+      #e2e6e1 4px,
+      #e2e6e1 8px
+    );
+    color: #8b9899;
+    font-weight: 500;
+  }
+  table.c03-hm td.is-leak-cell {
+    border-color: var(--warm);
+    border-style: dashed;
+  }
+  .c03-insp {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.65rem 0.78rem;
+    background: var(--surface-soft);
+  }
+  .c03-insp-head {
+    font: 700 0.82rem/1.35 var(--sans);
+    color: var(--ink);
+    margin-bottom: 0.45rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+  .c03-insp-head span.c03-sub {
+    font: 500 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .c03-insp-row {
+    display: grid;
+    grid-template-columns: 3.3rem 2.9rem 3.2rem minmax(0, 1fr) 3.1rem;
+    gap: 0.35rem;
+    align-items: center;
+    padding: 0.24rem 0.3rem;
+    border-radius: 4px;
+    font: 600 0.74rem/1.3 var(--mono);
+  }
+  .c03-insp-row.is-hdr {
+    font-family: var(--sans);
+    font-size: 0.7rem;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line-strong);
+    padding-bottom: 0.3rem;
+    margin-bottom: 0.2rem;
+    border-radius: 0;
+  }
+  .c03-insp-row.is-leak { background: var(--warm-bg); color: var(--warm); }
+  .c03-insp-row.is-dim { opacity: 0.55; }
+  .c03-insp-row .num { text-align: right; }
+  .c03-bar-sm { height: 11px; background: #d5e3dc; border-radius: 3px; overflow: hidden; }
+  .c03-bar-sm i { display: block; height: 100%; background: var(--accent); transition: width 0.16s; }
+  .c03-bar-sm i.warm { background: var(--warm); }
+  .c03-hm-legend {
+    margin-top: 0.42rem;
+    font-size: 0.74rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.9rem;
+  }
+  .c03-swatch {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    vertical-align: -1px;
+    margin-right: 0.25rem;
+  }
+  @media (max-width: 760px) {
+    .c03-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="3">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 01 篇 · 第 03 章</div>
+    <h1>Self-Attention 与 Multi-Head Attention</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何利用上文，判断代词“它”可能指代哪个词？</p>
+    <p class="ch-intro">在“吃苹果”和“买苹果手机”中，相同 Token 的初始词向量相同，含义却取决于上下文。Self-Attention 用当前位置的 Query 与可见位置的 Key 计算匹配分数，再根据分数对 Value 加权求和。本章从三个 Token 的例子出发，推导缩放点积、因果掩码和多头注意力。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 02 章</b></span>
+      <span>代表模型：<b>Transformer (2017) / GPT-2 (2019)</b></span>
+      <span><a href="#c03-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>“小猫跳上桌子，它很开心。”读者可以根据语义判断“它”多半指小猫。刚完成 Embedding 查表时，“它”的向量只包含自身和位置的信息。模型怎样把“小猫”的特征纳入这个位置的表示？</p>
+
+  <p>2017 年的论文 <em>Attention Is All You Need</em> 提出了 Transformer。通过 <strong>Self-Attention（自注意力）</strong>，一个位置可以在同一层直接利用其他可见位置的信息，距离较远的 Token 之间也无需按时间步逐一传递隐藏状态。</p>
+
+  <h2 id="s1"><span class="sec-tag">03.1</span>Q、K、V 的作用与矩阵计算</h2>
+
+  <p>可以把 Self-Attention 理解为<strong>软查询（Soft Dictionary Lookup）</strong>。普通字典按键匹配一个值，这里的查询会给多个位置分配权重。每个 Token 的表示都经过三次线性投影，得到三个用途不同的向量。</p>
+  <ul>
+    <li><strong>Query（Q，查询）</strong>表示当前位置需要的信息。例如，计算“它”的表示时，可以查询上文中可能的指代对象。</li>
+    <li><strong>Key（K，键）</strong>提供匹配特征。“小猫”和“桌子”的 Key 与同一 Query 的匹配程度可以不同。</li>
+    <li><strong>Value（V，值）</strong>提供汇总到输出中的特征。每个位置的贡献取决于对应的注意力权重。</li>
+  </ul>
+
+  <p>在数学上，假设输入序列矩阵为 <var>X</var> ∈ ℝ<sup><var>T</var> × <var>d</var><sub>model</sub></sup>（先省略批量维 <var>B</var>），我们用三张<strong>可学习的线性投影矩阵</strong> <var>W</var><sub>Q</sub>, <var>W</var><sub>K</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>k</sub></sup> 与 <var>W</var><sub>V</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>v</sub></sup>（实践中几乎总是 <var>d</var><sub>k</sub> = <var>d</var><sub>v</sub>），一口气算出所有位置的 <var>Q</var>、<var>K</var>、<var>V</var>：</p>
+
+  <div class="eq">
+    <var>Q</var> = <var>X</var><var>W</var><sub>Q</sub>, &nbsp;&nbsp;&nbsp;
+    <var>K</var> = <var>X</var><var>W</var><sub>K</sub>, &nbsp;&nbsp;&nbsp;
+    <var>V</var> = <var>X</var><var>W</var><sub>V</sub>
+    &nbsp;&nbsp;&nbsp;&nbsp;∈ ℝ<sup><var>T</var> × <var>d</var><sub>k</sub></sup>
+  </div>
+
+  <p>为什么要分别学习 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub>？直接使用 <var>XX</var><sup>⊤</sup> 得到的分数矩阵是对称的，而指代关系有方向。例如，“它”需要利用“小猫”的信息。向量与自己的点积等于自身范数的平方，也容易给当前位置较高的分数。分别投影 Q 和 K 可以学习有方向的匹配关系，独立投影 V 则允许模型分别学习用于匹配和用于汇总的特征。</p>
+
+  <h3>手算例子：3 个 Token 的微型 Attention（<var>d</var><sub>k</sub> = 2）</h3>
+  <p>假设当前只看 3 个词 <code>[小猫, 桌子, 它]</code>，我们要计算位置 3（<code>它</code>）的输出。设投影后得到：</p>
+  <ul>
+    <li>查询：<var>q</var><sub>它</sub> = <code>[1, 1]</code></li>
+    <li>键：<var>k</var><sub>小猫</sub> = <code>[2, 1]</code>，<var>k</var><sub>桌子</sub> = <code>[0, −1]</code>，<var>k</var><sub>它</sub> = <code>[0, 1]</code></li>
+    <li>值：<var>v</var><sub>小猫</sub> = <code>[10, 0]</code>，<var>v</var><sub>桌子</sub> = <code>[0, 10]</code>，<var>v</var><sub>它</sub> = <code>[2, 2]</code></li>
+  </ul>
+  <ol>
+    <li><strong>点积打分：</strong><var>q</var><sub>它</sub> · <var>k</var><sub><var>j</var></sub> = <code>[1×2+1×1, 1×0+1×(−1), 1×0+1×1]</code> = <strong><code>[3, −1, 1]</code></strong>。</li>
+    <li><strong>除以 √<var>d</var><sub>k</sub> = √2 ≈ 1.414：</strong><code>[2.121, −0.707, 0.707]</code>。</li>
+    <li><strong>Softmax 归一化：</strong>取指数得 <code>[8.342, 0.493, 2.028]</code>，求和 <code>10.863</code>；相除得注意力权重 <strong><code>α ≈ [0.768, 0.045, 0.187]</code></strong>（76.8% 聚焦在 <code>小猫</code>，仅 4.5% 给了 <code>桌子</code>）。</li>
+    <li><strong>对 <var>V</var> 加权求和：</strong><code>out_它 = 0.768×[10, 0] + 0.045×[0, 10] + 0.187×[2, 2] ≈ [8.05, 0.83]</code>。</li>
+  </ol>
+  <p>在这个例子中，“小猫”的权重约为 76.8%，因此输出向量更多地保留了它的特征，同时也包含“桌子”和“它”的部分信息。</p>
+
+  <h2 id="s2"><span class="sec-tag">03.2</span>Scaled Dot-Product 与 Softmax</h2>
+
+  <p>把上述四步写成矩阵形式，就得到 <strong>Scaled Dot-Product Attention（缩放点积注意力）</strong>。</p>
+
+  <div class="eq">
+    Attention(<var>Q</var>, <var>K</var>, <var>V</var>) = Softmax<span class="m">(</span>
+    <span class="frac">
+      <span><var>Q</var><var>K</var><sup>⊤</sup></span>
+      <span><span class="hl-w">√<var>d</var><sub>k</sub></span></span>
+    </span>
+    <span class="m">)</span><var>V</var>
+    <span class="eq-note">Softmax 沿最后一个维度（每一行）执行，保证每个 Query 对所有 Key 的注意力权重之和为 1。</span>
+  </div>
+
+  <p>为什么用 <strong>√<var>d</var><sub>k</sub></strong> 缩放点积？可以先估算点积的方差，再比较不缩放和除以 <var>d</var><sub>k</sub> 时的结果。</p>
+
+  <p>假设 <var>q</var> 和 <var>k</var> 的各个分量相互独立，均值为 <code>0</code>，方差为 <code>1</code>。它们的点积是 <var>d</var><sub>k</sub> 个乘积之和 <var>s</var> = ∑<sub><var>i</var>=1</sub><sup><var>d</var><sub>k</sub></sup> <var>q</var><sub><var>i</var></sub><var>k</var><sub><var>i</var></sub>：</p>
+
+  <div class="eq">
+    𝔼[<var>s</var>] = ∑<sub><var>i</var>=1</sub><sup><var>d</var><sub>k</sub></sup> 𝔼[<var>q</var><sub><var>i</var></sub>] 𝔼[<var>k</var><sub><var>i</var></sub>] = 0,
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    Var(<var>s</var>) = ∑<sub><var>i</var>=1</sub><sup><var>d</var><sub>k</sub></sup> Var(<var>q</var><sub><var>i</var></sub>) Var(<var>k</var><sub><var>i</var></sub>) = <span class="hl-w"><var>d</var><sub>k</sub></span>
+    <span class="eq-note">因为 Var(<var>s</var> / <var>c</var>) = Var(<var>s</var>) / <var>c</var><sup>2</sup>，取 <var>c</var> = √<var>d</var><sub>k</sub> 才能把方差精确拉回 <strong>1</strong>。</span>
+  </div>
+
+  <ul>
+    <li><strong>不缩放时</strong>，<var>d</var><sub>k</sub> = 64 和 512 对应的点积标准差分别为 8 和 22.63。若分数为 <code>[20, 0, −20]</code>，Softmax 的输出约为 <code>[0.999999998, 2.06×10⁻⁹, 4.25×10⁻¹⁸]</code>。当概率接近 0 或 1 时，导数中的 <var>p</var><sub>i</sub>(1 − <var>p</var><sub>i</sub>) 接近 0，梯度较小，注意力权重难以调整。</li>
+    <li><strong>除以 <var>d</var><sub>k</sub> 时</strong>，方差降至 <code>1 / d_k</code>（例如 1/64）。分数集中在 0 附近，Softmax 权重趋于均匀，难以突出相关位置。</li>
+  </ul>
+
+  <div class="callout detail">
+    <div class="callout-title">何时还需要控制 Q 和 K 的尺度？</div>
+    <p>上述推导假设 q 和 k 各分量的方差接近 1。训练中，投影矩阵的变化可能使向量范数增大，导致 Softmax 饱和，增加出现 Loss Spike 的风险。第 07 章将对比 Gemma 2 的 Logit Soft-Capping 和 Gemma 3、Qwen3 在点积前使用的 QK-Norm。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">03.3</span>Causal Mask 与未来信息泄漏</h2>
+
+  <p>第 01 章的 Teacher Forcing 允许训练时并行输入整句 <code>[小猫, 跳上, 桌子, 它, 很, 开心]</code>。如果不限制访问范围，模型在“很”的位置预测“开心”时，就可以直接使用“开心”的 Key 和 Value。这样即使训练 Loss 很低，也无法反映生成时的预测能力，因为那时目标 Token 尚未出现。</p>
+
+  <p>解决办法是在 <strong>Softmax 之前</strong>，给 <var>T</var> × <var>T</var> 的分数矩阵加上一个<strong>因果掩码 (Causal Mask)</strong> <var>M</var>：下三角（<var>j</var> ≤ <var>i</var>，过去与当前）填 <code>0</code>，上三角（<var>j</var> &gt; <var>i</var>，未来）填 <strong><code>−∞</code></strong>：</p>
+
+  <div class="eq">
+    CausalAttn(<var>Q</var>, <var>K</var>, <var>V</var>) = Softmax<span class="m">(</span>
+    <span class="frac"><span><var>Q</var><var>K</var><sup>⊤</sup></span><span>√<var>d</var><sub>k</sub></span></span>
+    <span class="hl-w">+ <var>M</var></span>
+    <span class="m">)</span><var>V</var>,
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    <var>M</var><sub><var>ij</var></sub> = { 0 若 <var>j</var> ≤ <var>i</var>； −∞ 若 <var>j</var> &gt; <var>i</var> }
+  </div>
+
+  <p>为什么要在 Softmax 前把被遮挡位置的分数设为 −∞？</p>
+  <ul>
+    <li><strong>在 Softmax 前填 0</strong> 仍会产生非零权重，因为 <code>exp(0) = 1</code>。若其他分数都是负值，被遮挡位置的权重甚至会更大。使用 <code>−∞</code> 可以让对应的指数项为 0。</li>
+    <li><strong>在 Softmax 后直接置零</strong>会使剩余权重之和小于 1（例如 0.3）。若没有再次归一化，输出向量的尺度也会变化。</li>
+  </ul>
+
+  <p>图 3.1 比较两种注意力范围。GPT-2 使用下三角 Causal Mask，适合自回归生成。BERT（2018）使用双向 Attention，训练时通过掩码语言建模（Masked Language Modeling）等目标学习利用左右两侧的上下文。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 700 202" role="img" aria-label="GPT-2 单向 Causal Mask 与 BERT 双向 Attention 对比">
+      <!-- Left: GPT-2 Causal -->
+      <text x="175" y="22" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0a4f47">GPT-2：Causal Mask（单向可见）</text>
+      <!-- Col headers -->
+      <text x="108" y="44" text-anchor="middle" font-size="10.5" fill="#526365">小猫</text>
+      <text x="154" y="44" text-anchor="middle" font-size="10.5" fill="#526365">跳上</text>
+      <text x="200" y="44" text-anchor="middle" font-size="10.5" fill="#526365">桌子</text>
+      <text x="246" y="44" text-anchor="middle" font-size="10.5" fill="#526365">它</text>
+      <!-- Row headers -->
+      <text x="78" y="70" text-anchor="end" font-size="10.5" fill="#526365">小猫</text>
+      <text x="78" y="100" text-anchor="end" font-size="10.5" fill="#526365">跳上</text>
+      <text x="78" y="130" text-anchor="end" font-size="10.5" fill="#526365">桌子</text>
+      <text x="78" y="160" text-anchor="end" font-size="10.5" fill="#526365">它</text>
+      <!-- Row 0 -->
+      <rect x="86" y="52" width="42" height="26" rx="4" fill="#0f6b61"/><text x="107" y="69" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="132" y="52" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="153" y="69" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <rect x="178" y="52" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="199" y="69" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <rect x="224" y="52" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="245" y="69" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <!-- Row 1 -->
+      <rect x="86" y="82" width="42" height="26" rx="4" fill="#0f6b61"/><text x="107" y="99" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="132" y="82" width="42" height="26" rx="4" fill="#0f6b61"/><text x="153" y="99" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="178" y="82" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="199" y="99" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <rect x="224" y="82" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="245" y="99" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <!-- Row 2 -->
+      <rect x="86" y="112" width="42" height="26" rx="4" fill="#0f6b61"/><text x="107" y="129" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="132" y="112" width="42" height="26" rx="4" fill="#0f6b61"/><text x="153" y="129" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="178" y="112" width="42" height="26" rx="4" fill="#0f6b61"/><text x="199" y="129" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="224" y="112" width="42" height="26" rx="4" fill="#f8ede6" stroke="#e1b8a6"/><text x="245" y="129" text-anchor="middle" font-size="10" fill="#a64624">−∞</text>
+      <!-- Row 3 -->
+      <rect x="86" y="142" width="42" height="26" rx="4" fill="#0f6b61"/><text x="107" y="159" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="132" y="142" width="42" height="26" rx="4" fill="#0f6b61"/><text x="153" y="159" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="178" y="142" width="42" height="26" rx="4" fill="#0f6b61"/><text x="199" y="159" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <rect x="224" y="142" width="42" height="26" rx="4" fill="#0f6b61"/><text x="245" y="159" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">✓</text>
+      <text x="175" y="188" text-anchor="middle" font-size="10.5" fill="#526365">只能看 j ≤ i · 适配自回归续写与 KV Cache</text>
+
+      <!-- Divider -->
+      <line x1="350" y1="20" x2="350" y2="188" stroke="#dde1dc" stroke-dasharray="4,4"/>
+
+      <!-- Right: BERT Bidirectional -->
+      <text x="525" y="22" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">BERT：双向 Attention（全可见）</text>
+      <text x="458" y="44" text-anchor="middle" font-size="10.5" fill="#526365">小猫</text>
+      <text x="504" y="44" text-anchor="middle" font-size="10.5" fill="#526365">跳上</text>
+      <text x="550" y="44" text-anchor="middle" font-size="10.5" fill="#526365">桌子</text>
+      <text x="596" y="44" text-anchor="middle" font-size="10.5" fill="#526365">它</text>
+      <text x="428" y="70" text-anchor="end" font-size="10.5" fill="#526365">小猫</text>
+      <text x="428" y="100" text-anchor="end" font-size="10.5" fill="#526365">跳上</text>
+      <text x="428" y="130" text-anchor="end" font-size="10.5" fill="#526365">桌子</text>
+      <text x="428" y="160" text-anchor="end" font-size="10.5" fill="#526365">它</text>
+      <!-- Full 4x4 grid -->
+      <rect x="436" y="52" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="457" y="69" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="482" y="52" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="503" y="69" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="528" y="52" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="549" y="69" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="574" y="52" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="595" y="69" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="436" y="82" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="457" y="99" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="482" y="82" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="503" y="99" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="528" y="82" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="549" y="99" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="574" y="82" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="595" y="99" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="436" y="112" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="457" y="129" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="482" y="112" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="503" y="129" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="528" y="112" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="549" y="129" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="574" y="112" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="595" y="129" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="436" y="142" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="457" y="159" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="482" y="142" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="503" y="159" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="528" y="142" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="549" y="159" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <rect x="574" y="142" width="42" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/><text x="595" y="159" text-anchor="middle" font-size="10.5" fill="#0a4f47">✓</text>
+      <text x="525" y="188" text-anchor="middle" font-size="10.5" fill="#526365">全矩阵可见 · 适配理解 / 检索 / 分类</text>
+    </svg>
+    <figcaption><strong>图 3.1　单向 Causal Mask 与双向 Attention。</strong>每一行代表 Query（谁在看），每一列代表 Key（被看的对象）。GPT-2 必须在 Softmax 前将上三角（<code>j &gt; i</code>）填入 <code>−∞</code>，确保第 <code>t</code> 个 Token 不会使用未来位置的信息。</figcaption>
+  </figure>
+
+  <!-- Interactive Widget 1 -->
+  <section class="widget" id="c03-demo1">
+    <span class="widget-kicker">交互演示 01 · Self-Attention 矩阵沙盒</span>
+    <h3>比较不同注意力头与 Causal Mask 的作用</h3>
+    <p class="widget-desc">演示使用两组 4 维向量（<code>d_k = 4</code>），计算缩放点积与 Softmax。选中“它”，比较 Head 1 中“小猫”的权重（约 75%）与 Head 2 中相邻位置“桌子”的权重。再选中“很”并关闭 Causal Mask，观察“开心”是否获得了非零权重。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c03-h0">Head 1（指代 / 语义）</button>
+      <button type="button" class="btn-w" id="c03-h1">Head 2（局部 / 相邻）</button>
+      <button type="button" class="btn-w is-active" id="c03-mask">Causal Mask：开</button>
+      <button type="button" class="btn-w is-active" id="c03-scale">缩放 ÷√d_k：开</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c03-tokbar" id="c03-tokbar"></div>
+      <div class="c03-leak" id="c03-leak" hidden></div>
+      <div class="c03-grid">
+        <div class="c03-hm-wrap">
+          <table class="c03-hm" id="c03-heatmap" aria-label="6×6 Self-Attention 权重热力图"></table>
+          <div class="c03-hm-legend">
+            <span><i class="c03-swatch" style="background:#0f6b61"></i>合法权重（j ≤ i）</span>
+            <span><i class="c03-swatch" style="background:#e5e8e4;border:1px solid #c2cac4"></i>−∞ 已遮挡</span>
+            <span><i class="c03-swatch" style="background:#a64624"></i>未来泄漏（j &gt; i）</span>
+          </div>
+        </div>
+        <div class="c03-insp">
+          <div class="c03-insp-head">
+            <span id="c03-insp-title">Query: “它” (t = 3)</span>
+            <span class="c03-sub" id="c03-insp-sub">d_k = 4 · ÷ 2.0</span>
+          </div>
+          <div class="c03-insp-row is-hdr">
+            <span>Key</span>
+            <span class="num">Q·K</span>
+            <span class="num">入 Softmax</span>
+            <span>注意力权重</span>
+            <span class="num">概率</span>
+          </div>
+          <div id="c03-insp-rows"></div>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>选中 Query</small>
+        <strong id="c03-st-q">它 (t=3)</strong>
+      </div>
+      <div class="stat-card">
+        <small>可见 Key 数量</small>
+        <strong id="c03-st-vis">4 / 6</strong>
+      </div>
+      <div class="stat-card">
+        <small>最高关注 Token</small>
+        <strong id="c03-st-top">小猫 (75.0%)</strong>
+      </div>
+      <div class="stat-card" id="c03-card-leak">
+        <small>未来泄漏权重总和</small>
+        <strong id="c03-st-leak">0.0%（安全）</strong>
+      </div>
+    </div>
+    <p class="widget-note">关闭 <code>缩放 ÷√d_k</code> 后，本例的分数增至原来的 2 倍，Softmax 权重会更集中。若 <code>d_k = 64</code>，相同操作会让分数增至原来的 8 倍。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">03.4</span>Multi-Head Attention (MHA)</h2>
+
+  <p>在刚才的例子里，每个头对同一个 Query 都给出一组权重。理解“它”时，模型可能既要利用较远的指代关系（“它”与“小猫”），也要考虑相邻位置的语法关系。使用多个头，可以并行计算多组权重。</p>
+
+  <p><strong>Multi-Head Attention (MHA，多头注意力)</strong> 将投影后的 <code>768</code> 维切成 <strong><var>H</var> = 12 个</strong>宽度各为 <code>d_k = 768 / 12 = 64</code> 的注意力头。每个头拥有自己独立的 <var>Q</var>、<var>K</var>、<var>V</var> 子空间，各自算出一张 <code>[T, T]</code> 的注意力图，最后再把 12 个 <code>64</code> 维结果拼接回 <code>768</code> 维，乘上一个输出投影矩阵 <strong><var>W</var><sub>O</sub> ∈ ℝ<sup><var>d</var><sub>model</sub> × <var>d</var><sub>model</sub></sup></strong>：</p>
+
+  <div class="eq">
+    MHA(<var>X</var>) = Concat(head<sub>1</sub>, head<sub>2</sub>, …, head<sub><var>H</var></sub>) · <var>W</var><sub>O</sub>,
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    head<sub><var>h</var></sub> = CausalAttn(<var>X</var><var>W</var><sub>Q</sub><sup>(<var>h</var>)</sup>, <var>X</var><var>W</var><sub>K</sub><sup>(<var>h</var>)</sup>, <var>X</var><var>W</var><sub>V</sub><sup>(<var>h</var>)</sup>)
+    <span class="eq-note">因为 <var>H</var> × <var>d</var><sub>k</sub> = <var>d</var><sub>model</sub>，多头与单头的总参数量（<code>4 d_model²</code>）和线性投影计算量<strong>相同</strong>。</span>
+  </div>
+
+  <p>拼接（Concat）将 12 个头各 64 维的结果并排放在一起。<strong>输出投影矩阵 <var>W</var><sub>O</sub></strong> 再对不同头的通道进行线性组合，使指代、修饰等信息共同参与输出。图 3.2 给出了 GPT-2 Small 单层 MHA 的张量形状。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 266" role="img" aria-label="Multi-Head Attention 完整张量形状追踪图">
+      <defs>
+        <marker id="c03-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c03-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Step 1: X -->
+      <rect x="14" y="88" width="84" height="62" rx="6" fill="#162425"/>
+      <text x="56" y="114" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">输入 X</text>
+      <text x="56" y="133" text-anchor="middle" font-size="9.5" fill="#9fd8ce">[B, T, 768]</text>
+
+      <!-- Arrow to QKV -->
+      <line x1="100" y1="119" x2="122" y2="119" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c03-arr)"/>
+
+      <!-- Step 2: Q, K, V -->
+      <rect x="126" y="42" width="86" height="40" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="169" y="59" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47">Q = X W_Q</text>
+      <text x="169" y="74" text-anchor="middle" font-size="9" fill="#526365">[B, T, 768]</text>
+
+      <rect x="126" y="99" width="86" height="40" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="169" y="116" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47">K = X W_K</text>
+      <text x="169" y="131" text-anchor="middle" font-size="9" fill="#526365">[B, T, 768]</text>
+
+      <rect x="126" y="156" width="86" height="40" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="169" y="173" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47">V = X W_V</text>
+      <text x="169" y="188" text-anchor="middle" font-size="9" fill="#526365">[B, T, 768]</text>
+
+      <text x="169" y="214" text-anchor="middle" font-size="9" fill="#526365">合并为 Linear(C, 3C)</text>
+
+      <!-- Arrow to Split Heads -->
+      <line x1="214" y1="62" x2="250" y2="86" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c03-arr)"/>
+      <line x1="214" y1="119" x2="250" y2="119" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c03-arr)"/>
+      <line x1="214" y1="176" x2="250" y2="152" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c03-arr)"/>
+      <text x="233" y="34" text-anchor="middle" font-size="8.8" fill="#526365">view +</text>
+      <text x="233" y="45" text-anchor="middle" font-size="8.8" fill="#526365">transpose</text>
+
+      <!-- Step 3: Split Heads [B, 12, T, 64] -->
+      <rect x="254" y="48" width="108" height="142" rx="7" fill="#ffffff" stroke="#c2cac4" stroke-dasharray="3,2"/>
+      <text x="308" y="38" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">[B, 12, T, 64]</text>
+      <rect x="266" y="60" width="84" height="26" rx="4" fill="#0f6b61"/>
+      <text x="308" y="77" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">Head 0 (64)</text>
+      <rect x="266" y="92" width="84" height="26" rx="4" fill="#0f6b61" opacity="0.82"/>
+      <text x="308" y="109" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">Head 1 (64)</text>
+      <text x="308" y="138" text-anchor="middle" font-size="13" fill="#526365">⋮</text>
+      <rect x="266" y="150" width="84" height="26" rx="4" fill="#0f6b61" opacity="0.62"/>
+      <text x="308" y="167" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">Head 11 (64)</text>
+
+      <!-- Arrow to SDPA -->
+      <line x1="364" y1="119" x2="386" y2="119" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c03-arr)"/>
+
+      <!-- Step 4: SDPA + Causal Mask -->
+      <rect x="390" y="68" width="114" height="102" rx="7" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="447" y="92" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">并行 Attention</text>
+      <text x="447" y="111" text-anchor="middle" font-size="9.5" fill="#162425">Q Kᵀ / √64</text>
+      <text x="447" y="128" text-anchor="middle" font-size="9.5" fill="#162425">+ Causal Mask</text>
+      <text x="447" y="145" text-anchor="middle" font-size="9.5" fill="#162425">Softmax(·) V</text>
+      <text x="447" y="162" text-anchor="middle" font-size="8.8" fill="#a64624">→ [B, 12, T, 64]</text>
+
+      <!-- O(T^2) callout -->
+      <line x1="447" y1="172" x2="447" y2="206" stroke="#a64624" stroke-width="1.3" stroke-dasharray="3,2" marker-end="url(#c03-arr-w)"/>
+      <rect x="356" y="210" width="182" height="40" rx="5" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="447" y="227" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624">瓶颈：注意力矩阵 [B, H, T, T]</text>
+      <text x="447" y="242" text-anchor="middle" font-size="8.8" fill="#526365">显存与计算均随 T² 增长（第 11 章破解）</text>
+
+      <!-- Arrow to Concat -->
+      <line x1="506" y1="119" x2="528" y2="119" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c03-arr)"/>
+
+      <!-- Step 5: Concat -->
+      <rect x="532" y="88" width="66" height="62" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+      <text x="565" y="114" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47">Concat</text>
+      <text x="565" y="131" text-anchor="middle" font-size="9" fill="#526365">[B, T, 768]</text>
+      <text x="565" y="166" text-anchor="middle" font-size="8.3" fill="#526365">transpose +</text>
+      <text x="565" y="177" text-anchor="middle" font-size="8.3" fill="#526365">contiguous</text>
+
+      <!-- Arrow to W_O -->
+      <line x1="600" y1="119" x2="618" y2="119" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c03-arr)"/>
+
+      <!-- Step 6: W_O -->
+      <rect x="622" y="88" width="54" height="62" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.3"/>
+      <text x="649" y="114" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">W_O</text>
+      <text x="649" y="131" text-anchor="middle" font-size="8.5" fill="#526365">768×768</text>
+      <text x="649" y="166" text-anchor="middle" font-size="8.3" fill="#526365">跨头融合</text>
+
+      <!-- Arrow to Output -->
+      <line x1="678" y1="119" x2="692" y2="119" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c03-arr)"/>
+
+      <!-- Step 7: Output -->
+      <rect x="696" y="88" width="52" height="62" rx="6" fill="#162425"/>
+      <text x="722" y="114" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">输出</text>
+      <text x="722" y="132" text-anchor="middle" font-size="8.5" fill="#9fd8ce">[B,T,768]</text>
+    </svg>
+    <figcaption><strong>图 3.2　GPT-2 Small 的 Multi-Head Attention 张量形状追踪。</strong>把通道维 <code>768</code> 拆成 <code>12 × 64</code> 并把头数 <code>H = 12</code> 移到批处理维之后，12 个头就能像普通 batch 一样被 GPU 一次并行算完。中间产生的 <code>[B, H, T, T]</code> 矩阵是长序列的核心瓶颈。</figcaption>
+  </figure>
+
+  <p>GPT-2 论文表 2 列出的四种配置都将单头维度 <var>d</var><sub>k</sub> 设为 <code>64</code>。模型规模的变化主要来自层数 <var>L</var> 和头数 <var>H</var> 的增加。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>型号</th>
+          <th class="num">精确参数量（论文记）</th>
+          <th class="num">层数 L</th>
+          <th class="num">d_model</th>
+          <th class="num">头数 H</th>
+          <th class="num">每头 d_k</th>
+          <th class="num">单层 MHA 参数（含 bias）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>GPT-2 Small</strong></td>
+          <td class="num">124.4M (117M)</td>
+          <td class="num">12</td>
+          <td class="num">768</td>
+          <td class="num">12</td>
+          <td class="num">64</td>
+          <td class="num">2.36M</td>
+        </tr>
+        <tr>
+          <td><strong>GPT-2 Medium</strong></td>
+          <td class="num">354.8M (345M)</td>
+          <td class="num">24</td>
+          <td class="num">1,024</td>
+          <td class="num">16</td>
+          <td class="num">64</td>
+          <td class="num">4.20M</td>
+        </tr>
+        <tr>
+          <td><strong>GPT-2 Large</strong></td>
+          <td class="num">774.0M (762M)</td>
+          <td class="num">36</td>
+          <td class="num">1,280</td>
+          <td class="num">20</td>
+          <td class="num">64</td>
+          <td class="num">6.56M</td>
+        </tr>
+        <tr>
+          <td><strong>GPT-2 XL</strong></td>
+          <td class="num">1,557.6M (1,542M)</td>
+          <td class="num">48</td>
+          <td class="num">1,600</td>
+          <td class="num">25</td>
+          <td class="num">64</td>
+          <td class="num">10.25M</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>下面是一段可直接运行、与 GPT-2 / nanoGPT 权重命名完全对齐的 PyTorch <code>CausalSelfAttention</code> 实现（留意每一行注释里的张量形状变化）：</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+<pre>import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, d_model=768, n_heads=12, n_ctx=1024, dropout=0.1):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.n_heads = n_heads
+        self.d_k = d_model // n_heads
+
+        # 把 W_Q, W_K, W_V 合并为一次大矩阵乘法，更充分地利用 GPU
+        self.c_attn = nn.Linear(d_model, 3 * d_model)
+        self.c_proj = nn.Linear(d_model, d_model)        # 输出投影 W_O
+        self.attn_drop = nn.Dropout(dropout)
+        self.resid_drop = nn.Dropout(dropout)
+
+        # 下三角 Causal Mask 注册为 buffer（随模型搬到 GPU，但不参与梯度更新）
+        mask = torch.tril(torch.ones(n_ctx, n_ctx)).view(1, 1, n_ctx, n_ctx)
+        self.register_buffer("bias", mask)
+
+    def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+        B, T, C = x.shape                                # [B, T, 768]
+
+        # 1. 一次投影并沿通道维切成 Q, K, V
+        q, k, v = self.c_attn(x).split(C, dim=2)         # 各 [B, T, 768]
+
+        # 2. 拆头：[B, T, H, d_k] -&gt; [B, H, T, d_k]
+        q = q.view(B, T, self.n_heads, self.d_k).transpose(1, 2)
+        k = k.view(B, T, self.n_heads, self.d_k).transpose(1, 2)
+        v = v.view(B, T, self.n_heads, self.d_k).transpose(1, 2)
+
+        # 3. 缩放点积 + Causal Mask + Softmax
+        att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.d_k))  # [B, H, T, T]
+        att = att.masked_fill(self.bias[:, :, :T, :T] == 0, float("-inf"))
+        att = F.softmax(att, dim=-1)
+        att = self.attn_drop(att)
+
+        # 4. 加权求和并拼回 [B, T, C]
+        y = att @ v                                      # [B, H, T, d_k]
+        y = y.transpose(1, 2).contiguous().view(B, T, C) # 必须 contiguous!
+
+        # 5. 输出投影 W_O 做跨头融合
+        return self.resid_drop(self.c_proj(y))</pre>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">为什么转置后常在 view 前调用 .contiguous()？</div>
+    <p>在 PyTorch 里，<code>transpose(1, 2)</code> 通常共享原始数据，只改变视图的 <code>stride</code>（步幅元数据），因此转置后的张量在物理内存上不再连续。紧接着调用 <code>.view(B, T, C)</code> 会直接抛出 <code>RuntimeError</code>。加上 <code>.contiguous()</code> 会按新顺序重排成连续内存（或改用 <code>.reshape(B, T, C)</code> 自动处理）。此外，现代 PyTorch 2.0+ 实战中常把第 3～4 步替换为一行 <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code>，在条件满足时可调度 <strong>FlashAttention</strong>，避免在显存中保存完整的 <code>[B, H, T, T]</code> 矩阵（详见第 11 章）。</p>
+  </div>
+
+  <p>Self-Attention 让每个位置汇总上下文信息。若要在多层网络中继续变换这些特征，还需要考虑逐位置的非线性计算，以及信号和梯度在层间的传递。下一章将加入 FFN、Residual Connection 与 LayerNorm，组成完整的 GPT-2 Transformer Block。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Q、K、V</strong> 分别由独立的矩阵投影得到。Q 与 K 决定匹配分数，输出则是可见位置上 V 的加权和。</li>
+      <li><strong>除以 √<var>d</var><sub>k</sub> 的本质：</strong>独立零均值单位方差向量的点积方差为 <var>d</var><sub>k</sub>；除以 √<var>d</var><sub>k</sub> 将方差拉回 1，防止 Softmax 被推入梯度消失的饱和区。</li>
+      <li><strong>Causal Mask：</strong>在 Softmax <strong>之前</strong>将上三角（<var>j</var> &gt; <var>i</var>）设为 <code>−∞</code>，借由 <code>exp(−∞) = 0</code> 杜绝未来信息泄漏并保持每行权重之和为 1。</li>
+      <li><strong>Multi-Head Attention：</strong>把 <code>d_model</code> 拆成 <code>H</code> 个 <code>d_k = d_model / H</code> 的子空间并行计算，不同头可同时负责指代、语法、局部距离等关系；总参数量仍为 <code>4 d_model²</code>，最后由 <var>W</var><sub>O</sub> 完成跨头融合。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果我们把 GPT-2 Small（<code>d_model = 768</code>）的注意力头数从 12 改成 6（每头 <code>d_k</code> 相应变成 128），单层 MHA 的总参数量会增加、减少还是不变？中间注意力矩阵的显存呢？</summary>
+      <div class="q-ans"><strong>参数量完全不变：</strong>因为 <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub>、<var>W</var><sub>O</sub> 合计仍是 <code>4 × 768²</code>（加 <code>4 × 768</code> bias）。但<strong>中间注意力矩阵显存会减半</strong>：因为它的形状是 <code>[B, H, T, T]</code>，与头数 <var>H</var> 成正比（从 12 降到 6）。同时，每头维度变宽到 128（现代大模型如 Llama 3 / DeepSeek 也常用 <code>d_k = 128</code>），单头表达力更强，但并行关注不同模式的数量减少了一半。</div>
+    </details>
+    <details>
+      <summary>2. 在上面的 <code>CausalSelfAttention</code> 代码中，如果不小心把 <code>F.softmax(att, dim=-1)</code> 写成了 <code>dim=-2</code>（沿着行/Query 方向做归一化），会发生什么？</summary>
+      <div class="q-ans">这会改变归一化的方向，并可能泄漏未来信息。<code>dim=-2</code> 会让每一<strong>列</strong>（所有 Query 看同一个 Key 的权重）相加为 1：例如第 0 个词 <code>小猫</code> 的权重会被后续位置的得分 <code>att[t, 0]</code> 拉低，从而间接把<strong>未来信息泄漏</strong>回位置 0；同时每个 Query 拿到的权重之和不再为 1（越靠后的位置可见列越多，和可能远大于 1）。</div>
+    </details>
+    <details>
+      <summary>3. 在标准 PyTorch 实现中，假如 <code>B = 8, H = 12, T = 1024</code>，使用 FP16/BF16（每个元素 2 字节），仅一层 <code>att = q @ kᵀ</code> 矩阵需要占用多少显存？如果把上下文拉长到 <code>T = 16,384</code> 呢？</summary>
+      <div class="q-ans">当 <code>T = 1,024</code> 时：<code>8 × 12 × 1,024 × 1,024 × 2 B = 201,326,592 B ≈ 192 MiB</code>（12 层合计约 2.25 GiB）。当 <code>T = 16,384</code>（长度 × 16）时，显存需求增至原来的 <strong>16² = 256 倍</strong>：单层需要 <code>48 GiB</code>，12 层共需 <strong>576 GiB</strong>。第 11 章将介绍 FlashAttention 如何避免保存完整的注意力矩阵。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">Radford et al. — Language Models are Unsupervised Multitask Learners (GPT-2, 2019) PDF</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. — Attention Is All You Need (2017)</a>
+      <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf" target="_blank" rel="noopener">GPT-2 官方论文在线版 (2019)</a>
+      <a href="https://arxiv.org/abs/1810.04805" target="_blank" rel="noopener">Devlin et al. — BERT: Pre-training of Deep Bidirectional Transformers (2018)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { esc } = window.BookUI;
+
+  const TOKENS = ['小猫', '跳上', '桌子', '它', '很', '开心'];
+  const DK = 4;
+  const SQRT_DK = Math.sqrt(DK);
+
+  const HEADS = [
+    {
+      name: 'Head 1（指代 / 语义）',
+      Q: [
+        [1.8, 0.2, 0.0, 0.1],
+        [2.2, 1.0, 0.6, 0.0],
+        [0.5, 2.2, 1.2, 0.0],
+        [2.8, -0.3, -0.8, 0.2],
+        [0.2, 0.4, 0.0, 2.2],
+        [2.0, 0.3, -0.4, 2.0],
+      ],
+      K: [
+        [2.4, 0.2, 0.0, 0.2],
+        [0.4, 2.2, 0.2, 0.0],
+        [-0.2, 0.4, 2.2, 0.0],
+        [1.5, 0.0, 0.1, 0.3],
+        [0.1, 0.2, 0.0, 2.0],
+        [0.2, 0.3, 0.0, 2.3],
+      ],
+    },
+    {
+      name: 'Head 2（局部 / 相邻）',
+      Q: [
+        [2.2, 0.4, -0.5, -0.8],
+        [2.1, 1.4, -0.3, -0.7],
+        [0.9, 2.2, 1.1, -0.5],
+        [-0.2, 1.2, 2.2, 0.8],
+        [-0.7, -0.1, 1.4, 2.2],
+        [-0.9, -0.6, 0.4, 2.4],
+      ],
+      K: [
+        [2.3, 0.2, -0.6, -0.8],
+        [1.6, 2.1, -0.2, -0.6],
+        [-0.1, 1.8, 2.1, -0.3],
+        [-0.7, 0.1, 1.9, 1.9],
+        [-0.9, -0.5, 0.4, 2.4],
+        [-1.0, -0.8, -0.4, 2.2],
+      ],
+    },
+  ];
+
+  let headIdx = 0;
+  let queryIdx = 3; // Default: "它"
+  let maskOn = true;
+  let scaleOn = true;
+
+  const btnH0 = document.getElementById('c03-h0');
+  const btnH1 = document.getElementById('c03-h1');
+  const btnMask = document.getElementById('c03-mask');
+  const btnScale = document.getElementById('c03-scale');
+  const elTokbar = document.getElementById('c03-tokbar');
+  const elLeak = document.getElementById('c03-leak');
+  const elHeatmap = document.getElementById('c03-heatmap');
+  const elInspTitle = document.getElementById('c03-insp-title');
+  const elInspSub = document.getElementById('c03-insp-sub');
+  const elInspRows = document.getElementById('c03-insp-rows');
+  const elStQ = document.getElementById('c03-st-q');
+  const elStVis = document.getElementById('c03-st-vis');
+  const elStTop = document.getElementById('c03-st-top');
+  const elStLeak = document.getElementById('c03-st-leak');
+  const elCardLeak = document.getElementById('c03-card-leak');
+
+  function dot(a, b) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+
+  function computeRow(h, i) {
+    const raw = [];
+    const masked = [];
+    const div = scaleOn ? SQRT_DK : 1.0;
+    for (let j = 0; j < TOKENS.length; j++) {
+      const r = dot(h.Q[i], h.K[j]);
+      raw.push(r);
+      if (maskOn && j > i) masked.push(-Infinity);
+      else masked.push(r / div);
+    }
+    const maxV = Math.max(...masked);
+    const ex = masked.map(v => (v === -Infinity ? 0 : Math.exp(v - maxV)));
+    const sum = ex.reduce((a, b) => a + b, 0);
+    const probs = ex.map(v => (sum > 0 ? v / sum : 0));
+    return { raw, masked, probs };
+  }
+
+  function tealBg(p) {
+    const a = 0.06 + Math.pow(p, 0.72) * 0.88;
+    return 'rgba(15, 107, 97, ' + a.toFixed(3) + ')';
+  }
+
+  function warmBg(p) {
+    const a = 0.1 + Math.pow(p, 0.72) * 0.84;
+    return 'rgba(166, 70, 36, ' + a.toFixed(3) + ')';
+  }
+
+  function render() {
+    const h = HEADS[headIdx];
+    const N = TOKENS.length;
+
+    btnH0.classList.toggle('is-active', headIdx === 0);
+    btnH1.classList.toggle('is-active', headIdx === 1);
+    btnMask.textContent = maskOn ? 'Causal Mask：开' : 'Causal Mask：关（危险）';
+    btnMask.classList.toggle('is-active', maskOn);
+    btnMask.classList.toggle('is-warm', !maskOn);
+    btnScale.textContent = scaleOn ? '缩放 ÷√d_k：开' : '缩放 ÷√d_k：关';
+    btnScale.classList.toggle('is-active', scaleOn);
+    btnScale.classList.toggle('is-warm', !scaleOn);
+
+    // Token pill selector
+    let barHtml = '<span class="c03-tokbar-lbl">选择 Query：</span>';
+    for (let i = 0; i < N; i++) {
+      const cls = i === queryIdx ? 'c03-tok-pill is-active' : 'c03-tok-pill';
+      barHtml += '<button type="button" class="' + cls + '" data-q="' + i + '">' +
+                 esc(TOKENS[i]) + '<small>t=' + i + '</small></button>';
+    }
+    elTokbar.innerHTML = barHtml;
+
+    // Heatmap
+    const allRows = [];
+    for (let i = 0; i < N; i++) allRows.push(computeRow(h, i));
+
+    let tbl = '<thead><tr><th class="c03-row-h">Q \\ K</th>';
+    for (let j = 0; j < N; j++) tbl += '<th>' + esc(TOKENS[j]) + '</th>';
+    tbl += '</tr></thead><tbody>';
+
+    for (let i = 0; i < N; i++) {
+      const rhCls = i === queryIdx ? 'c03-row-h is-sel' : 'c03-row-h';
+      tbl += '<tr><th class="' + rhCls + '" data-q="' + i + '">' + esc(TOKENS[i]) + '</th>';
+      for (let j = 0; j < N; j++) {
+        const isFuture = j > i;
+        const isMasked = maskOn && isFuture;
+        const isLeak = !maskOn && isFuture;
+        const p = allRows[i].probs[j];
+        let cls = '';
+        let style = '';
+        let label = '';
+        if (isMasked) {
+          cls = 'is-masked';
+          label = '−∞';
+        } else if (isLeak) {
+          cls = 'is-leak-cell';
+          style = 'background:' + warmBg(p) + ';color:' + (p > 0.36 ? '#fff' : '#6f2810');
+          label = (p * 100).toFixed(0) + '%';
+        } else {
+          style = 'background:' + tealBg(p) + ';color:' + (p > 0.42 ? '#fff' : '#162425');
+          label = (p * 100).toFixed(0) + '%';
+        }
+        if (i === queryIdx && !isLeak) cls += ' is-row-sel';
+        tbl += '<td class="' + cls.trim() + '" style="' + style + '" data-q="' + i + '" title="Q=' +
+               esc(TOKENS[i]) + ' → K=' + esc(TOKENS[j]) + ' : ' + (p * 100).toFixed(1) + '%">' +
+               label + '</td>';
+      }
+      tbl += '</tr>';
+    }
+    tbl += '</tbody>';
+    elHeatmap.innerHTML = tbl;
+
+    // Bind clicks
+    elTokbar.querySelectorAll('[data-q]').forEach(el => {
+      el.addEventListener('click', () => { queryIdx = Number(el.dataset.q); render(); });
+    });
+    elHeatmap.querySelectorAll('[data-q]').forEach(el => {
+      el.addEventListener('click', () => { queryIdx = Number(el.dataset.q); render(); });
+    });
+
+    // Inspector for selected row
+    const cur = allRows[queryIdx];
+    elInspTitle.textContent = 'Query：“' + TOKENS[queryIdx] + '” (t = ' + queryIdx + ')';
+    elInspSub.textContent = h.name + ' · ' + (scaleOn ? '÷ 2.0' : '未缩放');
+
+    let leakSum = 0;
+    const leakedNames = [];
+    let bestJ = 0;
+    for (let j = 0; j < N; j++) {
+      if (cur.probs[j] > cur.probs[bestJ]) bestJ = j;
+      if (!maskOn && j > queryIdx) {
+        leakSum += cur.probs[j];
+        leakedNames.push('“' + TOKENS[j] + '” ' + (cur.probs[j] * 100).toFixed(1) + '%');
+      }
+    }
+
+    let inspHtml = '';
+    for (let j = 0; j < N; j++) {
+      const isFuture = j > queryIdx;
+      const isMasked = maskOn && isFuture;
+      const isLeak = !maskOn && isFuture;
+      const p = cur.probs[j];
+      let rCls = 'c03-insp-row';
+      if (isMasked) rCls += ' is-dim';
+      if (isLeak) rCls += ' is-leak';
+      const scoreTxt = isMasked ? '−∞' : cur.masked[j].toFixed(2);
+      const barCls = isLeak ? 'warm' : '';
+      inspHtml += '<div class="' + rCls + '">' +
+        '<span>' + esc(TOKENS[j]) + '</span>' +
+        '<span class="num">' + cur.raw[j].toFixed(2) + '</span>' +
+        '<span class="num">' + scoreTxt + '</span>' +
+        '<span class="c03-bar-sm"><i class="' + barCls + '" style="width:' + (p * 100).toFixed(1) + '%"></i></span>' +
+        '<span class="num">' + (p * 100).toFixed(1) + '%</span>' +
+        '</div>';
+    }
+    elInspRows.innerHTML = inspHtml;
+
+    // Leak warning banner
+    if (!maskOn && queryIdx < N - 1) {
+      elLeak.hidden = false;
+      elLeak.classList.remove('is-info');
+      elLeak.innerHTML = '<strong>⚠ 未来信息泄漏。</strong>关闭 Causal Mask 后，当前位置 <code>“' +
+        esc(TOKENS[queryIdx]) + '” (t=' + queryIdx + ')</code> 把 <strong>' + (leakSum * 100).toFixed(1) +
+        '%</strong> 的注意力分配给了尚未出现的未来 Token（' + esc(leakedNames.join('、')) +
+        '）。训练时使用了推理阶段尚不可见的信息。';
+    } else if (!maskOn && queryIdx === N - 1) {
+      elLeak.hidden = false;
+      elLeak.classList.add('is-info');
+      elLeak.textContent = '提示：当前选中的“开心”已是最后一个 Token，右侧没有未来词；点击左侧的“很”或“跳上”即可看到明显的未来泄漏。';
+    } else {
+      elLeak.hidden = true;
+    }
+
+    // Stats
+    elStQ.textContent = TOKENS[queryIdx] + ' (t=' + queryIdx + ')';
+    elStVis.textContent = (maskOn ? (queryIdx + 1) : N) + ' / ' + N;
+    elStTop.textContent = TOKENS[bestJ] + ' (' + (cur.probs[bestJ] * 100).toFixed(1) + '%)';
+    if (maskOn || leakSum < 1e-6) {
+      elStLeak.textContent = '0.0%（安全）';
+      elCardLeak.classList.remove('warn');
+    } else {
+      elStLeak.textContent = (leakSum * 100).toFixed(1) + '% 泄漏';
+      elCardLeak.classList.add('warn');
+    }
+  }
+
+  btnH0.addEventListener('click', () => { headIdx = 0; render(); });
+  btnH1.addEventListener('click', () => { headIdx = 1; render(); });
+  btnMask.addEventListener('click', () => { maskOn = !maskOn; render(); });
+  btnScale.addEventListener('click', () => { scaleOn = !scaleOn; render(); });
+
+  render();
+})();
+</script>
+</body>
+</html>

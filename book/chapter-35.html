@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 35 章　知识蒸馏：从 R1 蒸馏到 On-Policy Distillation · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  #c35-tree-wrap {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.45rem;
+  }
+  #c35-tree { display: block; width: 100%; min-width: 680px; height: auto; }
+  .c35-node { cursor: pointer; }
+  .c35-node:hover rect { filter: brightness(0.96); }
+  .c35-panel {
+    margin-top: 0.7rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.75rem 0.9rem;
+  }
+  .c35-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-bottom: 0.55rem;
+    padding-bottom: 0.4rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .c35-panel-head strong { font-size: 0.92rem; color: var(--ink); }
+  .c35-panel-head code {
+    font: 600 0.78rem/1.3 var(--mono);
+    background: var(--surface-soft);
+    padding: 0.12rem 0.4rem;
+    border-radius: 4px;
+    color: var(--ink-soft);
+  }
+  .c35-tok-row {
+    display: grid;
+    grid-template-columns: 10.5rem minmax(0, 1fr) 7.6rem;
+    gap: 0.55rem;
+    align-items: center;
+    margin: 0.45rem 0;
+    font-size: 0.8rem;
+  }
+  .c35-tok-lbl {
+    font: 600 0.78rem/1.25 var(--mono);
+    color: var(--ink);
+    word-break: break-all;
+  }
+  .c35-dual-bars { display: flex; flex-direction: column; gap: 3px; }
+  .c35-mini-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font: 600 0.7rem/1 var(--mono);
+    color: var(--muted);
+  }
+  .c35-mini-bar .bar-track { flex: 1; height: 10px; }
+  .c35-mini-bar span.c35-pct { width: 2.7rem; text-align: right; }
+  .c35-adv {
+    font: 700 0.74rem/1.3 var(--mono);
+    text-align: right;
+  }
+  .c35-adv.pos { color: var(--accent-dark); }
+  .c35-adv.neg { color: var(--warm); }
+  .c35-adv.zero { color: var(--muted); }
+  .c35-blind {
+    background: var(--warm-bg);
+    border: 1px dashed var(--warm-border);
+    border-radius: 6px;
+    padding: 0.8rem 0.95rem;
+    color: var(--ink-soft);
+    font-size: 0.86rem;
+    line-height: 1.6;
+  }
+  .c35-blind strong { color: var(--warm); }
+  .c35-subctrl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.5rem;
+    align-items: center;
+  }
+  .c35-subctrl small { color: var(--muted); font-size: 0.76rem; margin-right: 0.2rem; }
+  .c35-dim { opacity: 0.48; pointer-events: none; }
+  @media (max-width: 640px) {
+    .c35-tok-row { grid-template-columns: 7.4rem minmax(0, 1fr) 5.2rem; gap: 0.35rem; }
+  }
+</style>
+</head>
+<body data-chapter="35">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 07 篇 · 第 35 章</div>
+    <h1>知识蒸馏：从 R1 蒸馏到 On-Policy Distillation</h1>
+    <p class="lead-q"><strong>核心问题：</strong>同样是 32B 模型，为什么从 R1 蒸馏和直接进行强化学习会得到不同的结果？</p>
+    <p class="ch-intro">DeepSeek-R1 报告了一组 32B 模型的对照实验。在 AIME 2024 上，直接进行强化学习的模型得分为 47.0，使用 R1 推理轨迹蒸馏的模型为 72.6。本章分析两种训练方式的监督信号与成本，再讨论如何在学生自己生成的前缀上进行在线蒸馏（OPD），以及怎样结合多位教师的反馈。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 32–34 章</b></span>
+      <span>代表模型：<b>DeepSeek-R1 · Qwen3 · MiMo-V2-Flash · MiMo-V2.6 · GLM-5</b></span>
+      <span><a href="#c35-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">35.1</span>离线轨迹蒸馏的效果与成本</h2>
+  <p>DeepSeek 团队从同一个 Qwen2.5-32B 基座出发，采用两种训练方法。Qwen2.5-32B-Zero 直接进行强化学习，DeepSeek-R1-Distill-Qwen-32B 则使用从 R1 收集的约 800K 条轨迹进行监督微调。下表比较两组结果。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型（均基于 Qwen-32B 底座）</th>
+          <th class="num">AIME 2024 pass@1</th>
+          <th class="num">AIME 2024 cons@64</th>
+          <th class="num">MATH-500</th>
+          <th class="num">GPQA Diamond</th>
+          <th class="num">LiveCodeBench</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>QwQ-32B-Preview</td>
+          <td class="num">50.0</td>
+          <td class="num">60.0</td>
+          <td class="num">90.6</td>
+          <td class="num">54.5</td>
+          <td class="num">41.9</td>
+        </tr>
+        <tr>
+          <td>Qwen2.5-32B-Zero（纯 RL）</td>
+          <td class="num">47.0</td>
+          <td class="num">60.0</td>
+          <td class="num">91.6</td>
+          <td class="num">55.0</td>
+          <td class="num">40.2</td>
+        </tr>
+        <tr>
+          <td><strong>DeepSeek-R1-Distill-Qwen-32B（离线 SFT 蒸馏）</strong></td>
+          <td class="num"><strong>72.6</strong></td>
+          <td class="num"><strong>83.3</strong></td>
+          <td class="num"><strong>94.3</strong></td>
+          <td class="num"><strong>62.1</strong></td>
+          <td class="num"><strong>57.2</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>在这组实验中，蒸馏模型的 AIME 2024 pass@1 高出 25.6 个百分点，LiveCodeBench 高出 17.0 分。团队还将这批数据用于 1.5B 到 70B 的多种 Qwen 和 Llama 模型。以下结果可以用于比较学生规模对蒸馏效果的影响。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型</th>
+          <th class="num">AIME 2024 pass@1</th>
+          <th class="num">AIME 2024 cons@64</th>
+          <th class="num">MATH-500</th>
+          <th class="num">GPQA Diamond</th>
+          <th class="num">LiveCodeBench</th>
+          <th class="num">CodeForces</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>GPT-4o-0513（非思考对照）</td>
+          <td class="num">9.3</td>
+          <td class="num">13.4</td>
+          <td class="num">74.6</td>
+          <td class="num">49.9</td>
+          <td class="num">32.9</td>
+          <td class="num">759</td>
+        </tr>
+        <tr>
+          <td>Claude-3.5-Sonnet-1022（非思考对照）</td>
+          <td class="num">16.0</td>
+          <td class="num">26.7</td>
+          <td class="num">78.3</td>
+          <td class="num">65.0</td>
+          <td class="num">38.9</td>
+          <td class="num">717</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Qwen-1.5B</td>
+          <td class="num">28.9</td>
+          <td class="num">52.7</td>
+          <td class="num">83.9</td>
+          <td class="num">33.8</td>
+          <td class="num">16.9</td>
+          <td class="num">954</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Qwen-7B</td>
+          <td class="num">55.5</td>
+          <td class="num">83.3</td>
+          <td class="num">92.8</td>
+          <td class="num">49.1</td>
+          <td class="num">37.6</td>
+          <td class="num">1189</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Llama-8B</td>
+          <td class="num">50.4</td>
+          <td class="num">80.0</td>
+          <td class="num">89.1</td>
+          <td class="num">49.0</td>
+          <td class="num">39.6</td>
+          <td class="num">1205</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Qwen-14B</td>
+          <td class="num">69.7</td>
+          <td class="num">80.0</td>
+          <td class="num">93.9</td>
+          <td class="num">59.1</td>
+          <td class="num">53.1</td>
+          <td class="num">1481</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Qwen-32B</td>
+          <td class="num"><strong>72.6</strong></td>
+          <td class="num">83.3</td>
+          <td class="num">94.3</td>
+          <td class="num">62.1</td>
+          <td class="num">57.2</td>
+          <td class="num">1691</td>
+        </tr>
+        <tr>
+          <td>DeepSeek-R1-Distill-Llama-70B</td>
+          <td class="num">70.0</td>
+          <td class="num"><strong>86.7</strong></td>
+          <td class="num"><strong>94.5</strong></td>
+          <td class="num"><strong>65.2</strong></td>
+          <td class="num"><strong>57.5</strong></td>
+          <td class="num"><strong>1633</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>理解这组差异，可以比较<strong>探索与模仿</strong>所需的条件。使用二元奖励的 GRPO 时，同组回答若全部错误，就无法从相对奖励中得到非零优势。对需要构造辅助引理的竞赛题，较小的模型可能很难在有限采样次数内找到正确路径。离线蒸馏则可以直接提供教师已经验证过的解法，让学生学习中间步骤。</p>
+
+  <p>离线蒸馏也可以和在线 RL 结合。Magistral（2025 年 6 月）先用公开推理轨迹做 SFT，再用在线 RL 训练。图中对比了两个阶段的增量和 DeepSeek-R1 的结果。在部分基准上，完成 RL 后的得分接近或略高于 DeepSeek-R1。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Magistral/2025-06-12.%20Magistral/source/images/oss_sft_rl_evals.png" alt="Magistral Medium 在开源推理轨迹 SFT 后再叠加 RL 与 DeepSeek-R1 的 pass@1 对比" loading="lazy">
+    <figcaption>图 35-1　先做离线轨迹 SFT 蒸馏（深橙），再叠加在线 RL（浅橙增量），与 DeepSeek-R1（蓝色）的 <code>pass@1</code> 对比：AIME-24 由 73.7% 升至 79.7%（R1 为 79.8%），AIME-25 由 59.2% 升至 71.5%（R1 为 70.0%），MATH 达 97.3%，GPQA Diamond 72.9%，LiveCodeBench v5 66.0%。来源：Magistral (2025)。</figcaption>
+  </figure>
+
+  <p>DeepSeek-R1 附录中，约 800K 条数据实际为 804,745 条，平均长度为 5,355.3 个 Token。推理数据包括数学 395,285 条、代码 211,129 条、STEM 10,124 条和逻辑 10,395 条，平均约 6,500 个 Token。另有 177,812 条通用数据，平均为 1,419.8 个 Token。估算成本时需要分别计算学生训练与教师采样。</p>
+  <ul>
+    <li><strong>学生训练。</strong>总数据量约为 804,745 × 5,355.3 ≈ 4.31B Token。按 C ≈ 6ND 估算，32B 学生训练一个 Epoch 需要约 6 × 32×10⁹ × 4.31×10⁹ ≈ 8.3 × 10²⁰ FLOPs。</li>
+    <li><strong>教师采样。</strong>若用拒绝采样筛选约 600K 条推理轨迹，假设平均通过率为 20%，就需要生成约 3M 条候选。按平均每条 6,500 个 Token 计算，共需生成约 19.5B Token。教师逐步 Decode 的成本与学生并行 SFT 的成本不同，此外还有训练教师本身所需的资源。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">离线蒸馏保留了哪些信息？</div>
+    若只保存教师生成的文本，学生在每个位置只能得到一个离散目标（One-Hot Hard Label），无法直接看到其他候选的概率。训练中出现的前缀也都来自教师。当学生在推理时生成不同的前缀，数据中可能没有相应的后续示范。
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">35.2</span>离线蒸馏中的暴露偏差（Exposure Bias）</h2>
+  <p>先看离线 SFT 在每个时间步使用的条件前缀。</p>
+
+  <div class="eq">
+    <var>ℒ</var><sub>SFT</sub>(<var>θ</var>) = −𝔼<sub>(<var>x</var>, <var>y</var><sup>*</sup>) ~ 𝒟<sub>teacher</sub></sub>
+    [ ∑<sub>t=1</sub><sup>|<var>y</var><sup>*</sup>|</sup> log <var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var><sup>*</sup> | <var>x</var>, <span class="hl-a"><var>y</var><sub>&lt;t</sub><sup>*</sup></span>) ]
+    <span class="eq-note">（训练时，前缀来自教师轨迹 <var>y</var><sub>&lt;t</sub><sup>*</sup>）</span>
+  </div>
+
+  <p>第 01 章介绍的 Teacher Forcing 使用样本中的真实前缀。对离线蒸馏来说，这个前缀来自教师。推理时，学生以自己生成的 <span class="hl-w"><var>ŷ</var><sub>&lt;t</sub> ~ <var>π<sub>θ</sub></var></span> 为条件继续预测。若学生在推导方程时写错了一个符号，训练数据中的正确推导未必能示范如何从这个错误状态恢复。</p>
+
+  <p>这种前缀分布的差异称为<strong>Exposure Bias（暴露偏差）</strong>。在模仿学习的简化分析中，若每步的错误概率为 ε，沿训练分布计算的累积误差为 O(εT)。如果第 k 步出错会影响后续 T−k 步，最坏情况下误差上界可达 O(εT²)。这个上界说明长序列中的错误可能累积，实际影响还取决于模型纠正前序错误的能力。</p>
+
+  <p>下面按前缀来源和反馈粒度比较三种方法。</p>
+  <ul>
+    <li><strong>RLVR</strong>在学生采样的轨迹上检查结果。若只按对错评分，一条 8,000 Token 的回答也只有一个二元结果奖励。</li>
+    <li><strong>离线 SFT</strong>在教师前缀上对各位置进行监督，每个位置只有一个示范 Token。</li>
+    <li><strong>On-Policy Distillation（OPD）</strong>使用学生生成的前缀，教师在各位置提供候选分布或对数概率信息。</li>
+  </ul>
+
+  <h2 id="s3"><span class="sec-tag">35.3</span>在学生生成的前缀上进行 On-Policy Distillation</h2>
+  <p>Generalized Knowledge Distillation（GKD，2023）等工作研究了学生自行采样的蒸馏方法。Qwen3、MiMo-V2-Flash 与 GLM-5 都采用了相关设计。学生先生成一段轨迹（Rollout），再让教师根据这条轨迹的每个前缀评估下一步的分布。</p>
+
+  <p>学生完成序列 ŷ = (ŷ₁, …, ŷₜ) 后，教师可以利用因果掩码，通过一次并行前向传播计算所有位置的条件分布 π<sub>T</sub>(· | x, ŷ<sub>&lt;t</sub>)，无需逐个 Token 生成同一段文本。接下来可以最小化学生与教师分布之间的 Reverse KL。</p>
+
+  <div class="eq">
+    <var>ℒ</var><sub>rev-KL</sub>(<var>θ</var>) = 𝔼<sub><var>x</var>~𝒟, <var>y<sub>t</sub></var>~<var>π<sub>θ</sub></var>(·|<var>x</var>,<var>y</var><sub>&lt;t</sub>)</sub>
+    [ log <span class="frac"><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π<sub>T</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span> ]
+    <span class="eq-note">（最小化 Reverse KL 等价于最大化教师相对学生的对数概率比）</span>
+  </div>
+
+  <p>在 MiMo-V2-Flash 和 GLM-5 采用的形式中，OPD 可以写成策略梯度目标。原来的序列级优势由逐 Token 的对数概率差替代，sg[·] 表示 Stop-Gradient，对应 PyTorch 的 <code>.detach()</code>。</p>
+
+  <div class="eq">
+    ∇<sub><var>θ</var></sub><var>ℒ</var><sub>rev-KL</sub>(<var>θ</var>) = −𝔼 [ <span class="hl-a"><var>Â<sub>t</sub></var></span> · ∇<sub><var>θ</var></sub> log <var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>) ],
+    &emsp;
+    <var>Â<sub>t</sub></var> = sg [ log <span class="frac"><span><var>π<sub>T</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span> ]
+  </div>
+
+  <p>教师在同一步可能认可多种解法。Forward KL D<sub>KL</sub>(π<sub>T</sub> ‖ π<sub>θ</sub>) 以教师分布加权，鼓励学生覆盖教师认为合理的多种候选（Mode-Covering）。Reverse KL D<sub>KL</sub>(π<sub>θ</sub> ‖ π<sub>T</sub>) 以学生分布加权，对学生概率高而教师概率低的候选惩罚较大，容量有限时可能更集中在少数高概率解法上（Mode-Seeking）。</p>
+
+  <p>例如，求解 <code>3(x − 4) + 2 = 17</code> 时，学生在第 3 步将 −12 + 2 误算为 +10。第 4 步，教师和学生对“符号写反了”的概率分别为 0.72 和 0.08，优势为 ln(0.72/0.08) ≈ +2.20。对“检查 −12 + 2 = −10”，两者为 0.20 和 0.07，优势约为 +1.05。沿错误前缀继续推导“3x = 7”的优势约为 −2.53（0.06 与 0.75），直接给出“x = 9”的优势约为 −1.61（0.02 与 0.10）。教师因此可以在错误已经出现的位置提供修正信号。</p>
+
+  <section class="widget" id="c35-demo1">
+    <div class="widget-kicker">交互实验室 · 35.1</div>
+    <h3>Offline vs On-Policy 蒸馏对比图</h3>
+    <p class="widget-desc">图中用六步解方程 <code>3(x − 4) + 2 = 17</code>。点击“模拟符号错误”，把第 3 步改为 3x + 10 = 17，再切换 Offline SFT 与 OPD。点击任一节点，比较两种训练方式在该前缀上的监督信号。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c35-btn-off">Offline SFT 蒸馏</button>
+      <button type="button" class="btn-w" id="c35-btn-opd">On-Policy Distillation (OPD)</button>
+      <button type="button" class="btn-w is-warm" id="c35-btn-err">模拟符号错误（第 3 步）</button>
+      <button type="button" class="btn-w is-active c35-dim" id="c35-btn-rkl">Reverse KL (Mode-Seeking)</button>
+      <button type="button" class="btn-w c35-dim" id="c35-btn-fkl">Forward KL (Mode-Covering)</button>
+    </div>
+    <div id="c35-tree-wrap">
+      <svg id="c35-tree" viewBox="0 0 840 242" role="img" aria-label="6步数学推导树与蒸馏监督路径"></svg>
+    </div>
+    <div class="c35-subctrl">
+      <small>快捷选步：</small>
+      <button type="button" class="btn-w" data-c35-step="1">Step 1</button>
+      <button type="button" class="btn-w" data-c35-step="2">Step 2</button>
+      <button type="button" class="btn-w" data-c35-step="3">Step 3</button>
+      <button type="button" class="btn-w" data-c35-step="4">Step 4</button>
+      <button type="button" class="btn-w" data-c35-step="5">Step 5</button>
+      <button type="button" class="btn-w" data-c35-step="6">Step 6</button>
+      <button type="button" class="btn-w c35-dim" id="c35-btn-gd" style="margin-left:auto">执行 1 步蒸馏更新 →</button>
+      <button type="button" class="btn-w c35-dim" id="c35-btn-rst">重置学生分布</button>
+    </div>
+    <div class="c35-panel" id="c35-panel"></div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前监督模式</small><strong id="c35-st-mode">—</strong></div>
+      <div class="stat-card"><small>选中步总 KL (nats)</small><strong id="c35-st-kl">—</strong></div>
+      <div class="stat-card"><small>最大正向 Advantage</small><strong id="c35-st-pos">—</strong></div>
+      <div class="stat-card"><small>最大负向 Advantage</small><strong id="c35-st-neg">—</strong></div>
+      <div class="stat-card" id="c35-card-risk"><small>Exposure Bias 风险</small><strong id="c35-st-risk">—</strong></div>
+    </div>
+    <p class="widget-note" id="c35-note"></p>
+  </section>
+
+  <p>Qwen3 的 Strong-to-Weak Distillation 覆盖 0.6B、1.7B、4B、8B、14B 的 Dense 模型和 Qwen3-30B-A3B。第一阶段用教师在 /think 与 /no_think 模式下的回答做离线蒸馏，第二阶段由学生采样，再与 Qwen3-32B 或 Qwen3-235B-A22B 的教师分布做 KL 对齐。在报告的对照实验中，pass@1 与 pass@64 均高于独立的四阶段训练，GPU 小时数约为后者的 1/10。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · On-Policy Distillation 核心循环（含可选 ORM 奖励）</span><button type="button" class="code-copy">复制</button></div>
+<pre>def opd_step(student, teacher, prompts, group_size=1, alpha_orm=0.0):
+    # 1. 学生自己 Rollout（group_size 可降至 1，因为无需组内对比估计基线）
+    y, logp_infer = rollout_student(student, prompts, G=group_size)  # [B, T]
+
+    # 2. 教师仅做一次并行 Prefill（无需 Decode!），在学生自己的前缀上打分
+    with torch.no_grad():
+        logits_t = teacher(prompts, y).logits[:, :-1, :]             # [B, T, V]
+        logp_t = gather_log_softmax(logits_t, y)                     # [B, T]
+
+    # 3. 学生训练前向 + 逐 Token 稠密 Advantage（Reverse KL 梯度）
+    logits_s = student(prompts, y).logits[:, :-1, :]
+    logp_s = gather_log_softmax(logits_s, y)
+    adv_tok = (logp_t - logp_s).detach()                             # sg[log(pi_T / pi_theta)]
+
+    if alpha_orm &gt; 0.0:
+        adv_tok = adv_tok + alpha_orm * outcome_advantage(prompts, y).unsqueeze(-1)
+
+    # 4. IcePop 风格双边截断，过滤训推引擎数值偏差过大的 Token
+    ratio = (logp_s - logp_infer).exp()
+    w = torch.where((ratio &gt;= 0.8) &amp; (ratio &lt;= 1.25), ratio.detach(), torch.zeros_like(ratio))
+    return -(w * adv_tok * logp_s).mean()</pre>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">35.4</span>多教师能力融合：MOPD 与跨阶段蒸馏</h2>
+  <p>在线蒸馏还可以用于整合多个领域的训练结果。若依次进行数学、代码、Agent 和偏好强化学习，后续训练有时会降低早期任务的表现。直接平均各领域的权重也可能损失部分能力。多教师蒸馏让同一个学生根据任务类型接受不同教师的监督。</p>
+
+  <p><strong>1. MiMo-V2-Flash 与 MOPD。</strong>MiMo-V2-Flash（309B 总参数、15B 激活参数）采用 Multi-Teacher On-Policy Distillation。先做通用 SFT，再通过独立的 RL 或 SFT 分别训练数学、代码、软件工程、工具调用与安全等领域的教师。最后由学生生成轨迹，根据 Prompt 所属领域选择相应教师，逐 Token 优化 Reverse KL，也可以加入结果奖励（ORM）。</p>
+
+  <div class="eq">
+    <var>Â</var><sub>MOPD,t</sub> = sg [ log <span class="frac"><span><var>π</var><sub>domain<sub>x</sub></sub>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span><span><var>π<sub>θ</sub></var>(<var>y<sub>t</sub></var> | <var>x</var>, <var>y</var><sub>&lt;t</sub>)</span></span> ]
+    + <var>α</var> · <var>Â</var><sub>ORM</sub>
+    <span class="eq-note">（配合 IcePop 双边重要性截断 <var>w<sub>t</sub></var> ∈ [<var>ε</var><sub>low</sub>, <var>ε</var><sub>high</sub>]，超出直接置 0）</span>
+  </div>
+
+  <p>下表比较统一学生与各领域得分最高的教师。学生在多项基准上得分接近或超过对应教师，但在长程搜索任务上的表现也显示出使用纯 SFT 教师的局限。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>基准测试（MiMo-V2-Flash）</th>
+          <th class="num">MOPD 前学生</th>
+          <th class="num">最强专精教师（类型）</th>
+          <th class="num">MOPD 后学生</th>
+          <th class="num">Δ (学生 − 教师)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>AIME 2025</td>
+          <td class="num">89.3</td>
+          <td class="num">93.9 (RL)</td>
+          <td class="num"><strong>94.1</strong></td>
+          <td class="num">+0.2</td>
+        </tr>
+        <tr>
+          <td>HMMT Feb. 2025</td>
+          <td class="num">76.9</td>
+          <td class="num">82.6 (RL)</td>
+          <td class="num"><strong>84.4</strong></td>
+          <td class="num">+1.8</td>
+        </tr>
+        <tr>
+          <td>LiveCodeBench</td>
+          <td class="num">77.5</td>
+          <td class="num">82.6 (RL)</td>
+          <td class="num"><strong>83.2</strong></td>
+          <td class="num">+0.6</td>
+        </tr>
+        <tr>
+          <td>SWE-Bench Verified</td>
+          <td class="num">67.8</td>
+          <td class="num">74.2 (RL)</td>
+          <td class="num">73.4</td>
+          <td class="num">−0.8</td>
+        </tr>
+        <tr>
+          <td>Tau2-Bench</td>
+          <td class="num">75.9</td>
+          <td class="num">79.6 (RL)</td>
+          <td class="num"><strong>80.3</strong></td>
+          <td class="num">+0.7</td>
+        </tr>
+        <tr>
+          <td>Arena-Hard (Hard Prompt)</td>
+          <td class="num">50.0</td>
+          <td class="num">50.0 (Self)</td>
+          <td class="num"><strong>54.1</strong></td>
+          <td class="num">+4.1</td>
+        </tr>
+        <tr>
+          <td>Arena-Hard (Creative Writing)</td>
+          <td class="num">90.1</td>
+          <td class="num">90.1 (Self)</td>
+          <td class="num">86.2</td>
+          <td class="num">−3.9</td>
+        </tr>
+        <tr>
+          <td>BrowseComp（长程搜索）</td>
+          <td class="num">42.5</td>
+          <td class="num">51.7 (SFT)</td>
+          <td class="num">45.4</td>
+          <td class="num">−6.3</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><strong>2. MiMo-V2.6 与 MOPD2。</strong>BrowseComp 的结果提示，在多轮任务中，学生生成的历史可能偏离 SFT 教师熟悉的分布，降低反馈的可靠性。MiMo-V2.6（Pro 1.02T/42B，Flash 310B/15B）在异步混合 RL 后加入 Multi-Prefix Multi-Teacher On-Policy Distillation（MOPD2）。报告的 RL 配置每步使用 1,568 条 Prompt、G = 16，约 2.7B–3.7B Token，上下文最长为 1M。Pro 和 Flash 的 RL 后训练成本分别约为 260 万和 90 万美元。</p>
+
+  <p>MOPD2 保留由 RL 教师监督完整学生轨迹的 Standard MOPD，并加入<strong>Prefix-Conditioned OPD</strong>。对包含 k 个助手回合的源轨迹，提取各回合前的历史 h₁, …, hₖ。历史可以来自教师生成结果或已有 SFT 数据。学生从给定前缀出发，只自主生成当前一轮，教师再逐 Token 提供监督。这能减少多轮偏差的累积，同时保留学生在当前轮自行探索的机会。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 840 264" role="img" aria-label="MOPD 与 MOPD2 多教师在线蒸馏架构图">
+      <rect x="0" y="0" width="840" height="264" fill="#ffffff"/>
+      <text x="20" y="25" font-size="13" font-weight="700" fill="#162425">MOPD / MOPD2：多教师在线蒸馏与前缀条件化（Prefix-Conditioned OPD）</text>
+
+      <!-- Top Teachers -->
+      <rect x="28" y="42" width="180" height="52" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="118" y="64" font-size="11.5" font-weight="700" fill="#0a4f47" text-anchor="middle">Math / Code RL 教师</text>
+      <text x="118" y="81" font-size="9.5" fill="#2b3c3e" text-anchor="middle">强可验证领域独立 RL 训出</text>
+
+      <rect x="228" y="42" width="180" height="52" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="318" y="64" font-size="11.5" font-weight="700" fill="#0a4f47" text-anchor="middle">Agent / SWE RL 教师</text>
+      <text x="318" y="81" font-size="9.5" fill="#2b3c3e" text-anchor="middle">多轮代码与工具调用专精</text>
+
+      <rect x="428" y="42" width="180" height="52" rx="7" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="518" y="64" font-size="11.5" font-weight="700" fill="#a64624" text-anchor="middle">开放域 SFT 教师</text>
+      <text x="518" y="81" font-size="9.5" fill="#2b3c3e" text-anchor="middle">难验证任务合成示范训练</text>
+
+      <rect x="628" y="42" width="180" height="52" rx="7" fill="#edf3f9" stroke="#235789" stroke-width="1.5"/>
+      <text x="718" y="64" font-size="11.5" font-weight="700" fill="#235789" text-anchor="middle">Self / 历史阶段锚点</text>
+      <text x="718" y="81" font-size="9.5" fill="#2b3c3e" text-anchor="middle">防止通用写作与旧能力遗忘</text>
+
+      <!-- Two pathways -->
+      <rect x="28" y="114" width="380" height="72" rx="7" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="42" y="133" font-size="11" font-weight="700" fill="#0f6b61">(a) Standard MOPD（完整学生 Rollout）</text>
+      <text x="42" y="151" font-size="10" fill="#2b3c3e">Prompt x → 学生自主生成整条轨迹 y ~ π_θ(·|x)</text>
+      <text x="42" y="168" font-size="10" fill="#526365">对应 RL 教师单次 Prefill 给出逐 Token Reverse KL + α·ORM</text>
+
+      <rect x="428" y="114" width="380" height="72" rx="7" fill="#fbf4e4" stroke="#d8c08b"/>
+      <text x="442" y="133" font-size="11" font-weight="700" fill="#8a6116">(b) MOPD2 Prefix-Conditioned OPD（前缀切分）</text>
+      <text x="442" y="151" font-size="10" fill="#2b3c3e">k 轮源轨迹 → 拆为 k 个历史前缀 h_1 … h_k (Teacher/SFT)</text>
+      <text x="442" y="168" font-size="10" fill="#526365">学生仅从 h_i 续写单轮 y_i，锁住前缀漂移，避免 SFT 教师 OOD</text>
+
+      <!-- Arrows down -->
+      <line x1="118" y1="94" x2="118" y2="112" stroke="#0f6b61" stroke-width="1.6"/>
+      <line x1="318" y1="94" x2="318" y2="112" stroke="#0f6b61" stroke-width="1.6"/>
+      <line x1="518" y1="94" x2="518" y2="112" stroke="#a64624" stroke-width="1.6"/>
+      <line x1="718" y1="94" x2="718" y2="112" stroke="#235789" stroke-width="1.6"/>
+
+      <line x1="218" y1="186" x2="218" y2="206" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="213,205 218,213 223,205" fill="#0f6b61"/>
+      <line x1="618" y1="186" x2="618" y2="206" stroke="#8a6116" stroke-width="1.8"/>
+      <polygon points="613,205 618,213 623,205" fill="#8a6116"/>
+
+      <!-- Unified Student -->
+      <rect x="130" y="214" width="580" height="36" rx="7" fill="#162425"/>
+      <text x="420" y="237" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">统一学生模型 π_θ 接收多领域反馈，可继续参与下一轮 RL</text>
+
+      <!-- Feedback loop arrow -->
+      <path d="M710 232 L822 232 L822 68 L810 68" fill="none" stroke="#526365" stroke-width="1.3" stroke-dasharray="4 3"/>
+      <polygon points="812,64 805,68 812,72" fill="#526365"/>
+      <text x="818" y="156" font-size="8.8" fill="#526365" text-anchor="middle" transform="rotate(-90 818 156)">迭代 Co-Evolution</text>
+    </svg>
+    <figcaption>图 35-2　MiMo-V2-Flash 的 MOPD 与 MiMo-V2.6 的 MOPD2 架构对比：前者以全轨迹 On-Policy 蒸馏融合多领域 RL 教师，后者进一步加入前缀条件化单轮采样以覆盖难验证开放域。 <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/post-training.pdf" target="_blank" rel="noopener">MOPD 流程 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/post-train-compare-AIME25.pdf" target="_blank" rel="noopener">AIME25 对比 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/mimo_mopd.pdf" target="_blank" rel="noopener">MOPD2 原图 PDF ↗</a> <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/mixrl_dispatch.pdf" target="_blank" rel="noopener">mixRL 调度 PDF ↗</a></figcaption>
+  </figure>
+
+  <p><strong>3. GLM-5 的跨阶段在线蒸馏。</strong>在 SFT、Reasoning RL、Agentic RL 和 General RL 之后，GLM-5 将各阶段的最终 Checkpoint 作为教师，按比例混合对应任务的 Prompt，再进行在线蒸馏，以恢复后续训练中有所下降的能力（见<a href="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/overall_pipeline.pdf" target="_blank" rel="noopener">总体后训练流程 PDF ↗</a>）。每个 Token 的优势可由 <code>sg[log(π_teacher / π_θ)]</code> 给出，无需像 GRPO 那样通过多条回答估计组内均值与标准差。因此，GLM-5 将 group_size 设为 1，batch_size 设为 1,024。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">学生在部分评测上为何可能超过单个教师？</div>
+    MiMo-V2-Flash 在 AIME 2025（94.1 对 93.9）、HMMT（84.4 对 82.6）和 LiveCodeBench（83.2 对 82.6）上的报告得分高于相应的单个教师。跨领域正向迁移是一种可能的解释。例如，数学任务学习到的构造方法、代码任务中的边界检查和 Agent 任务中的长程规划可以共同影响学生的回答。仅凭这些分差还不能确定各因素的贡献。
+  </div>
+
+  <h2 id="s5"><span class="sec-tag">35.5</span>第 07 篇小结与推理预算选择</h2>
+  <p>第 31–35 章从推理时计算讲到强化学习、异步调度和蒸馏。下表按可用的反馈、教师资源和计算预算，比较几种训练与推理方案。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>路线</th>
+          <th>信号带宽 / 载体</th>
+          <th>需强教师？</th>
+          <th>需验证器？</th>
+          <th>Exposure Bias</th>
+          <th>能否突破教师</th>
+          <th>核心瓶颈与典型场景</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Pure RLVR</strong><br><small>GRPO / DAPO / CISPO / GSPO</small></td>
+          <td>1 bit / 整条轨迹（稀疏结果奖励）</td>
+          <td>否（仅需强底座）</td>
+          <td>是（数学/代码/沙盒）</td>
+          <td>极低（On-Policy）</td>
+          <td>能（探索新上限）</td>
+          <td>Rollout 长尾延迟与探索算力；打造前沿教师模型（DeepSeek-R1、Kimi k1.5、Magistral）。</td>
+        </tr>
+        <tr>
+          <td><strong>Offline Distillation</strong><br><small>R1 轨迹 SFT</small></td>
+          <td>One-Hot / Token（教师前缀）</td>
+          <td>是（可仅靠 API / 公开轨迹）</td>
+          <td>仅采样筛选阶段</td>
+          <td>高（易复合偏离）</td>
+          <td>难以突破（需叠加 RL）</td>
+          <td>教师拒绝采样隐性 Decode 成本；中小团队低成本快速造强 1.5B–32B 底座。</td>
+        </tr>
+        <tr>
+          <td><strong>On-Policy Distillation</strong><br><small>OPD / MOPD / MOPD2</small></td>
+          <td>Soft Logits 差 / Token（学生前缀）</td>
+          <td>是（需访问教师权重/Logits）</td>
+          <td>可选（可叠加 ORM）</td>
+          <td>极低（在线纠错）</td>
+          <td>多教师可跨界略超单师</td>
+          <td>需在线托管教师 Prefill 集群；轻量小模型 1/10 算力精炼（Qwen3）、多领域峰值融合（MiMo、GLM-5）。</td>
+        </tr>
+        <tr>
+          <td><strong>Hybrid Thinking + Test-Time Compute</strong></td>
+          <td>推理期动态 Token 预算</td>
+          <td>视训练配方</td>
+          <td>视训练配方</td>
+          <td>—</td>
+          <td>随预算平滑提升</td>
+          <td>线上延迟与推理单价权衡；单一权重同时服务快问答与深难题（Claude 3.7、Qwen3、gpt-oss）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>选择方案时，可以先确定能获得哪类反馈。若使用 RLVR，检查第 33 章讨论的长度和探索偏差。接着比较增加训练采样量与提高推理预算的收益。最后根据教师资源选择蒸馏方式。只有文本轨迹时可以先做离线 SFT，再用少量 RL 适配任务。若能够运行教师模型，还可以评估 OPD 或 MOPD。</p>
+
+  <p>本篇主要讨论文本输入下的推理。面对屏幕截图、语音和需要执行工具的任务，模型还要处理不同类型的输入和环境反馈。第 08 篇从第 36 章的视觉编码开始，逐步介绍多模态模型、工具调用与 Agent。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>离线蒸馏</strong>可以直接利用教师筛选的推理轨迹。DeepSeek-R1 提供了约 800K 条样本。估算成本时还需计入教师拒绝采样所需的 Decode 计算。</li>
+      <li><strong>暴露偏差</strong>来自训练与推理使用不同来源的前缀。学生在生成中出现错误时，后续状态可能缺少对应的教师示范。</li>
+      <li><strong>OPD 反转流程并与 RL 统一：</strong>学生先自己 Rollout，教师仅做一次并行 Prefill 逐字打分，Reverse KL 的逐 Token Advantage 恰好是 <code>sg[log(π_T / π_θ)]</code>，兼具 Mode-Seeking 防幻觉与稠密纠偏优势（Qwen3 仅用 <code>1/10</code> GPU 小时即可超越四阶段独立训练）。</li>
+      <li><strong>多教师与跨阶段蒸馏</strong>按任务类型选择教师，或保留早期训练阶段的 Checkpoint 作为教师。MOPD2 还利用固定历史前缀，减少长轨迹偏离教师训练分布的程度。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 On-Policy Distillation 中，教师模型通常比学生模型大得多。为什么教师逐 Token 在线打分时，受教师 Decode 速度的影响小于 Offline Rejection Sampling？</summary>
+      <div class="q-ans">学生已经生成了完整的候选序列，教师可以在一次带因果掩码的前向传播中并行计算所有位置的 Logits。相比教师自己逐 Token 生成多份候选，这一过程更容易利用矩阵乘法的并行性。实际耗时还取决于教师规模、序列长度和批大小。</div>
+    </details>
+    <details>
+      <summary>2. 为什么 GLM-5 在最后的跨阶段在线蒸馏阶段可以把 GRPO 的 group_size 从 32 直接降到 1？</summary>
+      <div class="q-ans">原版 GRPO 之所以必须对每道题采一整组（如 16 或 32 条）轨迹，是因为它没有 Critic 价值网络，也没有逐 Token 监督，只能靠同一组内的得分均值和标准差来估算每条轨迹的相对 Advantage。而在 OPD 中，每个 Token 的 Advantage 直接由教师与学生的对数概率差 <code>log(π_teacher / π_θ)</code> 精确给出（自带高信噪比基线），不再依赖组内对比，因此 <code>group_size = 1</code> 即可稳定训练并大幅提升 Batch 吞吐。</div>
+    </details>
+    <details>
+      <summary>3. 结合第 35.4 节，解释 MiMo-V2.6 的 MOPD2 为什么要把 k 轮长轨迹拆成 k 个固定前缀只让学生续写单轮，而不是直接像 Standard MOPD 那样让学生从头跑到尾？</summary>
+      <div class="q-ans">多轮任务中，学生从头生成整条轨迹可能访问 SFT 教师很少见到的历史状态，降低教师反馈的可靠性。用教师或 SFT 数据中的前缀 hᵢ 固定当前轮的起点，再让学生自行生成这一轮，可以减少跨轮偏移，同时保留对学生实际输出的反馈。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2025-01-22.%20DeepSeek-R1/README.md" target="_blank" rel="noopener">DeepSeek-R1 (2025)</a>
+      <a href="../LLM/Qwen/2025-05-14.%20Qwen3/README.md" target="_blank" rel="noopener">Qwen3 (2025)</a>
+      <a href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">Magistral (2025)</a>
+      <a href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/README.md" target="_blank" rel="noopener">MiMo-V2-Flash (2026)</a>
+      <a href="../LLM/GLM/2026-02-17.%20GLM-5/README.md" target="_blank" rel="noopener">GLM-5 (2026)</a>
+      <a href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/README.md" target="_blank" rel="noopener">MiMo-V2.6 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2306.13649" target="_blank" rel="noopener">On-Policy Distillation / GKD (2023)</a>
+      <a href="https://arxiv.org/abs/2501.12948v2" target="_blank" rel="noopener">DeepSeek-R1 arXiv</a>
+      <a href="https://arxiv.org/abs/2505.09388v1" target="_blank" rel="noopener">Qwen3 arXiv</a>
+      <a href="https://arxiv.org/abs/2506.10910v1" target="_blank" rel="noopener">Magistral arXiv</a>
+      <a href="https://arxiv.org/abs/2601.02780v2" target="_blank" rel="noopener">MiMo-V2-Flash arXiv</a>
+      <a href="https://arxiv.org/abs/2602.15763v2" target="_blank" rel="noopener">GLM-5 arXiv</a>
+      <a href="https://arxiv.org/abs/2606.30406" target="_blank" rel="noopener">MOPD (2026)</a>
+      <a href="https://arxiv.org/abs/2610.11959v1" target="_blank" rel="noopener">MiMo-V2.6 arXiv</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const STEPS_GOLD = [
+    { step: 1, title: '题目输入', short: '3(x−4)+2 = 17', prefix: '解方程：', goldIdx: 0,
+      cands: ['先展开括号', '两边先减 2', '直接猜 x=5', '把 3 移到右边'],
+      pT: [0.56, 0.40, 0.02, 0.02], pS: [0.50, 0.22, 0.16, 0.12] },
+    { step: 2, title: '展开括号', short: '3x − 12 + 2 = 17', prefix: '3(x−4)+2 = 17 ⇒ ', goldIdx: 0,
+      cands: ['3x − 12 + 2 = 17', '3x − 4 + 2 = 17', '3x − 10 = 17', '3x + 12 + 2 = 17'],
+      pT: [0.52, 0.02, 0.44, 0.02], pS: [0.36, 0.26, 0.28, 0.10] },
+    { step: 3, title: '合并常数', short: '3x − 10 = 17', prefix: '3x − 12 + 2 = 17 ⇒ ', goldIdx: 0,
+      cands: ['3x − 10 = 17', '3x + 10 = 17', '3x − 14 = 17', '3x = 17'],
+      pT: [0.92, 0.03, 0.04, 0.01], pS: [0.68, 0.20, 0.09, 0.03] },
+    { step: 4, title: '移项整理', short: '3x = 27', prefix: '3x − 10 = 17 ⇒ ', goldIdx: 0,
+      cands: ['3x = 27', '3x = 7', 'x = 27', '3x = 170'],
+      pT: [0.93, 0.04, 0.02, 0.01], pS: [0.76, 0.14, 0.07, 0.03] },
+    { step: 5, title: '求解 x', short: 'x = 9', prefix: '3x = 27 ⇒ ', goldIdx: 0,
+      cands: ['x = 9', 'x = 24', 'x = 8', 'x = 81'],
+      pT: [0.95, 0.02, 0.02, 0.01], pS: [0.84, 0.07, 0.06, 0.03] },
+    { step: 6, title: '验算作答', short: '答案 x = 9 ✓', prefix: '代入 3(9−4)+2 = ', goldIdx: 0,
+      cands: ['17，正确 ✓', '15，正确', '27，错误', '跳过验算'],
+      pT: [0.94, 0.01, 0.01, 0.04], pS: [0.72, 0.05, 0.03, 0.20] }
+  ];
+
+  // Branches when student makes an error at Step 3: "3x + 10 = 17"
+  const STEPS_WRONG = {
+    3: { step: 3, title: '符号错误', short: '3x + 10 = 17 ✗', prefix: '3x − 12 + 2 = 17 ⇒ ',
+         note: '学生把 −12 + 2 误算成 +10。此时前缀已偏离教师标准轨迹。' },
+    4: { step: 4, title: '分叉关键步', short: '3x = 7 (错)', recShort: '等等，符号写反了!',
+         prefix: '… ⇒ 3x + 10 = 17（符号有误）⇒ ',
+         cands: ['等等，符号写反了', '检查：−12+2=−10', '移项：3x = 7', '直接得 x = 9'],
+         pT: [0.72, 0.20, 0.06, 0.02], pS: [0.08, 0.07, 0.75, 0.10] },
+    5: { step: 5, title: '后续推导', short: 'x = 7/3 (错)', recShort: '重写 3x − 10 = 17',
+         prefix: 'OPD 纠偏前缀：…不是 +10，应为 ⇒ ',
+         cands: ['3x − 10 = 17 ⇒ 3x=27', '重算 −12+2 = −10', '继续算 x = 7/3', '放弃重来'],
+         pT: [0.68, 0.26, 0.03, 0.03], pS: [0.22, 0.18, 0.48, 0.12] },
+    6: { step: 6, title: '最终结论', short: '错答 7/3 ✗', recShort: '拉回 x = 9 ✓',
+         prefix: 'OPD 纠偏前缀：3x = 27 ⇒ ',
+         cands: ['x = 9，验算通过 ✓', 'x = 7/3，结束', 'x = 8，通过', '不确定答案'],
+         pT: [0.94, 0.02, 0.02, 0.02], pS: [0.46, 0.34, 0.12, 0.08] }
+  };
+
+  let mode = 'offline';   // 'offline' | 'opd'
+  let hasErr = false;
+  let klMode = 'rkl';     // 'rkl' | 'fkl'
+  let selStep = 4;
+  let gdCount = 0;
+  let liveLogits = null;
+
+  const btnOff = document.getElementById('c35-btn-off');
+  const btnOpd = document.getElementById('c35-btn-opd');
+  const btnErr = document.getElementById('c35-btn-err');
+  const btnRkl = document.getElementById('c35-btn-rkl');
+  const btnFkl = document.getElementById('c35-btn-fkl');
+  const btnGd = document.getElementById('c35-btn-gd');
+  const btnRst = document.getElementById('c35-btn-rst');
+  const svg = document.getElementById('c35-tree');
+  const panel = document.getElementById('c35-panel');
+  const stMode = document.getElementById('c35-st-mode');
+  const stKl = document.getElementById('c35-st-kl');
+  const stPos = document.getElementById('c35-st-pos');
+  const stNeg = document.getElementById('c35-st-neg');
+  const stRisk = document.getElementById('c35-st-risk');
+  const cardRisk = document.getElementById('c35-card-risk');
+  const noteEl = document.getElementById('c35-note');
+  const stepBtns = document.querySelectorAll('[data-c35-step]');
+
+  function softmax(z) {
+    const m = Math.max(...z);
+    const ex = z.map(v => Math.exp(v - m));
+    const s = ex.reduce((a, b) => a + b, 0);
+    return ex.map(v => v / s);
+  }
+
+  function currentSpec() {
+    if (hasErr && selStep >= 4) {
+      const w = STEPS_WRONG[selStep];
+      return {
+        isWrongBranch: true,
+        prefix: w.prefix,
+        title: `Step ${selStep} · ${w.title}`,
+        cands: w.cands,
+        pT: w.pT,
+        pS: w.pS,
+        goldIdx: 0
+      };
+    }
+    const g = STEPS_GOLD[selStep - 1];
+    return {
+      isWrongBranch: false,
+      prefix: g.prefix,
+      title: `Step ${selStep} · ${g.title}`,
+      cands: g.cands,
+      pT: g.pT,
+      pS: g.pS,
+      goldIdx: g.goldIdx
+    };
+  }
+
+  function resetLive() {
+    const spec = currentSpec();
+    liveLogits = spec.pS.map(p => Math.log(Math.max(p, 1e-6)));
+    gdCount = 0;
+  }
+
+  function stepGD() {
+    const spec = currentSpec();
+    if (!liveLogits) resetLive();
+    const pS = softmax(liveLogits);
+    const pT = spec.pT;
+    const lr = 0.85;
+    if (klMode === 'fkl') {
+      for (let i = 0; i < pS.length; i++) {
+        const grad = pS[i] - pT[i];
+        liveLogits[i] -= lr * grad;
+      }
+    } else {
+      const ratios = pS.map((p, i) => Math.log(Math.max(p, 1e-9) / Math.max(pT[i], 1e-9)));
+      const meanR = pS.reduce((acc, p, i) => acc + p * ratios[i], 0);
+      for (let i = 0; i < pS.length; i++) {
+        const grad = pS[i] * (ratios[i] - meanR);
+        liveLogits[i] -= lr * grad;
+      }
+    }
+    gdCount++;
+  }
+
+  function renderTree() {
+    const xs = [20, 154, 288, 422, 556, 690];
+    const bw = 118, bh = 48;
+    const yGold = 24, yRec = 98, yErr = 172;
+    let out = [];
+
+    out.push(`<text x="20" y="15" font-size="10.2" font-weight="700" fill="#0f6b61">教师标准路径（Gold Prefix）</text>`);
+    if (hasErr) {
+      out.push(`<text x="422" y="91" font-size="10" font-weight="700" fill="${mode === 'opd' ? '#0f6b61' : '#9aa6a3'}">OPD 教师纠偏恢复路径</text>`);
+      out.push(`<text x="288" y="165" font-size="10" font-weight="700" fill="#a64624">学生写偏后的实际前缀（Off-Gold Branch）</text>`);
+    }
+
+    // Gold connectors
+    for (let i = 0; i < 5; i++) {
+      const dim = hasErr && i >= 2 && mode === 'opd';
+      out.push(`<line x1="${xs[i] + bw}" y1="${yGold + bh / 2}" x2="${xs[i + 1]}" y2="${yGold + bh / 2}" stroke="${dim ? '#d5dcd7' : '#0f6b61'}" stroke-width="2" ${hasErr && i >= 2 ? 'stroke-dasharray="4 3"' : ''}/>`);
+    }
+
+    // Error connectors
+    if (hasErr) {
+      // Step 2 -> Step 3 err
+      out.push(`<path d="M${xs[1] + bw} ${yGold + bh / 2} C${xs[1] + bw + 18} ${yGold + bh / 2}, ${xs[2] - 18} ${yErr + bh / 2}, ${xs[2]} ${yErr + bh / 2}" fill="none" stroke="#a64624" stroke-width="2.2"/>`);
+      // Step 3 err -> Step 4..6 err
+      for (let i = 2; i < 5; i++) {
+        out.push(`<line x1="${xs[i] + bw}" y1="${yErr + bh / 2}" x2="${xs[i + 1]}" y2="${yErr + bh / 2}" stroke="#a64624" stroke-width="${mode === 'offline' ? '2.2' : '1.4'}" stroke-dasharray="4 3" opacity="${mode === 'offline' ? '1' : '0.45'}"/>`);
+      }
+      // Step 3 err -> Step 4..6 recovery (OPD)
+      out.push(`<path d="M${xs[2] + bw} ${yErr + bh / 2} C${xs[2] + bw + 18} ${yErr + bh / 2}, ${xs[3] - 18} ${yRec + bh / 2}, ${xs[3]} ${yRec + bh / 2}" fill="none" stroke="${mode === 'opd' ? '#0f6b61' : '#c7cfca'}" stroke-width="${mode === 'opd' ? '2.4' : '1.3'}" ${mode === 'opd' ? '' : 'stroke-dasharray="3 3"'}/>`);
+      for (let i = 3; i < 5; i++) {
+        out.push(`<line x1="${xs[i] + bw}" y1="${yRec + bh / 2}" x2="${xs[i + 1]}" y2="${yRec + bh / 2}" stroke="${mode === 'opd' ? '#0f6b61' : '#c7cfca'}" stroke-width="${mode === 'opd' ? '2.2' : '1.2'}" ${mode === 'opd' ? '' : 'stroke-dasharray="3 3"'}/>`);
+      }
+    }
+
+    // Gold nodes 1..6
+    for (let i = 0; i < 6; i++) {
+      const g = STEPS_GOLD[i];
+      const active = selStep === g.step && !(hasErr && g.step >= 3);
+      const dimmed = hasErr && g.step >= 3;
+      const stroke = active ? '#162425' : (dimmed ? '#c2cac4' : '#0f6b61');
+      const fill = dimmed ? '#f4f6f4' : (active ? '#d8ebe3' : '#eaf2ee');
+      out.push(`<g class="c35-node" data-node-step="${g.step}">
+        <rect x="${xs[i]}" y="${yGold}" width="${bw}" height="${bh}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${active ? '2.4' : '1.4'}"/>
+        <text x="${xs[i] + bw / 2}" y="${yGold + 18}" font-size="9.5" font-weight="700" fill="${dimmed ? '#7a8887' : '#0a4f47'}" text-anchor="middle">Step ${g.step} · ${g.title}</text>
+        <text x="${xs[i] + bw / 2}" y="${yGold + 35}" font-size="9.6" font-weight="700" font-family="ui-monospace, monospace" fill="${dimmed ? '#7a8887' : '#162425'}" text-anchor="middle">${g.short}</text>
+      </g>`);
+    }
+
+    // Error & Recovery nodes
+    if (hasErr) {
+      // Step 3 wrong
+      const s3 = STEPS_WRONG[3];
+      const a3 = selStep === 3;
+      out.push(`<g class="c35-node" data-node-step="3">
+        <rect x="${xs[2]}" y="${yErr}" width="${bw}" height="${bh}" rx="6" fill="#f8ede6" stroke="${a3 ? '#162425' : '#a64624'}" stroke-width="${a3 ? '2.5' : '1.8'}"/>
+        <text x="${xs[2] + bw / 2}" y="${yErr + 18}" font-size="9.5" font-weight="700" fill="#a64624" text-anchor="middle">Step 3 · ${s3.title}</text>
+        <text x="${xs[2] + bw / 2}" y="${yErr + 35}" font-size="9.4" font-weight="700" font-family="ui-monospace, monospace" fill="#162425" text-anchor="middle">${s3.short}</text>
+      </g>`);
+
+      for (let st = 4; st <= 6; st++) {
+        const w = STEPS_WRONG[st];
+        const x = xs[st - 1];
+        const act = selStep === st;
+        // Wrong bottom row
+        const wFill = mode === 'offline' ? '#f8ede6' : '#f7f3f1';
+        const wStroke = (act && mode === 'offline') ? '#162425' : '#a64624';
+        out.push(`<g class="c35-node" data-node-step="${st}" opacity="${mode === 'offline' ? '1' : '0.52'}">
+          <rect x="${x}" y="${yErr}" width="${bw}" height="${bh}" rx="6" fill="${wFill}" stroke="${wStroke}" stroke-width="${act && mode === 'offline' ? '2.4' : '1.5'}" ${mode === 'offline' ? 'stroke-dasharray="4 2"' : ''}/>
+          <text x="${x + bw / 2}" y="${yErr + 17}" font-size="9" font-weight="700" fill="#a64624" text-anchor="middle">${mode === 'offline' ? '无监督盲区 (Loss=0)' : '被 OPD 压低'}</text>
+          <text x="${x + bw / 2}" y="${yErr + 35}" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace" fill="#162425" text-anchor="middle">${w.short}</text>
+        </g>`);
+
+        // Recovery middle row
+        const rFill = mode === 'opd' ? (act ? '#d2e9df' : '#eaf2ee') : '#f4f6f4';
+        const rStroke = (act && mode === 'opd') ? '#162425' : (mode === 'opd' ? '#0f6b61' : '#c7cfca');
+        out.push(`<g class="c35-node" data-node-step="${st}" opacity="${mode === 'opd' ? '1' : '0.38'}">
+          <rect x="${x}" y="${yRec}" width="${bw}" height="${bh}" rx="6" fill="${rFill}" stroke="${rStroke}" stroke-width="${act && mode === 'opd' ? '2.4' : '1.6'}"/>
+          <text x="${x + bw / 2}" y="${yRec + 17}" font-size="9" font-weight="700" fill="${mode === 'opd' ? '#0a4f47' : '#7a8887'}" text-anchor="middle">${mode === 'opd' ? '教师逐字批改 ✓' : 'Offline 不可见'}</text>
+          <text x="${x + bw / 2}" y="${yRec + 35}" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace" fill="#162425" text-anchor="middle">${w.recShort}</text>
+        </g>`);
+      }
+    } else {
+      out.push(`<text x="420" y="138" font-size="11.5" fill="#526365" text-anchor="middle">当前前缀正确。点击“模拟符号错误”，比较 Offline SFT 与 OPD 在错误前缀上的反馈。</text>`);
+    }
+
+    svg.innerHTML = out.join('');
+    svg.querySelectorAll('[data-node-step]').forEach(el => {
+      el.addEventListener('click', () => {
+        const s = parseInt(el.getAttribute('data-node-step'), 10);
+        if (s !== selStep) {
+          selStep = s;
+          resetLive();
+          render();
+        }
+      });
+    });
+  }
+
+  function renderPanel() {
+    const spec = currentSpec();
+    if (!liveLogits) resetLive();
+    const pS = softmax(liveLogits);
+    const pT = spec.pT;
+    const isOpd = mode === 'opd';
+
+    if (!isOpd && spec.isWrongBranch) {
+      panel.innerHTML = `
+        <div class="c35-panel-head">
+          <strong>${spec.title} · 监督信号检查</strong>
+          <code>${spec.prefix}</code>
+        </div>
+        <div class="c35-blind">
+        <strong>训练数据未覆盖该前缀。</strong>本例的离线数据只包含 <code>3x − 10 = 17</code>，没有学生生成的 <code>3x + 10 = 17</code>。因此沿 <code>3x = 7 → x = 7/3</code> 的分支没有直接的示范监督。切换到 <strong>OPD</strong> 可查看教师对各个候选的评价。
+        </div>`;
+      stMode.textContent = 'Offline（无示范）';
+      stKl.textContent = 'N/A (无监督)';
+      stPos.textContent = '0.00';
+      stNeg.textContent = '0.00';
+      stRisk.textContent = '未覆盖此前缀';
+      cardRisk.classList.add('warn');
+      noteEl.textContent = '本例展示了 Exposure Bias。离线训练只包含教师给出的正确前缀。学生在第 3 步出现符号错误后，训练数据没有提供第 4 至 6 步如何纠正这一错误的示范。';
+      return;
+    }
+
+    let rows = [];
+    let totalKl = 0;
+    let maxPos = -Infinity;
+    let maxNeg = Infinity;
+
+    for (let i = 0; i < spec.cands.length; i++) {
+      const pt = isOpd ? pT[i] : (i === spec.goldIdx ? 1.0 : 0.0);
+      const ps = pS[i];
+      const adv = isOpd ? Math.log(Math.max(pt, 1e-9) / Math.max(ps, 1e-9)) : (i === spec.goldIdx ? -Math.log(Math.max(ps, 1e-9)) : 0);
+      if (isOpd) {
+        if (adv > maxPos) maxPos = adv;
+        if (adv < maxNeg) maxNeg = adv;
+        if (klMode === 'rkl') {
+          totalKl += ps * Math.log(Math.max(ps, 1e-9) / Math.max(pt, 1e-9));
+        } else {
+          totalKl += pt * Math.log(Math.max(pt, 1e-9) / Math.max(ps, 1e-9));
+        }
+      } else if (i === spec.goldIdx) {
+        totalKl = -Math.log(Math.max(ps, 1e-9));
+        maxPos = totalKl;
+        maxNeg = 0;
+      }
+
+      const advTxt = isOpd
+        ? `Â = ${adv >= 0 ? '+' : ''}${adv.toFixed(2)}`
+        : (i === spec.goldIdx ? `CE = ${totalKl.toFixed(2)}` : 'Hard 0 (忽略)');
+      const advCls = isOpd ? (adv >= 0.05 ? 'pos' : (adv <= -0.05 ? 'neg' : 'zero')) : (i === spec.goldIdx ? 'pos' : 'zero');
+
+      rows.push(`<div class="c35-tok-row">
+        <span class="c35-tok-lbl">${spec.cands[i]}</span>
+        <div class="c35-dual-bars">
+          <div class="c35-mini-bar">
+            <span>${isOpd ? '教师 π_T' : 'One-Hot'}</span>
+            <span class="bar-track"><i style="width:${(pt * 100).toFixed(1)}%"></i></span>
+            <span class="c35-pct">${(pt * 100).toFixed(1)}%</span>
+          </div>
+          <div class="c35-mini-bar">
+            <span>学生 π_θ</span>
+            <span class="bar-track"><i class="warm" style="width:${(ps * 100).toFixed(1)}%"></i></span>
+            <span class="c35-pct">${(ps * 100).toFixed(1)}%</span>
+          </div>
+        </div>
+        <span class="c35-adv ${advCls}">${advTxt}</span>
+      </div>`);
+    }
+
+    const extraTag = isOpd
+      ? `${klMode === 'rkl' ? 'Reverse KL' : 'Forward KL'} · 已更新 ${gdCount} 步`
+      : 'One-Hot 标签（仅保留目标选项）';
+
+    panel.innerHTML = `
+      <div class="c35-panel-head">
+        <strong>${spec.title} · <span style="font-weight:600;color:var(--muted);font-size:0.82rem">${extraTag}</span></strong>
+        <code>${spec.prefix}</code>
+      </div>
+      ${rows.join('')}`;
+
+    stMode.textContent = isOpd ? (spec.isWrongBranch ? 'OPD (在线纠错)' : 'OPD (稠密蒸馏)') : 'Offline SFT';
+    stKl.textContent = totalKl.toFixed(3);
+    stPos.textContent = (maxPos >= 0 ? '+' : '') + maxPos.toFixed(2);
+    stNeg.textContent = maxNeg.toFixed(2);
+    stRisk.textContent = isOpd ? '按学生前缀监督' : (hasErr ? '缺少示范' : '未覆盖错误前缀');
+    cardRisk.classList.toggle('warn', !isOpd);
+
+    if (isOpd && spec.isWrongBranch && selStep === 4) {
+      noteEl.textContent = klMode === 'rkl'
+        ? `OPD + Reverse KL（Mode-Seeking）：第 3 步符号有误时，教师给「等等，符号写反了」 ${(pT[0] * 100).toFixed(0)}% 概率（Â = +${Math.log(pT[0] / pS[0]).toFixed(2)}），而「移项：3x = 7」的优势为 Â = ${Math.log(pT[2] / pS[2]).toFixed(2)}。连续点击「执行 1 步蒸馏更新」，观察纠正符号的候选概率如何变化。`
+        : `OPD + Forward KL（Mode-Covering）：教师为「等等，符号写反了」和「检查：−12+2=−10」分别分配 72% 和 20% 的概率。Forward KL 对学生 Logits 的梯度为 p_S − p_T，有助于提高学生低估的候选概率。若模型容量有限，学生分布可能过于平缓。`;
+    } else if (isOpd && selStep === 1) {
+      noteEl.textContent = '第 1 步中，教师分布有两个峰，分别对应「先展开括号」（56%）与「两边先减 2」（40%）。切换 Reverse KL 与 Forward KL，连续点击「执行 1 步蒸馏更新」，比较两者的收敛过程。';
+    } else if (isOpd && hasErr && selStep === 3) {
+      noteEl.textContent = '第 3 步中，学生采样得到「3x + 10 = 17」。教师对这一候选的初始概率为 3%，低于学生给出的 20%，因此初始 Advantage 为负。点击第 4 步，查看教师如何在已有错误的前缀上提供纠正信号。';
+    } else if (isOpd) {
+      noteEl.textContent = '前缀正确时，OPD 也能提供单个示范标签以外的信息，包括教师对第 2 至第 4 个候选分配的相对概率。';
+    } else {
+      noteEl.textContent = '本例的离线 SFT 使用单个 One-Hot 目标。点击“模拟符号错误”，查看训练数据是否包含这一前缀。';
+    }
+  }
+
+  function render() {
+    const isOpd = mode === 'opd';
+    const spec = currentSpec();
+    btnOff.classList.toggle('is-active', !isOpd);
+    btnOpd.classList.toggle('is-active', isOpd);
+    btnErr.textContent = hasErr ? '恢复正确前缀 (Step 3 ✓)' : '模拟符号错误（第 3 步）';
+    btnErr.classList.toggle('is-active', hasErr);
+    btnRkl.classList.toggle('is-active', klMode === 'rkl');
+    btnFkl.classList.toggle('is-active', klMode === 'fkl');
+    btnRkl.classList.toggle('c35-dim', !isOpd);
+    btnFkl.classList.toggle('c35-dim', !isOpd);
+    const canGd = isOpd && (!spec.isWrongBranch || isOpd);
+    btnGd.classList.toggle('c35-dim', !canGd);
+    btnRst.classList.toggle('c35-dim', !canGd);
+    stepBtns.forEach(b => {
+      b.classList.toggle('is-active', parseInt(b.getAttribute('data-c35-step'), 10) === selStep);
+    });
+    renderTree();
+    renderPanel();
+  }
+
+  btnOff.addEventListener('click', () => { mode = 'offline'; resetLive(); render(); });
+  btnOpd.addEventListener('click', () => { mode = 'opd'; resetLive(); render(); });
+  btnErr.addEventListener('click', () => {
+    hasErr = !hasErr;
+    if (hasErr && selStep < 3) selStep = 4;
+    resetLive();
+    render();
+  });
+  btnRkl.addEventListener('click', () => { klMode = 'rkl'; resetLive(); render(); });
+  btnFkl.addEventListener('click', () => { klMode = 'fkl'; resetLive(); render(); });
+  btnGd.addEventListener('click', () => { if (mode === 'opd') { stepGD(); renderPanel(); } });
+  btnRst.addEventListener('click', () => { resetLive(); renderPanel(); });
+  stepBtns.forEach(b => {
+    b.addEventListener('click', () => {
+      selStep = parseInt(b.getAttribute('data-c35-step'), 10);
+      resetLive();
+      render();
+    });
+  });
+
+  resetLive();
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 09 篇导读 · 推理加速与部署优化 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="9">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 09 篇 · 篇导读（第 40–42 章）</div>
+    <h1>推理加速与部署优化</h1>
+    <p class="essay-sub">同一个模型处理不同请求时，响应时间和资源开销可能相差很大。本篇从请求调度、低比特量化和投机解码三个角度分析在线推理的成本。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>5 min</b></span>
+      <span>本篇共 3 章</span>
+      <span><a href="chapter-40.html">直接去第 40 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">Prefill 和 Decode 的瓶颈有何不同？</h2>
+
+  <p>第 06 章将文本生成分为两个阶段。Prefill 可以并行处理输入中的多个 Token，Decode 则根据上一步的输出逐步生成。第 10 章进一步说明，小批量 Decode 每步都要读取模型权重和历史 KV Cache，显存带宽往往限制了生成速度。</p>
+
+  <p>推理模型可能在回答前生成数千个中间 Token，Agent 可能在一个任务中调用数十次工具。请求长度和到达时间各不相同，因此既要安排多个请求共享 GPU，也要减少每一步读取的数据量和生成所需的串行步骤。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 206" role="img" aria-label="推理优化的三个方向，包括调度与缓存、低比特量化、投机解码与 MTP">
+      <rect x="0" y="0" width="760" height="206" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">在线推理的三类优化</text>
+
+      <rect x="34" y="54" width="212" height="118" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="140" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">调度与缓存 · 第 40 章</text>
+      <text x="140" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">提高资源利用率</text>
+      <text x="140" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">PagedAttention 分页管理</text>
+      <text x="140" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Continuous Batching · PD 分离</text>
+      <text x="140" y="160" text-anchor="middle" font-size="10" fill="#0f6b61">减少碎片与等待</text>
+
+      <text x="260" y="118" text-anchor="middle" font-size="16" font-weight="700" fill="#8b9694">+</text>
+
+      <rect x="274" y="54" width="212" height="118" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="380" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">量化 · 第 41 章</text>
+      <text x="380" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">减少显存读写</text>
+      <text x="380" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">INT8 · INT4 · MXFP4</text>
+      <text x="380" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">AWQ · GPTQ · KVQuant · QAT</text>
+      <text x="380" y="160" text-anchor="middle" font-size="10" fill="#a64624">控制离群值引起的量化误差</text>
+
+      <text x="500" y="118" text-anchor="middle" font-size="16" font-weight="700" fill="#8b9694">+</text>
+
+      <rect x="514" y="54" width="212" height="118" rx="8" fill="#f3f4f4" stroke="#cfd5d5"/>
+      <text x="620" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">投机解码 · 第 42 章</text>
+      <text x="620" y="104" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">并行验证候选序列</text>
+      <text x="620" y="128" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Speculative Decoding</text>
+      <text x="620" y="144" text-anchor="middle" font-size="10.5" fill="#5e6b6c">EAGLE-3 · 串联 MTP</text>
+      <text x="620" y="160" text-anchor="middle" font-size="10" fill="#5e6b6c">草稿模型提议，目标模型验证</text>
+
+      <text x="380" y="191" text-anchor="middle" font-size="10" fill="#6f7c7d">组合使用时，需要同时比较首个 Token 延迟、后续生成速度和单位请求成本</text>
+    </svg>
+    <figcaption>调度影响 GPU 同时处理的请求数量，量化改变读写的数据量，投机解码则尝试减少目标模型的串行调用次数。</figcaption>
+  </figure>
+
+  <h2 id="three">从请求调度到单次生成</h2>
+
+  <p>如果预先按最大序列长度分配缓存，短请求会占用大量闲置空间。如果整批请求必须同时结束，已完成的请求也会占用批次名额。<a href="chapter-40.html">第 40 章</a>介绍 vLLM 和 SGLang 等引擎如何处理这些问题。PagedAttention 按需分配 KV Cache，Continuous Batching 允许在生成过程中替换已结束的请求。Chunked Prefill 将长输入分块，Prefix Caching 复用共同的系统提示和对话前缀。Mooncake 等系统将 Prefill 和 Decode 放在不同的 GPU 资源池中。本章也讨论长任务的 HBM、主机内存与 SSD 分层缓存和断点恢复。</p>
+
+  <p>从 BF16 改为 INT4 或 FP4 后，权重本身所占的位数减至原来的四分之一，但量化误差和实际加速比还取决于数据分布与内核实现。<a href="chapter-41.html">第 41 章</a>从第 21 章提到的离群通道出发，比较 LLM.int8()、GPTQ 和 AWQ，并解释 KVQuant 为什么对 Key 和 Value 采用不同的量化方向。随后分析 gpt-oss 的 MXFP4，以及 Kimi K2 Thinking 和 Gemma 4 如何通过量化感知训练（QAT）适应舍入误差。</p>
+
+  <p>逐 Token 生成需要等待上一步的结果。对带宽受限的小批量请求，GPU 可能还有处理多个候选位置的计算余量。<a href="chapter-42.html">第 42 章</a>介绍投机解码（Speculative Decoding）。草稿模型先提出一段候选序列，目标模型再用一次前向计算并行验证。按接受规则保留候选，并在拒绝时从修正分布重新采样，可以维持目标模型原有的采样分布。第 14 章为预训练引入的 MTP 模块也可以用于生成草稿。</p>
+
+  <h2 id="end">从服务指标到模型选择</h2>
+
+  <p>第 42 章末尾的 SLA 核算表将并发量、显存需求、首个 Token 延迟（TTFT）和后续每个 Token 的生成时间（TPOT）放在一起，便于估算部署资源。架构设计也会影响这些指标。<a href="part-10.html">第 10 篇</a>将比较三种代表性模型，并介绍如何利用评测设置和消融实验判断一项改动的实际收益。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">40</span><a href="chapter-40.html">推理引擎与缓存调度：PagedAttention、Prefix Caching 与 PD 分离</a></li>
+      <li><span class="ei-num">41</span><a href="chapter-41.html">推理量化中的 INT8、INT4、FP4 与 QAT</a></li>
+      <li><span class="ei-num">42</span><a href="chapter-42.html">Speculative Decoding 与多 Token 预测（MTP）</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-40.html">开始阅读第 40 章 →</a>
+    <a class="cta-secondary" href="chapter-39.html">← 回看第 39 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

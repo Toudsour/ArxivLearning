@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 41 章　推理量化中的 INT8、INT4、FP4 与 QAT · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c41-btn-grp { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; }
+  .c41-legend { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.78rem; color: var(--muted); margin: 0.4rem 0 0.2rem; }
+  .c41-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .c41-sw { width: 14px; height: 3px; display: inline-block; border-radius: 2px; }
+</style>
+</head>
+<body data-chapter="41">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 09 篇 · 第 41 章</div>
+    <h1>推理量化中的 INT8、INT4、FP4 与 QAT</h1>
+    <p class="lead-q"><strong>核心问题：</strong>把权重从 16 位量化到 4 位时，能节省多少显存？哪些因素决定精度损失？</p>
+    <p class="ch-intro">小批量 Decode 的速度经常受显存带宽限制。若将 BF16 权重改为 INT4 或 FP4，每个权重的存储量就从 2 字节降至 0.5 字节。实际显存和速度还取决于缩放因子、保留高精度的模块及反量化开销。本章用具体数值比较这些成本和量化误差。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 21、28、40 章</b></span>
+      <span>代表模型：<b>GLM-130B · gpt-oss · Kimi K2 Thinking · Gemma 4</b></span>
+      <span><a href="#c41-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">41.1</span>量化基础、PTQ 与 QAT</h2>
+  <p>量化把高精度数值映射到有限个可表示的值。b 位编码最多提供 2ᵇ 种不同取值。许多预训练权重集中在零附近，但少数大幅值的元素也会影响量化范围。选择刻度和分组方式时，需要兼顾两类数值的精度。</p>
+
+  <p>对于 <var>b</var>-bit 均匀整数量化，最常用的两种格式是<strong>非对称量化（Asymmetric / Affine）</strong>与<strong>对称量化（Symmetric）</strong>。前者同时引入缩放因子 <var>s</var>（Scale）与整数零点 <var>z</var>（Zero-point），把区间 <code>[x<sub>min</sub>, x<sub>max</sub>]</code> 严丝合缝地映射到 <code>[0, 2<sup>b</sup> − 1]</code>；后者强制 <code>z = 0</code>，用 <code>[−(2<sup>b−1</sup> − 1), 2<sup>b−1</sup> − 1]</code>（如 INT4 的 <code>[−7, 7]</code>）对称覆盖 <code>[−max|x|, max|x|]</code>，少一次零点加减，矩阵乘展开更简洁：</p>
+  <div class="eq">
+    <strong>非对称：</strong>
+    <var>s</var> = <span class="frac"><span><var>x</var><sub>max</sub> − <var>x</var><sub>min</sub></span><span>2<sup><var>b</var></sup> − 1</span></span>，
+    <var>z</var> = round(<span class="frac"><span>−<var>x</var><sub>min</sub></span><span><var>s</var></span></span>)，
+    <var>q</var> = clip(round(<var>x</var>/<var>s</var>) + <var>z</var>, 0, 2<sup><var>b</var></sup>−1)，
+    <var>x̂</var> = (<var>q</var> − <var>z</var>) · <var>s</var>
+    <span class="eq-note">对称量化：s = max|x| / (2<sup>b−1</sup> − 1)，q = clip(round(x/s), −2<sup>b−1</sup>+1, 2<sup>b−1</sup>−1)，x̂ = q · s。</span>
+  </div>
+
+  <p>亲手算一组 4 元素向量 <code>x = [−0.82, 0.14, 0.49, 1.35]</code> 的 INT4（<code>b = 4</code>）量化误差：</p>
+  <ul>
+    <li><strong>非对称 <code>[0, 15]</code></strong>：<code>s = (1.35 − (−0.82)) / 15 = 0.1447</code>，<code>z = round(0.82 / 0.1447) = 6</code>。量化码 <code>q = [0, 7, 9, 15]</code>，反量化 <code>x̂ = [−0.868, 0.145, 0.434, 1.302]</code>。均方误差 <code>MSE = 0.00194</code>，信噪比 <code>SQNR = 10 log<sub>10</sub>(∑x² / ∑(x−x̂)²) = 25.50 dB</code>。</li>
+    <li><strong>对称 <code>[−7, 7]</code></strong>：<code>s = 1.35 / 7 = 0.1929</code>，<code>z = 0</code>。量化码 <code>q = [−4, 1, 3, 7]</code>，反量化 <code>x̂ = [−0.771, 0.193, 0.579, 1.350]</code>。因为负半轴 <code>[−7, −5]</code> 三个码字未被使用，<code>MSE = 0.00325</code>，<code>SQNR = 23.26 dB</code>，比非对称多出约 67% 误差。</li>
+  </ul>
+
+  <p>若矩阵中出现 +3.5 这样的离群值，整张量共享的步长可能增大，使其他权重的舍入误差增加。<strong>分组量化（Group-wise Quantization）</strong>让每 G 个连续元素共享一组 (s, z)，使离群值主要影响所在组。元数据也占用显存，平均位数为 b<sub>eff</sub> = b + b<sub>meta</sub>/G。对称 INT4 配 FP16 Scale 时，G = 128 对应 4.125 bits/param，G = 32 则为 4.5 bits/param。</p>
+
+  <p><strong>Weight-Only</strong>方案（如 W4A16）以 4 位格式保存权重，读取后反量化为 BF16 或 FP16 再参与计算，适合带宽受限的小批量 Decode。<strong>Weight-Activation</strong>方案（如 W8A8、W4A4）同时量化权重和激活，可以利用硬件支持的低精度矩阵运算，加速 Prefill 和大批量 Decode。但激活分布会随输入变化，需要单独评估量化误差。</p>
+
+  <p>按量化发生的时机，则分为两条路线：<strong>Post-Training Quantization (PTQ)</strong> 在模型训练完成后，仅用几十到几百条校准样本直接求解缩放与舍入，成本极低（几分钟到几小时）；<strong>Quantization-Aware Training (QAT)</strong> 则在训练或 Post-Training 阶段就在前向路径插入“伪量化”（<code>dequant(quant(w))</code>），让模型自己调整权重去适应舍入误差。由于 <code>round(·)</code> 的导数几乎处处为 0，反向传播借助 <strong>Straight-Through Estimator (STE)</strong> 近似令 <code>∂round(x)/∂x ≈ 1</code>（仅在裁切区间内透传梯度），并持续维护一份高精度的 Master Weight 用于优化器更新。</p>
+
+  <section class="widget" id="c41-demo1">
+    <div class="widget-kicker">交互演示 · 41.1</div>
+    <h3>权重分布与量化误差</h3>
+    <p class="widget-desc">对比 40 个连续权重在量化前后的数值。开启离群值，先选择 Per-Tensor，再切换到分组量化（G = 32）或 Asymmetric，观察重构误差、信噪比和 70B 模型的权重占用。</p>
+
+    <div class="widget-controls">
+      <div class="c41-btn-grp">
+        <button type="button" class="btn-w" data-bits="16">16-bit</button>
+        <button type="button" class="btn-w" data-bits="8">8-bit</button>
+        <button type="button" class="btn-w is-active" data-bits="4">4-bit</button>
+        <button type="button" class="btn-w" data-bits="2">2-bit</button>
+      </div>
+      <div class="c41-btn-grp">
+        <button type="button" class="btn-w is-active" id="c41-sym">Symmetric</button>
+        <button type="button" class="btn-w" id="c41-asym">Asymmetric</button>
+      </div>
+      <label>组大小
+        <select id="c41-group">
+          <option value="tensor">Per-Tensor（整组 40 点）</option>
+          <option value="128" selected>G=128（示意每组 10 点）</option>
+          <option value="32">G=32（示意每组 4 点）</option>
+        </select>
+      </label>
+      <button type="button" class="btn-w" id="c41-outlier">含离群值通道：关</button>
+    </div>
+
+    <div class="c41-legend">
+      <span><i class="c41-sw" style="background:#162425;opacity:0.45"></i>原始高精度权重 <var>x</var></span>
+      <span><i class="c41-sw" style="background:#0f6b61;height:4px"></i>量化后台阶 <var>x̂</var></span>
+      <span><i class="c41-sw" style="background:#a64624;height:8px;width:3px"></i>舍入残差 <var>x − x̂</var></span>
+    </div>
+    <div class="widget-stage" id="c41-stage"></div>
+    <div class="widget-stats" id="c41-stats"></div>
+    <p class="widget-note" id="c41-note"></p>
+  </section>
+
+  <h2 id="s2"><span class="sec-tag">41.2</span>离群通道与权重量化：LLM.int8()、GPTQ 与 AWQ</h2>
+  <p>Dettmers 等人（2022）在 LLM.int8() 的研究中发现，当模型扩展到约 6.7B 参数时，部分固定特征通道上的激活值可能比其他通道大 10–100 倍。这些通道约占 0.1%，直接量化或裁剪可能显著提高 Perplexity。LLM.int8() 将超过阈值的列单独用 FP16 计算，其余部分用 INT8，再将结果相加。混合精度有助于减小误差，但运行时的拆分和合并也可能使耗时超过纯 FP16。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GLM/2022-10-05.%20GLM-130B/source/figures/quantization-scaling-law.png" alt="GLM-130B 与 BLOOM-176B 的权重分布及 INT4 量化缩放曲线对比" loading="lazy">
+    <figcaption><strong>图 41.1　权重分布与 INT4 量化结果（GLM-130B）。</strong>左图展示第 0、1 层 Attn-dense 和 w2 的权重直方图。GLM-130B 的分布较集中，BLOOM-176B 的尾部延伸到 ±1–2。右图中，GLM-130B 在 LAMBADA 上的 INT4 与 16 位结果接近，BLOOM-176B 的两种精度则有明显差距。</figcaption>
+  </figure>
+
+  <p>如果希望以统一的 4 位格式存储权重，可以比较两种训练后量化方法。</p>
+  <p><strong>GPTQ</strong>（Frantar et al., 2022）把逐层量化写成带数据加权的最小二乘重建问题：<code>min<sub>Ŵ</sub> ‖WX − ŴX‖<sub>F</sub><sup>2</sup></code>（而非单纯逼近 <code>W</code> 本身）。基于二阶泰勒展开与海森矩阵 <code>H = 2XX<sup>⊤</sup> + λI</code>，每当它把第 <var>q</var> 列权重四舍五入产生误差 <code>δ = w<sub>q</sub> − quant(w<sub>q</sub>)</code> 时，就立刻沿着 <code>H<sup>−1</sup></code> 的方向微调<strong>同一行尚未量化的剩余权重</strong>去抵消输出误差（并借助 Cholesky 分解与懒惰批更新把 175B 模型的量化时间压到约 4 GPU 小时）。</p>
+
+  <p><strong>AWQ（Activation-aware Weight Quantization，Lin et al., 2023）</strong>根据输入激活的幅度评估权重通道对输出的影响。论文实验中，优先保护激活幅度较大的约 1% 通道，就能减小相当一部分 4 位量化误差。为避免推理时拆分不同精度的矩阵，AWQ 利用了矩阵乘法的等价缩放。</p>
+  <div class="eq">
+    <var>Y</var> = <var>W</var><var>X</var> = (<span class="hl-a"><var>W</var> · diag(<var>s</var>)</span>) · (<span class="hl-w">diag(<var>s</var>)<sup>−1</sup> · <var>X</var></span>)
+    <span class="eq-note">其中 s<sub>j</sub> = (mean|X<sub>j</sub>|)<sup>α</sup>，α ∈ [0, 1] 在少量校准数据上网格搜索得到。</span>
+  </div>
+  <p>设第 j 个通道的激活较大。将对应权重列 W<sub>:,j</sub> 乘以 sⱼ &gt; 1 后再量化，若分组步长 Δ 基本不变，恢复尺度后的舍入误差上界约为 Δ/(2sⱼ)。输入侧的 diag(s)⁻¹ 可以预先合并到上一层 RMSNorm 的系数 γ 或线性投影权重中。AWQ 用校准数据选择缩放因子，无需像 GPTQ 那样逐列补偿误差。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def fake_quant_sym_ste(w: torch.Tensor, bits: int = 4, group_size: int = 128):
+    """分组对称伪量化（QAT 前向模拟舍入，反向用 STE 透传梯度）"""
+    qmax = (1 &lt;&lt; (bits - 1)) - 1
+    orig_shape = w.shape
+    wg = w.view(-1, group_size)
+    scale = wg.abs().amax(dim=-1, keepdim=True).clamp(min=1e-6) / qmax
+    q = torch.clamp(torch.round(wg / scale), -qmax, qmax)
+    w_hat = (q * scale).view(orig_shape)
+    return w + (w_hat - w).detach()  # 前向等于 w_hat，反向 d(out)/dw = 1
+
+def awq_search_scale(W: torch.Tensor, X: torch.Tensor, group_size: int = 128):
+    """AWQ：搜索最优 α ∈ [0,1]，使等价缩放后的量化输出误差最小"""
+    # W: [C_out, C_in], X: [C_in, N_tok]
+    ref_out = W @ X
+    act_scale = X.abs().mean(dim=-1).clamp(min=1e-5)
+    best_err, best_s = float('inf'), None
+    for i in range(21):
+        alpha = i / 20.0
+        s = act_scale.pow(alpha)
+        s = s / (s.max() * s.min()).sqrt()  # 归一防溢出
+        W_q = fake_quant_sym_ste(W * s.unsqueeze(0), bits=4, group_size=group_size)
+        err = (ref_out - W_q @ (X / s.unsqueeze(1))).pow(2).mean().item()
+        if err &lt; best_err:
+            best_err, best_s = err, s
+    return best_s</pre>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">41.3</span>KV Cache 量化</h2>
+  <p>将 70B 模型的权重从 140 GB 降到约 36 GB 后，KV Cache 在总显存中的占比随之提高。当上下文达到 16K–128K、并发为 32–64 条请求时，缓存占用和每步读取量都可能超过权重。因此还需要评估 FP8 或 INT4 的 KV Cache，例如 KIVI 和 KVQuant。第 42 章末尾的 SLA 核算表提供了具体示例。</p>
+
+  <p>KVQuant（Hooper et al., 2024）和 KIVI 观察到，Key 和 Value 的离群值分布有差异。Key 的大幅值常集中在少数固定通道上。若同一 Token 的所有通道共用一个缩放因子，其他通道的精度就可能降低。<strong>Per-Channel Key</strong>为各通道分别确定尺度。KVQuant 还在 RoPE 之前量化 Key，因为旋转会随位置混合不同通道。读取时先反量化，再应用 RoPE。</p>
+  <p>Value 的尺度可能随 Token 变化，固定通道上的离群现象相对少，因此可以采用<strong>Per-Token Value</strong>，在生成新 Token 时计算当前行的缩放因子并追加缓存。按通道量化 Key 时，则可为最近 32 或 128 个 Token 保留未量化的缓冲区，凑齐一组后再写入量化块。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 900 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="AWQ 等价通道缩放与 KVQuant Per-Channel Key vs Per-Token Value 示意图">
+      <rect x="0" y="0" width="900" height="280" rx="8" fill="#ffffff" stroke="#dde1dc"/>
+      <!-- Left: AWQ -->
+      <rect x="14" y="14" width="444" height="252" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="28" y="36" font-size="12.5" font-weight="700" fill="#162425">(a) AWQ 激活感知等价缩放</text>
+      <text x="28" y="52" font-size="10.2" fill="#526365">放大离群通道对应权重列，缩小相对舍入误差</text>
+
+      <!-- Before -->
+      <text x="30" y="78" font-size="10" font-weight="700" fill="#526365">缩放前：W × X</text>
+      <rect x="30" y="86" width="76" height="62" rx="3" fill="#ffffff" stroke="#162425"/>
+      <rect x="60" y="86" width="16" height="62" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+      <text x="68" y="121" text-anchor="middle" font-size="8.5" font-weight="700" fill="#a64624">关键列</text>
+      <text x="45" y="121" text-anchor="middle" font-size="9" fill="#526365">W</text>
+      <text x="116" y="121" font-size="13" font-weight="700" fill="#162425">×</text>
+      <rect x="130" y="86" width="60" height="62" rx="3" fill="#ffffff" stroke="#162425"/>
+      <rect x="130" y="110" width="60" height="16" fill="#a64624"/>
+      <text x="160" y="121" text-anchor="middle" font-size="8.2" font-weight="700" fill="#ffffff">离群激活 ×20</text>
+      <text x="160" y="102" text-anchor="middle" font-size="9" fill="#526365">X</text>
+
+      <!-- Arrow -->
+      <line x1="202" y1="117" x2="232" y2="117" stroke="#0f6b61" stroke-width="2.2"/>
+      <polygon points="230,112 238,117 230,122" fill="#0f6b61"/>
+      <text x="219" y="108" text-anchor="middle" font-size="9" font-weight="700" fill="#0f6b61">s &gt; 1</text>
+
+      <!-- After -->
+      <text x="248" y="78" font-size="10" font-weight="700" fill="#0f6b61">缩放后：(W·s) × (s⁻¹·X)</text>
+      <rect x="248" y="86" width="76" height="62" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.3"/>
+      <rect x="278" y="86" width="16" height="62" fill="#0f6b61"/>
+      <text x="286" y="115" text-anchor="middle" font-size="8" font-weight="700" fill="#ffffff">×s</text>
+      <text x="286" y="127" text-anchor="middle" font-size="7.5" fill="#eaf2ee">放大</text>
+      <text x="334" y="121" font-size="13" font-weight="700" fill="#162425">×</text>
+      <rect x="348" y="86" width="60" height="62" rx="3" fill="#ffffff" stroke="#0f6b61" stroke-width="1.3"/>
+      <rect x="348" y="110" width="60" height="16" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="378" y="121" text-anchor="middle" font-size="8" font-weight="700" fill="#0f6b61">平滑 ÷s</text>
+
+      <!-- Note boxes -->
+      <rect x="28" y="166" width="416" height="84" rx="5" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="42" y="186" font-size="10.2" font-weight="700" fill="#0f6b61">1. 相对误差缩小：</text>
+      <text x="148" y="186" font-size="10" fill="#2b3c3e">同组步长 Δ 下，关键列误差由 Δ/2 降至 Δ/(2s)</text>
+      <text x="42" y="208" font-size="10.2" font-weight="700" fill="#0f6b61">2. 零推理开销：</text>
+      <text x="148" y="208" font-size="10" fill="#2b3c3e">s⁻¹ 直接离线并入前一层 RMSNorm 权重 γ</text>
+      <text x="42" y="230" font-size="10.2" font-weight="700" fill="#a64624">3. 保持纯 INT4：</text>
+      <text x="148" y="230" font-size="10" fill="#2b3c3e">无需 LLM.int8() 的慢速混合精度动态拆列</text>
+
+      <!-- Right: KVQuant -->
+      <rect x="472" y="14" width="414" height="252" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="486" y="36" font-size="12.5" font-weight="700" fill="#162425">(b) KVQuant：Key 与 Value 的分组方向</text>
+      <text x="486" y="52" font-size="10.2" fill="#526365">行 = Token 序列，列 = 特征通道</text>
+
+      <!-- Key matrix -->
+      <text x="568" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">Key：Per-Channel（按列）</text>
+      <g transform="translate(500,86)">
+        <rect x="0" y="0" width="22" height="104" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="26" y="0" width="22" height="104" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="52" y="0" width="22" height="104" fill="#a64624" stroke="#823418" stroke-width="1.3"/>
+        <rect x="78" y="0" width="22" height="104" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="104" y="0" width="22" height="104" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+        <text x="63" y="50" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">离群</text>
+        <text x="63" y="62" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">通道</text>
+        <text x="11" y="118" text-anchor="middle" font-size="8.5" fill="#526365">s₁</text>
+        <text x="37" y="118" text-anchor="middle" font-size="8.5" fill="#526365">s₂</text>
+        <text x="63" y="118" text-anchor="middle" font-size="8.5" font-weight="700" fill="#a64624">s₃大</text>
+        <text x="89" y="118" text-anchor="middle" font-size="8.5" fill="#526365">s₄</text>
+        <text x="115" y="118" text-anchor="middle" font-size="8.5" fill="#a64624">s₅</text>
+      </g>
+      <text x="568" y="226" text-anchor="middle" font-size="9.5" fill="#2b3c3e">建议 Pre-RoPE 量化</text>
+      <text x="568" y="241" text-anchor="middle" font-size="9" fill="#526365">防止 RoPE 旋转涂抹离群列</text>
+
+      <!-- Value matrix -->
+      <text x="774" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">Value：Per-Token（按行）</text>
+      <g transform="translate(702,86)">
+        <rect x="0" y="0" width="124" height="17" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="0" y="21" width="124" height="17" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="0" y="42" width="124" height="17" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="0" y="63" width="124" height="17" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+        <rect x="0" y="84" width="124" height="17" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+        <text x="131" y="12" font-size="8.5" fill="#526365">s₁</text>
+        <text x="131" y="33" font-size="8.5" fill="#526365">s₂</text>
+        <text x="131" y="54" font-size="8.5" fill="#526365">s₃</text>
+        <text x="131" y="75" font-size="8.5" fill="#526365">s₄</text>
+        <text x="131" y="96" font-size="8.5" fill="#526365">s₅</text>
+      </g>
+      <text x="774" y="226" text-anchor="middle" font-size="9.5" fill="#2b3c3e">通道分布较均匀</text>
+      <text x="774" y="241" text-anchor="middle" font-size="9" fill="#526365">新 Token 可直接流式量化落盘</text>
+    </svg>
+    <figcaption><strong>图 41.2　权重量化与 KV Cache 量化的核心技巧。</strong>(a) AWQ 对激活离群通道做等价缩放，无需混合精度即可保护关键 1% 权重；(b) KVQuant 针对 Key 的固定列离群采用 Per-Channel（Pre-RoPE）量化，针对 Value 的行内均匀性采用 Per-Token 流式量化。</figcaption>
+  </figure>
+
+  <h2 id="s4"><span class="sec-tag">41.4</span>MXFP4 与 INT4 量化感知训练</h2>
+  <p>部分模型在后训练阶段就引入量化，或随权重一起发布特定硬件可用的量化版本。下面比较三个案例。</p>
+
+  <p><strong>1. gpt-oss 的 MXFP4。</strong>gpt-oss-120b 和 gpt-oss-20b 使用 OCP 的 MXFP4 表示 MoE 投影权重。E2M1 含 1 位符号、2 位指数和 1 位尾数，每 32 个元素共享一个 8 位 E8M0 缩放因子，因此平均为 4 + 8/32 = 4.25 bits/param。Attention 和输入、输出嵌入等保留较高精度。gpt-oss-120b 有 116.83B 总参数、5.13B 激活参数，其中 MLP 占 114.71B。权重占用约 (114.71B × 4.25/8 + 2.12B × 2) B ≈ 60.7 GiB，与报告的 60.8 GiB 接近。gpt-oss-20b（20.91B 总参数、3.61B 激活，MLP 为 19.12B）约占 12.8 GiB。部署时还需计入缓存和运行时开销。</p>
+
+  <p><strong>2. Kimi K2 Thinking 的 INT4 QAT。</strong>长推理序列中，某个位置的 Logits 偏差可能改变后续的采样路径。该模型在后训练阶段对 MoE 模块执行 INT4 Weight-Only QAT，让权重在训练时就适应舍入误差。团队在 INT4 推理配置下报告了各项基准成绩和约 2 倍的生成加速。</p>
+
+  <p><strong>3. Gemma 4 的多格式 QAT。</strong>移动端采用逐通道混合 INT2/INT4 权重与 INT8 激活，桌面引擎（如 llama.cpp）可以采用分块 Q4_0。为控制 FP16 溢出风险，各 Block 还使用标量缩放。150M 图像编码器经过 W8A8 QAT 后，前向内存占用从 400 MB 降至 200 MB，包含端侧编译开销。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>方法 / 模型</th>
+          <th>精度格式</th>
+          <th>时机</th>
+          <th>核心机制</th>
+          <th>关键收益 / 注意点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>LLM.int8()</strong> (2022)</td>
+          <td><code>W8A8</code> + FP16</td>
+          <td>PTQ</td>
+          <td>动态拆出 ~0.1% 离群通道用 FP16</td>
+          <td>显存减半、精度稳，但拆列开销拖慢速度</td>
+        </tr>
+        <tr>
+          <td><strong>GPTQ</strong> (2022)</td>
+          <td><code>W4A16</code> / <code>W3</code></td>
+          <td>PTQ</td>
+          <td>基于 H<sup>−1</sup> 逐列更新剩余权重补偿</td>
+          <td>无需改动激活路径；需防过拟合校准集</td>
+        </tr>
+        <tr>
+          <td><strong>AWQ</strong> (2023)</td>
+          <td><code>W4A16</code></td>
+          <td>PTQ</td>
+          <td>按激活幅值做等价缩放 <code>(W·s)(s⁻¹·X)</code></td>
+          <td>可将 s⁻¹ 合并到前一层 Norm</td>
+        </tr>
+        <tr>
+          <td><strong>KVQuant</strong> (2024)</td>
+          <td>KV <code>4/3-bit</code></td>
+          <td>PTQ</td>
+          <td>Pre-RoPE Per-Channel Key + Per-Token Value</td>
+          <td>专治长上下文 KV 显存与带宽瓶颈</td>
+        </tr>
+        <tr>
+          <td><strong>gpt-oss</strong> (2025)</td>
+          <td>MoE <code>MXFP4</code></td>
+          <td>后训练量化</td>
+          <td><code>E2M1</code> + 块 32 共享 <code>E8M0</code>（<code>4.25 b/p</code>）</td>
+          <td>120b 仅 <code>60.8 GiB</code>（单 80GB 卡）；20b <code>12.8 GiB</code></td>
+        </tr>
+        <tr>
+          <td><strong>Kimi K2 Thinking</strong> (2025)</td>
+          <td>MoE <code>INT4</code></td>
+          <td>Post-Train QAT</td>
+          <td>后训练阶段对 MoE 施加 INT4 伪量化</td>
+          <td>消除超长 CoT 误差累积，原生提速约 <code>2×</code></td>
+        </tr>
+        <tr>
+          <td><strong>Gemma 4</strong> (2026)</td>
+          <td><code>Q4_0</code> / INT2-4+A8</td>
+          <td>QAT</td>
+          <td>分块 <code>Q4_0</code> 与端侧混合位宽；编码器 <code>W8A8</code></td>
+          <td>同步覆盖云端/端侧；图像编码器 400→200 MB</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">部署前检查反量化成本与各层敏感性</div>
+    <p>先按模块测量误差和显存占比。Embedding、LM Head、Router 和部分 Attention 投影可以保留 BF16 或 FP16，特别是在这些模块占比较小的 MoE 中。再区分服务负载。W4A16 在带宽受限的小批量 Decode 中可能明显加速。Prefill 或大批量 Decode 时，反量化指令却可能抵消访存收益。可根据硬件能力对照测试原生 FP8 或 FP4 矩阵乘法，例如 Hopper 上的 W8A8 和 Blackwell 上的 MXFP4。</p>
+  </div>
+
+  <p>从 16 位到 4 位，权重本身的存储量降至原来的四分之一。但在逐 Token 解码时，下一步仍要等待上一步生成结果。如果瓶颈在权重读取，能否利用同一次前向传播验证多个候选 Token？下一章介绍 Speculative Decoding 与 MTP。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li>均匀量化通过 Scale <var>s</var> 与（可选的）Zero-point <var>z</var> 将实数压入 2<sup><var>b</var></sup> 个台阶；分组量化把离群值隔离在局部小组内，仅付出 <code>b<sub>meta</sub> / G</code> 的微小元数据开销。</li>
+      <li>PTQ 靠校准集事后压缩（快但易受误差累积影响），QAT 借 STE 在前向插入伪量化让权重主动适应舍入误差。</li>
+      <li>大模型存在极少数固定离群通道：GPTQ 用二阶海森逆矩阵逐列补偿；AWQ 通过等价缩放 <code>(W·s)(s⁻¹·X)</code> 保护激活最大的前 1% 通道，并把 <code>s⁻¹</code> 离线融合进前层 Norm。</li>
+      <li>KV Cache 量化需区分方向：<strong>Key</strong> 应做 Pre-RoPE <strong>Per-Channel</strong> 量化以隔离固定离群列，<strong>Value</strong> 适合 <strong>Per-Token</strong> 流式量化。</li>
+      <li>前沿 4-bit 实践（gpt-oss 原生 MXFP4、Kimi K2 Thinking 后训练 INT4 QAT、Gemma 4 多格式 QAT）均将 MoE/主干权重量化前置到官方训练管线，同时保留 Attention 与 Embedding/Unembedding 高精度。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 MXFP4（E2M1 + 每 32 个元素共享 1 个 8-bit E8M0 Scale）的有效比特数是 4.25，而它对 70B 权重占多少 GB？</summary>
+      <div class="q-ans">每 32 个参数消耗 <code>32 × 4 = 128</code> bit 数据加上 <code>8</code> bit 共享缩放因子，合计 <code>136 bit</code>，平均每参数 <code>136 / 32 = 4.25 bits/param</code>。对 70B 全量权重（十进制 GB = 10<sup>9</sup> B），约占 <code>70 × 4.25 / 8 ≈ 37.2 GB</code>（约 34.6 GiB）；若像 gpt-oss 一样保留少数 Embedding/Attention 为 BF16，会再多出约 2–3 GB。</div>
+    </details>
+    <details>
+      <summary>2. 在 AWQ 中，为什么不能把关键通道的缩放因子 s<sub>j</sub> 设得非常大（比如 1000）？</summary>
+      <div class="q-ans">同组权重共用量化步长。如果把某一列放大 1,000 倍，它可能成为组内最大值并显著增大步长，使其他列的舍入误差增加。AWQ 在 α ∈ [0, 1] 内搜索缩放系数，需要兼顾关键通道和同组其他通道的输出误差。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 Kimi K2 Thinking 强调在 Post-Training 阶段使用 INT4 QAT，而不是像普通聊天模型那样直接用 AWQ/GPTQ 做 PTQ？</summary>
+      <div class="q-ans">长推理序列中，早期某个符号的变化可能影响后续步骤。常见 PTQ 方法侧重校准样本中的局部重构误差。后训练 QAT 在前向传播时模拟 INT4 舍入，再用端到端损失调整权重，因而能直接考虑这种误差对目标任务的影响。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GLM/2022-10-05.%20GLM-130B/README.md" target="_blank" rel="noopener">GLM-130B (2022)</a>
+      <a href="../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md" target="_blank" rel="noopener">gpt-oss-120b / 20b (2025)</a>
+      <a href="../LLM/Kimi/2025-11-06.%20Kimi%20K2%20Thinking/page.html" target="_blank" rel="noopener">Kimi K2 Thinking (2025)</a>
+      <a href="../LLM/Gemma/2026-07-02.%20Gemma%204/README.md" target="_blank" rel="noopener">Gemma 4 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2208.07339" target="_blank" rel="noopener">LLM.int8() (2022)</a>
+      <a href="https://arxiv.org/abs/2210.17323" target="_blank" rel="noopener">GPTQ (2022)</a>
+      <a href="https://arxiv.org/abs/2306.00978" target="_blank" rel="noopener">AWQ (2023)</a>
+      <a href="https://arxiv.org/abs/2401.18079" target="_blank" rel="noopener">KVQuant (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { clamp } = window.BookUI;
+
+  // Deterministic 40 smooth-ish slightly skewed weight samples (realistic channel profile)
+  const BASE = [
+    -0.22, -0.08, 0.19, 0.44, 0.62, 0.51, 0.18, -0.15, -0.38, -0.49,
+    -0.31, 0.04, 0.36, 0.71, 0.88, 0.65, 0.27, -0.11, -0.34, -0.26,
+    0.09, 0.42, 0.76, 0.92, 0.58, 0.21, -0.09, -0.28, -0.19, 0.16,
+    0.53, 0.81, 0.67, 0.33, -0.05, -0.32, -0.45, -0.21, 0.12, 0.39
+  ];
+  const OUTLIER_IDX = { 12: 3.15, 28: -2.75 };
+
+  const bitBtns = [...document.querySelectorAll('#c41-demo1 [data-bits]')];
+  const symBtn = document.getElementById('c41-sym');
+  const asymBtn = document.getElementById('c41-asym');
+  const grpSel = document.getElementById('c41-group');
+  const outBtn = document.getElementById('c41-outlier');
+  const stage = document.getElementById('c41-stage');
+  const stats = document.getElementById('c41-stats');
+  const note = document.getElementById('c41-note');
+
+  let bits = 4;
+  let sym = true;
+  let hasOutlier = false;
+
+  function quantizeGroup(arr, b, isSym) {
+    if (b === 16) {
+      // Simulate tiny FP16 rounding precision (~2^-11)
+      return { qhat: arr.map(v => Math.round(v * 2048) / 2048), s: 0, z: 0 };
+    }
+    if (isSym) {
+      const qmax = Math.max(1, (1 << (b - 1)) - 1);
+      const amax = Math.max(1e-6, ...arr.map(Math.abs));
+      const s = amax / qmax;
+      const qhat = arr.map(v => clamp(Math.round(v / s), -qmax, qmax) * s);
+      return { qhat, s, z: 0 };
+    } else {
+      const qmax = (1 << b) - 1;
+      const xmin = Math.min(...arr);
+      const xmax = Math.max(...arr);
+      const s = Math.max(1e-6, (xmax - xmin) / qmax);
+      const z = Math.round(-xmin / s);
+      const qhat = arr.map(v => (clamp(Math.round(v / s) + z, 0, qmax) - z) * s);
+      return { qhat, s, z };
+    }
+  }
+
+  function render() {
+    bitBtns.forEach(btn => btn.classList.toggle('is-active', Number(btn.dataset.bits) === bits));
+    symBtn.classList.toggle('is-active', sym);
+    asymBtn.classList.toggle('is-active', !sym);
+    outBtn.classList.toggle('is-warm', hasOutlier);
+    outBtn.textContent = '含离群值通道：' + (hasOutlier ? '开' : '关');
+
+    const xs = BASE.map((v, i) => (hasOutlier && OUTLIER_IDX[i] !== undefined) ? OUTLIER_IDX[i] : v);
+    const gKey = grpSel.value;
+    const gDemo = gKey === 'tensor' ? 40 : (gKey === '128' ? 10 : 4);
+    const gReal = gKey === 'tensor' ? 4096 : Number(gKey);
+
+    const xhat = [];
+    const scales = [];
+    const zeros = [];
+    for (let i = 0; i < xs.length; i += gDemo) {
+      const res = quantizeGroup(xs.slice(i, i + gDemo), bits, sym);
+      xhat.push(...res.qhat);
+      scales.push(res.s);
+      zeros.push(res.z);
+    }
+
+    let mse = 0, sig = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const d = xs[i] - xhat[i];
+      mse += d * d;
+      sig += xs[i] * xs[i];
+    }
+    mse /= xs.length;
+    sig /= xs.length;
+    const sqnr = mse < 1e-12 ? 99.0 : 10 * Math.log10(sig / mse);
+
+    // Effective bits/param (FP16 scale + optional INT-b zero_point for asym)
+    let effBits = 16;
+    if (bits < 16) {
+      const metaBits = sym ? 16 : (16 + bits);
+      effBits = gKey === 'tensor' ? bits : (bits + metaBits / gReal);
+    }
+    const gb70 = (70 * effBits / 8);
+
+    // SVG rendering
+    const W = 760, H = 260;
+    const padL = 46, padR = 16, padT = 18, padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const yLim = hasOutlier ? 3.5 : 1.25;
+    const xPos = i => padL + (i + 0.5) * (plotW / xs.length);
+    const yPos = v => padT + (1 - (v + yLim) / (2 * yLim)) * plotH;
+    const stepW = plotW / xs.length;
+
+    let svg = `<rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="#faf9f6" stroke="#dde1dc"/>`;
+    // Horizontal grid
+    const ticks = hasOutlier ? [-3, -1.5, 0, 1.5, 3] : [-1, -0.5, 0, 0.5, 1];
+    ticks.forEach(tv => {
+      const y = yPos(tv);
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${tv === 0 ? '#9aa8a9' : '#e6e9e5'}" stroke-width="${tv === 0 ? 1.2 : 1}"/>`;
+      svg += `<text x="${padL - 6}" y="${y + 3.5}" text-anchor="end" font-size="10" fill="#526365">${tv.toFixed(tv % 1 === 0 ? 0 : 1)}</text>`;
+    });
+    // Group boundaries
+    if (gDemo < 40) {
+      for (let i = gDemo; i < xs.length; i += gDemo) {
+        const gx = padL + i * stepW;
+        svg += `<line x1="${gx}" y1="${padT}" x2="${gx}" y2="${padT + plotH}" stroke="#235789" stroke-opacity="0.35" stroke-dasharray="4 3"/>`;
+      }
+    }
+    // Original polyline
+    const pts = xs.map((v, i) => `${xPos(i).toFixed(1)},${yPos(v).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${pts}" fill="none" stroke="#162425" stroke-opacity="0.4" stroke-width="1.6"/>`;
+
+    // Residual stems + quantized steps + original dots
+    for (let i = 0; i < xs.length; i++) {
+      const cx = xPos(i), yo = yPos(xs[i]), yq = yPos(xhat[i]);
+      const isOut = hasOutlier && OUTLIER_IDX[i] !== undefined;
+      svg += `<line x1="${cx}" y1="${yo}" x2="${cx}" y2="${yq}" stroke="#a64624" stroke-width="2.2" stroke-opacity="0.75"/>`;
+      svg += `<line x1="${(padL + i * stepW + 1).toFixed(1)}" y1="${yq.toFixed(1)}" x2="${(padL + (i + 1) * stepW - 1).toFixed(1)}" y2="${yq.toFixed(1)}" stroke="#0f6b61" stroke-width="2.8" stroke-linecap="round"/>`;
+      svg += `<circle cx="${cx}" cy="${yo}" r="${isOut ? 3.8 : 2.3}" fill="${isOut ? '#a64624' : '#162425'}" fill-opacity="${isOut ? 0.95 : 0.65}"/>`;
+    }
+    // X axis caption
+    svg += `<text x="${padL + plotW / 2}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#526365">权重索引 i = 0 … 39${gDemo < 40 ? `（蓝色虚线分隔 ${40 / gDemo} 个量化小组）` : ''}</text>`;
+    stage.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${svg}</svg>`;
+
+    const sStr = bits === 16 ? '— (FP16)'
+      : (scales.length === 1 ? scales[0].toFixed(4) : `${Math.min(...scales).toFixed(3)}–${Math.max(...scales).toFixed(3)}`);
+    const zStr = (bits === 16 || sym) ? '0'
+      : (zeros.length === 1 ? String(zeros[0]) : `${Math.min(...zeros)}–${Math.max(...zeros)}`);
+
+    stats.innerHTML = `
+      <div class="stat-card"><small>Scale s（范围）</small><strong>${sStr}</strong></div>
+      <div class="stat-card"><small>Zero-point z</small><strong>${zStr}</strong></div>
+      <div class="stat-card ${sqnr < 16 ? 'warn' : ''}"><small>SQNR 信噪比</small><strong>${sqnr.toFixed(1)} dB</strong></div>
+      <div class="stat-card ${mse > 0.01 ? 'warn' : ''}"><small>MSE 均方误差</small><strong>${mse.toExponential(2)}</strong></div>
+      <div class="stat-card"><small>有效 bits/param</small><strong>${effBits.toFixed(3)}</strong></div>
+      <div class="stat-card"><small>70B 权重体积</small><strong>${gb70.toFixed(1)} GB</strong></div>
+    `;
+
+    const metaNote = bits === 16
+      ? 'FP16 为基线精度，70B 模型仅权重就需 140 GB（仅计权重至少需 2 张 80 GB GPU）。'
+      : (hasOutlier && gKey === 'tensor'
+        ? `两处离群值（+3.15, −2.75）使张量的 Scale 增至 ${scales[0].toFixed(3)}，其余权重的量化误差可能增大。切换到 G=128 或 G=32 比较分组效果。`
+        : `有效比特按真实组大小 ${gKey === 'tensor' ? 'Per-Tensor' : 'G=' + gReal} 计入 FP16 Scale${sym ? '' : ` + INT${bits} Zero-point`} 开销；${bits}-bit 相比 16-bit 显存缩小 ${(16 / effBits).toFixed(2)}×。`);
+    note.textContent = metaNote;
+  }
+
+  bitBtns.forEach(btn => btn.addEventListener('click', () => { bits = Number(btn.dataset.bits); render(); }));
+  symBtn.addEventListener('click', () => { sym = true; render(); });
+  asymBtn.addEventListener('click', () => { sym = false; render(); });
+  grpSel.addEventListener('change', render);
+  outBtn.addEventListener('click', () => { hasOutlier = !hasOutlier; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

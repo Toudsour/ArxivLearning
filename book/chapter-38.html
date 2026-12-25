@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 38 章　用 RAG 和 Tool Use 访问外部知识与工具 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c38-pills { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.75rem; }
+  .c38-pill {
+    font: 600 0.75rem/1.3 var(--mono);
+    padding: 0.24rem 0.5rem;
+    border-radius: 99px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .c38-pill:hover { border-color: var(--accent); color: var(--accent); }
+  .c38-pill.is-done { background: #eaf2ee; border-color: #9dc5b8; color: var(--accent-dark); }
+  .c38-pill.is-curr { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .c38-pill.is-curr-warm { background: var(--warm); border-color: var(--warm); color: #fff; }
+  .c38-card {
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: 6px;
+    padding: 0.75rem 0.95rem;
+    background: var(--surface-soft);
+    margin-bottom: 0.75rem;
+  }
+  .c38-card.is-warn { border-left-color: var(--warm); background: var(--warm-bg); }
+  .c38-card.is-env { border-left-color: #5b6b6c; background: #f2f4f3; }
+  .c38-card-hd {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.4rem;
+  }
+  .c38-card-title { font-weight: 700; font-size: 0.94rem; color: var(--ink); }
+  .c38-badge {
+    font: 700 0.72rem/1.2 var(--mono);
+    padding: 0.16rem 0.46rem;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+  }
+  .c38-badge.mask0 { background: var(--warm); }
+  .c38-badge.ctrl { background: #4a5a5b; }
+  .c38-code {
+    font: 0.79rem/1.55 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.5rem 0.7rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0.45rem 0 0;
+    color: var(--ink);
+  }
+  .c38-stream {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    align-items: stretch;
+    margin: 0.55rem 0 0.25rem;
+  }
+  .c38-seg {
+    padding: 0.32rem 0.5rem;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    font: 600 0.73rem/1.3 var(--mono);
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 72px;
+  }
+  .c38-seg small { font-weight: 400; font-size: 0.67rem; opacity: 0.85; }
+  .c38-seg.m1 { background: #eaf2ee; border-color: #0f6b61; color: #0b4d46; }
+  .c38-seg.m0 { background: #f8ede6; border-color: #a64624; color: #7d3217; }
+  .c38-seg.sys { background: #f0f2f0; border-color: #bcc4be; color: #394647; }
+  .c38-seg.dropped {
+    background: repeating-linear-gradient(-45deg, #f8ede6, #f8ede6 5px, #fff 5px, #fff 10px);
+    border: 1.5px dashed #a64624;
+    color: #a64624;
+    text-decoration: line-through;
+  }
+  .c38-seg.is-hi { box-shadow: 0 0 0 2px #162425; }
+  .c38-seg.hit { border-bottom: 3px solid #0f6b61; }
+  .c38-seg.miss { border-bottom: 3px dashed #a64624; }
+  .c38-break {
+    display: inline-flex;
+    align-items: center;
+    font: 700 0.68rem/1 var(--mono);
+    color: #fff;
+    background: var(--warm);
+    padding: 0.15rem 0.35rem;
+    border-radius: 4px;
+    align-self: center;
+  }
+  .c38-subhead {
+    font: 700 0.78rem/1.3 var(--mono);
+    color: var(--muted);
+    margin: 0.7rem 0 0.25rem;
+    letter-spacing: 0.03em;
+  }
+  .c38-sep { border: 0; border-top: 1px dashed var(--line-strong); margin: 0.85rem 0 0.65rem; }
+  .c38-ctrl-group { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+  .c38-ctrl-label { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body data-chapter="38">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 08 篇 · 第 38 章</div>
+    <h1>用 RAG 和 Tool Use 访问外部知识与工具</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何获取最新信息、调用计算工具并根据执行结果作答？</p>
+    <p class="ch-intro">能读懂报表的模型仍然需要访问最新数据，才能回答“这笔订单什么时候送到”。本章介绍 RAG 如何检索外部证据，Function Calling 如何在模型与宿主程序之间传递请求和结果，以及训练时如何区分模型输出和环境返回。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 6、27、31、34 章</b></span>
+      <span>代表模型：<b>GLM-4 All Tools · OpenAI o3 · DeepSeek-V3.2 · MiniMax-M2</b></span>
+      <span><a href="#c38-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">38.1</span>RAG 的检索流程与常见误差</h2>
+  <p>模型权重中保存的知识称为参数化记忆（Parametric Memory）。它受到训练数据截止时间的限制，更新某项事实需要额外训练，具体答案也未必能追溯到原始文档。例如，刚发布的 API 变更和内部文档中的配置值通常需要单独查证。</p>
+  <p>检索增强生成（Retrieval-Augmented Generation，RAG）在推理时从可独立更新的外部索引中检索证据，再根据证据生成回答。下面的例子包含文档切块、BM25 与向量混合检索、排名融合（RRF）、重排、上下文组装和基于证据的生成六个阶段。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 780 278" width="780" height="278" role="img" aria-label="RAG 混合检索链路与四类典型失效点">
+      <defs>
+        <marker id="c38-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M1,1.5 L9,5 L1,8.5 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c38-arr-w" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1.5 L9,5 L1,8.5 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="780" height="278" rx="8" fill="#ffffff"/>
+      <text x="18" y="24" font-size="12" font-weight="700" fill="#162425" font-family="sans-serif">主链路（混合检索 + 精排）</text>
+      <rect x="200" y="12" width="12" height="12" rx="2" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="217" y="22" font-size="11" fill="#465455" font-family="sans-serif">召回/重排</text>
+      <rect x="285" y="12" width="12" height="12" rx="2" fill="#f8ede6" stroke="#a64624"/>
+      <text x="302" y="22" font-size="11" fill="#465455" font-family="sans-serif">高频失效盲区</text>
+
+      <!-- Query + Chunk -->
+      <rect x="18" y="64" width="96" height="58" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="66" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425" font-family="sans-serif">Chunking</text>
+      <text x="66" y="106" text-anchor="middle" font-size="10.5" fill="#465455" font-family="sans-serif">切块 + 元数据</text>
+
+      <!-- BM25 & Dense -->
+      <rect x="148" y="42" width="112" height="44" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="204" y="61" text-anchor="middle" font-size="12" font-weight="700" fill="#162425" font-family="sans-serif">BM25 稀疏</text>
+      <text x="204" y="76" text-anchor="middle" font-size="10" fill="#465455" font-family="sans-serif">精确词项/错误码</text>
+
+      <rect x="148" y="100" width="112" height="44" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="204" y="119" text-anchor="middle" font-size="12" font-weight="700" fill="#162425" font-family="sans-serif">Dense 向量</text>
+      <text x="204" y="134" text-anchor="middle" font-size="10" fill="#465455" font-family="sans-serif">语义近义/Bi-Enc</text>
+
+      <!-- RRF -->
+      <rect x="294" y="64" width="84" height="58" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="336" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425" font-family="sans-serif">RRF</text>
+      <text x="336" y="106" text-anchor="middle" font-size="10.5" fill="#465455" font-family="sans-serif">倒数秩融合</text>
+
+      <!-- Rerank -->
+      <rect x="412" y="64" width="106" height="58" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="465" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425" font-family="sans-serif">Rerank</text>
+      <text x="465" y="106" text-anchor="middle" font-size="10.5" fill="#465455" font-family="sans-serif">Cross-Encoder</text>
+
+      <!-- Context -->
+      <rect x="552" y="64" width="96" height="58" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="600" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425" font-family="sans-serif">Context</text>
+      <text x="600" y="106" text-anchor="middle" font-size="10.5" fill="#465455" font-family="sans-serif">拼装/截断 Top-k</text>
+
+      <!-- LLM -->
+      <rect x="682" y="64" width="80" height="58" rx="7" fill="#0f6b61"/>
+      <text x="722" y="89" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff" font-family="sans-serif">LLM</text>
+      <text x="722" y="107" text-anchor="middle" font-size="10" fill="#eaf2ee" font-family="sans-serif">引用并生成</text>
+
+      <!-- Arrows -->
+      <path d="M114,83 L145,66" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M114,103 L145,120" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M260,64 L291,83" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M260,122 L291,103" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M378,93 L409,93" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M518,93 L549,93" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+      <path d="M648,93 L679,93" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c38-arr)"/>
+
+      <!-- Top labels on arrows -->
+      <text x="394" y="84" text-anchor="middle" font-size="9.5" fill="#465455" font-family="monospace">~100</text>
+      <text x="534" y="84" text-anchor="middle" font-size="9.5" fill="#465455" font-family="monospace">Top-5</text>
+
+      <!-- Failure mode boxes -->
+      <line x1="66" y1="186" x2="66" y2="127" stroke="#a64624" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#c38-arr-w)"/>
+      <rect x="14" y="188" width="142" height="72" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="85" y="208" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif">盲区 ① 切块割裂</text>
+      <text x="85" y="226" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">表头与数值被拆开，</text>
+      <text x="85" y="242" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">或代词失去指代对象</text>
+
+      <line x1="238" y1="186" x2="215" y2="148" stroke="#a64624" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#c38-arr-w)"/>
+      <rect x="176" y="188" width="174" height="72" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="263" y="208" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif">盲区 ② 召回遗漏</text>
+      <text x="263" y="226" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">单路检索漏掉编号/同义词，</text>
+      <text x="263" y="242" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">限制可用证据的覆盖率</text>
+
+      <line x1="465" y1="186" x2="465" y2="127" stroke="#a64624" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#c38-arr-w)"/>
+      <rect x="370" y="188" width="186" height="72" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="463" y="208" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif">③ 重排遗漏或证据分散</text>
+      <text x="463" y="226" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">噪声片段过多或关键证据</text>
+      <text x="463" y="242" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">落在中间（Lost-in-Middle）</text>
+
+      <line x1="705" y1="186" x2="720" y2="127" stroke="#a64624" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#c38-arr-w)"/>
+      <rect x="576" y="188" width="190" height="72" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="671" y="208" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624" font-family="sans-serif">盲区 ④ 知识冲突</text>
+      <text x="671" y="226" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">模型固守旧参数先验，无视</text>
+      <text x="671" y="242" text-anchor="middle" font-size="10" fill="#4b352d" font-family="sans-serif">已检出的最新证据或编造引用</text>
+    </svg>
+    <figcaption><strong>图 38-1　混合检索流程与四类误差来源。</strong>BM25 和 Dense Bi-Encoder 从大规模文档库召回约百条候选，Cross-Encoder 再将前 k 条送入上下文。排查错误时，可以先检查候选集是否包含证据，再判断重排和生成是否正确利用了证据。</figcaption>
+  </figure>
+
+  <p>为什么要同时做 BM25 和 Dense 检索？Dense 向量（Bi-Encoder）把问题和文档各自压缩成一个固定维度向量，擅长捕捉语义等价（例如“怎么退货”匹配“退款流程”），但对精确标识符（错误码 <code>ERR-4091</code>、专有名词、版本号）经常失灵；BM25 是经典的词项稀疏匹配，恰好相反。由于两路打分尺度不同（BM25 是无界正数，Dense 是余弦相似度），工程上常用<strong>Reciprocal Rank Fusion (RRF)</strong> 按排名而非原始分融合：</p>
+
+  <div class="eq">
+    <var>RRF</var>(<var>d</var>) = ∑<sub><var>r</var> ∈ <var>R</var></sub> <span class="frac"><span>1</span><span><var>k</var> + rank<sub><var>r</var></sub>(<var>d</var>)</span></span>
+    <span class="eq-note">常用的平滑常数 k = 60，可以减小相邻高排名之间的权重差。</span>
+  </div>
+
+  <p><strong>算例：</strong>用户排查 <code>ERR-4091 连接重置</code>，设 <var>k</var> = 60。候选块 <var>d</var><sub>1</sub> 是精确错误码表（BM25 排第 1，Dense 排第 12）；<var>d</var><sub>2</sub> 是泛泛的“网络超时排查”（BM25 第 8，Dense 第 1）；<var>d</var><sub>3</sub> 是“连接重置与 ERR-4091 根因”（BM25 第 3，Dense 第 2）。计算得：</p>
+  <ul>
+    <li><var>RRF</var>(<var>d</var><sub>1</sub>) = 1/61 + 1/72 ≈ 0.01639 + 0.01389 = <strong>0.03028</strong></li>
+    <li><var>RRF</var>(<var>d</var><sub>2</sub>) = 1/68 + 1/61 ≈ 0.01471 + 0.01639 = <strong>0.03110</strong></li>
+    <li><var>RRF</var>(<var>d</var><sub>3</sub>) = 1/63 + 1/62 ≈ 0.01587 + 0.01613 = <strong>0.03200</strong></li>
+  </ul>
+  <p>两路达成共识的 <var>d</var><sub>3</sub> 升至第 1；更重要的是，如果只用 Dense 且截断 <code>Top-5</code>，包含精确错误码的 <var>d</var><sub>1</sub>（第 12 名）会被直接丢弃，而混合检索把它保送进了后续的 Rerank 池。Rerank 阶段则改用 <strong>Cross-Encoder</strong>——把 <code>[Query, Chunk]</code> 拼在一起做全量 Self-Attention，交互精度远高于 Bi-Encoder，代价是无法离线预计算文档向量，所以只对融合后的少量候选（如 Top-100）执行。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">如何区分检索错误和生成错误？</div>
+    <p>假设每题只有一段必要证据，Recall@5 为 0.72，则有 28% 的问题在前 5 个候选中没有这段证据。调整生成 Prompt 无法补回遗漏的原文。对已经召回证据的问题，还需检查信息冲突。例如，公司的 CEO 刚刚变更时，模型可能沿用预训练时的旧信息，忽略文档中较新的任命记录。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">38.2</span>ReAct 与 Function Calling 协议</h2>
+  <p>基础 RAG 常在生成前执行一次检索。查询实时库存、进行计算或提交工单时，还需要调用外部程序，并根据结果决定下一步。ReAct（Reasoning and Acting，2022）把这个过程组织为 Thought、Action 和 Observation 的循环。模型判断还缺少哪些信息，选择操作，接收结果后继续处理，直到有足够依据回答。</p>
+  <p>自由文本描述的动作可能难以解析。Function Calling 和 Tool Use 对工具名称、参数与消息边界作出约定，Model Context Protocol（MCP）等接口还提供工具描述与发现机制。<strong>模型生成调用请求，宿主程序负责校验和执行。</strong>可以按下列步骤跟踪一次调用。</p>
+  <ol>
+    <li><strong>声明工具：</strong>把每个工具的名称、用途说明、参数 <code>JSON Schema</code>（类型、枚举、<code>required</code> 字段）序列化进 System Prompt。</li>
+    <li><strong>触发拦截：</strong>模型在推理时决定调用工具，生成结构化调用串并以特殊 <strong>Stop Token</strong>（如 <code>&lt;/tool_call&gt;</code>）收尾。</li>
+    <li><strong>暂停 Decode。</strong>推理引擎识别到停止标记后，暂停当前请求的生成，等待宿主处理。</li>
+    <li><strong>校验与执行：</strong>宿主程序（Harness）解析 JSON 并对照 Schema 校验参数（工程上常配合 Constrained Decoding / 语法约束解码在采样阶段消除非法 JSON），随后在外部 API 或沙盒中执行函数。</li>
+    <li><strong>追加结果并恢复生成。</strong>将执行结果编码为 <code>&lt;observation&gt;</code> 或 <code>role: "tool"</code> 消息，追加到上下文，再继续生成。</li>
+  </ol>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · 最小工具调用控制循环</span><button type="button" class="code-copy">复制</button></div>
+<pre>def run_tool_loop(messages, tool_schemas, registry, max_steps=6):
+    for _ in range(max_steps):
+        # 1. 遇到 &lt;/tool_call&gt; 立即停机，把控制权交回宿主引擎
+        reply, stop_reason = llm.generate(
+            messages, tools=tool_schemas, stop=["&lt;/tool_call&gt;"]
+        )
+        messages.append({"role": "assistant", "content": reply})
+        if stop_reason != "tool_call":
+            return reply  # 正常触发 EOS，返回最终答案
+
+        # 2. 解析参数并执行；异常不崩溃，而是作为 Observation 回传
+        try:
+            call = parse_and_validate_json(reply, tool_schemas)
+            result = registry[call["name"]](**call["arguments"])
+        except Exception as err:
+            result = {"error": f"{type(err).__name__}: {err}"}
+
+        # 3. 截断过长输出，以 tool 角色追加回上下文
+        messages.append({"role": "tool", "content": truncate(json.dumps(result))})
+    raise RuntimeError("Exceeded max_steps without final answer")</pre>
+  </div>
+
+  <p>GLM-4 All Tools（2024）支持按任务组合浏览器、Python 解释器、图像生成模型与自定义函数。OpenAI o3 和 o4-mini（2025）也能在推理过程中调用网页浏览、代码执行与文件分析等工具。例如，图中小字难以辨认时，可以先用 Python 裁剪并放大局部区域，再继续识别。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">工具异常、返回长度与写操作的权限</div>
+    <p>当 API 超时、返回 404 或参数类型不匹配时，宿主可以把结构化错误作为 Observation 返回，让模型判断是否重试。长 HTML 等结果应按任务需要截断或分页，避免占用过多上下文。涉及扣款、删除数据或发送邮件等操作时，还需在宿主侧实施权限校验、幂等控制和必要的人工确认。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">38.3</span>工具调用的训练细节：Observation Masking</h2>
+  <p>第 27 章的 SFT 用 Loss Mask 区分用户输入和助手回答。多轮工具轨迹还包含外部程序提供的结果。计算交叉熵时，可以用逐 Token 掩码 mₜ ∈ {0, 1} 标出哪些位置属于模型应学习生成的动作。</p>
+
+  <div class="eq">
+    <var>L</var>(θ) = − <span class="frac"><span>1</span><span>∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <var>m</var><sub><var>t</var></sub></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <var>m</var><sub><var>t</var></sub> · log <var>P</var><sub>θ</sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>)
+    <span class="eq-note">注意：<var>m</var><sub><var>t</var></sub> = 0 仅屏蔽该位置的梯度，不影响后续 Token 在 Causal Attention 中读取 <var>x</var><sub><var>t</var></sub></span>
+  </div>
+
+  <p><strong>工具返回的 Observation 在本例中取 mₜ = 0。</strong>库存、时间戳和运行错误取决于外部状态。若把它们也作为预测目标，模型会被训练去补全本应由工具提供的内容。例如，刚发出查询请求就生成订单状态，可能让未经核实的信息进入回答。屏蔽这些位置的损失后，后续 Token 仍能通过 Attention 使用返回结果。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>轨迹片段</th>
+          <th>生成方</th>
+          <th class="num">示例 Token</th>
+          <th class="num">Loss Mask</th>
+          <th>原因与关键细节</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>System + Tool Schema</code></td>
+          <td>宿主注入</td>
+          <td class="num">600</td>
+          <td class="num">0</td>
+          <td>属于条件上下文，不是模型要预测的输出</td>
+        </tr>
+        <tr>
+          <td><code>User Prompt</code></td>
+          <td>用户</td>
+          <td class="num">80</td>
+          <td class="num">0</td>
+          <td>同常规 SFT，仅作为输入条件</td>
+        </tr>
+        <tr>
+          <td><code>&lt;think&gt;...&lt;/think&gt;</code>（第 1 轮）</td>
+          <td>模型</td>
+          <td class="num">160</td>
+          <td class="num">1</td>
+          <td>学习规划与决定调用哪个工具</td>
+        </tr>
+        <tr>
+          <td><code>&lt;tool_call&gt;{...}</code></td>
+          <td>模型</td>
+          <td class="num">59</td>
+          <td class="num">1</td>
+          <td>学习合法 JSON 语法与参数抽取</td>
+        </tr>
+        <tr>
+          <td><code>&lt;/tool_call&gt;</code>（Stop Token）</td>
+          <td>模型</td>
+          <td class="num">1</td>
+          <td class="num"><strong>1</strong></td>
+          <td>计入损失，学习何时结束调用请求</td>
+        </tr>
+        <tr>
+          <td><code>&lt;observation&gt;...&lt;/observation&gt;</code></td>
+          <td>外部工具</td>
+          <td class="num">950</td>
+          <td class="num"><strong>0</strong></td>
+          <td>不计入损失，后续生成仍可读取</td>
+        </tr>
+        <tr>
+          <td><code>&lt;think&gt;</code> + 最终回答 + <code>EOS</code></td>
+          <td>模型</td>
+          <td class="num">550</td>
+          <td class="num">1</td>
+          <td>学习消化工具证据、修正计划并正确终止</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>上表的轨迹共 2,400 个 Token，其中 770 个由模型生成，占 32.1%。若把 950 个 Observation Token 也计入损失，计分位置就会增至 1,720，其中 55.2% 来自外部返回。下一章的 Agentic RL 也会介绍如何在策略梯度目标中屏蔽环境观察部分。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">构造掩码时的边界与截断问题</div>
+    <p><strong>1. BPE 边界合并错位：</strong>如果先分别对各段消息 tokenize 再拼接，与训练/推理时先用 chat template 拼成整串再 tokenize 相比，<code>&lt;/tool_call&gt;</code> 或 <code>&lt;observation&gt;</code> 附近的换行符和空格可能会被 BPE 合并进相邻 Token，导致 Mask 数组整体偏移 1 位——哪怕只偏 1 位，就可能把 <code>&lt;/tool_call&gt;</code> 掩成 0，或者把 Observation 的第一个字符算进 Loss。正确做法是始终基于<strong>单次整串 tokenize</strong> 后的字符偏移（offset mapping）或保留的 special token ID 来构造 Mask。</p>
+    <p><strong>2. 截断丢掉尾部监督：</strong>当多轮长轨迹超过最大序列长度被右截断时，如果截断点恰好落在第 1 段超长 <code>&lt;observation&gt;</code> 内部，且前段又没有模型输出，分母 ∑<var>m</var><sub><var>t</var></sub> 可能退化为 0 引发 <code>NaN</code> 梯度，必须在 DataLoader 侧显式过滤或改用上下文压缩。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">38.4</span>Interleaved Thinking（交错思考）与推理态管理</h2>
+  <p>单轮推理可以在回答前完成一段推导。多轮工具调用中，新的 Observation 可能改变计划。例如，文件不存在或测试返回了另一项错误，模型需要重新判断下一步。如果每次返回后都删除先前的推理记录，已经排除的假设和确认的约束也可能需要重新检查。</p>
+  <p>以 <strong>MiniMax-M2 Series (2026)</strong> 为例，它将交错思考抽象为 <code>Plan → Act → Reflect</code> 闭环，并强调<strong>推理态持久化（Reasoning State Persistence）</strong>。设第 <var>t</var> 步的对话历史为 <var>H</var><sub><var>t</var></sub>，模型思考为 <var>r</var><sub><var>t</var></sub>，工具动作为 <var>a</var><sub><var>t</var></sub>，工具返回为 <var>o</var><sub><var>t</var></sub>：</p>
+
+  <div class="eq">
+    <var>H</var><sub><var>t</var>+1</sub> = <var>H</var><sub><var>t</var></sub> ⊕ [assistant(<span class="hl-a"><var>r</var><sub><var>t</var></sub></span>, <var>a</var><sub><var>t</var></sub>)] ⊕ [tool(<var>o</var><sub><var>t</var></sub>)]
+    <span class="eq-note">对比丢弃策略：<var>H</var><sub><var>t</var>+1</sub><sup>(drop)</sup> = <var>H</var><sub><var>t</var></sub> ⊕ [assistant(<var>a</var><sub><var>t</var></sub>)] ⊕ [tool(<var>o</var><sub><var>t</var></sub>)]，剥离 <var>r</var><sub><var>t</var></sub> 会迫使模型反复重推</span>
+  </div>
+
+  <p>保留历史推理有助于在同一任务内衔接操作，但也会占用上下文。DeepSeek-V3.2（2025）根据下一条消息的来源，区分同一用户轮次中的工具调用和新一轮用户提问。</p>
+  <ul>
+    <li><strong>轮内保留：</strong>只要追加进来的是工具相关消息（例如 Tool Result），此前的所有 <code>&lt;think&gt;</code> 推理块<strong>完整保留</strong>在上下文中（图 38-2 左侧 Turn 1.1 → 1.2 → 1.3）。</li>
+    <li><strong>跨轮处理。</strong>当收到<strong>新的 User Message</strong>（Turn 2.1）时，系统才移除上一轮的全部 <code>&lt;think&gt;</code> 内容。历史 <code>Tool Call</code>、<code>Tool Result</code> 与 <code>Answer</code> 仍保留在上下文中，供模型查阅已执行的操作和结果。</li>
+  </ul>
+
+  <figure class="paper-fig">
+    <img src="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/source/figures/template.JPEG" alt="DeepSeek-V3.2 工具调用场景下的思考内容保留与清理机制" loading="lazy">
+    <figcaption><strong>图 38-2　DeepSeek-V3.2 的思考上下文管理机制。</strong>在同一用户轮内（虚线框内 Turn 1.1 → 1.2 → 1.3），追加 Tool result 时完整保留 <code>Thinking 1.1</code> 与 <code>Thinking 1.2</code>；当新的 <code>User message 2</code> 到达（Turn 2.1）时，移除旧的 Thinking 块以回收上下文，但仍保留所有历史 Tool call、Tool result 与 Answer 1。来源：DeepSeek-V3.2 (2025)。 <a class="fig-src" href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/source/figures_new/interleaved_thinking.pdf" target="_blank" rel="noopener">查看 MiniMax-M2 Interleaved Thinking 原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>这一规则也会影响前缀缓存（第 40 章）。若同一轮中只在末尾追加工具结果，且已有前缀与缓存内容一致，就可以复用之前的 KV Cache，只对新增的 Observation 进行 Prefill。如果从上下文中间删除 Thinking 1.1，后续 Token 的条件前缀就会改变，相应缓存需要重新计算。</p>
+
+  <section class="widget" id="c38-demo1">
+    <span class="widget-kicker">交互演示 · 38.1</span>
+    <h3>单轮工具调用生命周期与 Loss Mask 演示</h3>
+    <p class="widget-desc">逐步查看一条真实订单查询任务如何在模型与外部引擎之间切换控制权、各段 Token 的 Loss Mask 取值，并切换“保留 vs 丢弃历史 <code>&lt;think&gt;</code>”观察第 7 步的 KV Cache 前缀命中率与重推理开销。</p>
+
+    <div class="widget-controls">
+      <div class="c38-ctrl-group">
+        <button type="button" class="btn-w" id="c38-prev">← 上一步</button>
+        <button type="button" class="btn-w is-active" id="c38-next">下一步 →</button>
+        <button type="button" class="btn-w" id="c38-play">自动播放</button>
+      </div>
+      <div class="c38-ctrl-group">
+        <span class="c38-ctrl-label">历史 <code>&lt;think&gt;</code> 策略：</span>
+        <button type="button" class="btn-w is-active" id="c38-keep">保留（DeepSeek-V3.2 轮内）</button>
+        <button type="button" class="btn-w" id="c38-drop">丢弃（每步剥离）</button>
+      </div>
+    </div>
+
+    <div class="c38-pills" id="c38-pills"></div>
+
+    <div class="widget-stage">
+      <div class="c38-card" id="c38-card">
+        <div class="c38-card-hd">
+          <span class="c38-card-title" id="c38-title"></span>
+          <span class="c38-badge" id="c38-badge"></span>
+        </div>
+        <div id="c38-desc" style="font-size:0.86rem;color:var(--ink-soft);"></div>
+        <pre class="c38-code" id="c38-code"></pre>
+      </div>
+
+      <div class="c38-subhead">当前上下文序列 &amp; 训练 Loss Mask（底部实线 = KV Cache 命中 / 虚线 = 需 Prefill）</div>
+      <div class="c38-stream" id="c38-stream"></div>
+
+      <hr class="c38-sep">
+      <div class="bar-row">
+        <span>KV 前缀命中率</span>
+        <span class="bar-track"><i id="c38-hit-bar" style="width:0%"></i></span>
+        <output id="c38-hit-val">—</output>
+      </div>
+      <div class="bar-row">
+        <span>Loss=1 有效占比</span>
+        <span class="bar-track"><i id="c38-mask-bar" class="warm" style="width:0%"></i></span>
+        <output id="c38-mask-val">—</output>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前控制权</small><strong id="c38-st-owner">—</strong></div>
+      <div class="stat-card"><small>累计上下文长度</small><strong id="c38-st-ctx">—</strong></div>
+      <div class="stat-card" id="c38-st-prefill-card"><small>本步需 Prefill</small><strong id="c38-st-prefill">—</strong></div>
+      <div class="stat-card" id="c38-st-cont-card"><small>推理连贯性</small><strong id="c38-st-cont">—</strong></div>
+    </div>
+    <p class="widget-note" id="c38-note">提示：切到第 6 步查看为什么 <code>&lt;observation&gt;</code> 必须标红为 <code>Loss=0</code>；切到第 7–8 步后切换“保留 / 丢弃历史 <code>&lt;think&gt;</code>”，注意 <code>User</code> 与 <code>ToolCall</code> 之间是否出现前缀断裂。</p>
+  </section>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>RAG</strong>通过切块、混合检索、排名融合和重排，将证据提供给生成模型。排查时分别检查召回、重排、知识冲突和证据位置。</li>
+      <li><strong>Tool Use</strong>由模型生成符合协议的调用请求和停止标记。推理引擎暂停生成，宿主校验、执行并追加结果或结构化错误，再恢复生成。</li>
+      <li><strong>Observation Masking</strong>将环境返回的位置设为 mₜ = 0。模型应生成的调用结束符仍计入损失。</li>
+      <li><strong>Interleaved Thinking 与轮内保留：</strong>在每次 Observation 后插入新的 Thinking 形成 <code>Plan → Act → Reflect</code> 闭环；DeepSeek-V3.2 在同一用户轮内保留 <code>&lt;think&gt;</code>（兼顾连贯性与 KV Cache 命中），仅在新用户消息到来时丢弃旧思考并保留工具记录。下一章，我们将把单个工具调用升级到几十上百轮的 <strong>Agentic RL</strong> 与多智能体并行协作。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么工业级 RAG 普遍在 RRF 之后再加一层 Cross-Encoder Rerank，而不直接用 Cross-Encoder 扫描整个百万级文档库？</summary>
+      <div class="q-ans">Cross-Encoder 必须把 <code>[Query, Chunk]</code> 拼接后共同穿过 Transformer 做全量交互，无法像 Bi-Encoder 那样离线预计算文档向量。面对 100 万个文档块，每次查询做 100 万次前向传播延迟不可接受；因此先用 BM25 + Dense + RRF 在毫秒级粗筛出 ~100 条高 Recall 候选，再把昂贵的 Cross-Encoder 预算集中在最后 100 条上做精排。</div>
+    </details>
+    <details>
+      <summary>2. 在工具调用的 SFT 数据中，为什么 <code>&lt;/tool_call&gt;</code> 的 Loss Mask 必须是 1，而紧随其后的 <code>&lt;observation&gt;</code> 必须是 0？</summary>
+      <div class="q-ans">结束标记 <code>&lt;/tool_call&gt;</code> 是助手需要生成的动作边界，计入损失才能直接监督它的生成。紧随其后的 Observation 来自外部程序，屏蔽其损失可以避免让模型预测外部响应。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 DeepSeek-V3.2 选择“在同一用户轮的工具调用间保留 <code>&lt;think&gt;</code>，但在新用户消息到达时丢弃旧 <code>&lt;think&gt;</code>（保留 Tool Call 与 Tool Result）”？</summary>
+      <div class="q-ans">同一轮内的工具调用通常服务于同一个目标。保留中间记录可减少重复推理，也便于复用前缀缓存。用户开始新一轮提问时，删除旧的中间记录可以释放上下文空间，保留调用、结果和最终回答则便于后续查证。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GLM/2024-06-18.%20ChatGLM%20and%20GLM-4/README.md" target="_blank" rel="noopener">ChatGLM &amp; GLM-4 (2024)</a>
+      <a href="../LLM/GPT/2025-04-16.%20OpenAI%20o3%20and%20o4-mini/README.md" target="_blank" rel="noopener">OpenAI o3 &amp; o4-mini (2025)</a>
+      <a href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md" target="_blank" rel="noopener">DeepSeek-V3.2 (2025)</a>
+      <a href="../LLM/MiniMax/2026-05-26.%20MiniMax-M2%20Series/README.md" target="_blank" rel="noopener">MiniMax-M2 Series (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2005.11401" target="_blank" rel="noopener">RAG — Lewis et al. (2020)</a>
+      <a href="https://arxiv.org/abs/2210.03629" target="_blank" rel="noopener">ReAct — Yao et al. (2022)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const STEPS = [
+    {
+      short: '1. User 提问',
+      title: '步骤 1 / 8 · 注入 System、Tool Schema 与 User 提问',
+      badge: 'Loss = 0',
+      badgeCls: 'mask0',
+      cardCls: '',
+      owner: '宿主 → 引擎',
+      desc: '宿主把工具定义（420 tok）与用户问题（60 tok）拼成初始 Prompt 送入引擎。这些 Token 来自外部输入，全部设为 Loss = 0。',
+      code: '[System] 可用工具: query_order(order_id: str)\n[User]   订单 OD-8821 现在到哪了？预计今天 18:00 前能送到吗？',
+      note: '初始 480 tok 作为本轮的静态前缀进入 KV Cache。'
+    },
+    {
+      short: '2. <think> 规划',
+      title: '步骤 2 / 8 · 模型生成首段 <think> 规划',
+      badge: 'Loss = 1',
+      badgeCls: '',
+      cardCls: '',
+      owner: 'LLM (Decode)',
+      desc: '模型进入 Interleaved Thinking：先判断是否需要查外部实时状态、该调哪个工具、提取什么参数，并记下约束条件（18:00 截止）。',
+      code: '<think>\n用户询问实时物流进度与 18:00 截止对比，参数记忆无法回答。\n需调用 query_order，参数 order_id="OD-8821"。\n</think>',
+      note: '这一段 180 tok 由模型生成，训练时 Loss = 1，教会模型“先判断再调用”。'
+    },
+    {
+      short: '3. tool_call',
+      title: '步骤 3 / 8 · 输出 JSON tool_call + Stop Token',
+      badge: 'Loss = 1（含结束符）',
+      badgeCls: '',
+      cardCls: '',
+      owner: 'LLM (Decode)',
+      desc: '模型按 JSON Schema 生成调用请求，以 </tool_call> 标记结束。训练时，结束符的 Loss Mask 也设为 1。',
+      code: '<tool_call>\n{"name": "query_order", "arguments": {"order_id": "OD-8821"}}\n</tool_call>  ◀ Stop Token 触发',
+      note: '此时累计上下文 715 tok（480 初始 + 180 Think₁ + 55 ToolCall₁），这些位置的 K 和 V 已缓存。'
+    },
+    {
+      short: '4. 引擎暂停路由',
+      title: '步骤 4 / 8 · 推理引擎暂停 Decode 并路由到宿主',
+      badge: '控制权移交',
+      badgeCls: 'ctrl',
+      cardCls: 'is-env',
+      owner: '推理引擎 / 宿主',
+      desc: '引擎识别到 </tool_call> 后暂停当前请求的生成。宿主解析 JSON、对照 Schema 校验 order_id 类型，并把调用分发给订单服务。',
+      code: 'stop_reason == "tool_call" → pause_decode()\nvalidate_schema({"order_id": "OD-8821"})  # OK\ndispatch -> registry["query_order"]("OD-8821")',
+      note: '本步不产生新 Token，不计算 Loss；若 JSON 校验失败，会把错误文本回传给模型重试。'
+    },
+    {
+      short: '5. 外部 API 执行',
+      title: '步骤 5 / 8 · 外部订单服务执行查询',
+      badge: '外部执行',
+      badgeCls: 'ctrl',
+      cardCls: 'is-env',
+      owner: '外部工具 / DB',
+      desc: '真实数据库或微服务在沙盒/宿主侧运行。这里发现快递因分拣延迟，预计到达时间为 20:30（晚于用户要求的 18:00）。',
+      code: 'HTTP 200 OK (latency: 84 ms)\n{"order_id": "OD-8821", "status": "in_transit",\n "hub": "浦东分拣中心", "eta": "20:30", "delay_min": 150}',
+      note: '大模型完全看不到执行过程，只能看到下一步注入上下文的返回文本。'
+    },
+    {
+      short: '6. 注入 Observation',
+      title: '步骤 6 / 8 · 注入 <observation>（Mask = 0）',
+      badge: 'Loss = 0 · 外部结果',
+      badgeCls: 'mask0',
+      cardCls: 'is-warn',
+      owner: '宿主 → 上下文',
+      desc: '宿主将 API 返回格式化为 240 个 Token 的 <observation> 并追加到上下文。该段来自外部程序，训练时不计入损失。',
+      code: '<observation>\n{"order_id": "OD-8821", "status": "in_transit", "hub": "浦东分拣中心",\n "eta": "20:30", "delay_min": 150, "trace_id": "9f3a-..."}\n</observation>',
+      note: '虽然 Loss = 0，但 <observation> 依然参与 Causal Attention，让模型在下一步能完整读到 20:30 与延迟原因。'
+    },
+    {
+      short: '7. Interleaved <think>',
+      title: '步骤 7 / 8 · 交错思考：结合 Observation 修正计划',
+      badge: 'Loss = 1',
+      badgeCls: '',
+      cardCls: '',
+      owner: 'LLM (Prefill→Decode)',
+      desc: '引擎恢复生成。保留历史 <think> 时只需为新增的 240 个 Token 执行 Prefill。删除中间记录时，部分前缀需要重新计算。',
+      codeKeep: '<think>\n对比前文约束（18:00）：ETA 为 20:30，预计晚点 2.5 小时。\n信息已齐，无需二次调用工具；如实告知延迟原因并提示可申请改期。\n</think>',
+      codeDrop: '<think>\n[重推] 用户问的是什么？原问题是订单 OD-8821 能否 18:00 前送到。\n我刚才调了 query_order，返回 ETA 20:30，晚于 18:00（+120 tok 冗余重推）...\n</think>',
+      noteKeep: 'DeepSeek-V3.2 轮内保留策略：前缀 715 / 955 tok 命中 KV Cache（74.9%），仅需 Prefill 新增的 240 tok。',
+      noteDrop: '丢弃策略：删除 Think₁ 后，只有截至 User 消息的前缀可以复用。仅命中 480 / 775 tok（61.9%），ToolCall₁ + Obs₁ 共 295 tok 必须重算 Prefill，且 Think₂ 多花约 120 tok 重推。'
+    },
+    {
+      short: '8. 最终回复 + EOS',
+      title: '步骤 8 / 8 · 输出最终回复并触发 EOS 结束',
+      badge: 'Loss = 1',
+      badgeCls: '',
+      cardCls: '',
+      owner: 'LLM (Decode → EOS)',
+      desc: '模型把核实后的物流事实整理为自然语言回复，并在末尾输出 EOS 结束符，结束本轮调用。',
+      code: '您的订单 OD-8821 目前位于浦东分拣中心，因分拣延迟约 150 分钟，\n预计今天 20:30 送达，暂无法在 18:00 前到达。如需改约明天派送可告知我。 <EOS>',
+      noteKeep: '若下一条是“新用户消息”，DeepSeek-V3.2 会丢弃 Think₁ 与 Think₂ 回收上下文，但仍保留 ToolCall₁、Obs₁ 与本条回答。',
+      noteDrop: '丢弃策略虽在最终上下文长度上略短 60 tok（1,125 vs 1,185 tok），但在多达 10–30 轮的工具调用里，缓存失效和重复推理可能增加总成本。'
+    }
+  ];
+
+  const TOK = { sys: 420, user: 60, t1: 180, call: 55, obs: 240, t2Keep: 140, t2Drop: 260, ans: 90 };
+  let step = 0;
+  let keepThink = true;
+  let timer = null;
+
+  const $ = id => document.getElementById(id);
+
+  function buildPills() {
+    const box = $('c38-pills');
+    box.innerHTML = '';
+    STEPS.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'c38-pill';
+      b.textContent = s.short;
+      b.addEventListener('click', () => { stopPlay(); step = i; render(); });
+      box.appendChild(b);
+    });
+  }
+
+  function segHtml(label, sub, cls, isHi) {
+    return `<div class="c38-seg ${cls}${isHi ? ' is-hi' : ''}"><span>${label}</span><small>${sub}</small></div>`;
+  }
+
+  function render() {
+    const s = STEPS[step];
+    const pills = $('c38-pills').children;
+    for (let i = 0; i < pills.length; i++) {
+      pills[i].className = 'c38-pill' + (i < step ? ' is-done' : '') +
+        (i === step ? (i === 5 ? ' is-curr-warm' : ' is-curr') : '');
+    }
+
+    $('c38-card').className = 'c38-card' + (s.cardCls ? ' ' + s.cardCls : '');
+    $('c38-title').textContent = s.title;
+    const badge = $('c38-badge');
+    badge.textContent = s.badge;
+    badge.className = 'c38-badge' + (s.badgeCls ? ' ' + s.badgeCls : '');
+    $('c38-desc').textContent = s.desc;
+    $('c38-code').textContent = s.code || (keepThink ? s.codeKeep : s.codeDrop);
+
+    const dropped = !keepThink && step >= 6;
+    const parts = [];
+    parts.push(segHtml('Sys+Tools', `${TOK.sys}t · m=0`, 'sys' + (step >= 1 ? ' hit' : ' miss'), step === 0));
+    parts.push(segHtml('User', `${TOK.user}t · m=0`, 'sys' + (step >= 1 ? ' hit' : ' miss'), step === 0));
+
+    if (step >= 1) {
+      if (dropped) {
+        parts.push(segHtml('Think₁', '已丢弃 180t', 'dropped', false));
+        parts.push('<span class="c38-break">PREFIX BREAK</span>');
+      } else {
+        parts.push(segHtml('Think₁', `${TOK.t1}t · m=1`, 'm1 hit', step === 1));
+      }
+    }
+    if (step >= 2) {
+      parts.push(segHtml('ToolCall₁', `${TOK.call}t · m=1`, 'm1 ' + (dropped ? 'miss' : 'hit'), step === 2));
+    }
+    if (step >= 5) {
+      parts.push(segHtml('Obs₁', `${TOK.obs}t · m=0`, 'm0 ' + (step >= 7 ? 'hit' : 'miss'), step === 5));
+    }
+    if (step >= 6) {
+      const t2 = keepThink ? TOK.t2Keep : TOK.t2Drop;
+      parts.push(segHtml('Think₂', `${t2}t · m=1`, 'm1 hit', step === 6));
+    }
+    if (step >= 7) {
+      parts.push(segHtml('Answer+EOS', `${TOK.ans}t · m=1`, 'm1 hit', step === 7));
+    }
+    $('c38-stream').innerHTML = parts.join('');
+
+    let total = TOK.sys + TOK.user;
+    let m1 = 0;
+    if (step >= 1 && !dropped) { total += TOK.t1; m1 += TOK.t1; }
+    if (step >= 2) { total += TOK.call; m1 += TOK.call; }
+    if (step >= 5) { total += TOK.obs; }
+    if (step >= 6) { const t2 = keepThink ? TOK.t2Keep : TOK.t2Drop; total += t2; m1 += t2; }
+    if (step >= 7) { total += TOK.ans; m1 += TOK.ans; }
+
+    let hitPct = 0, prefillTxt = '0 tok', hitTxt = '—';
+    if (step === 0) {
+      hitPct = 0; prefillTxt = '480 tok'; hitTxt = '0.0% (冷启动)';
+    } else if (step <= 2) {
+      hitPct = 100; prefillTxt = '0 tok (纯 Decode)'; hitTxt = '100%';
+    } else if (step === 3 || step === 4) {
+      hitPct = 100; prefillTxt = '0 tok (暂停中)'; hitTxt = '100% (驻留)';
+    } else if (step === 5) {
+      hitPct = 715 / 955 * 100; prefillTxt = '待 Prefill 240 tok'; hitTxt = hitPct.toFixed(1) + '%';
+    } else {
+      const cached = keepThink ? 715 : 480;
+      const denom = keepThink ? 955 : 775;
+      const pf = denom - cached;
+      hitPct = cached / denom * 100;
+      prefillTxt = step === 6 ? `${pf} tok` : `${pf} tok (于第 7 步)`;
+      hitTxt = `${hitPct.toFixed(1)}% (${cached}/${denom})`;
+    }
+
+    const maskPct = total > 0 ? (m1 / total * 100) : 0;
+    $('c38-hit-bar').style.width = hitPct.toFixed(1) + '%';
+    $('c38-hit-bar').className = (!keepThink && step >= 6) ? 'warm' : '';
+    $('c38-hit-val').textContent = hitTxt;
+    $('c38-mask-bar').style.width = maskPct.toFixed(1) + '%';
+    $('c38-mask-val').textContent = `${maskPct.toFixed(1)}% (${m1}/${total})`;
+
+    $('c38-st-owner').textContent = s.owner;
+    $('c38-st-ctx').textContent = `${total} tok`;
+    $('c38-st-prefill').textContent = prefillTxt;
+    $('c38-st-prefill-card').className = 'stat-card' + ((!keepThink && step >= 6) ? ' warn' : '');
+
+    if (step < 6) {
+      $('c38-st-cont').textContent = '完整（首次思考）';
+      $('c38-st-cont-card').className = 'stat-card';
+    } else if (keepThink) {
+      $('c38-st-cont').textContent = '完整（复用 Think₁）';
+      $('c38-st-cont-card').className = 'stat-card';
+    } else {
+      $('c38-st-cont').textContent = '中断（+120t 重推）';
+      $('c38-st-cont-card').className = 'stat-card warn';
+    }
+
+    $('c38-note').textContent = s.note || (keepThink ? s.noteKeep : s.noteDrop);
+    $('c38-prev').disabled = step === 0;
+    $('c38-next').disabled = step === STEPS.length - 1;
+    $('c38-keep').className = 'btn-w' + (keepThink ? ' is-active' : '');
+    $('c38-drop').className = 'btn-w' + (!keepThink ? ' is-warm' : '');
+  }
+
+  function stopPlay() {
+    if (timer) { clearInterval(timer); timer = null; }
+    $('c38-play').textContent = '自动播放';
+    $('c38-play').classList.remove('is-warm');
+  }
+
+  $('c38-prev').addEventListener('click', () => { stopPlay(); if (step > 0) { step--; render(); } });
+  $('c38-next').addEventListener('click', () => { stopPlay(); if (step < STEPS.length - 1) { step++; render(); } });
+  $('c38-keep').addEventListener('click', () => { keepThink = true; render(); });
+  $('c38-drop').addEventListener('click', () => { keepThink = false; render(); });
+  $('c38-play').addEventListener('click', () => {
+    if (timer) { stopPlay(); return; }
+    if (step === STEPS.length - 1) step = 0;
+    render();
+    $('c38-play').textContent = '暂停播放';
+    $('c38-play').classList.add('is-warm');
+    timer = setInterval(() => {
+      if (step < STEPS.length - 1) { step++; render(); }
+      else { stopPlay(); }
+    }, 1800);
+  });
+
+  buildPills();
+  render();
+})();
+</script>
+</body>
+</html>

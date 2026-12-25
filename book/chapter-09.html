@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 09 章　Context Window 的扩展与评估 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c09-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.65rem;
+    align-items: center;
+    margin-bottom: 0.65rem;
+  }
+  .c09-row-lbl {
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-weight: 600;
+    margin-right: 0.15rem;
+  }
+  .c09-method {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding: 0.24rem 0.58rem;
+    border-radius: 5px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .c09-method.is-on {
+    color: var(--ink);
+    font-weight: 600;
+    border-color: var(--ink);
+  }
+  .c09-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .c09-probe {
+    margin-top: 0.65rem;
+    padding: 0.5rem 0.7rem;
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: 0.79rem/1.55 var(--mono);
+    color: var(--ink-soft);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1rem;
+  }
+  .c09-probe strong { color: var(--ink); }
+  .c09-two-fig {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 1rem;
+    margin: 1.5rem 0;
+  }
+  .c09-two-fig figure { margin: 0; }
+  @media (max-width: 720px) {
+    .c09-two-fig { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="9">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 02 篇 · 第 09 章</div>
+    <h1>Context Window 的扩展与评估</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在 4K 或 8K 序列上预训练的模型，如何扩展到 128K 甚至 1M？怎样判断它能有效利用多长的上下文？</p>
+    <p class="ch-intro">对一条长度为 <em>T</em> 的序列，标准 Self-Attention 的计算量为 <em>O</em>(<em>T</em>²)。如果从预训练开始就把十几万亿 Token 都组织成 128K 甚至 1M 的长序列，计算成本会很高。常见做法是<strong>先用短序列预训练，再用长序列继续训练</strong>，同时调整 RoPE 的频率。本章还会讨论如何检验扩展效果，例如把关键证据从文档开头移到中间，观察问答准确率是否变化。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 08 章</b></span>
+      <span>代表模型：<b>Qwen / Llama 3.1 / Qwen2.5-1M / Gemma 3</b></span>
+      <span><a href="#c09-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">09.1</span>用 Position Interpolation (PI) 线性缩放位置</h2>
+  <p>上一章提到，当推理长度 <var>L</var> 超过预训练长度 <var>L</var><sub>0</sub> 时，低频通道的旋转角度可能超出训练时的范围。Chen 等人 (2023) 提出的<strong>位置内插（Position Interpolation，PI）</strong>将新序列的位置索引<strong>按比例线性缩放</strong>，把 0 到 <var>L</var> 的位置映射到 0 到 <var>L</var><sub>0</sub> 的区间内。</p>
+
+  <p>设扩展倍数为 <var>s</var> = <var>L</var> / <var>L</var><sub>0</sub>。例如，从 4K 扩展到 32K 时，<var>s</var> = 8。PI 将位置 <var>m</var> 替换成 <var>m</var> / <var>s</var>。由于 RoPE 的旋转角度是 <var>m</var> · <var>θ<sub>i</sub></var>，这一操作等价于<strong>把各通道的频率都除以 <var>s</var></strong>，使波长变为原来的 <var>s</var> 倍。</p>
+
+  <div class="eq">
+    <var>m</var> ′ = <span class="frac"><span><var>m</var></span><span><var>s</var></span></span>
+    &nbsp; ⟺ &nbsp;
+    <var>θ</var> ′<sub><var>i</var></sub> = <span class="frac"><span><var>θ<sub>i</sub></var></span><span><var>s</var></span></span>, &nbsp;&nbsp;
+    <var>λ</var> ′<sub><var>i</var></sub> = <span class="hl-w"><var>s</var> · <var>λ<sub>i</sub></var></span>
+    <span class="eq-note">PI 对高频和低频通道使用相同的缩放比例。</span>
+  </div>
+
+  <p><strong>为什么模型更容易适应内插后的位置？</strong>在因果 Attention 中，缩放后的相对旋转角 (<var>m</var> − <var>n</var>) <var>θ<sub>i</sub></var> / <var>s</var> 仍在预训练对应的区间 [0, <var>L</var><sub>0</sub> <var>θ<sub>i</sub></var>] 内。Chen 等人的理论分析表明，内插时 Attention 分数的扰动上界比直接外推时小。在 LLaMA 实验中，作者用约 <strong>1,000 步</strong>微调将窗口从 2K 扩展到 32K。</p>
+
+  <p><strong>统一缩放会降低局部分辨率。</strong>以最高频通道 <code>i = 0</code> 为例，原始波长 <code>λ₀ ≈ 6.28</code>，在 <code>L₀ = 4096</code> 的窗口内已旋转 <strong>650 多圈</strong>。相邻 Token 的相位差原本约为 <code>57.3°</code>。扩展 8 倍后，相位差降至 <code>7.2°</code>，当 <code>s = 32</code> 时进一步降至 <code>1.8°</code>。模型更难区分相邻位置，尤其是在<strong>未经微调</strong>时。即使经过微调，局部语序的分辨能力也可能受到影响。</p>
+
+  <h2 id="s2"><span class="sec-tag">09.2</span>ABF、NTK-Aware 与 YaRN</h2>
+  <p>能否<strong>尽量保留高频通道的分辨率，同时延长低频通道的波长</strong>？从神经正切核（Neural Tangent Kernel，NTK）的角度看，输入缺少高频变化时，网络较难区分局部细节。下面比较三种按频率调整位置编码的方法。</p>
+
+  <h3 id="s2-ntk">1. NTK-Aware 插值与 ABF（调整 RoPE Base）</h3>
+  <p>bloc97 (2023) 提出的 <strong>NTK-Aware 插值</strong>通过调整 RoPE 的底数 <var>b</var>，为不同通道设置不同的缩放比例。</p>
+
+  <div class="eq">
+    <var>b</var> ′ = <var>b</var> · <span class="hl-a"><var>s</var><sup><var>d</var> / (<var>d</var> − 2)</sup></span>, &nbsp;&nbsp;
+    <var>θ</var> ′<sub><var>i</var></sub> = (<var>b</var> ′)<sup>−2<var>i</var> / <var>d</var></sup>
+    <span class="eq-note">当 i = 0 时，θ'₀ = (b')⁰ = 1，最高频保持不变。当 i = d/2 − 1 时，θ' = b<sup>−(d−2)/d</sup> / s = θ / s，最低频的缩放比例与 PI 相同。</span>
+  </div>
+
+  <p>调整底数 <var>b</var> 后，一些模型无需微调即可将窗口扩展到原来的 2–4 倍。<strong>Qwen (2023)</strong> 在推理阶段采用了 NTK-Aware 插值及其变体 <strong>Dynamic NTK</strong>，后者按分块动态调整 <var>s</var>。</p>
+
+  <p>在<strong>继续预训练</strong>时，Xiong 等人 (2023) 使用 <strong>Adjusted Base Frequency (ABF)</strong>。这种方法直接选取较大的 RoPE <code>base</code>，例如从 <code>10,000</code> 调到 <code>500,000</code> 或 <code>1,000,000</code>，再用长文继续训练。底数的调整幅度可以独立于 <code>s<sup>d/(d−2)</sup></code> 选择。</p>
+
+  <h3 id="s2-yarn">2. YaRN（NTK-by-parts + Attention 温度缩放）</h3>
+  <p>NTK-Aware 对中低频通道的波长调整幅度小于 PI，因此部分通道仍需外推。此外，序列变长后，候选 Key 增多，注意力权重可能更加分散。<strong>YaRN (Yet another RoPE extensioN, Peng et al., 2023)</strong> 分别用分段插值和温度缩放处理这两个问题。</p>
+
+  <p><strong>分段插值（NTK-by-parts）。</strong>先计算第 <var>i</var> 对分量在原始训练窗口 <var>L</var><sub>0</sub> 内的<strong>旋转圈数</strong> <var>r</var>(<var>i</var>) = <var>L</var><sub>0</sub> / <var>λ<sub>i</sub></var>。用两个阈值将各通道分为高频区、过渡区和低频区，并据此计算混合权重 <var>γ</var>(<var>r</var>) ∈ [0, 1]。下面采用常用设置 <code>β<sub>fast</sub> = 32</code> 和 <code>β<sub>slow</sub> = 1</code>。</p>
+
+  <div class="eq">
+    <var>γ</var>(<var>r</var>) = clip<span style="font-size:1.05em">(</span><span class="frac"><span><var>r</var> − <var>β</var><sub>slow</sub></span><span><var>β</var><sub>fast</sub> − <var>β</var><sub>slow</sub></span></span>, 0, 1<span style="font-size:1.05em">)</span>, &nbsp;&nbsp;
+    <var>θ</var> ′<sub><var>i</var></sub> = (1 − <var>γ</var>) · <span class="frac"><span><var>θ<sub>i</sub></var></span><span><var>s</var></span></span> + <var>γ</var> · <var>θ<sub>i</sub></var>
+    <span class="eq-note">当 r &gt; 32 时，γ = 1，保留原频率。当 r &lt; 1 时，γ = 0，采用 PI 的频率。两者之间按 r 线性插值。</span>
+  </div>
+
+  <p><strong>Attention 温度缩放（Attention Scaling）。</strong>当上下文从 4K 扩展到 128K 时，序列末尾可见的 Key 数量增至原来的 32 倍。若分数分布相近，关键位置分得的权重可能降低，注意力分布的熵随之增大。为使权重更集中，YaRN 在 Softmax 前将 Logits 乘以 1/<var>t</var>，其中 <var>t</var> 是随扩展倍数 <var>s</var> 调整的温度参数。</p>
+
+  <div class="eq">
+    Attention(<var>q</var>, <var>k</var>, <var>v</var>) = Softmax<span style="font-size:1.1em">(</span><span class="frac"><span><var>q</var><sup>⊤</sup> <var>k</var></span><span><span class="hl-a"><var>t</var></span> √<var>d</var><sub>head</sub></span></span><span style="font-size:1.1em">)</span> <var>v</var>, &nbsp;&nbsp;
+    其中 &nbsp; <span class="hl-a">√(1 / <var>t</var>) = 0.1 ln(<var>s</var>) + 1</span>
+    <span class="eq-note">计算点积前，可分别将 Q 和 K 乘以 √(1/t)，也可以预先缩放 RoPE 的 cos/sin 表。两种做法都可以复用 FlashAttention 内核。</span>
+  </div>
+
+  <p><strong>取 <code>L₀ = 4096, d<sub>head</sub> = 128, base = 10,000</code>，将窗口扩展 <code>s = 8</code> 倍至 <code>32,768</code>，比较各频段的波长。</strong></p>
+  <ul>
+    <li><strong>两个频段边界</strong>由旋转圈数决定。<code>r = 32</code> 对应 <code>λ = 4096 / 32 = 128</code>，即 <code>i ≈ 20.94</code>，因此 <code>i = 0…20</code> 共 21 对分量保持原频率。<code>r = 1</code> 对应 <code>λ = 4096</code>，即 <code>i ≈ 45.03</code>，因此 <code>i = 46…63</code> 共 18 对分量采用 PI，频率降至原来的 1/8。</li>
+    <li><strong>高频通道 <code>i = 0</code></strong> 的原始波长为 <code>λ₀ ≈ 6.28</code>（<code>r ≈ 651.9</code>，<code>γ = 1</code>）。PI 将波长延长至约 <code>50.3</code>，NTK-Aware 和 YaRN 都保持原来的 <code>6.28</code>。</li>
+    <li><strong>过渡区通道 <code>i = 30</code></strong> 的原始波长为 <code>λ₃₀ ≈ 471.2</code>（<code>r ≈ 8.693</code>），混合权重 <code>γ = (8.693 − 1) / 31 ≈ 0.2482</code>。PI、NTK-Aware（<code>b' = 10000 × 8<sup>128/126</sup> ≈ 82,685</code>）和 YaRN 对应的波长分别约为 <code>3,769.4</code>、<code>1,268.3</code> 和 <code>1,377.1</code>。</li>
+    <li><strong>低频通道 <code>i = 63</code></strong> 的原始波长为 <code>λ₆₃ ≈ 54,410</code>（<code>r ≈ 0.075</code>，<code>γ = 0</code>）。PI、NTK-Aware 和 YaRN 都将波长扩展到原来的 8 倍，即 <code>8 × λ₆₃ ≈ 435,281</code>。</li>
+    <li><strong>YaRN 的温度缩放因子</strong>为 <code>√(1/t) = 0.1 × ln(8) + 1 ≈ 1.2079</code>，对应 <code>1/t ≈ 1.459</code>。因此 Attention Logits 的绝对值增加约 <strong>45.9%</strong>。</li>
+  </ul>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · YaRN 分频逆频与温度缩放系数</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math, torch
+
+def yarn_inv_freq(head_dim=128, base=10000.0, orig_len=4096,
+                  scale=8.0, beta_fast=32.0, beta_slow=1.0):
+    # 1. 原始 RoPE 逆频 θ_i 与波长 λ_i（强制 FP32）
+    idx = torch.arange(0, head_dim, 2, dtype=torch.float32)
+    theta = 1.0 / (base ** (idx / head_dim))
+    wavelength = 2.0 * math.pi / theta
+
+    # 2. 按原窗旋转圈数 r = L_0 / λ_i 构造斜坡权重 γ ∈ [0, 1]
+    rotations = orig_len / wavelength
+    gamma = ((rotations - beta_slow) / (beta_fast - beta_slow)).clamp(0.0, 1.0)
+
+    # 3. 高频保留 θ_i，低频采用 PI 的 θ_i / scale，中间线性混合
+    theta_yarn = (1.0 - gamma) * (theta / scale) + gamma * theta
+
+    # 4. Attention 温度缩放因子 √(1/t) = 0.1 ln(s) + 1（直接乘在 cos/sin 表上）
+    mscale = 1.0 if scale &lt;= 1.0 else (0.1 * math.log(scale) + 1.0)
+    return theta_yarn, mscale</pre>
+  </div>
+
+  <!-- Interactive Widget -->
+  <section class="widget" id="c09-demo1">
+    <div class="widget-kicker">交互演示 · 09</div>
+    <h3>不同扩展方法下的 RoPE 波长</h3>
+    <p class="widget-desc">固定预训练配置 <code>L₀ = 4096, base = 10,000, d<sub>head</sub> = 128</code>（64 对分量）。选择扩展倍数 <code>s</code>，勾选要比较的策略。拖动索引 <code>i</code>，查看高频区（<code>β<sub>fast</sub> = 32</code>）、过渡区和低频区（<code>β<sub>slow</sub> = 1</code>）的波长与 YaRN 混合权重 <code>γ</code>。</p>
+
+    <div class="c09-row" id="c09-s-row">
+      <span class="c09-row-lbl">扩展倍数 s：</span>
+      <button type="button" class="btn-w" data-s="1" id="c09-s1">1×</button>
+      <button type="button" class="btn-w" data-s="2" id="c09-s2">2×</button>
+      <button type="button" class="btn-w" data-s="4" id="c09-s4">4×</button>
+      <button type="button" class="btn-w is-active" data-s="8" id="c09-s8">8×</button>
+      <button type="button" class="btn-w" data-s="16" id="c09-s16">16×</button>
+      <button type="button" class="btn-w" data-s="32" id="c09-s32">32×</button>
+      <span style="margin-left:auto;margin-bottom:0;display:inline-flex;gap:0.35rem" id="c09-mode-wrap">
+        <button type="button" class="btn-w is-active" id="c09-m-lam">波长 λ′ (对数)</button>
+        <button type="button" class="btn-w" id="c09-m-cyc">圈数 L₀/λ′ (对数)</button>
+      </span>
+    </div>
+
+    <div class="c09-row">
+      <span class="c09-row-lbl">显示曲线：</span>
+      <button type="button" class="c09-method is-on" id="c09-t-raw"><span class="c09-dot" style="background:#7a8b8c"></span>原生外推</button>
+      <button type="button" class="c09-method is-on" id="c09-t-pi"><span class="c09-dot" style="background:#a64624"></span>PI (线性压缩)</button>
+      <button type="button" class="c09-method is-on" id="c09-t-ntk"><span class="c09-dot" style="background:#235789"></span>NTK-Aware</button>
+      <button type="button" class="c09-method is-on" id="c09-t-yarn"><span class="c09-dot" style="background:#0f6b61"></span>YaRN (NTK-by-parts)</button>
+    </div>
+
+    <div class="widget-controls" style="margin-bottom:0.55rem">
+      <label style="flex:1;min-width:220px">
+        <span>维度对索引 <var>i</var>（0–63）：<b id="c09-probe-i" class="mono">30</b></span>
+        <input type="range" id="c09-slider-i" min="0" max="63" value="30">
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <svg id="c09-svg" viewBox="0 0 700 325" role="img" aria-label="四种 RoPE 扩窗策略在 64 个维度对上的波长与旋转圈数对数曲线"></svg>
+      <div class="c09-probe" id="c09-probe-out"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card">
+        <small>目标窗口 L = s · L₀</small>
+        <strong id="c09-st-len">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>NTK 等效 base′</small>
+        <strong id="c09-st-ntk">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>YaRN 缩放 √(1/t) / (1/t)</small>
+        <strong id="c09-st-temp">—</strong>
+      </div>
+      <div class="stat-card">
+        <small>高频 i=0 波长 (PI / YaRN)</small>
+        <strong id="c09-st-hi">—</strong>
+      </div>
+    </div>
+    <p class="widget-note">选择 <strong>32×（128K）</strong> 并查看波长曲线。PI 将各通道的波长都延长到原来的 32 倍，在对数坐标上相当于向上平移约 1.5 个数量级。对高频通道 <code>i = 0</code>，波长从 6.28 增至约 201。YaRN 曲线（青绿实线）在 <code>i ≤ 20</code> 时与原始曲线重合，在 <code>i ≥ 46</code> 时与 PI 曲线重合，过渡区的波长介于两者之间。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">09.3</span>长文继续预训练与数据配比</h2>
+  <p>仅调整 RoPE 频率时，常见的扩展幅度是 2–4 倍。如果要从 4K 或 8K 扩展到 128K 甚至 1M，同时维持短文本任务的表现，通常需要<strong>渐进式扩窗（Progressive Context Extension）</strong>。训练时逐步增加序列长度，混合长短样本，部分模型还会在推理时进一步外推。下面比较四份技术报告中的做法。</p>
+
+  <ul>
+    <li><strong>Llama 3 / 3.1 (2024)</strong> 在 <strong>8K</strong> 窗口下完成约 <strong>15.6T</strong> Token 的主要预训练，RoPE <code>base</code> 设为 <strong>500,000</strong>。随后分 <strong>6 个阶段</strong>将窗口从 <strong>8K 扩展到 128K</strong>，共使用约 <strong>800B Token</strong>，相当于主要预训练数据量的约 5%。进入下一阶段前，短上下文基准需恢复到扩展前的水平，当前长度下的 Needle in a Haystack（NIAH）检索也要达到满分。</li>
+    <li><strong>Qwen2.5-1M (2025)</strong> 采用<strong>五阶段训练</strong>，配合 ABF 调整 RoPE <code>base</code>。各阶段的序列长度和对应的底数（括号内）依次为 <code>4,096 (10K) → 32,768 (1M) → 65,536 (1M) → 131,072 (5M) → 262,144 (10M)</code>。后三个阶段使用 <strong>75% 当前最大长度序列和 25% 较短序列</strong>，并用合成长文补充真实长文数据。训练长度达到 <strong>256K</strong> 后，推理时再通过 <strong>Dual Chunk Attention (DCA)</strong> 和 <strong>YaRN 温度缩放</strong>（<code>√(1/t) = 0.1 ln(s) + 1</code>）从 <strong>256K 扩展到 1M（4×）</strong>。这一步无需额外训练，长度不超过 256K 时沿用原有计算方式。</li>
+    <li><strong>Qwen3 (2025)</strong> 在长文预训练的最后阶段将序列长度增加到 <code>32,768</code>，语料包含 <strong>75% 的 16K–32K 文本与 25% 的 4K–16K 文本</strong>。训练时用 ABF 将 <code>base</code> 从 <code>10,000</code> 升至 <code>1,000,000</code>。推理时结合 <strong>DCA + YaRN</strong> 实现 4× 外推（128K）。</li>
+    <li><strong>Gemma 3 (2025)</strong> 先在 32K 窗口下预训练，末期使用缩放因子 <strong>8</strong> 的 RoPE 位置内插将 4B/12B/27B 模型扩至 128K。全局 Attention 层的 RoPE <code>base</code> 从 <code>10K</code> 升至 <code>1M</code>，局部 Sliding Window Attention 层仍保留 <code>10K</code>。</li>
+  </ul>
+
+  <p><strong>Qwen2.5-1M 如何在推理时从 256K 扩展到 1M？</strong> Dual Chunk Attention (DCA) 将序列切成长度不超过训练窗口的块（Chunk），再根据两个 Token 所在的块处理相对位置。</p>
+  <ul>
+    <li><strong>块内（Intra-Chunk Attention）</strong>保留原始相对位置。</li>
+    <li><strong>相邻块（Successive-Chunk Attention）</strong>在边界附近的局部窗口内保留真实距离，使跨越分块边界的句子保持连续。超出局部窗口后，采用跨块策略。</li>
+    <li><strong>非相邻块（Inter-Chunk Attention）</strong>复用训练范围内的相对位置索引来表示更大的距离。</li>
+  </ul>
+
+  <p>这样，每对 <code>(Q, K)</code> 使用的位置差都在训练范围内，局部语序也得以保留。YaRN 的温度缩放则用于缓解候选 Key 增多时注意力权重分散的问题。推理时可以据此将窗口再扩展 4 倍，复杂的跨文档多跳推理仍依赖此前各阶段的长文训练。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型（年份）</th>
+          <th>训练扩窗路径</th>
+          <th>RoPE Base 演进</th>
+          <th>扩窗数据 / 配比</th>
+          <th>推理期额外外推</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Llama 3.1 (2024)</td><td>8K → 128K（6 阶段）</td><td>500,000（全程）</td><td>约 800B Token</td><td>无</td></tr>
+        <tr><td>Qwen2.5-1M (2025)</td><td>4K → 32K → 64K → 128K → 256K</td><td>10K → 1M → 1M → 5M → 10M</td><td>75% 最大长度、25% 较短，含合成数据</td><td>DCA + YaRN → 1M</td></tr>
+        <tr><td>Qwen3 (2025)</td><td>末阶段 → 32K</td><td>10K → 1M (ABF)</td><td>75% 16–32K + 25% 4–16K</td><td>DCA + YaRN → 128K</td></tr>
+        <tr><td>Gemma 3 (2025)</td><td>32K → 128K（4B/12B/27B）</td><td>全局 10K→1M，局部 10K</td><td>RoPE 缩放因子 8</td><td>无</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Gemma/2025-03-25.%20Gemma%203/source/assets/lc_all_sizes3.png" alt="Gemma 3 4B、12B、27B 模型在 RoPE 扩窗前后的 16K 至 512K 平均 Perplexity 曲线" loading="lazy">
+    <figcaption><strong>图 9.1　Gemma 3 (2025) 扩展上下文前后的 Perplexity。</strong>虚线表示使用 32K 序列预训练后的结果，实线表示调整 RoPE 并用长文继续训练后的结果（<code>+ long context</code>）。扩展前，三条曲线在 32K–64K 后趋平或上升，其中 12B 的橙色虚线在 32K 后上升较快。扩展后，三种规模的模型在更长序列上仍保持下降趋势，曲线的转折点后移到 128K 或 256K 附近。</figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">文档拼接（Packing）与文档内因果掩码</div>
+    <p>把 16 篇相互独立的 8K 新闻拼成一条 128K 样本，可以提高 GPU 利用率，但这些文章之间缺少需要跨越数万 Token 才能建立的联系。要训练模型处理长距离依赖，可以提高<strong>具有长程关联的文档</strong>在训练数据中的比例，例如整本图书、学术论文、代码仓库和长对话记录，也可以补充合成长文任务。将独立文档放入同一序列时，可用<strong>文档内因果掩码（Intra-Document Causal Mask）</strong>限制每个 Token 只关注当前文档内的上文，避免无关文档相互影响。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">09.4</span>名义长度与有效长度</h2>
+  <p>模型发布页标注的 128K 或 1M 是<strong>名义长度（Claimed Length）</strong>，表示模型声明支持的上下文规模。实际使用时，更关心的是<strong>有效长度（Effective Length）</strong>，即在给定任务和准确率要求下，模型能可靠利用多长的上下文。要测量它，需要同时考虑证据所在的位置和任务的复杂度。</p>
+
+  <p><strong>1. 证据位置如何影响准确率？</strong> Liu 等人 (2023) 在多文档问答中观察到 <strong>U 型准确率曲线</strong>。当关键证据位于上下文的<strong>开头</strong>（首因效应，Primacy Bias）或<strong>末尾</strong>（近因效应，Recency Bias）时，回答准确率较高。将相同证据移到中间后，准确率明显下降，部分实验中甚至低于未提供文档的情况。这一现象称为 Lost in the Middle。</p>
+
+  <p><strong>2. 单条信息检索能检验什么？</strong> 在常见的“大海捞针”测试（NIAH / Passkey Retrieval）中，评测者在长文的随机位置插入一句话，例如“<em>今天我的密码是 48291</em>”，再要求模型返回这组数字。这样的<strong>基础检索测试</strong>能帮助发现位置编码或长距离检索中的问题。由于只需定位并复述一条信息，得分很容易接近上限，难以反映整合多条证据的能力。</p>
+
+  <div class="c09-two-fig">
+    <figure class="svg-fig">
+      <svg viewBox="0 0 390 250" role="img" aria-label="Lost in the Middle U 型曲线与 NIAH 对比 RULER 随长度衰减示意">
+        <!-- Top half: Lost in the Middle U-curve -->
+        <text x="116" y="18" text-anchor="middle" font-size="10.0" font-weight="700" fill="#162425">Lost in the Middle（示意）</text>
+        <rect x="44" y="28" width="145" height="92" fill="#faf9f6" stroke="#dde1dc" stroke-width="1"/>
+        <line x1="44" y1="51" x2="189" y2="51" stroke="#ecefe9"/>
+        <line x1="44" y1="74" x2="189" y2="74" stroke="#ecefe9"/>
+        <line x1="44" y1="97" x2="189" y2="97" stroke="#ecefe9"/>
+        <path d="M 52 44 Q 116 118 181 49" fill="none" stroke="#a64624" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="52" cy="44" r="3.2" fill="#a64624"/>
+        <circle cx="116" cy="83" r="3.2" fill="#a64624"/>
+        <circle cx="181" cy="49" r="3.2" fill="#a64624"/>
+        <text x="40" y="36" text-anchor="end" font-size="8.5" fill="#526365">高</text>
+        <text x="40" y="118" text-anchor="end" font-size="8.5" fill="#526365">低</text>
+        <text x="52" y="133" text-anchor="middle" font-size="8.8" fill="#526365">开头</text>
+        <text x="116" y="133" text-anchor="middle" font-size="8.8" fill="#a64624" font-weight="700">中间迷失</text>
+        <text x="181" y="133" text-anchor="middle" font-size="8.8" fill="#526365">末尾</text>
+
+        <!-- Right half: NIAH vs RULER -->
+        <rect x="218" y="28" width="156" height="92" fill="#faf9f6" stroke="#dde1dc" stroke-width="1"/>
+        <text x="296" y="18" text-anchor="middle" font-size="10.2" font-weight="700" fill="#0f6b61">NIAH vs RULER（实测参考）</text>
+        <line x1="218" y1="51" x2="374" y2="51" stroke="#ecefe9"/>
+        <line x1="218" y1="74" x2="374" y2="74" stroke="#ecefe9"/>
+        <line x1="218" y1="97" x2="374" y2="97" stroke="#ecefe9"/>
+        <!-- NIAH flat ~99% -->
+        <path d="M 224 31 L 260 31 L 296 32 L 332 32 L 368 33" fill="none" stroke="#0f6b61" stroke-width="2.2" stroke-dasharray="4 2"/>
+        <!-- RULER Llama-3.1-70B: 4K=96.5, 16K=95.4, 32K=94.8, 64K=88.4, 128K=66.6 (y: 100->30, 50->116) -->
+        <path d="M 224 36 L 260 38 L 296 39 L 332 50 L 368 87" fill="none" stroke="#a64624" stroke-width="2.4" stroke-linecap="round"/>
+        <!-- RULER Qwen2.5-14B-1M: 4K=97.5, 16K=94.6, 32K=94.9, 64K=94.9, 128K=92.2 -->
+        <path d="M 224 34 L 260 39 L 296 39 L 332 39 L 368 43" fill="none" stroke="#235789" stroke-width="2.4" stroke-linecap="round"/>
+        <text x="214" y="34" text-anchor="end" font-size="8.2" fill="#526365">100</text>
+        <text x="214" y="118" text-anchor="end" font-size="8.2" fill="#526365">50</text>
+        <text x="224" y="133" text-anchor="middle" font-size="8.3" fill="#526365">4K</text>
+        <text x="296" y="133" text-anchor="middle" font-size="8.3" fill="#526365">32K</text>
+        <text x="368" y="133" text-anchor="middle" font-size="8.3" fill="#526365">128K</text>
+
+        <!-- Bottom legend box -->
+        <rect x="20" y="150" width="350" height="86" rx="7" fill="#eaf2ee" stroke="#c5dbd1"/>
+        <line x1="34" y1="170" x2="58" y2="170" stroke="#0f6b61" stroke-width="2.2" stroke-dasharray="4 2"/>
+        <text x="64" y="174" font-size="9.8" fill="#162425">典型 NIAH / Passkey（单针匹配，常接近 100%）</text>
+        <line x1="34" y1="193" x2="58" y2="193" stroke="#235789" stroke-width="2.4"/>
+        <text x="64" y="197" font-size="9.8" fill="#162425">Qwen2.5-14B-Instruct-1M RULER（97.5 → 92.2）</text>
+        <line x1="34" y1="216" x2="58" y2="216" stroke="#a64624" stroke-width="2.4"/>
+        <text x="64" y="220" font-size="9.8" fill="#162425">Llama-3.1-70B-Instruct RULER（96.5 → 66.6）</text>
+      </svg>
+      <figcaption><strong>图 9.2　证据位置与问答准确率的关系（左），以及 NIAH 和 RULER 得分随长度的变化（右）。</strong>右图的 RULER 分数引自 Qwen2.5-1M 技术报告。更多 NIAH 原图见 <a class="fig-src" href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/source/figures/needle_in_a_haystack.pdf" target="_blank" rel="noopener">DeepSeek-V2 PDF ↗</a> 与 <a class="fig-src" href="../LLM/Qwen/2025-05-14.%20Qwen3/source/figures/passkey_retrieval.pdf" target="_blank" rel="noopener">Qwen3 PDF ↗</a>。</figcaption>
+    </figure>
+
+    <figure class="paper-fig">
+      <img src="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/source/images/passkey.png" alt="Mixtral 8x7B 在 0K 至 32K 范围内不同位置的 Passkey Retrieval 准确率热力图" loading="lazy">
+      <figcaption><strong>图 9.3　Mixtral 8x7B (2024) 的 Passkey Retrieval 热力图。</strong>在图中 0K–32K 范围内的各个测试位置，准确率均为 1.0（100%）。当单条信息检索达到满分后，还需要用更复杂的任务区分长文处理能力。</figcaption>
+    </figure>
+  </div>
+
+  <p><strong>3. 如何评估跨位置的信息整合？</strong> Hsieh 等人 (2024) 提出的 <strong>RULER</strong> 基准包含四类任务。<strong>多针和多查询检索</strong>要求同时找出多条分散的线索。<strong>多跳变量追踪</strong>要求沿着分散在长文中的赋值关系推断结果，例如给出 <code>X1 = 42; … X2 = X1; … X5 = X4;</code>，再询问 <code>X5</code> 的值。<strong>全局聚合</strong>要求汇总全文信息，例如统计出现频率最高的若干词。<strong>长文问答</strong>则要求根据文档内容回答问题。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">不同上下文长度下的 RULER 得分</div>
+    <p>以下结果来自 <strong>Qwen2.5-1M (2025)</strong> 和 <strong>Gemma 3 (2025)</strong> 技术报告中的长文评测。</p>
+    <ul>
+      <li><strong>Llama-3.1-70B-Instruct</strong>（名义长度 128K）在 4K、64K 和 128K 下的得分分别为 <strong>96.5</strong>、<strong>88.4</strong> 和 <strong>66.6</strong>。</li>
+      <li><strong>Qwen2.5-14B-Instruct</strong>（训练长度 32K）在 128K 下使用原始 RoPE 时得分为 <strong>53.0</strong>，推理时启用 <strong>DCA + YaRN</strong> 后为 <strong>78.1</strong>。经过五阶段训练的 <strong>Qwen2.5-14B-Instruct-1M</strong> 在 128K 下得分为 <strong>92.2</strong>，4K–128K 的平均分为 <strong>95.7</strong>。</li>
+      <li><strong>Gemma 3 27B IT</strong>（名义长度 128K）的得分从 32K 时的 <strong>91.1</strong> 降至 128K 时的 <strong>66.0</strong>。12B IT 在相同长度下的得分从 <strong>80.3</strong> 降至 <strong>57.1</strong>。</li>
+    </ul>
+    <p>同样输入 128K Token，上述模型的 RULER 得分可能相差 25–30 分。选型时，可以在目标任务上逐步增加输入长度，并改变证据位置，记录准确率从多长的上下文开始低于业务要求。</p>
+  </div>
+
+  <p><strong>Post-Training（SFT 与 RLHF）</strong> 也会影响有效长度。例如，<strong>Base Model</strong> 扩展到 128K 后，RULER 得分即使超过 90，后续若只使用几千 Token 的短指令对话训练，长文任务的表现仍可能下降。Llama 3.1 和 Qwen2.5-1M 的技术报告都讨论了在这一阶段加入长上下文指令和合成问答数据，以保留预训练阶段获得的长文能力。</p>
+
+  <p>扩展到 128K 或 1M 后，推理时还要为历史 Token 分配<strong> KV Cache</strong>。在标准 MHA 下，缓存大小随上下文长度和并发请求数线性增加。对于层数多、隐藏维度大的模型，128K 上下文的缓存就可能超过一张 80 GB GPU 的容量。下一章比较 <strong>MQA、GQA 与 MLA</strong> 如何降低这部分显存开销。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Position Interpolation (PI)</strong> 将所有 RoPE 频率统一除以扩展倍数 <var>s</var>（<code>λ'<sub>i</sub> = s · λ<sub>i</sub></code>），使旋转角保持在预训练范围内，代价是相邻位置的相位差变小。</li>
+      <li><strong>NTK-Aware、ABF 与 YaRN</strong> 都尽量保留高频分辨率，并延长低频通道的波长。NTK-Aware 调整底数，使 <code>b' = b · s<sup>d/(d−2)</sup></code>。ABF 在训练期直接增大 <code>base</code>。<strong>YaRN</strong> 结合按圈数 <code>r = L₀ / λ<sub>i</sub></code> 分段的 <strong>NTK-by-parts</strong>（<code>β<sub>fast</sub> = 32, β<sub>slow</sub> = 1</code>）与 Attention 温度缩放 <code>√(1/t) = 0.1 ln(s) + 1</code>。</li>
+      <li><strong>渐进式扩窗</strong>将长文训练分为多个阶段。Llama 3.1 用 6 个阶段、约 800B Token 从 8K 扩展到 128K（<code>base = 500K</code>）。Qwen2.5-1M 在 5 个阶段中配合 ABF 将 <code>base</code> 提高到 <code>10M</code>，后三个阶段使用 75% 长序列和 25% 短序列。训练长度达到 256K 后，推理时再用 <strong>DCA + YaRN</strong> 扩展到 1M。</li>
+      <li><strong>有效长度</strong>随任务和证据位置变化。Lost in the Middle 表现为准确率随证据位置变化的 U 型曲线。单针 NIAH/Passkey 得分接近满分时，可以结合 <strong>RULER</strong> 中的多跳变量追踪、全局聚合和实际任务进一步评估。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 YaRN 的 Attention 温度缩放 √(1/t) = 0.1 ln(s) + 1 可以在不修改 FlashAttention 内核的情况下实现？</summary>
+      <div class="q-ans">因为 <code>(q<sup>⊤</sup> k) / (t √d<sub>head</sub>) = ((√(1/t) · q)<sup>⊤</sup> (√(1/t) · k)) / √d<sub>head</sub></code>。在调用 FlashAttention 之前，可以把 <code>q</code> 和 <code>k</code>（或预先缓存的 RoPE <code>cos</code> 和 <code>sin</code> 表）整体乘以标量 <code>√(1/t)</code>。这样就能在内核外完成等价的温度缩放，无需额外保存缩放后的分数矩阵。</div>
+    </details>
+    <details>
+      <summary>2. 在长文继续预训练阶段，Qwen2.5-1M 和 Qwen3 为什么要保留约 25% 的较短序列？</summary>
+      <div class="q-ans">混合不同长度的样本有助于减轻<strong>分布偏移和灾难性遗忘</strong>。许多实际请求只有几百到几千个 Token。如果扩展期间只使用最大长度的样本，模型在短序列上的注意力分配可能改变，指令遵循和知识问答能力也可能下降。保留约 25% 的短文本，并像 Llama 3.1 那样跟踪短文基准表现，有助于兼顾长短两类任务。</div>
+    </details>
+    <details>
+      <summary>3. 为什么模型在 128K 的 Passkey / NIAH 测试中准确率达到 100%，在同长度的 RULER 上却可能只有 60 多分？</summary>
+      <div class="q-ans">单针 NIAH/Passkey 主要考查定位和复制一条信息的能力。RULER 还要求模型同时检索多条信息、沿着跨位置的赋值关系进行多跳推断，或汇总全文词频。随着长度增加，注意力权重分散、位置分辨率下降和中间迷失都可能影响单步检索。多步任务中，这些误差还可能累积。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Qwen/2023-09-28.%20Qwen/README.md" target="_blank" rel="noopener">Qwen (2023)</a>
+      <a href="../LLM/Mistral/2024-01-08.%20Mixtral%208x7B/README.md" target="_blank" rel="noopener">Mixtral 8x7B (2024)</a>
+      <a href="../LLM/DeepSeek/2024-05-07.%20DeepSeek-V2/README.md" target="_blank" rel="noopener">DeepSeek-V2 (2024)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md" target="_blank" rel="noopener">Qwen2.5-1M (2025)</a>
+      <a href="../LLM/Gemma/2025-03-25.%20Gemma%203/README.md" target="_blank" rel="noopener">Gemma 3 (2025)</a>
+      <a href="../LLM/Qwen/2025-05-14.%20Qwen3/README.md" target="_blank" rel="noopener">Qwen3 (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2306.15595" target="_blank" rel="noopener">Position Interpolation — Chen et al. (2023)</a>
+      <a href="https://arxiv.org/abs/2309.16039" target="_blank" rel="noopener">ABF / Effective Long-Context Scaling — Xiong et al. (2023)</a>
+      <a href="https://arxiv.org/abs/2309.00071" target="_blank" rel="noopener">YaRN — Peng et al. (2023)</a>
+      <a href="https://arxiv.org/abs/2307.03172" target="_blank" rel="noopener">Lost in the Middle — Liu et al. (2023)</a>
+      <a href="https://arxiv.org/abs/2402.17463" target="_blank" rel="noopener">ChunkLlama / DCA — An et al. (2024)</a>
+      <a href="https://arxiv.org/abs/2404.06654" target="_blank" rel="noopener">RULER — Hsieh et al. (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const L0 = 4096;
+  const BASE = 10000;
+  const D = 128;
+  const PAIRS = D / 2; // 64
+  const B_FAST = 32;
+  const B_SLOW = 1;
+
+  // Exact boundary indices where r(i) = L0 / lambda_i equals beta_fast / beta_slow
+  const idxOfBeta = b => (D / (2 * Math.log(BASE))) * Math.log((L0 / b) / (2 * Math.PI));
+  const I_FAST = idxOfBeta(B_FAST); // ~20.94
+  const I_SLOW = idxOfBeta(B_SLOW); // ~45.03
+
+  let scale = 8;
+  let mode = 'lam'; // 'lam' | 'cyc'
+  const show = { raw: true, pi: true, ntk: true, yarn: true };
+
+  const sBtns = [1, 2, 4, 8, 16, 32].map(v => [v, document.getElementById(`c09-s${v}`)]);
+  const btnLam = document.getElementById('c09-m-lam');
+  const btnCyc = document.getElementById('c09-m-cyc');
+  const tBtns = {
+    raw:  document.getElementById('c09-t-raw'),
+    pi:   document.getElementById('c09-t-pi'),
+    ntk:  document.getElementById('c09-t-ntk'),
+    yarn: document.getElementById('c09-t-yarn'),
+  };
+  const elSlider = document.getElementById('c09-slider-i');
+  const elProbeI = document.getElementById('c09-probe-i');
+  const elProbeOut = document.getElementById('c09-probe-out');
+  const elSvg = document.getElementById('c09-svg');
+
+  function calcPoint(i, s) {
+    const thRaw = Math.pow(BASE, (-2 * i) / D);
+    const lamRaw = (2 * Math.PI) / thRaw;
+    const r = L0 / lamRaw;
+    const gamma = Math.max(0, Math.min(1, (r - B_SLOW) / (B_FAST - B_SLOW)));
+    const bNtk = BASE * Math.pow(s, D / (D - 2));
+
+    const thPi = thRaw / s;
+    const thNtk = Math.pow(bNtk, (-2 * i) / D);
+    const thYarn = (1 - gamma) * thPi + gamma * thRaw;
+
+    return {
+      r,
+      gamma,
+      lam: {
+        raw: lamRaw,
+        pi: (2 * Math.PI) / thPi,
+        ntk: (2 * Math.PI) / thNtk,
+        yarn: (2 * Math.PI) / thYarn,
+      },
+      cyc: {
+        raw: L0 / lamRaw,
+        pi: (L0 * thPi) / (2 * Math.PI),
+        ntk: (L0 * thNtk) / (2 * Math.PI),
+        yarn: (L0 * thYarn) / (2 * Math.PI),
+      },
+    };
+  }
+
+  function fmtVal(v) {
+    if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+    if (v >= 1e4) return (v / 1e3).toFixed(1) + 'K';
+    if (v >= 100) return v.toFixed(1);
+    if (v >= 1) return v.toFixed(2);
+    return v.toFixed(4);
+  }
+
+  function render() {
+    const pi = Number(elSlider.value);
+    elProbeI.textContent = pi;
+
+    const bNtk = BASE * Math.pow(scale, D / (D - 2));
+    const sqrtInvT = 0.1 * Math.log(scale) + 1;
+    const invT = sqrtInvT * sqrtInvT;
+
+    const pts = [];
+    for (let i = 0; i < PAIRS; i++) pts.push(calcPoint(i, scale));
+
+    // SVG chart layout
+    const W = 700, H = 325;
+    const pl = 62, pr = 22, pt = 40, pb = 42;
+    const pw = W - pl - pr, ph = H - pt - pb;
+
+    const sx = i => pl + (i / (PAIRS - 1)) * pw;
+
+    // Log10 y bounds
+    const logMin = mode === 'lam' ? 0.5 : -2.8;   // ~3.16 .. 3.16M  or  0.0016 .. 1000
+    const logMax = mode === 'lam' ? 6.5 : 3.0;
+    const sy = val => {
+      const lv = Math.log10(Math.max(val, 1e-6));
+      return pt + (1 - (lv - logMin) / (logMax - logMin)) * ph;
+    };
+
+    const xFast = sx(I_FAST);
+    const xSlow = sx(I_SLOW);
+
+    // Y grid ticks
+    const tickExps = mode === 'lam' ? [1, 2, 3, 4, 5, 6] : [-2, -1, 0, 1, 2, 3];
+    const yGrid = tickExps.map(e => {
+      const v = Math.pow(10, e);
+      const yy = sy(v);
+      if (yy < pt - 2 || yy > H - pb + 2) return '';
+      const lbl = e >= 0 ? (v >= 1e6 ? '10⁶' : v >= 1e3 ? v.toLocaleString() : String(v)) : v.toFixed(-e);
+      return `<line x1="${pl}" y1="${yy.toFixed(1)}" x2="${W - pr}" y2="${yy.toFixed(1)}" stroke="#e3e7e2" stroke-width="1"/>
+              <text x="${pl - 8}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.8" fill="#526365">${lbl}</text>`;
+    }).join('');
+
+    // X ticks
+    const xGrid = [0, 8, 16, 24, 32, 40, 48, 56, 63].map(i => {
+      const xx = sx(i);
+      return `<line x1="${xx.toFixed(1)}" y1="${H - pb}" x2="${xx.toFixed(1)}" y2="${H - pb + 5}" stroke="#8a9996"/>
+              <text x="${xx.toFixed(1)}" y="${H - pb + 18}" text-anchor="middle" font-size="9.8" fill="#526365">${i}</text>`;
+    }).join('');
+
+    // Horizontal reference lines
+    let hRefs = '';
+    if (mode === 'lam') {
+      const yL0 = sy(L0);
+      hRefs += `<line x1="${pl}" y1="${yL0.toFixed(1)}" x2="${W - pr}" y2="${yL0.toFixed(1)}" stroke="#526365" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="${W - pr - 4}" y="${(yL0 - 4).toFixed(1)}" text-anchor="end" font-size="9" fill="#526365">L₀ = 4,096</text>`;
+      if (scale > 1) {
+        const yL = sy(L0 * scale);
+        hRefs += `<line x1="${pl}" y1="${yL.toFixed(1)}" x2="${W - pr}" y2="${yL.toFixed(1)}" stroke="#0f6b61" stroke-width="1" stroke-dasharray="4 3"/>
+                  <text x="${W - pr - 4}" y="${(yL - 4).toFixed(1)}" text-anchor="end" font-size="9" fill="#0f6b61" font-weight="600">目标 L = ${(L0 * scale).toLocaleString()}</text>`;
+      }
+    } else {
+      const y32 = sy(32), y1 = sy(1);
+      hRefs += `<line x1="${pl}" y1="${y32.toFixed(1)}" x2="${W - pr}" y2="${y32.toFixed(1)}" stroke="#0f6b61" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="${W - pr - 4}" y="${(y32 - 4).toFixed(1)}" text-anchor="end" font-size="9" fill="#0f6b61">β_fast = 32 圈</text>
+                <line x1="${pl}" y1="${y1.toFixed(1)}" x2="${W - pr}" y2="${y1.toFixed(1)}" stroke="#a64624" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="${W - pr - 4}" y="${(y1 - 4).toFixed(1)}" text-anchor="end" font-size="9" fill="#a64624">β_slow = 1 圈</text>`;
+    }
+
+    const styles = {
+      raw:  { color: '#7a8b8c', width: 2.0, dash: '5 4' },
+      pi:   { color: '#a64624', width: 2.3, dash: '' },
+      ntk:  { color: '#235789', width: 2.3, dash: '8 3' },
+      yarn: { color: '#0f6b61', width: 3.1, dash: '' },
+    };
+
+    const curves = ['raw', 'pi', 'ntk', 'yarn'].map(key => {
+      if (!show[key]) return '';
+      const st = styles[key];
+      const dStr = pts.map((p, i) => {
+        const yy = Math.max(pt, Math.min(H - pb, sy(p[mode][key])));
+        return `${i === 0 ? 'M' : 'L'} ${sx(i).toFixed(1)} ${yy.toFixed(1)}`;
+      }).join(' ');
+      return `<path d="${dStr}" fill="none" stroke="${st.color}" stroke-width="${st.width}" ${st.dash ? `stroke-dasharray="${st.dash}"` : ''} stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('');
+
+    // Probe vertical line + dots
+    const px = sx(pi);
+    const probeDots = ['raw', 'pi', 'ntk', 'yarn'].map(key => {
+      if (!show[key]) return '';
+      const yy = Math.max(pt, Math.min(H - pb, sy(pts[pi][mode][key])));
+      return `<circle cx="${px.toFixed(1)}" cy="${yy.toFixed(1)}" r="4.2" fill="${styles[key].color}" stroke="#ffffff" stroke-width="1.4"/>`;
+    }).join('');
+
+    const yAxisTitle = mode === 'lam' ? '波长 λ′_i（Token，对数刻度）' : '原窗内有效圈数 L₀ / λ′_i（对数刻度）';
+
+    elSvg.innerHTML = `
+      <!-- Zone shading -->
+      <rect x="${pl}" y="${pt}" width="${(xFast - pl).toFixed(1)}" height="${ph}" fill="#eaf2ee"/>
+      <rect x="${xFast.toFixed(1)}" y="${pt}" width="${(xSlow - xFast).toFixed(1)}" height="${ph}" fill="#fbf4e4"/>
+      <rect x="${xSlow.toFixed(1)}" y="${pt}" width="${(W - pr - xSlow).toFixed(1)}" height="${ph}" fill="#f8ede6"/>
+
+      <!-- Zone titles (above plot box, zero overlap) -->
+      <text x="${((pl + xFast) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="10.2" font-weight="700" fill="#0a4f47">高频区 (i ≤ 20)</text>
+      <text x="${((pl + xFast) / 2).toFixed(1)}" y="31" text-anchor="middle" font-size="9" fill="#0f6b61">r &gt; 32 · YaRN 原样保留</text>
+      <text x="${((xFast + xSlow) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="10.2" font-weight="700" fill="#8a6116">过渡区 (21 ≤ i ≤ 45)</text>
+      <text x="${((xFast + xSlow) / 2).toFixed(1)}" y="31" text-anchor="middle" font-size="9" fill="#8a6116">1 ≤ r ≤ 32 · 线性混合</text>
+      <text x="${((xSlow + W - pr) / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="10.2" font-weight="700" fill="#a64624">低频区 (i ≥ 46)</text>
+      <text x="${((xSlow + W - pr) / 2).toFixed(1)}" y="31" text-anchor="middle" font-size="9" fill="#a64624">r &lt; 1 · YaRN 完全内插</text>
+
+      ${yGrid}
+      ${hRefs}
+
+      <!-- Zone boundaries -->
+      <line x1="${xFast.toFixed(1)}" y1="${pt}" x2="${xFast.toFixed(1)}" y2="${H - pb}" stroke="#0f6b61" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <line x1="${xSlow.toFixed(1)}" y1="${pt}" x2="${xSlow.toFixed(1)}" y2="${H - pb}" stroke="#a64624" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+      <!-- Outer frame -->
+      <rect x="${pl}" y="${pt}" width="${pw}" height="${ph}" fill="none" stroke="#c2cac4" stroke-width="1.1"/>
+      ${xGrid}
+
+      ${curves}
+
+      <!-- Probe -->
+      <line x1="${px.toFixed(1)}" y1="${pt}" x2="${px.toFixed(1)}" y2="${H - pb}" stroke="#162425" stroke-width="1.1" stroke-dasharray="2 2"/>
+      ${probeDots}
+
+      <text x="${(pl + pw / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="#526365">RoPE 维度对索引 i（0 为最高频，63 为最低频）</text>
+      <text x="15" y="${(pt + ph / 2).toFixed(1)}" text-anchor="middle" font-size="10.2" fill="#526365" transform="rotate(-90 15 ${(pt + ph / 2).toFixed(1)})">${yAxisTitle}</text>
+    `;
+
+    // Probe readout
+    const cur = pts[pi];
+    const zoneName = cur.gamma >= 1 ? '高频（γ=1，不缩放）' : cur.gamma <= 0 ? '低频（γ=0，完全 PI）' : `过渡（γ=${cur.gamma.toFixed(3)}）`;
+    const unit = mode === 'lam' ? ' λ′' : ' 圈';
+    elProbeOut.innerHTML =
+      `<span><strong>i = ${pi}</strong>｜原圈数 r = ${cur.r >= 10 ? cur.r.toFixed(1) : cur.r.toFixed(3)}｜${zoneName}</span>` +
+      `<span style="color:#526365">原生: <strong>${fmtVal(cur[mode].raw)}</strong>${unit}</span>` +
+      `<span style="color:#a64624">PI: <strong>${fmtVal(cur[mode].pi)}</strong>${unit}</span>` +
+      `<span style="color:#235789">NTK: <strong>${fmtVal(cur[mode].ntk)}</strong>${unit}</span>` +
+      `<span style="color:#0f6b61">YaRN: <strong>${fmtVal(cur[mode].yarn)}</strong>${unit}</span>`;
+
+    // Stats
+    document.getElementById('c09-st-len').textContent = `${(L0 * scale).toLocaleString()} (${(4 * scale)}K)`;
+    document.getElementById('c09-st-ntk').textContent = Math.round(bNtk).toLocaleString();
+    document.getElementById('c09-st-temp').textContent = `${sqrtInvT.toFixed(4)} / ${invT.toFixed(3)}×`;
+    document.getElementById('c09-st-hi').textContent = `${pts[0].lam.pi.toFixed(1)} / ${pts[0].lam.yarn.toFixed(2)}`;
+  }
+
+  sBtns.forEach(([v, btn]) => {
+    btn.addEventListener('click', () => {
+      scale = v;
+      sBtns.forEach(([x, b]) => b.classList.toggle('is-active', x === v));
+      render();
+    });
+  });
+
+  btnLam.addEventListener('click', () => {
+    mode = 'lam';
+    btnLam.classList.add('is-active');
+    btnCyc.classList.remove('is-active');
+    render();
+  });
+  btnCyc.addEventListener('click', () => {
+    mode = 'cyc';
+    btnCyc.classList.add('is-active');
+    btnLam.classList.remove('is-active');
+    render();
+  });
+
+  Object.entries(tBtns).forEach(([k, btn]) => {
+    btn.addEventListener('click', () => {
+      show[k] = !show[k];
+      btn.classList.toggle('is-on', show[k]);
+      render();
+    });
+  });
+
+  elSlider.addEventListener('input', render);
+  render();
+})();
+</script>
+</body>
+</html>

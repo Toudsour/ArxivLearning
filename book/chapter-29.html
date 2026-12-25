@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 29 章　人类偏好对齐：RLHF、Reward Model 与 PPO · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c29-btn-group { display: inline-flex; gap: 0.3rem; align-items: center; }
+  .c29-ctrl-val { font: 700 0.82rem/1 var(--mono); color: var(--ink); }
+  .c29-label-row { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+  .c29-legend {
+    display: flex; flex-wrap: wrap; gap: 0.55rem 1.1rem;
+    font-size: 0.78rem; color: var(--muted); margin-bottom: 0.45rem;
+    justify-content: center; align-items: center;
+  }
+  .c29-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .c29-sw { width: 18px; height: 3px; display: inline-block; border-radius: 2px; }
+  .c29-sw.dash { background: none; border-top: 2px dashed #7b8c8e; height: 0; }
+  .c29-sw.teal { background: #0f6b61; }
+  .c29-sw.warm { background: none; border-top: 2.5px dotted #a64624; height: 0; }
+  .c29-sw.box { width: 14px; height: 11px; background: rgba(166, 70, 36, 0.16); border: 1px solid #e1b8a6; }
+</style>
+</head>
+<body data-chapter="29">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 06 篇 · 第 29 章</div>
+    <h1>人类偏好对齐：RLHF、Reward Model 与 PPO</h1>
+    <p class="lead-q"><strong>核心问题：</strong>当两份回答在语法上都正确时，如何把人类对回答质量的判断转化为训练信号？</p>
+    <p class="ch-intro">SFT 用示范回答训练模型。若同一个问题有多份通顺的回答，怎样让模型利用人类对它们的排序？本章以 InstructGPT 为例，推导基于人类反馈的强化学习（RLHF）如何把偏好转化为奖励，再用 PPO 更新语言模型。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 27–28 章 SFT / LoRA</b></span>
+      <span>代表模型：<b>InstructGPT / Llama 2</b></span>
+      <span><a href="#c29-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>预训练优化的是文本概率，用户更关心回答是否有帮助、诚实和安全。SFT 能缩小这两类目标之间的差距，但逐 Token 的交叉熵并不直接衡量错误的后果。例如，漏掉一个介词和写错关键事实，对回答质量的影响可能很不一样。仅有一条示范也无法表示用户对其他候选回答的相对评价。</p>
+
+  <p>InstructGPT 的 RLHF 流程分三个阶段。首先用约 13K 条人工示范做 SFT，得到初始策略 π<sub>SFT</sub>。然后收集约 33K 条 Prompt 对应的候选排序，训练奖励模型（Reward Model，RM）。最后冻结 RM，用约 31K 条无标注 Prompt 采样，并通过 Proximal Policy Optimization（PPO）更新策略。在论文的人类偏好评测中，标注者对 1.3B InstructGPT 的回答比对 175B GPT-3 的回答更为偏好。</p>
+
+  <h2 id="s1"><span class="sec-tag">29.1</span>Reward Model 与 Bradley-Terry 损失</h2>
+
+  <p>要把“人类偏好”变成可微分的训练信号，最先要解决的是<strong>怎么收集标注</strong>。如果让 40 位标注员直接给单份回答打 1–10 分，很快就会出现尺度漂移：严格的标注员把好回答打 7 分，宽松的标注员把平庸回答打 8 分。相比之下，让人做<strong>成对比较（pairwise comparison）</strong>——“A 和 B 哪份更好？”——稳定得多。InstructGPT 报告，即使任务覆盖开放生成、摘要、问答与代码，训练标注员之间的一致率仍达 <code>72.6 ± 1.5%</code>，未参与训练的留出标注员之间也有 <code>77.3 ± 1.3%</code>。</p>
+
+  <p>结构上，RM 直接复用 SFT 模型的 Transformer 骨干，只把末尾映射到词表维度的 unembedding 线性层换成输出<strong>单个标量</strong>的回归头，输入 <code>(x, y)</code>（Prompt 拼接回答），取最后一个 Token 的隐藏状态输出分数 <code>r<sub>φ</sub>(x, y) ∈ ℝ</code>。训练时套用经典的 <strong>Bradley-Terry (BT)</strong> 偏好模型：假设人类认为胜出回答 <code>y<sub>w</sub></code> 优于落败回答 <code>y<sub>l</sub></code> 的概率，由两者分数差经过 Sigmoid 给出，即 <code>P(y<sub>w</sub> ≻ y<sub>l</sub> | x) = σ(r<sub>φ</sub>(x, y<sub>w</sub>) − r<sub>φ</sub>(x, y<sub>l</sub>))</code>。</p>
+
+  <div class="eq">
+    <var>L</var><sub>RM</sub>(φ) = −
+    <span class="frac"><span>1</span><span><var>C</var>(<var>K</var>, 2)</span></span>
+    𝔼<sub>(<var>x</var>, <var>y</var><sub>w</sub>, <var>y</var><sub>l</sub>)∼<var>D</var></sub>
+    [ log σ( <var>r</var><sub>φ</sub>(<var>x</var>, <var>y</var><sub>w</sub>) − <var>r</var><sub>φ</sub>(<var>x</var>, <var>y</var><sub>l</sub>) ) ]
+    <span class="eq-note">其中 σ(<var>z</var>) = 1 / (1 + e<sup>−<var>z</var></sup>)；对同一 Prompt 排序 <var>K</var> 份回答（InstructGPT 取 <var>K</var> = 4..9），共产生 <var>C</var>(<var>K</var>, 2) = <var>K</var>(<var>K</var>−1)/2 个比较对。</span>
+  </div>
+
+  <p>训练时有两项容易忽略的设置。<strong>批次组织</strong>会影响样本复用。若把同一个 Prompt 的 C(K, 2) 个比较对打散，每份回答在一个 Epoch 中可能参与 K−1 次更新。InstructGPT 将这些比较对放在同一个批次元素中，对 K 份回答各计算一次分数，再复用分数计算比较损失，既减少计算，也降低了过拟合风险。<strong>分数校准</strong>利用平移不变性。所有分数加上同一常数 c 时，分数差保持不变，因此可以在强化学习前调整偏置，让人工示范的平均分为 0。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/labelserver_ranking.png" alt="InstructGPT 人工排序标注界面截图：5 个关于鹦鹉的候选回答 A 到 E，拖入 Rank 1 到 Rank 5 列中，其中 A 在 Rank 1，E 和 D 并列 Rank 3" loading="lazy">
+    <figcaption><strong>图 29.1　InstructGPT 的人工排序标注界面。</strong>标注员只需把同一 Prompt 的多个模型候选回复（图中为关于鹦鹉的 A–E 五份输出）从上方拖入 <code>Rank 1 (best)</code> 到 <code>Rank 5 (worst)</code> 列中，且允许并列（如 E 与 D 同放 Rank 3）。一次排序 <var>K</var> 份回复即可产出最多 <var>C</var>(<var>K</var>, 2) 个偏序对。<a class="fig-src" href="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/labelserver_ranking.png" target="_blank" rel="noopener">查看原图 PNG ↗</a></figcaption>
+  </figure>
+
+  <p>令 Δ = r(x, y<sub>w</sub>) − r(x, y<sub>l</sub>)，则 ∂L<sub>RM</sub>/∂Δ = σ(Δ) − 1。若两份回答的评分分别为 1.2 和 0.4，Δ = 0.8，偏好概率约为 0.690，损失约为 0.371，梯度幅度约为 0.310。若评分相反，Δ = −0.8，损失升至 1.171，梯度幅度约为 0.690，是前者的 2.23 倍。排序错误的样本因此提供了更大的修正信号。考虑到训练稳定性和计算开销，InstructGPT 对包括 175B 在内的各个策略都使用 6B 奖励模型。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">Llama 2 如何区分有用性和安全性？</div>
+    <p>Llama 2（2023）收集了 1,418,091 条内部比较数据，加入公开数据后约为 292 万条。团队分别训练 Helpfulness RM 与 Safety RM。若样本带安全标签或 Rₛ &lt; 0.15，PPO 使用 Safety RM，否则使用 Helpfulness RM，并对分数做白化。标注还区分四档偏好强度，Bradley-Terry 损失相应加入间隔 m(r)，得到 −log σ(r<sub>c</sub> − r<sub>r</sub> − m(r))。偏好越明确，要求的分差越大。各 RM 训练一个 Epoch，70B 策略的 RM 采用相同规模的模型初始化。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">29.2</span>PPO 中四个模型的职责与显存需求</h2>
+
+  <p>PPO 需要生成回复、估计每步的预期回报、计算策略偏移并评价完整回答。典型的 RLHF-PPO 实现将这四项工作分别交给四个模型。</p>
+
+  <ul>
+    <li><strong>Actor（策略模型 <code>π<sub>θ</sub></code>，可训练）：</strong>从 SFT 初始化，负责根据 Prompt 自回归 Rollout 出回答 <code>y</code>，也是最终交付的模型。输入 <code>[B, T]</code>，输出词表 Logits <code>[B, T, V]</code>。</li>
+    <li><strong>Critic（价值网络 <code>V<sub>ψ</sub></code>，可训练）：</strong>通常从 RM 初始化，用来估计在前缀状态 <code>s<sub>t</sub> = (x, y<sub>&lt;t</sub>)</code> 下“接下来能拿到的期望总回报”。与 RM 只在句末打一个分不同，Critic 对每个位置都输出标量 <code>[B, T, 1]</code>，用来降低策略梯度的方差。</li>
+    <li><strong>Reference（参考模型 <code>π<sub>ref</sub></code>，冻结）：</strong>SFT 检查点的只读副本。它在推理模式下计算同一个回答的对数概率 <code>log π<sub>ref</sub>(y<sub>t</sub> | s<sub>t</sub>)</code>，作为 KL Penalty 的锚点。</li>
+    <li><strong>Reward（奖励模型 <code>r<sub>φ</sub></code>，冻结）：</strong>29.1 训好的只读打分器，只在整条回复生成完毕后给出句末标量奖励 <code>[B, 1]</code>。</li>
+  </ul>
+
+  <p>按 BF16 混合精度与 AdamW 估算，冻结模型每个参数需要 2 字节。可训练模型还要保存 BF16 梯度、FP32 主权重和两个 FP32 矩估计，合计 16 字节。假设四个模型均为 7B，静态状态占 112 + 112 + 14 + 14 = <strong>252 GB</strong>，约为全量 SFT 的 2.25 倍。若四个模型均为 70B，则需要 2,520 GB，按每卡 80 GB 至少需要 32 张 GPU，尚未计入激活和 KV Cache。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 四模型数据流与 7B/70B 静态显存对比图">
+      <defs>
+        <marker id="c29-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#526365"/>
+        </marker>
+        <marker id="c29-arr-t" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#0f6b61"/>
+        </marker>
+      </defs>
+      <!-- Left title -->
+      <text x="18" y="24" font-size="13" font-weight="700" fill="#162425">A. PPO 训练步中的四个常驻模型</text>
+      <!-- Prompt box -->
+      <rect x="18" y="128" width="70" height="44" rx="6" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="53" y="148" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">Prompt x</text>
+      <text x="53" y="163" text-anchor="middle" font-size="10" fill="#526365">[B, L]</text>
+
+      <!-- Actor -->
+      <rect x="116" y="42" width="128" height="54" rx="7" fill="#f8ede6" stroke="#a64624" stroke-width="1.6"/>
+      <text x="180" y="63" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">Actor π_θ（训练）</text>
+      <text x="180" y="80" text-anchor="middle" font-size="10" fill="#526365">16 B/param · 采样 y</text>
+
+      <!-- Reference -->
+      <rect x="116" y="108" width="128" height="48" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="180" y="128" text-anchor="middle" font-size="12" font-weight="700" fill="#0a4f47">Ref π_ref（冻结）</text>
+      <text x="180" y="144" text-anchor="middle" font-size="10" fill="#526365">2 B/param · SFT 副本</text>
+
+      <!-- Reward -->
+      <rect x="116" y="168" width="128" height="48" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="180" y="188" text-anchor="middle" font-size="12" font-weight="700" fill="#0a4f47">Reward r_φ（冻结）</text>
+      <text x="180" y="204" text-anchor="middle" font-size="10" fill="#526365">2 B/param · 句末打分</text>
+
+      <!-- Critic -->
+      <rect x="116" y="228" width="128" height="54" rx="7" fill="#f8ede6" stroke="#a64624" stroke-width="1.6"/>
+      <text x="180" y="249" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">Critic V_ψ（训练）</text>
+      <text x="180" y="266" text-anchor="middle" font-size="10" fill="#526365">16 B/param · 逐 Token</text>
+
+      <!-- Arrows from Prompt -->
+      <path d="M 88 142 L 114 70" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 88 148 L 114 133" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 88 154 L 114 191" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 88 160 L 114 252" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+
+      <!-- KL box -->
+      <rect x="278" y="86" width="102" height="44" rx="6" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="329" y="105" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">KL Penalty</text>
+      <text x="329" y="120" text-anchor="middle" font-size="10" fill="#526365">−β log(π_θ/π_ref)</text>
+
+      <!-- GAE / Loss box -->
+      <rect x="278" y="182" width="102" height="58" rx="6" fill="#ffffff" stroke="#a64624"/>
+      <text x="329" y="202" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">GAE &amp; PPO</text>
+      <text x="329" y="217" text-anchor="middle" font-size="10" fill="#526365">计算 Â_t 与损失</text>
+      <text x="329" y="231" text-anchor="middle" font-size="9.5" fill="#a64624">L_CLIP + L_VF</text>
+
+      <!-- Mid arrows -->
+      <path d="M 244 69 L 276 98" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 244 132 L 276 116" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 329 130 L 329 180" fill="none" stroke="#0f6b61" stroke-width="1.3" marker-end="url(#c29-arr-t)"/>
+      <path d="M 244 192 L 276 202" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <path d="M 244 255 L 276 226" fill="none" stroke="#526365" stroke-width="1.2" marker-end="url(#c29-arr)"/>
+      <text x="342" y="160" font-size="9.5" fill="#0f6b61">R_t</text>
+      <text x="198" y="302" text-anchor="middle" font-size="10" fill="#526365">注：Actor 采样出的 (x, y) 同时送入其余三个模型前向计算</text>
+
+      <!-- Divider -->
+      <line x1="406" y1="16" x2="406" y2="306" stroke="#dde1dc" stroke-dasharray="4 3"/>
+
+      <!-- Right title -->
+      <text x="428" y="24" font-size="13" font-weight="700" fill="#162425">B. 静态显存拆分（BF16 + AdamW）</text>
+      <text x="428" y="42" font-size="10.5" fill="#526365">不含激活值与 KV Cache；对比 7B 与 70B 全同尺寸配置</text>
+
+      <!-- Legend -->
+      <rect x="428" y="54" width="11" height="11" rx="2" fill="#a64624"/>
+      <text x="444" y="64" font-size="10.5" fill="#162425">Actor / Critic (16B)</text>
+      <rect x="558" y="54" width="11" height="11" rx="2" fill="#0f6b61"/>
+      <text x="574" y="64" font-size="10.5" fill="#162425">Ref / RM (2B)</text>
+
+      <!-- Bar 1: SFT 7B -->
+      <text x="428" y="98" font-size="11" font-weight="700" fill="#162425">7B 纯 SFT（参照）</text>
+      <text x="738" y="98" text-anchor="end" font-size="11" font-family="monospace" font-weight="700" fill="#162425">112 GB</text>
+      <rect x="428" y="105" width="310" height="22" rx="4" fill="#f2f4f1"/>
+      <rect x="428" y="105" width="138" height="22" rx="4" fill="#a64624"/>
+      <text x="497" y="120" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="600">Actor 112</text>
+
+      <!-- Bar 2: PPO 7B -->
+      <text x="428" y="154" font-size="11" font-weight="700" fill="#162425">7B 标准 PPO（2.25×）</text>
+      <text x="738" y="154" text-anchor="end" font-size="11" font-family="monospace" font-weight="700" fill="#a64624">252 GB</text>
+      <rect x="428" y="161" width="310" height="24" rx="4" fill="#f2f4f1"/>
+      <rect x="428" y="161" width="138" height="24" rx="3" fill="#a64624"/>
+      <rect x="567" y="161" width="138" height="24" rx="2" fill="#c96a46"/>
+      <rect x="706" y="161" width="16" height="24" rx="1" fill="#0f6b61"/>
+      <rect x="723" y="161" width="15" height="24" rx="2" fill="#3b9187"/>
+      <text x="497" y="177" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="600">Actor 112</text>
+      <text x="636" y="177" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="600">Critic 112</text>
+
+      <!-- Bar 3: PPO 70B -->
+      <text x="428" y="216" font-size="11" font-weight="700" fill="#162425">70B 标准 PPO（≥32×80G 卡）</text>
+      <text x="738" y="216" text-anchor="end" font-size="11" font-family="monospace" font-weight="700" fill="#a64624">2,520 GB</text>
+      <rect x="428" y="223" width="310" height="24" rx="4" fill="#f2f4f1"/>
+      <rect x="428" y="223" width="138" height="24" rx="3" fill="#a64624"/>
+      <rect x="567" y="223" width="138" height="24" rx="2" fill="#c96a46"/>
+      <rect x="706" y="223" width="16" height="24" rx="1" fill="#0f6b61"/>
+      <rect x="723" y="223" width="15" height="24" rx="2" fill="#3b9187"/>
+      <text x="497" y="239" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="600">Actor 1120</text>
+      <text x="636" y="239" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="600">Critic 1120</text>
+      <text x="738" y="261" text-anchor="end" font-size="9.5" fill="#0f6b61">Ref 140 + RM 140 GB</text>
+
+      <!-- Bar 4 note: percentage -->
+      <rect x="428" y="274" width="310" height="28" rx="5" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="583" y="292" text-anchor="middle" font-size="10.5" fill="#0a4f47" font-weight="600">真正吃显存的是 Critic（44.4%），Ref + RM 仅占 11.1%</text>
+    </svg>
+    <figcaption><strong>图 29.2　RLHF-PPO 的模型分工和静态显存。</strong>左侧为单步训练流程，右侧比较四个模型均为 7B 或 70B 时的显存占比。两个冻结模型合计占 11.1%，Critic 占 44.4%。第 30 章的 DPO 和第 32 章的 GRPO 都省去了独立的 Critic。<a class="fig-src" href="../LLM/GPT/2022-03-04.%20InstructGPT/source/figs/InstructGPT_Diagram3.1.pdf" target="_blank" rel="noopener">查看 InstructGPT 三阶段原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>降低显存需求的方法包括使用较小的 Critic 和 RM、用 ZeRO-3 分片，或将部分冻结权重转移到主机内存。如果 Actor 只更新 LoRA 参数，且冻结基座与 Reference 相同，禁用适配器即可复用基座计算参考概率。训练数据也可以分轮更新。Llama 2 通过五轮迭代刷新偏好标注与 RM，前四轮使用拒绝采样，第五轮再结合 PPO。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Llama/2023-07-18.%20Llama%202/source/RLHF_chart2.jpg" alt="Llama 2 完整训练与迭代 RLHF 流程图：预训练、人工偏好数据训练 Safety 与 Helpful 两个 RM、SFT 后经 Rejection Sampling 与 PPO 迭代更新 Llama-2-chat，再回流收集新偏好数据" loading="lazy">
+    <figcaption><strong>图 29.3　Llama 2 的迭代式 RLHF 总览。</strong>注意图中两条关键设计：左侧把人工偏好拆给 <code>Safety Reward Model</code> 与 <code>Helpful Reward Model</code>；右侧在 SFT 之后把 <code>Rejection Sampling</code> 与 <code>PPO</code> 组成内循环，并通过顶部外环把新版 <code>Llama-2-chat</code> 的输出持续送回人工标注，防止 RM 落后于策略分布。<a class="fig-src" href="../LLM/Llama/2023-07-18.%20Llama%202/source/RLHF_chart2.jpg" target="_blank" rel="noopener">查看原图 JPG ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s3"><span class="sec-tag">29.3</span>Clipped Surrogate Objective 与 KL Penalty</h2>
+
+  <p>如果把文本生成看作 Token 级的马尔可夫决策过程，第 <code>t</code> 步的即时奖励由两部分拼成：每生成一个 Token 都扣除一次 KL Penalty，只有在最后一个 Token（<code>t = T</code>）才加上 RM 给整句的标量打分：</p>
+
+  <div class="eq">
+    <var>R</var><sub>t</sub> = −β log
+    <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>t</sub> | <var>s</var><sub>t</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>t</sub> | <var>s</var><sub>t</sub>)</span></span>
+    + 𝟙[<var>t</var> = <var>T</var>] · <var>r</var><sub>φ</sub>(<var>x</var>, <var>y</var>)
+    <span class="eq-note">随后用 Generalized Advantage Estimation (GAE) 结合 Critic 预测 <var>V</var><sub>ψ</sub>(<var>s</var><sub>t</sub>) 算出每步优势 <var>Â</var><sub>t</sub>（InstructGPT 设 RL 折扣因子为 1）。</span>
+  </div>
+
+  <p>Âₜ &gt; 0 表示该动作的估计回报高于 Critic 的预期，更新倾向于提高它的概率。Âₜ &lt; 0 时则相反。为复用生成样本，PPO 将旧策略 π<sub>old</sub> 生成的一批轨迹划成多个小批次，例如 512 条样本按每批 64 条分为 8 次更新。若新策略与采样策略偏离过多，旧样本对当前策略的代表性就会下降。</p>
+
+  <p>PPO 用<strong>概率比</strong> <code>r<sub>t</sub>(θ) = π<sub>θ</sub>(y<sub>t</sub> | s<sub>t</sub>) / π<sub>old</sub>(y<sub>t</sub> | s<sub>t</sub>)</code> 衡量单轮偏离幅度，并提出<strong>裁剪代理目标（Clipped Surrogate Objective）</strong>，典型裁剪阈值 <code>ε = 0.2</code>（允许 <code>r<sub>t</sub></code> 在 <code>[0.8, 1.2]</code> 内自由移动）：</p>
+
+  <div class="eq">
+    <var>L</var><sub>CLIP</sub>(θ) = 𝔼<sub>t</sub> [ min( <var>r</var><sub>t</sub>(θ) <var>Â</var><sub>t</sub> ,  clip(<var>r</var><sub>t</sub>(θ), 1 − ε, 1 + ε) <var>Â</var><sub>t</sub> ) ]
+    <span class="eq-note">最大化 L<sub>CLIP</sub>(θ) 时，min 选择两个目标中较小的一个。哪一侧出现零梯度取决于优势的符号。</span>
+  </div>
+
+  <p>概率比超出 [1−ε, 1+ε] 时，梯度是否为零还取决于 Âₜ 的正负。取 ε = 0.2、rₜ = 1.35，比较以下两种情况。</p>
+
+  <ul>
+    <li><strong>Âₜ = +1.5。</strong>未裁剪值为 1.35 × 1.5 = 2.025，裁剪值为 1.20 × 1.5 = 1.800。较小值 1.800 是常数，dL/dr = 0。继续增大该动作的概率不会提高这项收益。</li>
+    <li><strong>Âₜ = −1.5。</strong>未裁剪值为 −2.025，裁剪值为 −1.800。较小值来自未裁剪项，因此 dL/dr = −1.5，仍会推动该动作的概率下降。</li>
+  </ul>
+
+  <div class="callout detail">
+    <div class="callout-title">πold 和 πref 分别用于哪一步？</div>
+    <p>π<sub>old</sub> 是本轮生成样本时的策略快照。PPO 将它作为概率比的分母，配合裁剪限制单轮更新的激励。π<sub>ref</sub> 通常是冻结的初始 SFT 模型，用于计算 KL 惩罚，限制策略在多轮训练后偏离起点的程度。InstructGPT 的 β 取 0.02，Llama 2 在 7B/13B 上取 0.01，在 34B/70B 上取 0.005。即使单轮变化很小，多轮累积后仍可能明显偏离初始策略。</p>
+  </div>
+
+  <p>InstructGPT 的实验展示了<strong>对齐税（alignment tax）</strong>。只使用 PPO 训练时，标注员更偏好模型的对话回答，但模型在 SQuAD、DROP、HellaSwag 和 WMT 翻译等基准上的得分下降。增大 KL 系数 <code>β</code> 可以减缓这种下降，也会降低对话偏好得分。为此，InstructGPT 采用 <strong>PPO-ptx</strong>，在 PPO 目标中加入预训练语料的对数似然项 <code>+ γ 𝔼<sub>x∼D<sub>pretrain</sub></sub>[log π<sub>θ</sub>(x)]</code>（<code>γ = 27.8</code>）。实验中，这种做法恢复了部分通用能力，且对偏好得分影响较小。人工评测中，<strong>175B InstructGPT</strong> 对 175B GPT-3 的胜率为 <code>85 ± 3%</code>，对使用 few-shot 提示的 GPT-3 为 <code>71 ± 4%</code>。在闭域任务中，幻觉率从 <code>41%</code> 降至 <code>21%</code>。在 <strong>1.3B InstructGPT</strong> 与 175B GPT-3 的对比中，标注员也更偏好前者的回答。</p>
+
+  <section class="widget" id="c29-demo1">
+    <span class="widget-kicker">交互演示 · 29.3</span>
+    <h3>PPO 裁剪函数绘图器</h3>
+    <p class="widget-desc">拖动 Advantage <var>A</var>、裁剪阈值 ε、KL 系数 β 与当前概率比 <var>r</var> = π<sub>new</sub> / π<sub>old</sub>，观察 <code>min</code> 如何在单侧削平曲线形成零梯度区，而在另一侧保留完整纠偏梯度。</p>
+    <div class="widget-controls">
+      <label>
+        <span class="c29-label-row"><span>Advantage <var>A</var></span><span class="c29-ctrl-val" id="c29-val-a">+1.00</span></span>
+        <input type="range" id="c29-a" min="-2.0" max="2.0" step="0.1" value="1.0">
+      </label>
+      <div class="c29-btn-group" role="group" aria-label="Advantage 快捷按钮">
+        <button type="button" class="btn-w is-active" id="c29-ap1">A = +1</button>
+        <button type="button" class="btn-w" id="c29-am1">A = −1</button>
+        <button type="button" class="btn-w" id="c29-ap2">+2</button>
+        <button type="button" class="btn-w" id="c29-am2">−2</button>
+      </div>
+      <label>
+        <span class="c29-label-row"><span>裁剪阈值 ε</span><span class="c29-ctrl-val" id="c29-val-eps">0.20</span></span>
+        <input type="range" id="c29-eps" min="0.05" max="0.40" step="0.01" value="0.20">
+      </label>
+      <label>
+        <span class="c29-label-row"><span>KL 系数 β</span><span class="c29-ctrl-val" id="c29-val-beta">0.02</span></span>
+        <input type="range" id="c29-beta" min="0.00" max="0.50" step="0.01" value="0.02">
+      </label>
+      <label>
+        <span class="c29-label-row"><span>探针概率比 <var>r</var></span><span class="c29-ctrl-val" id="c29-val-r">1.10</span></span>
+        <input type="range" id="c29-r" min="0.40" max="1.80" step="0.01" value="1.10">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c29-legend">
+        <span><i class="c29-sw dash"></i>未裁剪 r·A</span>
+        <span><i class="c29-sw teal"></i>L<sub>CLIP</sub></span>
+        <span><i class="c29-sw warm"></i>L<sub>CLIP</sub> − β·D(r)</span>
+        <span><i class="c29-sw box"></i>零梯度裁剪区（dL<sub>CLIP</sub>/dr = 0）</span>
+      </div>
+      <svg id="c29-svg" viewBox="0 0 680 290" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 裁剪目标函数曲线图"></svg>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>L<sub>CLIP</sub>(<var>r</var>)</small><strong id="c29-st-clip">1.100</strong></div>
+      <div class="stat-card" id="c29-card-grad"><small>策略梯度 dL<sub>CLIP</sub>/dr</small><strong id="c29-st-grad">+1.000</strong></div>
+      <div class="stat-card"><small>KL 惩罚项 −β·D(<var>r</var>)</small><strong id="c29-st-kl">−0.000</strong></div>
+      <div class="stat-card"><small>含 KL 总目标</small><strong id="c29-st-tot">1.100</strong></div>
+    </div>
+    <p class="widget-note" id="c29-note">注：KL 曲线取非负局部代理 D(r) = r ln r − r + 1 ≥ 0（假设首步 π<sub>old</sub> = π<sub>ref</sub>）。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">29.4</span>Reward Hacking、Goodhart 定律与 Constitutional AI</h2>
+
+  <p>奖励模型只根据有限的偏好样本训练。若策略持续优化 RM 分数，可能逐渐利用评分偏差，使分数提高而人工评价下降。这种现象称为 Reward Hacking 或 RM Overoptimization（奖励模型过度优化），也是 Goodhart 定律在 RLHF 中的一个例子。</p>
+
+  <p>例如，评分模型若偏好较长的回答，策略可能用冗长解释替代简洁结论（verbosity bias）。若评分更偏好认可用户观点，模型可能接受错误前提（sycophancy）。格式也可能成为评分捷径，例如不必要的加粗或重复的道歉。在偏离参考策略较远时，某些高分输出甚至可能包含难以理解的重复片段。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 680 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Goodhart 定律与 RM 过度优化曲线示意图">
+      <!-- Plot frame: x 68..620 (w=552), y 30..210 (h=180) -->
+      <!-- Overopt shaded zone (d > 6.5 -> x > 365) -->
+      <rect x="365" y="30" width="255" height="180" fill="#f8ede6" opacity="0.72"/>
+      <line x1="365" y1="30" x2="365" y2="210" stroke="#a64624" stroke-dasharray="5 4" stroke-width="1.3"/>
+      <text x="492" y="50" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a64624">Reward Hacking / 过度优化区</text>
+      <text x="492" y="66" text-anchor="middle" font-size="10" fill="#7c3e26">代理奖励上升，独立评价下降</text>
+      <text x="216" y="50" text-anchor="middle" font-size="11" font-weight="600" fill="#0f6b61">有效对齐区（KL 适中）</text>
+
+      <!-- Grid -->
+      <line x1="68" y1="168" x2="620" y2="168" stroke="#dde1dc" stroke-dasharray="3 3"/>
+      <line x1="68" y1="120" x2="620" y2="120" stroke="#dde1dc" stroke-dasharray="3 3"/>
+      <line x1="68" y1="72" x2="620" y2="72" stroke="#dde1dc" stroke-dasharray="3 3"/>
+      <!-- Axes -->
+      <line x1="68" y1="210" x2="632" y2="210" stroke="#162425" stroke-width="1.4"/>
+      <line x1="68" y1="210" x2="68" y2="22" stroke="#162425" stroke-width="1.4"/>
+      <text x="344" y="242" text-anchor="middle" font-size="12" fill="#162425">KL 距离 √D_KL(π_θ ∥ π_ref)（RL 优化步数递增 →）</text>
+      <text x="24" y="120" text-anchor="middle" font-size="12" fill="#162425" transform="rotate(-90 24 120)">奖励分数</text>
+      <text x="68" y="226" text-anchor="middle" font-size="10" fill="#526365">0 (SFT)</text>
+      <text x="365" y="226" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">d*（最佳甜点）</text>
+
+      <!-- Proxy RM curve (monotonically rising) -->
+      <path d="M 68 172 C 165 132, 290 92, 420 68 C 500 54, 560 44, 616 38" fill="none" stroke="#a64624" stroke-width="2.6" stroke-dasharray="7 4"/>
+      <text x="614" y="92" text-anchor="end" font-size="11" font-weight="700" fill="#a64624">Proxy RM（训练用代理分）</text>
+      <path d="M 550 78 L 574 47" fill="none" stroke="#a64624" stroke-width="1"/>
+
+      <!-- Gold RM curve (d*(alpha - beta*log d) peaking around x=365) -->
+      <path d="M 68 172 C 155 138, 260 100, 365 98 C 460 97, 540 138, 616 196" fill="none" stroke="#0f6b61" stroke-width="3"/>
+      <circle cx="365" cy="98" r="5" fill="#0f6b61" stroke="#ffffff" stroke-width="1.8"/>
+      <text x="365" y="118" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47">KL 惩罚把训练</text>
+      <text x="365" y="131" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47">拴在 d* 附近</text>
+      <text x="614" y="176" text-anchor="end" font-size="11" font-weight="700" fill="#0a4f47">Gold Reward（真实人类偏好）</text>
+    </svg>
+    <figcaption><strong>图 29.4　奖励模型过度优化的示意曲线。</strong>参考 Gao 等人（2022）的经验形式 R<sub>gold</sub>(d) = d(α − β log d)，其中 d = √D<sub>KL</sub>。超过 d* 后，代理分数继续提高，独立评价开始下降。增加奖励模型的规模和训练数据可能改变转折点的位置。</figcaption>
+  </figure>
+
+  <p>KL 惩罚和迭代更新 RM 可以限制过度优化，但持续收集人工偏好也有成本。Anthropic 在 2022 年提出 Constitutional AI（CAI）与 Reinforcement Learning from AI Feedback（RLAIF）。研究者先将评价标准写成自然语言原则，例如要求回答客观并避免歧视，再分两阶段训练。</p>
+
+  <ol>
+    <li><strong>监督学习阶段（SL-CAI）：</strong>让模型先对有害 Prompt 给出初始回答，再按随机抽取的宪法原则<strong>自我批评（critique）</strong>并<strong>自我改写（revise）</strong>，最后用改写后的回答做 SFT。</li>
+    <li><strong>强化学习阶段（RL-CAI / RLAIF）：</strong>由一个较强模型对照宪法原则，成对评判新策略生成的两条回复（可用 Chain-of-Thought 推理后再打概率分），用这些 AI 生成的偏序对训练偏好模型（Preference Model），再接 PPO 完成对齐。</li>
+  </ol>
+
+  <p>RLAIF 可以把部分评价标准写成可审查、可版本管理的原则。使用 PPO 时仍要维护多个模型，调整 Critic 与 GAE 的参数，并安排 Rollout 计算。下一章介绍 DPO 如何直接从偏好对构造训练目标，省去单独的 Reward Model 和 Critic。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Bradley-Terry RM：</strong>成对比较比绝对打分更稳；把同一 Prompt 的 <code>C(K, 2)</code> 对打包进同一个 batch 元素能防止单轮过拟合，且 BT 损失对平移不变、自动放大判错样本的梯度。</li>
+      <li><strong>PPO 四模型与显存瓶颈：</strong><code>Actor</code> 与 <code>Critic</code> 可训练（BF16 + AdamW 各 16 B/param），<code>Reference</code> 与 <code>Reward</code> 冻结（各 2 B/param）；7B 全同尺寸静态显存即达 252 GB，其中 Critic 独自占去 44.4%。</li>
+      <li><strong>PPO 裁剪</strong>限制进一步放大已有改进的收益，保留反向修正的梯度。π<sub>old</sub> 用于比较单轮变化，π<sub>ref</sub> 用于度量累计偏移。PPO-ptx 还加入预训练损失以减轻通用任务上的退化。</li>
+      <li><strong>奖励模型偏差</strong>可能表现为回答冗长、迎合或模板化。KL 约束、迭代更新偏好数据和基于明确原则的 AI 反馈都可用于缓解这些问题。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 训练 InstructGPT 的 RM 时，为什么不能把同一 Prompt 拆出的 C(K, 2) 个偏序对打散后当成普通独立样本？</summary>
+      <div class="q-ans">如果打散，单条回复会在同一个 epoch 内被重复用于 <code>K − 1</code> 次梯度更新（例如 <code>K = 9</code> 时重复 8 次），而 RM 在单轮后就极易过拟合；打包进同一个 batch 元素后，每条回复只需做 1 次前向传播（而非 <code>C(K, 2)</code> 次），既节省算力又大幅提升验证集准确率。</div>
+    </details>
+    <details>
+      <summary>2. 若某 Token 的 Advantage Â<sub>t</sub> = −1.0、ε = 0.2、当前概率比 r<sub>t</sub> = 1.5，PPO 会把它的梯度裁剪成 0 吗？</summary>
+      <div class="q-ans"><strong>不会。</strong>未裁剪项为 <code>1.5 × (−1.0) = −1.5</code>，裁剪项为 <code>1.2 × (−1.0) = −1.2</code>；外层 <code>min</code> 会选中更小的 <code>−1.5</code>，因此梯度仍为 <code>−1.0</code>。直觉上，这是一个坏 Token，概率不降反升，PPO 必须继续压低它；只有当 <code>r<sub>t</sub> &lt; 0.8</code>（已经压得足够低）时，梯度才会被削平为 0。你可以在上方交互演示中把 <code>A = −1</code>、<code>r = 1.5</code> 验证。</div>
+    </details>
+    <details>
+      <summary>3. Llama 2 为什么要拆出两个 RM，而 InstructGPT 又为什么要给 PPO 额外加上预训练损失（PPO-ptx）？</summary>
+      <div class="q-ans">有些请求会使回答的帮助性与安全性发生冲突。Llama 2 分别训练 Helpfulness RM 与 Safety RM，以区分回答质量和安全风险。InstructGPT 引入 <code>PPO-ptx</code>（<code>γ = 27.8</code>）是为了缓解对齐税。单用 PPO 时，模型在 SQuAD、DROP 等基准上的表现下降。增大 KL 系数 <code>β</code> 又会降低对话偏好得分。混合预训练梯度可以在保留大部分偏好收益的同时改善通用任务表现。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2022-03-04.%20InstructGPT/README.md" target="_blank" rel="noopener">InstructGPT (2022)</a>
+      <a href="../LLM/Llama/2023-07-18.%20Llama%202/README.md" target="_blank" rel="noopener">Llama 2 (2023)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2203.02155v1" target="_blank" rel="noopener">Ouyang et al., InstructGPT (2022)</a>
+      <a href="https://arxiv.org/abs/1707.06347" target="_blank" rel="noopener">Schulman et al., PPO (2017)</a>
+      <a href="https://arxiv.org/abs/2210.10760" target="_blank" rel="noopener">Gao et al., Scaling Laws for RM Overoptimization (2022)</a>
+      <a href="https://arxiv.org/abs/2212.08073" target="_blank" rel="noopener">Bai et al., Constitutional AI (2022)</a>
+      <a href="https://arxiv.org/abs/2307.09288v2" target="_blank" rel="noopener">Touvron et al., Llama 2 (2023)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const elA = document.getElementById('c29-a');
+  const elEps = document.getElementById('c29-eps');
+  const elBeta = document.getElementById('c29-beta');
+  const elR = document.getElementById('c29-r');
+  const valA = document.getElementById('c29-val-a');
+  const valEps = document.getElementById('c29-val-eps');
+  const valBeta = document.getElementById('c29-val-beta');
+  const valR = document.getElementById('c29-val-r');
+  const svg = document.getElementById('c29-svg');
+  const stClip = document.getElementById('c29-st-clip');
+  const stGrad = document.getElementById('c29-st-grad');
+  const cardGrad = document.getElementById('c29-card-grad');
+  const stKl = document.getElementById('c29-st-kl');
+  const stTot = document.getElementById('c29-st-tot');
+  const note = document.getElementById('c29-note');
+  const btnMap = [
+    [document.getElementById('c29-ap1'), 1.0],
+    [document.getElementById('c29-am1'), -1.0],
+    [document.getElementById('c29-ap2'), 2.0],
+    [document.getElementById('c29-am2'), -2.0],
+  ];
+
+  const NS = 'http://www.w3.org/2000/svg';
+  const R_MIN = 0.4, R_MAX = 1.8;
+  const W = 680, H = 290;
+  const PAD = { l: 56, r: 28, t: 22, b: 38 };
+  const PW = W - PAD.l - PAD.r;
+  const PH = H - PAD.t - PAD.b;
+
+  const fmtSign = (x, d = 3) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d);
+  const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const klProxy = (r) => r * Math.log(r) - r + 1; // >= 0, equals 0 at r=1
+
+  function lClip(r, A, eps) {
+    const s1 = r * A;
+    const s2 = clip(r, 1 - eps, 1 + eps) * A;
+    return Math.min(s1, s2);
+  }
+
+  function isFlatClipped(r, A, eps) {
+    if (A > 1e-9) return r > 1 + eps + 1e-9;
+    if (A < -1e-9) return r < 1 - eps - 1e-9;
+    return true;
+  }
+
+  function mk(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function render() {
+    const A = parseFloat(elA.value);
+    const eps = parseFloat(elEps.value);
+    const beta = parseFloat(elBeta.value);
+    const rProbe = parseFloat(elR.value);
+
+    valA.textContent = fmtSign(A, 2);
+    valEps.textContent = eps.toFixed(2);
+    valBeta.textContent = beta.toFixed(2);
+    valR.textContent = rProbe.toFixed(2);
+
+    btnMap.forEach(([b, v]) => b.classList.toggle('is-active', Math.abs(A - v) < 1e-6));
+
+    const maxY = Math.max(2.0, Math.abs(A) * 1.9 + 0.35);
+    const minY = -maxY;
+    const sx = (r) => PAD.l + ((r - R_MIN) / (R_MAX - R_MIN)) * PW;
+    const sy = (y) => PAD.t + ((maxY - y) / (maxY - minY)) * PH;
+
+    svg.innerHTML = '';
+
+    // Shaded flat zero-gradient zone
+    const lo = 1 - eps, hi = 1 + eps;
+    if (A > 1e-9) {
+      const x1 = sx(hi), x2 = sx(R_MAX);
+      svg.appendChild(mk('rect', { x: x1, y: PAD.t, width: x2 - x1, height: PH, fill: 'rgba(166,70,36,0.14)' }));
+      if (x2 - x1 > 58) {
+        svg.appendChild(mk('text', { x: (x1 + x2) / 2, y: PAD.t + 16, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 700, fill: '#a64624' }, '零梯度区'));
+      }
+    } else if (A < -1e-9) {
+      const x1 = sx(R_MIN), x2 = sx(lo);
+      svg.appendChild(mk('rect', { x: x1, y: PAD.t, width: x2 - x1, height: PH, fill: 'rgba(166,70,36,0.14)' }));
+      if (x2 - x1 > 58) {
+        svg.appendChild(mk('text', { x: (x1 + x2) / 2, y: PAD.t + 16, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 700, fill: '#a64624' }, '零梯度区'));
+      }
+    }
+
+    // Horizontal gridlines
+    const stepY = maxY > 3.0 ? 1.0 : 0.5;
+    for (let y = Math.ceil(minY / stepY) * stepY; y <= maxY + 1e-9; y += stepY) {
+      const py = sy(y);
+      const isZero = Math.abs(y) < 1e-6;
+      svg.appendChild(mk('line', {
+        x1: PAD.l, y1: py, x2: W - PAD.r, y2: py,
+        stroke: isZero ? '#95a5a7' : '#e4e8e4',
+        'stroke-width': isZero ? 1.2 : 1,
+        'stroke-dasharray': isZero ? '' : '3 3',
+      }));
+      svg.appendChild(mk('text', {
+        x: PAD.l - 8, y: py + 3.5, 'text-anchor': 'end', 'font-size': 10, fill: '#526365', 'font-family': 'monospace',
+      }, y.toFixed(1)));
+    }
+
+    // Vertical guide lines: 1-eps, 1, 1+eps
+    [
+      [lo, '1−ε', '#a64624'],
+      [1.0, '1.0', '#526365'],
+      [hi, '1+ε', '#a64624'],
+    ].forEach(([rv, lbl, col]) => {
+      const px = sx(rv);
+      svg.appendChild(mk('line', {
+        x1: px, y1: PAD.t, x2: px, y2: PAD.t + PH,
+        stroke: col, 'stroke-width': rv === 1 ? 1.1 : 1.2, 'stroke-dasharray': '4 3', opacity: 0.75,
+      }));
+      svg.appendChild(mk('text', {
+        x: px, y: PAD.t - 6, 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700, fill: col,
+      }, lbl));
+    });
+
+    // X-axis ticks
+    for (let rv = 0.4; rv <= 1.801; rv += 0.2) {
+      const px = sx(rv);
+      svg.appendChild(mk('line', { x1: px, y1: PAD.t + PH, x2: px, y2: PAD.t + PH + 4, stroke: '#162425' }));
+      svg.appendChild(mk('text', {
+        x: px, y: PAD.t + PH + 16, 'text-anchor': 'middle', 'font-size': 10, fill: '#526365', 'font-family': 'monospace',
+      }, rv.toFixed(1)));
+    }
+
+    // Axes frame
+    svg.appendChild(mk('rect', { x: PAD.l, y: PAD.t, width: PW, height: PH, fill: 'none', stroke: '#c2cac4' }));
+    svg.appendChild(mk('text', {
+      x: PAD.l + PW / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: '#162425',
+    }, '概率比 r = π_new(y_t | s_t) / π_old(y_t | s_t)'));
+
+    // Build curve paths
+    const N = 200;
+    let dRaw = '', dClip = '', dPen = '';
+    for (let i = 0; i <= N; i++) {
+      const rv = R_MIN + (i / N) * (R_MAX - R_MIN);
+      const yRaw = rv * A;
+      const yC = lClip(rv, A, eps);
+      const yP = yC - beta * klProxy(rv);
+      const px = sx(rv).toFixed(2);
+      const cmd = i === 0 ? 'M' : 'L';
+      dRaw += `${cmd}${px},${sy(clip(yRaw, minY, maxY)).toFixed(2)}`;
+      dClip += `${cmd}${px},${sy(clip(yC, minY, maxY)).toFixed(2)}`;
+      dPen += `${cmd}${px},${sy(clip(yP, minY, maxY)).toFixed(2)}`;
+    }
+    svg.appendChild(mk('path', { d: dRaw, fill: 'none', stroke: '#7b8c8e', 'stroke-width': 1.8, 'stroke-dasharray': '6 4' }));
+    if (beta > 1e-6) {
+      svg.appendChild(mk('path', { d: dPen, fill: 'none', stroke: '#a64624', 'stroke-width': 2.2, 'stroke-dasharray': '3 3' }));
+    }
+    svg.appendChild(mk('path', { d: dClip, fill: 'none', stroke: '#0f6b61', 'stroke-width': 3 }));
+
+    // Probe line & points
+    const lc = lClip(rProbe, A, eps);
+    const kl = klProxy(rProbe);
+    const pen = -beta * kl;
+    const tot = lc + pen;
+    const flat = isFlatClipped(rProbe, A, eps);
+    const grad = flat ? 0 : A;
+    const pxP = sx(rProbe);
+
+    svg.appendChild(mk('line', {
+      x1: pxP, y1: PAD.t, x2: pxP, y2: PAD.t + PH,
+      stroke: '#162425', 'stroke-width': 1.1, 'stroke-dasharray': '2 2',
+    }));
+    if (beta > 1e-6) {
+      svg.appendChild(mk('circle', { cx: pxP, cy: sy(clip(tot, minY, maxY)), r: 4, fill: '#a64624', stroke: '#fff', 'stroke-width': 1.4 }));
+    }
+    svg.appendChild(mk('circle', {
+      cx: pxP, cy: sy(clip(lc, minY, maxY)), r: 5.5,
+      fill: flat && Math.abs(A) > 1e-9 ? '#a64624' : '#0f6b61',
+      stroke: '#fff', 'stroke-width': 1.8,
+    }));
+
+    // Update stats
+    stClip.textContent = fmtSign(lc, 3);
+    stGrad.textContent = Math.abs(A) < 1e-9 ? '0.000' : (flat ? '0.000（已裁剪）' : fmtSign(grad, 3));
+    cardGrad.classList.toggle('warn', flat && Math.abs(A) > 1e-9);
+    stKl.textContent = beta < 1e-6 ? '0.000' : '−' + (beta * kl).toFixed(4);
+    stTot.textContent = fmtSign(tot, 3);
+
+    let msg;
+    if (Math.abs(A) < 1e-9) {
+      msg = 'A = 0：该 Token 恰好与 Critic 预期持平，策略梯度为 0。';
+    } else if (flat) {
+      msg = A > 0
+        ? `当前 r = ${rProbe.toFixed(2)} 超过上界 ${hi.toFixed(2)}，优势为正，裁剪项生效，dL_CLIP/dr = 0。`
+        : `当前 r = ${rProbe.toFixed(2)} 低于下界 ${lo.toFixed(2)}，优势为负，裁剪项生效，dL_CLIP/dr = 0。`;
+    } else if ((A > 0 && rProbe < lo) || (A < 0 && rProbe > hi)) {
+      msg = A > 0
+        ? `r = ${rProbe.toFixed(2)} 跌破下界 ${lo.toFixed(2)}，优势为正，min 选择未裁剪项，梯度为 +${A.toFixed(2)}。`
+        : `r = ${rProbe.toFixed(2)} 突破上界 ${hi.toFixed(2)}，优势为负，min 选择未裁剪项，梯度为 ${A.toFixed(2)}。`;
+    } else {
+      msg = `当前 r = ${rProbe.toFixed(2)} 位于信任区间 [${lo.toFixed(2)}, ${hi.toFixed(2)}] 内，梯度 dL_CLIP/dr = ${fmtSign(A, 2)} 正常生效。`;
+    }
+    note.textContent = msg + '（KL 代理 D(r) = r ln r − r + 1 ≥ 0，假设首步 π_old = π_ref。）';
+  }
+
+  [elA, elEps, elBeta, elR].forEach((el) => el.addEventListener('input', render));
+  btnMap.forEach(([b, v]) => b.addEventListener('click', () => { elA.value = v.toFixed(1); render(); }));
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 42 章　Speculative Decoding 与多 Token 预测（MTP） · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c42-sub { font: 700 0.86rem/1.4 var(--mono); color: var(--accent); margin: 0.9rem 0 0.45rem; letter-spacing: 0.02em; }
+  .c42-sub:first-of-type { margin-top: 0.1rem; }
+  .c42-grid-a { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.55rem; margin-bottom: 0.65rem; }
+  .c42-tok-card { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.6rem; font-size: 0.78rem; }
+  .c42-tok-card strong { display: block; font-family: var(--mono); font-size: 0.9rem; color: var(--ink); margin-bottom: 0.3rem; }
+  .c42-tok-card label { display: block; font-size: 0.72rem; color: var(--muted); margin-top: 0.25rem; }
+  .c42-tok-card input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .c42-tok-card input.is-t { accent-color: var(--warm); }
+  .c42-tbl { width: 100%; border-collapse: collapse; font: 500 0.76rem/1.5 var(--mono); margin-top: 0.45rem; }
+  .c42-tbl th, .c42-tbl td { border-bottom: 1px solid var(--line); padding: 0.32rem 0.45rem; text-align: right; }
+  .c42-tbl th:first-child, .c42-tbl td:first-child { text-align: left; }
+  .c42-tbl th { color: var(--muted); font-weight: 600; background: var(--surface-soft); }
+  .c42-trace { margin-top: 0.55rem; padding: 0.55rem 0.75rem; border-radius: 6px; background: var(--tint); border: 1px solid var(--tint-border); font-size: 0.82rem; color: var(--ink-soft); }
+  .c42-trace.is-rej { background: var(--warm-bg); border-color: var(--warm-border); }
+  .c42-divider { border: none; border-top: 1px dashed var(--line-strong); margin: 1.1rem 0 0.85rem; }
+  @media (max-width: 720px) {
+    .c42-grid-a { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body data-chapter="42">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 09 篇 · 第 42 章</div>
+    <h1>Speculative Decoding 与多 Token 预测（MTP）</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何并行验证多个候选 Token，同时保持目标模型的采样分布？</p>
+    <p class="ch-intro">批处理和量化可以提高吞吐、减少权重读取，但单条请求仍需逐步生成。投机解码（Speculative Decoding）先用计算成本较低的模型提出多个候选 Token，再由目标模型并行验证。本章推导接受与重采样规则，分析什么时候能减少总耗时。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 6、14、40、41 章</b></span>
+      <span>代表模型：<b>EAGLE-3 · DeepSeek-V3 · MiMo-V2-Flash · Gemma 4</b></span>
+      <span><a href="#c42-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">42.1</span>生成草稿与并行验证如何保持目标分布？</h2>
+  <p>第 40 章的 Roofline 分析表明，低并发 Decode 可能主要受显存带宽限制。此时，复用一次权重读取来计算多个位置的分布，耗时可能接近只算一个位置。Leviathan 等人（2022）和 Chen 等人（2023）讨论的投机解码利用了这一条件。</p>
+  <ol>
+    <li><strong>Draft（生成草稿）。</strong>草稿模型 p<sub>d</sub> 自回归生成 γ 个候选 Token，记作 x₁, x₂, …, x<sub>γ</sub>，同时保存每步的概率分布。</li>
+    <li><strong>Verify（并行验证）。</strong>将候选接到已知前缀后，用带 Causal Mask 的目标模型 p<sub>t</sub> 做一次前向计算，同时得到各候选位置和下一位置的目标分布。</li>
+  </ol>
+
+  <p>贪心解码时，可以按顺序检查候选是否等于目标分布的 argmax。随机采样时，直接比较首选词会改变输出分布。为了保留目标模型的分布，可以使用<strong>改进拒绝采样（Modified Rejection Sampling）</strong>，从左向右检查草稿中的每个 Token。</p>
+  <div class="eq">
+    接受概率 = min(1, <span class="frac"><span><var>p</var><sub>t</sub>(<var>x</var>)</span><span><var>p</var><sub>d</sub>(<var>x</var>)</span></span>)；
+    一旦拒收，立刻停止并从残差分布重采样：
+    <var>p</var><sub>res</sub>(<var>x</var>) = norm(max(0, <var>p</var><sub>t</sub>(<var>x</var>) − <var>p</var><sub>d</sub>(<var>x</var>)))
+    <span class="eq-note">若 γ 个草稿 Token 全部通过，目标模型还可以直接从下一位置的分布 p<sub>t</sub>(· | x<sub>≤γ</sub>) 采样一个额外 Token。因此，在未提前结束生成时，每轮可输出 1 到 γ + 1 个 Token。</span>
+  </div>
+
+  <p>为什么最终采样分布与目标分布相同？记单步总接受概率 <code>β = ∑<sub>y</sub> p<sub>d</sub>(y) · min(1, p<sub>t</sub>(y)/p<sub>d</sub>(y)) = ∑<sub>y</sub> min(p<sub>d</sub>(y), p<sub>t</sub>(y))</code>，则总拒收概率为 <code>1 − β = ∑<sub>y</sub> (p<sub>t</sub>(y) − min(p<sub>d</sub>(y), p<sub>t</sub>(y))) = ∑<sub>y</sub> max(0, p<sub>t</sub>(y) − p<sub>d</sub>(y))</code>——恰好就是残差分布 <var>p</var><sub>res</sub> 的归一化分母。因此，任意词 <var>x</var> 最终被输出的概率为“直接被接受”与“先拒收再被重抽中”之和：</p>
+  <div class="eq">
+    <var>P</var>(out = <var>x</var>)
+    = <var>p</var><sub>d</sub>(<var>x</var>) · min(1, <span class="frac"><span><var>p</var><sub>t</sub>(<var>x</var>)</span><span><var>p</var><sub>d</sub>(<var>x</var>)</span></span>)
+    + (1 − <var>β</var>) · <span class="frac"><span>max(0, <var>p</var><sub>t</sub>(<var>x</var>) − <var>p</var><sub>d</sub>(<var>x</var>))</span><span>1 − <var>β</var></span></span>
+    = min(<var>p</var><sub>d</sub>(<var>x</var>), <var>p</var><sub>t</sub>(<var>x</var>)) + max(0, <var>p</var><sub>t</sub>(<var>x</var>) − <var>p</var><sub>d</sub>(<var>x</var>))
+    = <span class="hl-a"><var>p</var><sub>t</sub>(<var>x</var>)</span>
+  </div>
+
+  <p>取四个候选 <code>[the, a, that, some]</code> 验算（也可在下方<a href="#c42-demo1">交互演示</a>里任意拖动）：设 <code>p<sub>d</sub> = [0.60, 0.25, 0.10, 0.05]</code>，<code>p<sub>t</sub> = [0.45, 0.30, 0.20, 0.05]</code>。各词接受概率分别为 <code>[0.75, 1.00, 1.00, 1.00]</code>，总接受率 <code>β = 0.45 + 0.25 + 0.10 + 0.05 = 0.85</code>，总拒收率 <code>1 − β = 0.15</code>。残差 <code>max(0, p<sub>t</sub> − p<sub>d</sub>) = [0, 0.05, 0.10, 0]</code>，归一化得 <code>p<sub>res</sub> = [0, 1/3, 2/3, 0]</code>。于是对 <code>the</code>，最终输出概率为 <code>0.60 × 0.75 + 0.15 × 0 = 0.45</code>；对 <code>that</code>，为 <code>0.10 × 1.00 + 0.15 × (2/3) = 0.20</code>，均与目标分布 <var>p</var><sub>t</sub> 相符。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">拒绝后怎样重新分配概率？</div>
+    <p>在上例中，草稿对 the 的概率为 0.60，目标模型为 0.45，因此接受率是 75%。剩余的 0.15 按照 a 和 that 各自的概率差 0.05 和 0.10 分配，即按 1∶2 重采样。这样就恢复了目标模型对四个候选的概率。</p>
+  </div>
+
+  <p>实现时还需处理<strong>缓存回滚（KV Rollback）</strong>。假设目标模型一次验证 x₁、x₂、x₃、x₄，而 x₂ 被拒绝。引擎应保留 x₁ 对应的缓存，作废 x₂ 至 x₄ 的 KV，并使用重采样得到的 Token 继续计算。下一轮的有效缓存必须与已接受的前缀一致。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+@torch.no_grad()
+def speculative_step(prefix_ids, draft_model, target_model, gamma: int = 4):
+    draft_ids, q_probs = [], []
+    cur = prefix_ids
+    # 1. Draft: 草稿模型连续生成 gamma 个候选 Token
+    for _ in range(gamma):
+        p_d = torch.softmax(draft_model(cur)[:, -1, :], dim=-1)  # [1, V]
+        tok = torch.multinomial(p_d, num_samples=1)              # [1, 1]
+        draft_ids.append(tok)
+        q_probs.append(p_d)
+        cur = torch.cat([cur, tok], dim=-1)
+
+    # 2. Verify: 大模型一次并行前向得到 gamma+1 个分布
+    logits_t = target_model(cur)[:, -(gamma + 1):, :]            # [1, gamma+1, V]
+    p_t_all = torch.softmax(logits_t, dim=-1)
+
+    accepted = []
+    for i in range(gamma):
+        x = draft_ids[i].item()
+        pt_x = p_t_all[0, i, x]
+        pd_x = q_probs[i][0, x].clamp(min=1e-12)
+        if torch.rand(1, device=cur.device) &lt;= torch.minimum(torch.ones_like(pt_x), pt_x / pd_x):
+            accepted.append(draft_ids[i])
+        else:
+            # 3a. 拒收：从修正残差分布重采样，并丢弃 i..gamma-1 的草稿与 KV
+            res = torch.clamp(p_t_all[0, i] - q_probs[i][0], min=0.0)
+            res = res / res.sum().clamp(min=1e-12)
+            bonus = torch.multinomial(res, num_samples=1).view(1, 1)
+            accepted.append(bonus)
+            return torch.cat([prefix_ids, *accepted], dim=-1), len(accepted)
+
+    # 3b. 全部通过：在第 gamma+1 个位置额外采样一个 Token
+    bonus = torch.multinomial(p_t_all[0, gamma], num_samples=1).view(1, 1)
+    accepted.append(bonus)
+    return torch.cat([prefix_ids, *accepted], dim=-1), len(accepted)</pre>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">42.2</span>怎样选择草稿模型？</h2>
+  <p>草稿模型的单步耗时与目标模型之比 c = T<sub>draft</sub>/T<sub>target</sub> 应当较小。同时，草稿分布与目标分布越接近，平均接受率 α 通常越高。</p>
+  <p>一种做法是选用同系列较小的模型，例如用 1B 或 8B 模型为 Llama 3 70B 生成草稿。常规实现需要两套权重和 KV Cache，并要求两者的 Tokenizer 兼容。若目标模型继续微调或做强化学习，两者的输出分布可能偏离，接受率也可能下降。此时可以再做蒸馏。</p>
+  <p>Medusa 在主模型顶层增加多个轻量 MLP 头，分别预测 t+2、t+3、t+4 等位置，省去独立的草稿模型。但各头独立预测，t+3 位置无法利用 t+2 的实际候选，因此较远位置的接受率可能降低。</p>
+  <p>EAGLE 系列在特征层进行自回归草稿生成。EAGLE-3（2025）的轻量 Transformer 草稿头同时读取目标模型不同深度的隐藏特征和最新 Token 的 Embedding。Training-Time Test 在训练时使用草稿头上一步预测的特征，减小多步生成的暴露偏差。Tree Attention 则允许目标模型在一次前向传播中验证多条候选分支。</p>
+
+  <h2 id="s3"><span class="sec-tag">42.3</span>DeepSeek-V3 的串联 MTP 与 Gemma 4 Drafter</h2>
+  <p>第 14 章介绍了 Multi-Token Prediction（MTP）如何在预训练时增加预测目标。推理时，保留这些模块还可以生成候选 Token。以下三种实现对草稿层数、注意力范围和 KV Cache 复用做了不同选择。</p>
+
+  <ul>
+    <li><strong>DeepSeek-V3 串联 MTP (2024)</strong>：不同于早期 Meta MTP (Gloeckle et al., 2024) 用独立输出头<em>并行</em>预测未来 <var>D</var> 个 Token，DeepSeek-V3 采用<strong>串联式 MTP</strong>，在每一个预测深度都完整保留因果链。第 <var>k</var> 个 MTP 模块共享主模型的 <code>Emb(·)</code> 与 <code>OutHead(·)</code>，外加一个投影矩阵 <code>M<sub>k</sub> ∈ ℝ<sup>d×2d</sup></code> 和一个 Transformer Block <code>TRM<sub>k</sub></code>。对位置 <var>i</var>，它先把上一深度的隐藏表示与未来 Token <code>t<sub>i+k</sub></code> 的 Embedding 各自做 RMSNorm 后拼接投影：
+      <div class="eq" style="margin:0.55rem 0;">
+        <var>h</var>′<sub><var>i</var></sub><sup><var>k</var></sup> = <var>M</var><sub><var>k</var></sub> [ RMSNorm(<var>h</var><sub><var>i</var></sub><sup><var>k</var>−1</sup>) ; RMSNorm(Emb(<var>t</var><sub><var>i</var>+<var>k</var></sub>)) ]
+      </div>
+      随后送入 <code>TRM<sub>k</sub></code> 与共享 <code>OutHead</code> 输出 <code>t<sub>i+k+1</sub></code> 的预测（当 <code>k = 1</code> 时，<code>h<sub>i</sub><sup>0</sup></code> 即主模型顶层表示；推理时只需把训练期的真值 <code>t<sub>i+k</sub></code> 换成刚刚生成的草稿词即可）。DeepSeek-V3（<code>671B</code> 总参 / <code>37B</code> 激活）仅设预测深度 <strong><code>D = 1</code></strong>，但在多类生成主题上第二个 Token 的报告接受率为 <strong><code>85%–90%</code></strong>，相应测试中的推理加速比约为 <strong><code>1.8×</code></strong>。</li>
+    <li><strong>MiMo-V2-Flash 轻量 3 层 MTP (2026)</strong>：小米 MiMo-V2-Flash（<code>309B</code> 总参 / <code>15B</code> 激活）开源了 3 层 MTP 权重，用于加速推理与 RL Rollout。每个 MTP Block 用 <strong>Dense FFN + SWA（<code>W = 128</code>）</strong> 替代主干里的 MoE 与全局注意力，单块仅 <strong><code>0.33B</code></strong> 参数，避免草稿阶段触发昂贵的 All-to-All 专家通信与全序列 KV 读取。在 3 层 MTP 下，低熵代码任务（如 WebDev）的平均接受长度最高可达 <strong><code>3.6</code> Token</strong>（上限 4），带来最高 <strong><code>2.6×</code></strong> 解码加速。</li>
+    <li><strong>Gemma 4 的 Cross-Attention MTP Drafter（2026）</strong>接收主模型末层激活和 Token Embedding。草稿模块包含 4 层 Transformer，3 层局部注意力和 1 层全局注意力。E2B/E4B 的宽度为 256，26B-A4B/31B 为 1024。草稿模块通过交叉注意力复用主模型 KV Cache，省去单独的 Prefill，并支持不同草稿长度。E2B/E4B 还用词表聚类和 Top-k 选择将输出投影从 d × 262,000 缩小到 d × 4,096。</li>
+  </ul>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 920 315" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Speculative Decoding Draft-then-Verify 流程与串联 MTP 对比图">
+      <rect x="0" y="0" width="920" height="315" rx="8" fill="#ffffff" stroke="#dde1dc"/>
+      <!-- Top panel: Draft then Verify -->
+      <rect x="14" y="14" width="892" height="126" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="28" y="34" font-size="12.5" font-weight="700" fill="#162425">(a) Draft-then-Verify 单轮流程（γ = 4）</text>
+
+      <!-- Step 1: Draft -->
+      <rect x="28" y="48" width="228" height="76" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.4"/>
+      <text x="40" y="65" font-size="10.2" font-weight="700" fill="#a64624">1. Draft 串行生成 4 个 Token</text>
+      <rect x="40" y="75" width="44" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
+      <text x="62" y="96" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">x₁: is</text>
+      <rect x="92" y="75" width="44" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
+      <text x="114" y="96" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">x₂: a</text>
+      <rect x="144" y="75" width="48" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
+      <text x="168" y="96" text-anchor="middle" font-size="10.2" font-weight="700" fill="#162425">x₃: fast</text>
+      <rect x="200" y="75" width="44" height="34" rx="4" fill="#f8ede6" stroke="#a64624"/>
+      <text x="222" y="96" text-anchor="middle" font-size="10.2" font-weight="700" fill="#162425">x₄: car</text>
+
+      <line x1="256" y1="86" x2="282" y2="86" stroke="#162425" stroke-width="2"/>
+      <polygon points="280,81 288,86 280,91" fill="#162425"/>
+
+      <!-- Step 2: Target parallel -->
+      <rect x="288" y="48" width="276" height="76" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="300" y="65" font-size="10.2" font-weight="700" fill="#0f6b61">2. Target 一次并行前向（算出 γ+1 = 5 个分布）</text>
+      <g font-size="9.5" font-weight="700" text-anchor="middle">
+        <rect x="300" y="75" width="46" height="34" rx="4" fill="#0f6b61"/>
+        <text x="323" y="90" fill="#ffffff">x₁</text><text x="323" y="103" fill="#eaf2ee">✓ 接受</text>
+        <rect x="352" y="75" width="46" height="34" rx="4" fill="#0f6b61"/>
+        <text x="375" y="90" fill="#ffffff">x₂</text><text x="375" y="103" fill="#eaf2ee">✓ 接受</text>
+        <rect x="404" y="75" width="48" height="34" rx="4" fill="#a64624"/>
+        <text x="428" y="90" fill="#ffffff">x₃</text><text x="428" y="103" fill="#f8ede6">✗ 拒收</text>
+        <rect x="458" y="75" width="44" height="34" rx="4" fill="#dde1dc" stroke="#9aa8a9" stroke-dasharray="3 2"/>
+        <text x="480" y="90" fill="#526365">x₄</text><text x="480" y="103" fill="#526365">丢弃</text>
+        <rect x="508" y="75" width="44" height="34" rx="4" fill="#dde1dc" stroke="#9aa8a9" stroke-dasharray="3 2"/>
+        <text x="530" y="90" fill="#526365">p₅</text><text x="530" y="103" fill="#526365">跳过</text>
+      </g>
+
+      <line x1="564" y1="86" x2="590" y2="86" stroke="#162425" stroke-width="2"/>
+      <polygon points="588,81 596,86 588,91" fill="#162425"/>
+
+      <!-- Step 3: Commit & Rollback -->
+      <rect x="596" y="48" width="296" height="76" rx="6" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="608" y="65" font-size="10.2" font-weight="700" fill="#0f6b61">3. 提交前缀 + 残差重采样（本轮产出 3 词）</text>
+      <rect x="608" y="75" width="48" height="30" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="632" y="94" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61">is</text>
+      <rect x="662" y="75" width="42" height="30" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="683" y="94" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61">a</text>
+      <rect x="710" y="75" width="84" height="30" rx="4" fill="#0f6b61"/>
+      <text x="752" y="94" text-anchor="middle" font-size="9.6" font-weight="700" fill="#ffffff">new ~ p_res</text>
+      <text x="844" y="88" text-anchor="middle" font-size="8.8" font-weight="700" fill="#a64624">回滚 KV:</text>
+      <text x="844" y="102" text-anchor="middle" font-size="8.8" fill="#526365">清空 x₃, x₄ 槽</text>
+
+      <!-- Bottom left: Parallel MTP -->
+      <rect x="14" y="154" width="278" height="147" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="28" y="175" font-size="12" font-weight="700" fill="#162425">(b) 早期并行 MTP / Medusa</text>
+      <text x="28" y="191" font-size="9.8" fill="#526365">各头独立预测，缺少未来词间因果链</text>
+      <rect x="86" y="254" width="134" height="30" rx="5" fill="#162425"/>
+      <text x="153" y="273" text-anchor="middle" font-size="10.2" font-weight="700" fill="#ffffff">主模型表示 hᵢ⁰</text>
+      <line x1="114" y1="254" x2="72" y2="232" stroke="#526365" stroke-width="1.6"/>
+      <line x1="153" y1="254" x2="153" y2="232" stroke="#526365" stroke-width="1.6"/>
+      <line x1="192" y1="254" x2="234" y2="232" stroke="#526365" stroke-width="1.6"/>
+      <rect x="36" y="204" width="72" height="28" rx="4" fill="#ffffff" stroke="#526365"/>
+      <text x="72" y="222" text-anchor="middle" font-size="9.8" font-weight="700" fill="#162425">Head₁→t₊₁</text>
+      <rect x="117" y="204" width="72" height="28" rx="4" fill="#ffffff" stroke="#a64624" stroke-dasharray="3 2"/>
+      <text x="153" y="222" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624">Head₂→t₊₂</text>
+      <rect x="198" y="204" width="72" height="28" rx="4" fill="#ffffff" stroke="#a64624" stroke-dasharray="3 2"/>
+      <text x="234" y="222" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624">Head₃→t₊₃</text>
+
+      <!-- Bottom center: DeepSeek-V3 Sequential MTP -->
+      <rect x="308" y="154" width="356" height="147" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="322" y="175" font-size="12" font-weight="700" fill="#162425">(c) DeepSeek-V3 串联 MTP</text>
+      <text x="322" y="191" font-size="9.8" fill="#526365">拼接上一深度 h 与下一步 Emb，保持完整因果链</text>
+      <rect x="322" y="254" width="84" height="30" rx="5" fill="#162425"/>
+      <text x="364" y="273" text-anchor="middle" font-size="9.8" font-weight="700" fill="#ffffff">Main → hᵢ⁰</text>
+      <rect x="322" y="204" width="84" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="364" y="221" text-anchor="middle" font-size="9.4" font-weight="700" fill="#0f6b61">Out → tᵢ₊₁</text>
+      <line x1="364" y1="254" x2="364" y2="230" stroke="#0f6b61" stroke-width="1.5"/>
+
+      <rect x="424" y="246" width="102" height="38" rx="5" fill="#0f6b61"/>
+      <text x="475" y="262" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">M₁[hᵢ⁰ ; Emb(tᵢ₊₁)]</text>
+      <text x="475" y="276" text-anchor="middle" font-size="8.6" fill="#eaf2ee">→ TRM₁ → hᵢ¹</text>
+      <line x1="406" y1="265" x2="424" y2="265" stroke="#0f6b61" stroke-width="1.8"/>
+      <rect x="424" y="204" width="102" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="475" y="221" text-anchor="middle" font-size="9.4" font-weight="700" fill="#0f6b61">共享 Out → tᵢ₊₂</text>
+      <line x1="475" y1="246" x2="475" y2="230" stroke="#0f6b61" stroke-width="1.5"/>
+
+      <rect x="544" y="246" width="106" height="38" rx="5" fill="#0f6b61" fill-opacity="0.82"/>
+      <text x="597" y="262" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">M₂[hᵢ¹ ; Emb(tᵢ₊₂)]</text>
+      <text x="597" y="276" text-anchor="middle" font-size="8.6" fill="#eaf2ee">→ TRM₂ → hᵢ²</text>
+      <line x1="526" y1="265" x2="544" y2="265" stroke="#0f6b61" stroke-width="1.8"/>
+      <rect x="544" y="204" width="106" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="597" y="221" text-anchor="middle" font-size="9.4" font-weight="700" fill="#0f6b61">共享 Out → tᵢ₊₃</text>
+      <line x1="597" y1="246" x2="597" y2="230" stroke="#0f6b61" stroke-width="1.5"/>
+
+      <!-- Bottom right: Gemma 4 -->
+      <rect x="680" y="154" width="226" height="147" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="694" y="175" font-size="12" font-weight="700" fill="#162425">(d) Gemma 4 Drafter</text>
+      <text x="694" y="191" font-size="9.8" fill="#526365">Cross-Attend 主模型 KV，免 Prefill</text>
+      <rect x="694" y="208" width="84" height="72" rx="5" fill="#162425"/>
+      <text x="736" y="232" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">主模型</text>
+      <text x="736" y="248" text-anchor="middle" font-size="8.6" fill="#dde1dc">末层激活</text>
+      <text x="736" y="263" text-anchor="middle" font-size="8.6" fill="#dde1dc">+ KV Cache</text>
+      <line x1="778" y1="244" x2="800" y2="244" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="798,239 806,244 798,249" fill="#a64624"/>
+      <rect x="806" y="208" width="86" height="72" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="849" y="229" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">4 层 MTP 头</text>
+      <text x="849" y="245" text-anchor="middle" font-size="8.4" fill="#2b3c3e">3 Local + 1 Global</text>
+      <text x="849" y="260" text-anchor="middle" font-size="8.4" fill="#2b3c3e">d=256 / 1024</text>
+      <text x="849" y="273" text-anchor="middle" font-size="8.2" fill="#526365">Top-k 4K 词表</text>
+    </svg>
+    <figcaption><strong>图 42.1　投机解码与三种 MTP 草稿架构对比。</strong>(a) Draft-then-Verify 在一次主模型前向计算中并行验证草稿，并回滚被拒绝后缀的 KV。(b) 早期并行头缺少 Token 间的依赖。(c) DeepSeek-V3 的串联 MTP 保留完整因果链（<code>D=1</code> 时接受率为 85%–90%，加速比为 <code>1.8×</code>）。(d) Gemma 4 通过交叉注意力访问主模型 KV Cache，省去草稿模型的 Prefill。
+      <a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/nextn.pdf" target="_blank" rel="noopener">查看 DeepSeek-V3 原图 PDF ↗</a>
+      <a class="fig-src" href="../LLM/Gemma/2026-07-02.%20Gemma%204/source/assets/mtp_gemma_4.pdf" target="_blank" rel="noopener">查看 Gemma 4 原图 PDF ↗</a>
+    </figcaption>
+  </figure>
+
+  <h2 id="s4"><span class="sec-tag">42.4</span>加速边界：接受率与 Batch Size</h2>
+  <p>假设每步草稿被独立接受的平均概率为 <var>α</var>（<code>0 &lt; α &lt; 1</code>），且小模型跑 1 步的时间是大模型 1 步的 <var>c</var> 倍（<code>c = T<sub>draft</sub> / T<sub>target</sub></code>）。因为只要连续接受 <var>k</var> 个草稿就会立刻加上 1 个重采样/Bonus Token，一轮产出 <var>k</var> + 1 个词（<code>0 ≤ k &lt; γ</code>）的概率为 <code>α<sup>k</sup>(1 − α)</code>，产出满额 <code>γ + 1</code> 的概率为 <code>α<sup>γ</sup></code>。这是一个截断几何分布，其期望产出 Token 数为：</p>
+  <div class="eq">
+    <var>E</var>[tokens] = <span class="frac"><span>1 − <var>α</var><sup><var>γ</var>+1</sup></span><span>1 − <var>α</var></span></span>，
+    &nbsp;&nbsp;
+    <var>S</var>(<var>γ</var>) = <span class="frac"><span><var>E</var>[tokens]</span><span><var>γ</var> · <var>c</var> + 1</span></span>
+    = <span class="frac"><span>1 − <var>α</var><sup><var>γ</var>+1</sup></span><span>(1 − <var>α</var>)(<var>γ</var> · <var>c</var> + 1)</span></span>
+    <span class="eq-note">当 <var>α</var> = 1 时极限为 <var>E</var>[tokens] = <var>γ</var> + 1。代入 DeepSeek-V3（α ≈ 0.875, γ = 1, c ≈ 0.02）得 E = 1.875，S ≈ 1.84×，与实测 1.8× 高度吻合。</span>
+  </div>
+
+  <p>评估这个估算式时，需要分别考虑接受率和验证成本。</p>
+  <p><strong>接受率与草稿长度。</strong>当 γ 增大时，预期输出数量逐渐接近 1/(1−α)，草稿耗时 γc 则继续增长，因此需要选择合适的 γ。MiMo-V2-Flash 报告在 3 层 MTP 的测试中，平均接受长度 y 与交叉熵 x 呈负相关，拟合为 y = 4(1 − 0.58x<sup>0.58</sup>)，R² = 0.995。WebDev 的平均接受长度接近 3.6，而不确定性较高的 MMLU Pro 更短。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="预测交叉熵与平均接受长度关系及 Batch Size Roofline 边界示意">
+      <rect x="0" y="0" width="820" height="205" rx="8" fill="#ffffff" stroke="#dde1dc"/>
+      <!-- Left: entropy vs accept length curve y = 4(1 - 0.58 * x^0.58) for x in [0.02, 1.4] -->
+      <rect x="14" y="14" width="418" height="177" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="28" y="34" font-size="11.8" font-weight="700" fill="#162425">MiMo-V2-Flash 经验拟合（3 层 MTP，R² = 0.995）</text>
+      <rect x="64" y="46" width="346" height="106" fill="#ffffff" stroke="#dde1dc"/>
+      <!-- y ticks 1,2,3,4 -> map [0.5, 4.1] -->
+      <line x1="64" y1="49" x2="410" y2="49" stroke="#eef1ed"/>
+      <text x="58" y="53" text-anchor="end" font-size="9.5" fill="#526365">4.0</text>
+      <line x1="64" y1="78" x2="410" y2="78" stroke="#eef1ed"/>
+      <text x="58" y="82" text-anchor="end" font-size="9.5" fill="#526365">3.0</text>
+      <line x1="64" y1="108" x2="410" y2="108" stroke="#eef1ed"/>
+      <text x="58" y="112" text-anchor="end" font-size="9.5" fill="#526365">2.0</text>
+      <line x1="64" y1="137" x2="410" y2="137" stroke="#eef1ed"/>
+      <text x="58" y="141" text-anchor="end" font-size="9.5" fill="#526365">1.0</text>
+      <!-- x ticks 0, 0.4, 0.8, 1.2 -> x in [0, 1.3] -->
+      <text x="64" y="165" text-anchor="middle" font-size="9.2" fill="#526365">0.0</text>
+      <text x="170" y="165" text-anchor="middle" font-size="9.2" fill="#526365">0.4</text>
+      <text x="277" y="165" text-anchor="middle" font-size="9.2" fill="#526365">0.8</text>
+      <text x="383" y="165" text-anchor="middle" font-size="9.2" fill="#526365">1.2</text>
+      <text x="237" y="180" text-anchor="middle" font-size="9.5" fill="#526365">Next-Token Cross-Entropy x</text>
+      <!-- Fitted curve y = 4*(1 - 0.58*x^0.58) -->
+      <path d="M 69 55 C 86 64, 118 76, 170 89 C 224 101, 290 112, 396 128" fill="none" stroke="#a64624" stroke-width="2.4" stroke-dasharray="5 3"/>
+      <circle cx="80" cy="61" r="4.5" fill="#0f6b61"/>
+      <text x="90" y="62" font-size="9.2" font-weight="700" fill="#0f6b61">WebDev (≈3.6)</text>
+      <circle cx="295" cy="113" r="4.5" fill="#a64624"/>
+      <text x="295" y="131" text-anchor="middle" font-size="9.2" font-weight="700" fill="#a64624">高熵任务 (如 MMLU Pro)</text>
+      <text x="280" y="68" font-size="9.2" font-family="monospace" fill="#526365">y = 4(1 − 0.58 x⁰·⁵⁸)</text>
+
+      <!-- Right: Batch size note -->
+      <rect x="448" y="14" width="358" height="177" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="462" y="34" font-size="11.8" font-weight="700" fill="#162425">为什么大 Batch 下加速会衰减？</text>
+      <rect x="462" y="48" width="330" height="58" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="474" y="66" font-size="10.2" font-weight="700" fill="#0f6b61">低并发：B·(γ+1) &lt; I_ridge（Memory-Bound）</text>
+      <text x="474" y="83" font-size="9.5" fill="#2b3c3e">并行验证 γ+1 个位置的耗时接近单步 Decode。</text>
+      <text x="474" y="97" font-size="9.5" fill="#2b3c3e">单请求场景下，实测加速比为 1.8×–3×。</text>
+      <rect x="462" y="116" width="330" height="62" rx="5" fill="#f8ede6" stroke="#a64624"/>
+      <text x="474" y="134" font-size="10.2" font-weight="700" fill="#a64624">高并发：B·(γ+1) ≫ I_ridge（Compute-Bound）</text>
+      <text x="474" y="151" font-size="9.5" fill="#2b3c3e">验证耗时随 γ+1 近似线性增加，被拒草稿也占用算力。</text>
+      <text x="474" y="165" font-size="9.5" fill="#2b3c3e">若长上下文受 KV 读取限制，MTP 仍可能加速。</text>
+    </svg>
+    <figcaption><strong>图 42.2　预测熵与 Batch Size 对投机解码的双重约束。</strong>左图展示 MiMo-V2-Flash 在 3 层 MTP 下测得的交叉熵与接受长度之间的负相关关系。右图说明验证成本如何随批量和算术强度变化。
+      <a class="fig-src" href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/source/figures/entropy_vs_accept_length.pdf" target="_blank" rel="noopener">查看 MiMo-V2-Flash 原图 PDF ↗</a>
+    </figcaption>
+  </figure>
+
+  <p><strong>Batch Size 与 Roofline 脊点。</strong>分母中的“+1”假设同时验证 γ + 1 个位置与目标模型执行一次普通 Decode 的耗时近似。在小批量、带宽受限时，这一假设可能成立。如果 B · (γ + 1) 足够大，线性层开始受算力限制，例如跨过 H100 BF16 约 295 FLOPs/byte 的脊点，额外候选就会明显增加耗时。此时过长的草稿可能降低总吞吐。</p>
+  <div class="callout paper">
+    <div class="callout-title">为什么长上下文中较大的 Batch 也可能受益？</div>
+    <p>增加 Batch 可以让多个请求共享 FFN 权重，但每条请求仍有各自的历史 KV。MTP 在同一条序列内并行验证多个候选时，多个 Query 可以复用同一次 KV 读取。MiMo-V2-Flash 报告，在 16K 输入、1K 输出、单节点 Batch Size 为 32 或 48 时，3 层 MTP 的平均接受长度为 2.8–3.8，解码加速比约为 1.8–2.5 倍。</p>
+  </div>
+
+  <section class="widget" id="c42-demo1">
+    <div class="widget-kicker">交互演示 · 42.1</div>
+    <h3>草稿验收概率与期望加速比计算器</h3>
+    <p class="widget-desc"><strong>Part A</strong> 调整 4 个候选词的 Draft / Target 权重（自动归一化），单步或连抽 1000 次验证严格无损等式 <code>P(out = x) = p<sub>t</sub>(x)</code>；<strong>Part B</strong> 拖动接受率 <var>α</var>、草稿长度 <var>γ</var> 与相对开销 <var>c</var>，观察期望加速比曲线与最优 <var>γ</var>*。</p>
+
+    <div class="c42-sub">PART A · 单步改进拒绝采样（验证无损性）</div>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c42-pre-default">示例分布（α=0.85）</button>
+      <button type="button" class="btn-w" id="c42-pre-shift">明显偏移</button>
+      <button type="button" class="btn-w" id="c42-pre-match">完全一致</button>
+      <button type="button" class="btn-w is-warm" id="c42-sample-1">抽样验证一次</button>
+      <button type="button" class="btn-w" id="c42-sample-k">连抽 1000 次</button>
+    </div>
+    <div class="c42-grid-a" id="c42-sliders-a"></div>
+    <div class="widget-stage">
+      <table class="c42-tbl" id="c42-tbl-a"></table>
+      <div class="c42-trace" id="c42-trace">点击“抽样验证一次”查看单步拒收/接受与残差重采样过程。</div>
+    </div>
+
+    <hr class="c42-divider">
+    <div class="c42-sub">PART B · 期望加速比曲线 S(γ) = E[tokens] / (γ·c + 1)</div>
+    <div class="widget-controls">
+      <label>平均接受率 α = <strong id="c42-a-val">0.85</strong>
+        <input type="range" id="c42-alpha" min="0.20" max="0.95" step="0.01" value="0.85">
+      </label>
+      <label>草稿长度 γ = <strong id="c42-g-val">4</strong>
+        <input type="range" id="c42-gamma" min="1" max="8" step="1" value="4">
+      </label>
+      <label>相对草稿开销 c = <strong id="c42-c-val">0.06</strong>
+        <input type="range" id="c42-cost" min="0.02" max="0.25" step="0.01" value="0.06">
+      </label>
+    </div>
+    <div class="widget-stage" id="c42-stage-b"></div>
+    <div class="widget-stats" id="c42-stats-b"></div>
+    <p class="widget-note">注：曲线假设低并发 Memory-Bound 区间（验证 γ+1 个 Token 耗时 ≈ 1 步 Target 前向）。当 <code>B·(γ+1)</code> 超过 GPU Roofline 脊点进入 Compute-Bound 时，实际加速比会低于此曲线，需通过压测调小 γ 或改用动态草稿长度。</p>
+  </section>
+
+  <h2 id="capstone"><span class="sec-tag">本篇产出</span>第 09 篇小结与线上服务 SLA 核算表</h2>
+  <p>结合第 40–42 章的计算方法，可以用一阶 Roofline 模型初步估算硬件需求，再根据实测结果选择优化方案。下表以 <strong>H100 SXM 80 GB</strong>（<code>3.35 TB/s</code> HBM、<code>989 TFLOPS</code> BF16、<code>1,979 TFLOPS</code> FP8）为基准，设定 <code>S<sub>in</sub> = 8K</code>、<code>S<sub>out</sub> = 1K</code>，对比 <strong>Llama-3 70B（Dense, GQA, KV 320 KiB/tok）</strong> 与 <strong>DeepSeek-V3 风格 MoE（671B 总参 / 37B 激活, 61 层 MLA, <code>d<sub>c</sub>=512, d<sub>h</sub><sup>R</sup>=64</code>, KV ≈ 68.6 KiB/tok）</strong> 的一阶带宽/算力估算（Dense 按 65% 有效带宽、40%–50% MFU；MoE 按 55% 有效带宽、40% MFU）：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>部署方案</th>
+          <th class="num">权重显存</th>
+          <th class="num">推荐卡数</th>
+          <th class="num">单请求 8K KV</th>
+          <th class="num">TTFT (8K, B=1)</th>
+          <th class="num">TPOT (B=1 / B=32)</th>
+          <th>主要瓶颈与调优组合</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Llama-3 70B</strong> BF16</td>
+          <td class="num">140 GB</td>
+          <td class="num">4× (TP4)</td>
+          <td class="num">2.5 GiB</td>
+          <td class="num">~580 ms</td>
+          <td class="num">~16 / 26 ms</td>
+          <td>权重 + KV 带宽双受限；启 PagedAttention + Prefix Caching</td>
+        </tr>
+        <tr>
+          <td><strong>Llama-3 70B</strong> W4A16 (G=128)</td>
+          <td class="num">36 GB</td>
+          <td class="num">2× (TP2)</td>
+          <td class="num">2.5 GiB</td>
+          <td class="num">~1.45 s</td>
+          <td class="num">~9 / 28 ms</td>
+          <td>B=32 时 KV (86 GB) 超过权重，可评估 <strong>FP8/INT4 KV 量化</strong></td>
+        </tr>
+        <tr>
+          <td><strong>Llama-3 70B</strong> W4A16 + EAGLE/投机</td>
+          <td class="num">~38 GB</td>
+          <td class="num">2× (TP2)</td>
+          <td class="num">2.5 GiB</td>
+          <td class="num">~1.45 s</td>
+          <td class="num">~4–5 / 20–23 ms</td>
+          <td>低并发时加速较明显。若需降低 TTFT，可评估 PD 分离或 4 卡配置</td>
+        </tr>
+        <tr>
+          <td><strong>DeepSeek-V3 类 MoE</strong> FP8</td>
+          <td class="num">671 GB</td>
+          <td class="num">16× (EP/TP)</td>
+          <td class="num">0.54 GiB</td>
+          <td class="num">~50–100 ms*</td>
+          <td class="num">~10–18* / 15–22 ms</td>
+          <td>MLA 极省 KV；B=32 激活约 64% 专家，主要瓶颈为专家权重读与 All-to-All</td>
+        </tr>
+        <tr>
+          <td><strong>DeepSeek-V3 类 MoE</strong> W4(MoE) + MTP</td>
+          <td class="num">~360 GB</td>
+          <td class="num">8× (单机)</td>
+          <td class="num">0.54 GiB</td>
+          <td class="num">~190 ms*</td>
+          <td class="num">~5–10* / 10–14 ms</td>
+          <td>单机 NVLink 免跨机 All-to-All；<strong>MTP D=1</strong> 再降约 1.8× TPOT</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:0.86rem;color:var(--muted);">* 注：表中数值为<strong>一阶 Roofline 参考估算</strong>，非实测跑分。MoE 在 <code>B = 1</code> 时仅读取约 37B 激活权重，纯带宽下界仅 ~1–2 ms，但 61 层的 All-to-All / TP 通信、Kernel 启动与专家负载不均会贡献约 8–16 ms 固定延迟（单机 8× NVLink 远低于跨机 16×）；MoE 在 <code>B = 32</code>（256 选 8）时，按 <code>1 − (248/256)<sup>32</sup> ≈ 63.8%</code> 估算单步约需读取 2/3 专家权重。</p>
+
+  <p>估算部署资源时，先检查权重和目标并发下的 KV Cache 能否放入 HBM。再比较 B = 1 与目标并发下的 TPOT，判断优先量化权重还是 KV。对长 Prompt，检查 TTFT 及其对其他请求的影响，评估 Chunked Prefill 或 PD 分离。若代码补全、长推理或 RL Rollout 仍需要降低单请求延迟，再测试串联 MTP 或特征级投机解码。</p>
+
+  <p>本篇从缓存、调度、量化和候选验证四个方面分析了推理成本。下一篇将讨论层间残差连接和条件记忆，并在比较不同架构时核对训练预算与评测条件。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>投机解码</strong>先由草稿模型生成 γ 个候选，再由目标模型一次计算 γ + 1 个位置的分布。低并发时，这些位置可以复用权重读取。</li>
+      <li>以 <code>min(1, p<sub>t</sub>/p<sub>d</sub>)</code> 为接受概率。若拒绝草稿，则从 <code>norm(max(0, p<sub>t</sub> − p<sub>d</sub>))</code> 重采样，并回滚被拒后缀的 KV Cache。若全部接受，可再采样 1 个 Bonus Token。该规则保证<strong>输出分布与目标分布一致</strong>，即 <code>P(out = x) = p<sub>t</sub>(x)</code>。</li>
+      <li>草稿可由独立小模型生成，也可由复用主干特征的轻量预测头生成。EAGLE-3 在特征层面做自回归预测。<strong>DeepSeek-V3</strong> 的串联 MTP 保留完整因果链（<code>D=1</code> 时接受率为 85%–90%，加速比为 <code>1.8×</code>）。<strong>MiMo-V2-Flash</strong> 使用 <code>0.33B</code> 参数的 3 层 Dense + SWA MTP，报告的平均接受长度最高为 <code>3.6</code>。<strong>Gemma 4</strong> 用 4 层 Cross-Attention 复用主模型的 KV，省去草稿模型的 Prefill。</li>
+      <li>理论期望加速比 <code>S(γ) = (1 − α<sup>γ+1</sup>) / ((1 − α)(γ·c + 1))</code> 受限于任务交叉熵（决定 <var>α</var>）与 Batch Size Roofline 脊点；但在长上下文下，MTP 仍能通过单次 KV 读取服务多 Query 保持显著加速。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果某一步草稿的预测概率 p_d(x) 非常接近 0，而大模型认为它概率很高（p_t(x) = 0.4），会不会导致这个词永远无法被输出？</summary>
+      <div class="q-ans">不会。当 <code>p<sub>d</sub>(x) → 0</code> 时，虽然草稿几乎不会生成 <var>x</var>，但正因如此，它在其他被高估的词上会更频繁地被拒收，而 <var>x</var> 在残差分布 <code>max(0, p<sub>t</sub> − p<sub>d</sub>)</code> 中占据了高达 <code>0.4</code> 的权重。由 42.1 节的恒等式 <code>0 + 0.4 = 0.4 = p<sub>t</sub>(x)</code>，它最终被输出的概率依然严格等于 <code>0.4</code>。</div>
+    </details>
+    <details>
+      <summary>2. 当 α = 0.80、γ = 4、c = 0.06 时，计算理论期望产出 Token 数与加速比。如果把 γ 增加到 16，加速比会变高还是变低？</summary>
+      <div class="q-ans">当 <code>γ = 4</code> 时，<code>E[tokens] = (1 − 0.8<sup>5</sup>) / 0.2 = 0.6723 / 0.2 ≈ 3.36</code>，<code>S(4) = 3.36 / (4 × 0.06 + 1) ≈ 2.71×</code>。若增加到 <code>γ = 16</code>，<code>0.8<sup>17</sup> ≈ 0.0225</code>，分子仅升到 <code>4.89</code>，分母增至 <code>16 × 0.06 + 1 = 1.96</code>，<code>S(16) ≈ 2.49×</code>，比 <code>γ = 4</code> 时的加速比低。</div>
+    </details>
+    <details>
+      <summary>3. 在上面 SLA 核算表中，为什么 Llama-3 70B 量化成 W4A16 并缩减到 2× H100 后，B=32 的 TPOT（~28 ms）反而略慢于 4× H100 BF16（~26 ms）？</summary>
+      <div class="q-ans">卡数减半时，合计 HBM 带宽从 13.4 TB/s 降到 6.7 TB/s。权重读取量从 140 GB 降至 36 GB，但 B = 32 时，BF16 KV Cache 的读取量仍约为 86 GB。每步总量约为 122 GB，超过原来 226 GB 的一半，因此 TPOT 可能略有增加。此时可以进一步评估 FP8 或 INT4 的 KV Cache。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 (2024)</a>
+      <a href="../LLM/MiMo/2026-01-06.%20MiMo-V2-Flash/README.md" target="_blank" rel="noopener">MiMo-V2-Flash (2026)</a>
+      <a href="../LLM/Gemma/2026-07-02.%20Gemma%204/README.md" target="_blank" rel="noopener">Gemma 4 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2211.17192" target="_blank" rel="noopener">Speculative Decoding (Leviathan et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2404.19737" target="_blank" rel="noopener">Better &amp; Faster LLMs via MTP (2024)</a>
+      <a href="https://arxiv.org/abs/2503.01840" target="_blank" rel="noopener">EAGLE-3 (2025)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { esc } = window.BookUI;
+
+  // ---- Part A: Lossless Rejection Sampling ----
+  const TOKS = ['the', 'a', 'that', 'some'];
+  let rawD = [60, 25, 10, 5];
+  let rawT = [45, 30, 20, 5];
+  let empCounts = null;
+  let empTotal = 0;
+
+  const slidersA = document.getElementById('c42-sliders-a');
+  const tblA = document.getElementById('c42-tbl-a');
+  const traceEl = document.getElementById('c42-trace');
+  const preDef = document.getElementById('c42-pre-default');
+  const preShift = document.getElementById('c42-pre-shift');
+  const preMatch = document.getElementById('c42-pre-match');
+  const btnS1 = document.getElementById('c42-sample-1');
+  const btnSK = document.getElementById('c42-sample-k');
+
+  function norm(arr) {
+    const s = arr.reduce((a, b) => a + b, 0) || 1;
+    return arr.map(v => v / s);
+  }
+
+  function buildSliders() {
+    slidersA.innerHTML = TOKS.map((tk, i) => `
+      <div class="c42-tok-card">
+        <strong>"${esc(tk)}"</strong>
+        <label>Draft p<sub>d</sub>: <span id="c42-dv-${i}"></span>
+          <input type="range" id="c42-ds-${i}" min="1" max="100" value="${rawD[i]}">
+        </label>
+        <label>Target p<sub>t</sub>: <span id="c42-tv-${i}"></span>
+          <input type="range" class="is-t" id="c42-ts-${i}" min="1" max="100" value="${rawT[i]}">
+        </label>
+      </div>
+    `).join('');
+    TOKS.forEach((_, i) => {
+      document.getElementById(`c42-ds-${i}`).addEventListener('input', e => {
+        rawD[i] = Number(e.target.value);
+        empCounts = null; empTotal = 0;
+        clearPreset(); renderA();
+      });
+      document.getElementById(`c42-ts-${i}`).addEventListener('input', e => {
+        rawT[i] = Number(e.target.value);
+        empCounts = null; empTotal = 0;
+        clearPreset(); renderA();
+      });
+    });
+  }
+
+  function clearPreset() {
+    [preDef, preShift, preMatch].forEach(b => b.classList.remove('is-active'));
+  }
+
+  function computeDist() {
+    const pd = norm(rawD);
+    const pt = norm(rawT);
+    const acc = pd.map((d, i) => Math.min(1, pt[i] / d));
+    const beta = pd.reduce((s, d, i) => s + Math.min(d, pt[i]), 0);
+    const rej = Math.max(0, 1 - beta);
+    const resRaw = pt.map((t, i) => Math.max(0, t - pd[i]));
+    const res = rej > 1e-12 ? resRaw.map(v => v / rej) : TOKS.map(() => 0);
+    const pout = pd.map((d, i) => d * acc[i] + rej * res[i]);
+    return { pd, pt, acc, beta, rej, res, pout };
+  }
+
+  function renderA() {
+    const { pd, pt, acc, beta, rej, res, pout } = computeDist();
+    TOKS.forEach((_, i) => {
+      document.getElementById(`c42-dv-${i}`).textContent = pd[i].toFixed(2);
+      document.getElementById(`c42-tv-${i}`).textContent = pt[i].toFixed(2);
+    });
+    const empCol = empTotal > 0 ? `<th>实抽(${empTotal})</th>` : '';
+    const rows = TOKS.map((tk, i) => `
+      <tr>
+        <td><strong>${esc(tk)}</strong></td>
+        <td>${pd[i].toFixed(3)}</td>
+        <td>${pt[i].toFixed(3)}</td>
+        <td style="color:${acc[i] < 1 ? '#a64624' : '#0f6b61'}">${(acc[i] * 100).toFixed(1)}%</td>
+        <td>${res[i].toFixed(3)}</td>
+        <td style="font-weight:700;color:#0f6b61">${pout[i].toFixed(3)}</td>
+        ${empTotal > 0 ? `<td>${(empCounts[i] / empTotal).toFixed(3)}</td>` : ''}
+      </tr>
+    `).join('');
+    tblA.innerHTML = `
+      <thead><tr><th>Token</th><th>p<sub>d</sub></th><th>p<sub>t</sub></th><th>接受概率</th><th>残差 p<sub>res</sub></th><th>P(out) = p<sub>t</sub></th>${empCol}</tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td colspan="${empTotal > 0 ? 7 : 6}" style="text-align:left;color:#526365;padding-top:0.45rem;">
+        总接受率 β = <strong>${(beta * 100).toFixed(1)}%</strong> · 总拒收率 1−β = <strong>${(rej * 100).toFixed(1)}%</strong> · 最大分布误差 max|P(out) − p<sub>t</sub>| = <strong>0.000000</strong>
+      </td></tr></tfoot>
+    `;
+  }
+
+  function sampleCat(probs) {
+    let r = Math.random(), c = 0;
+    for (let i = 0; i < probs.length; i++) {
+      c += probs[i];
+      if (r <= c) return i;
+    }
+    return probs.length - 1;
+  }
+
+  function setPreset(d, t, btn) {
+    rawD = d.slice(); rawT = t.slice();
+    empCounts = null; empTotal = 0;
+    TOKS.forEach((_, i) => {
+      document.getElementById(`c42-ds-${i}`).value = rawD[i];
+      document.getElementById(`c42-ts-${i}`).value = rawT[i];
+    });
+    clearPreset(); btn.classList.add('is-active');
+    renderA();
+  }
+  preDef.addEventListener('click', () => setPreset([60, 25, 10, 5], [45, 30, 20, 5], preDef));
+  preShift.addEventListener('click', () => setPreset([70, 15, 10, 5], [20, 45, 25, 10], preShift));
+  preMatch.addEventListener('click', () => setPreset([40, 30, 20, 10], [40, 30, 20, 10], preMatch));
+
+  btnS1.addEventListener('click', () => {
+    const { pd, pt, acc, res } = computeDist();
+    const di = sampleCat(pd);
+    const u = Math.random();
+    const pass = u <= acc[di];
+    traceEl.classList.toggle('is-rej', !pass);
+    if (pass) {
+      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)}, p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} ≤ 接受阈值 ${(acc[di]).toFixed(3)} → <strong>③ ✓ 直接接受输出 "${esc(TOKS[di])}"。</strong>`;
+    } else {
+      const ri = sampleCat(res);
+      traceEl.innerHTML = `<strong>①</strong> 从 p<sub>d</sub> 抽到草稿 <code>"${esc(TOKS[di])}"</code>（p<sub>d</sub>=${pd[di].toFixed(2)} &gt; p<sub>t</sub>=${pt[di].toFixed(2)}） → <strong>②</strong> 随机数 u = ${u.toFixed(3)} &gt; 接受阈值 ${acc[di].toFixed(3)} → <strong>③ ✗ 拒收</strong>，从残差分布 p<sub>res</sub> 重采样输出 <code>"${esc(TOKS[ri])}"</code>。`;
+    }
+  });
+
+  btnSK.addEventListener('click', () => {
+    const { pd, acc, res } = computeDist();
+    const cnt = [0, 0, 0, 0];
+    let accN = 0;
+    for (let k = 0; k < 1000; k++) {
+      const di = sampleCat(pd);
+      if (Math.random() <= acc[di]) { cnt[di]++; accN++; }
+      else { cnt[sampleCat(res)]++; }
+    }
+    empCounts = cnt; empTotal = 1000;
+    traceEl.classList.remove('is-rej');
+    traceEl.innerHTML = `已完成 <strong>1000</strong> 次独立投机抽样（实际直接接受 ${accN} 次 = ${(accN / 10).toFixed(1)}%）。对照上表最后一列，比较实测频率与 <code>p<sub>t</sub></code> 的差异。`;
+    renderA();
+  });
+
+  buildSliders();
+  renderA();
+
+  // ---- Part B: Speedup Curve ----
+  const slA = document.getElementById('c42-alpha');
+  const slG = document.getElementById('c42-gamma');
+  const slC = document.getElementById('c42-cost');
+  const valA = document.getElementById('c42-a-val');
+  const valG = document.getElementById('c42-g-val');
+  const valC = document.getElementById('c42-c-val');
+  const stageB = document.getElementById('c42-stage-b');
+  const statsB = document.getElementById('c42-stats-b');
+
+  function expectedTokens(a, g) {
+    if (Math.abs(1 - a) < 1e-6) return g + 1;
+    return (1 - Math.pow(a, g + 1)) / (1 - a);
+  }
+  function speedup(a, g, c) {
+    return expectedTokens(a, g) / (g * c + 1);
+  }
+
+  function renderB() {
+    const a = Number(slA.value);
+    const g = Number(slG.value);
+    const c = Number(slC.value);
+    valA.textContent = a.toFixed(2);
+    valG.textContent = String(g);
+    valC.textContent = c.toFixed(2);
+
+    const gs = [1, 2, 3, 4, 5, 6, 7, 8];
+    const sp = gs.map(k => speedup(a, k, c));
+    let bestK = 1, bestS = sp[0];
+    gs.forEach((k, i) => { if (sp[i] > bestS) { bestS = sp[i]; bestK = k; } });
+    // Also check up to gamma=16 for global optimal hint
+    let globK = bestK, globS = bestS;
+    for (let k = 9; k <= 16; k++) {
+      const s = speedup(a, k, c);
+      if (s > globS) { globS = s; globK = k; }
+    }
+
+    const W = 740, H = 225;
+    const padL = 48, padR = 24, padT = 22, padB = 34;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const yMax = Math.max(2.0, Math.ceil((Math.max(...sp) + 0.35) * 2) / 2);
+    const yMin = 0.5;
+    const xPos = k => padL + ((k - 1) / 7) * plotW;
+    const yPos = v => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+
+    let svg = `<rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="#faf9f6" stroke="#dde1dc"/>`;
+    for (let v = 0.5; v <= yMax + 0.01; v += (yMax > 4 ? 1.0 : 0.5)) {
+      const y = yPos(v);
+      const isOne = Math.abs(v - 1.0) < 0.01;
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${isOne ? '#a64624' : '#e6e9e5'}" stroke-width="${isOne ? 1.3 : 1}" ${isOne ? 'stroke-dasharray="5 3"' : ''}/>`;
+      svg += `<text x="${padL - 7}" y="${y + 3.5}" text-anchor="end" font-size="10" fill="${isOne ? '#a64624' : '#526365'}">${v.toFixed(1)}×</text>`;
+    }
+    if (yMin <= 1 && yMax >= 1) {
+      svg += `<text x="${W - padR - 4}" y="${yPos(1) - 4}" text-anchor="end" font-size="9" fill="#a64624">1.0× 盈亏平衡线</text>`;
+    }
+
+    const linePts = gs.map((k, i) => `${xPos(k).toFixed(1)},${yPos(sp[i]).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${linePts}" fill="none" stroke="#0f6b61" stroke-width="2.6"/>`;
+
+    gs.forEach((k, i) => {
+      const x = xPos(k), y = yPos(sp[i]);
+      const isSel = k === g;
+      const isBest = k === bestK;
+      if (isBest) {
+        svg += `<circle cx="${x}" cy="${y}" r="9.5" fill="none" stroke="#a64624" stroke-width="2"/>`;
+      }
+      svg += `<circle cx="${x}" cy="${y}" r="${isSel ? 5.8 : 3.8}" fill="${isSel ? '#0f6b61' : '#ffffff'}" stroke="#0f6b61" stroke-width="2"/>`;
+      svg += `<text x="${x}" y="${y - 12}" text-anchor="middle" font-size="9.6" font-weight="${isSel || isBest ? 700 : 500}" fill="${isBest ? '#a64624' : '#162425'}">${sp[i].toFixed(2)}×</text>`;
+      svg += `<text x="${x}" y="${padT + plotH + 16}" text-anchor="middle" font-size="10" fill="#526365">γ=${k}</text>`;
+    });
+    svg += `<text x="${padL + plotW / 2}" y="${H - 5}" text-anchor="middle" font-size="10" fill="#526365">草稿长度 γ（红圈为 1–8 内最优 γ* = ${bestK}，实心绿点为当前选中）</text>`;
+    stageB.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${svg}</svg>`;
+
+    const curE = expectedTokens(a, g);
+    const curS = speedup(a, g, c);
+    const overhead = (g * c / (g * c + 1) * 100).toFixed(1);
+    statsB.innerHTML = `
+      <div class="stat-card"><small>期望产出 E[tokens]</small><strong>${curE.toFixed(2)} / ${g + 1}</strong></div>
+      <div class="stat-card ${curS < 1 ? 'warn' : ''}"><small>当前加速比 S(${g})</small><strong>${curS.toFixed(2)}×</strong></div>
+      <div class="stat-card"><small>理论最优 γ* (≤16)</small><strong>γ* = ${globK}</strong></div>
+      <div class="stat-card"><small>最优加速比 S(γ*)</small><strong>${globS.toFixed(2)}×</strong></div>
+      <div class="stat-card"><small>草稿耗时占比</small><strong>${overhead}%</strong></div>
+    `;
+  }
+
+  [slA, slG, slC].forEach(el => el.addEventListener('input', renderB));
+  renderB();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 16 章　矩阵级优化器 Muon 与 MuonClip · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c16-btn-row { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.6rem; }
+  .c16-btn-row .btn-w { font-size: 0.77rem; padding: 0.24rem 0.56rem; }
+  .c16-dual { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 0.9rem; align-items: start; }
+  .c16-panel-title { font: 700 0.76rem/1.4 var(--mono); color: var(--muted); margin: 0 0 0.45rem; letter-spacing: 0.03em; }
+  .c16-sv-row {
+    display: grid;
+    grid-template-columns: 3.1rem minmax(0, 1fr) 7.4rem;
+    gap: 0.5rem;
+    align-items: center;
+    margin: 0.42rem 0;
+    font: 600 0.76rem/1.3 var(--mono);
+  }
+  .c16-sv-track {
+    position: relative;
+    height: 18px;
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .c16-sv-ref {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-left: 1.5px dashed #162425;
+    opacity: 0.55;
+    z-index: 3;
+    pointer-events: none;
+  }
+  .c16-sv-ghost {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    background: #c2cac4;
+    opacity: 0.55;
+    border-radius: 2px;
+    z-index: 1;
+  }
+  .c16-sv-fill {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    background: var(--accent);
+    border-radius: 2px;
+    z-index: 2;
+    transition: width 0.18s ease, background 0.18s ease;
+  }
+  .c16-sv-fill.is-warm { background: var(--warm); }
+  .c16-sv-fill.is-blue { background: var(--blue); }
+  .c16-sv-out { text-align: right; color: var(--ink-soft); }
+  .c16-qk-tbl { width: 100%; border-collapse: collapse; font-size: 0.76rem; margin-top: 0.7rem; background: var(--bg); border: 1px solid var(--line); }
+  .c16-qk-tbl th, .c16-qk-tbl td { padding: 0.34rem 0.5rem; border-bottom: 1px solid var(--line); text-align: left; }
+  .c16-qk-tbl th { background: var(--surface-soft); font-size: 0.72rem; color: var(--ink); white-space: nowrap; }
+  .c16-qk-tbl td.num, .c16-qk-tbl th.num { text-align: right; font-family: var(--mono); }
+  .c16-qk-tbl tr.is-clip { background: var(--warm-bg); }
+  .c16-qk-tbl tr:last-child td { border-bottom: none; }
+  .c16-tpl-box {
+    margin: 2rem 0 1.4rem;
+    padding: 1.15rem 1.25rem;
+    background: var(--surface);
+    border: 1.5px solid var(--accent);
+    border-radius: 10px;
+  }
+  .c16-tpl-box h2 { margin: 0 0 0.45rem; border-bottom: 1px solid var(--line); font-size: 1.25rem; }
+  .c16-muted { color: var(--muted); font-weight: 400; }
+  .c16-tpl-tag {
+    display: inline-block;
+    font: 700 0.7rem/1.4 var(--mono);
+    letter-spacing: 0.06em;
+    color: var(--accent-dark);
+    background: var(--tint);
+    border: 1px solid var(--tint-border);
+    padding: 0.08rem 0.45rem;
+    border-radius: 4px;
+    margin-bottom: 0.4rem;
+  }
+  @media (max-width: 720px) {
+    .c16-dual { grid-template-columns: 1fr; }
+    .c16-sv-row { grid-template-columns: 2.5rem minmax(0, 1fr) 6.3rem; font-size: 0.72rem; }
+  }
+</style>
+</head>
+<body data-chapter="16">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 03 篇 · 第 16 章</div>
+    <h1>矩阵级优化器 Muon 与 MuonClip</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Muon 如何利用梯度矩阵的结构更新权重？它与 AdamW 在计算和稳定性上有何差异？</p>
+    <p class="ch-intro">AdamW 为权重矩阵中的每个元素分别调整步长。如果把矩阵看作整体的线性变换，能否根据不同方向上的更新幅度来调整它？本章从奇异值分解出发，介绍 Muon、Newton-Schulz 迭代和 MuonClip，并结合 Moonlight、Kimi K2、DeepSeek-V4 和 Kimi K3 的训练配置分析实现成本。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 05 章、第 10 章、第 15 章</b></span>
+      <span>代表模型：<b>Moonlight、Kimi K2、DeepSeek-V4、Kimi K3</b></span>
+      <span><a href="#c16-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <!-- 16.1 -->
+  <h2 id="s1"><span class="sec-tag">16.1</span>AdamW 的逐元素更新与 Muon 的矩阵更新</h2>
+
+  <p>回顾第 5 章的 AdamW：对权重矩阵 <var>W</var> ∈ ℝ<sup><var>n</var>×<var>m</var></sup> 中的每一个元素 <var>W<sub>ij</sub></var>，它维护一阶动量 <var>m<sub>ij</sub></var> 与二阶动量 <var>v<sub>ij</sub></var>，更新步长正比于 <var>m<sub>ij</sub></var> / (√<var>v<sub>ij</sub></var> + <var>ε</var>)。如果把整个矩阵 <code>flatten()</code> 成一条长向量，并对参数、梯度和状态使用相同的置换，AdamW 的更新也会按这一置换重排。</p>
+
+  <p>AdamW 的逐元素缩放没有直接约束矩阵在不同输入方向上的作用。将隐藏层的动量矩阵做奇异值分解（Singular Value Decomposition，SVD），记为 Mₜ = U Σ V<sup>⊤</sup>。若奇异值为 <code>[1.0, 0.45, 0.18, 0.06, 0.015, 0.004]</code>，最大值是最小值的 250 倍。即使逐元素归一化，更新仍可能集中在少数方向上，表现为较低的有效秩。</p>
+
+  <p>Muon（MomentUm Orthogonalized by Newton-Schulz，Jordan et al., 2024）直接处理动量矩阵。它的目标是保留左右奇异向量，并将非零奇异值归一化为 1。对满秩矩阵，这对应于求最接近它的半正交矩阵，下面记作 msign(M)。</p>
+
+  <div class="eq">
+    <var>M<sub>t</sub></var> = <var>U</var> <var>Σ</var> <var>V</var><sup>⊤</sup>
+    &nbsp;&nbsp;<span class="hl-a">⟶</span>&nbsp;&nbsp;
+    msign(<var>M<sub>t</sub></var>) = arg min<sub><var>O</var><sup>⊤</sup><var>O</var>=<var>I</var></sub> ‖<var>O</var> − <var>M<sub>t</sub></var>‖<sub>F</sub> = <span class="hl-a"><var>U</var> <var>V</var><sup>⊤</sup></span>
+    <span class="eq-note">当 M 满秩时，msign(M) 有 min(n, m) 个奇异值为 1。取相反方向即可得到谱范数约束 ‖ΔW‖₂ ≤ 1 下的一个最速下降方向。</span>
+  </div>
+
+  <p>从不同范数约束下的最速下降来看，SGD 对应 Frobenius 范数，SignSGD 对应逐元素 ℓ∞ 范数，Muon 对应矩阵谱范数。谱范数限制了更新对任意单位输入向量的最大影响，这与第 15 章控制特征更新尺度的目标有关。Muon 只保存一阶动量 Mₜ，省去二阶矩 vₜ。在状态精度相同时，这部分二维权重所需的优化器状态显存约为 AdamW 的一半。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 238" role="img" aria-label="AdamW 逐元素对角缩放与 Muon 矩阵级正交化对比示意图">
+      <rect x="0" y="0" width="760" height="238" rx="8" fill="#ffffff"/>
+      <!-- Left: AdamW -->
+      <g transform="translate(18,16)">
+        <rect x="0" y="0" width="350" height="206" rx="7" fill="#f8ede6" stroke="#e1b8a6"/>
+        <text x="16" y="24" font-size="12.5" font-weight="700" fill="#a64624">AdamW：逐元素对角缩放（坐标轴对齐）</text>
+        <text x="16" y="42" font-size="10.2" fill="#526365">按 n·m 个标量独立更新，忽略行列耦合</text>
+        <!-- Skewed ellipse representing low effective rank update -->
+        <g transform="translate(112,126)">
+          <line x1="-82" y1="0" x2="82" y2="0" stroke="#c2cac4" stroke-width="1"/>
+          <line x1="0" y1="-58" x2="0" y2="58" stroke="#c2cac4" stroke-width="1"/>
+          <rect x="-56" y="-50" width="112" height="100" fill="none" stroke="#a64624" stroke-width="1" stroke-dasharray="3,3" opacity="0.6"/>
+          <ellipse cx="0" cy="0" rx="70" ry="15" transform="rotate(-32)" fill="#a64624" opacity="0.22" stroke="#a64624" stroke-width="2.2"/>
+          <line x1="0" y1="0" x2="58" y2="-36" stroke="#a64624" stroke-width="2.5"/>
+          <line x1="0" y1="0" x2="-8" y2="-13" stroke="#162425" stroke-width="1.8"/>
+          <text x="61" y="-39" font-size="9.5" font-weight="700" fill="#a64624">σ₁ 主导</text>
+          <text x="-12" y="-17" text-anchor="end" font-size="9" fill="#162425">σ₂ 极弱</text>
+        </g>
+        <!-- Mini bar chart -->
+        <g transform="translate(216,74)">
+          <text x="0" y="0" font-size="9.8" font-weight="700" fill="#162425">更新 ΔW 的奇异值</text>
+          <rect x="0" y="10" width="108" height="11" rx="2" fill="#a64624"/>
+          <rect x="0" y="27" width="46" height="11" rx="2" fill="#a64624" opacity="0.82"/>
+          <rect x="0" y="44" width="19" height="11" rx="2" fill="#a64624" opacity="0.65"/>
+          <rect x="0" y="61" width="8" height="11" rx="2" fill="#a64624" opacity="0.5"/>
+          <rect x="0" y="78" width="3" height="11" rx="2" fill="#a64624" opacity="0.38"/>
+          <text x="0" y="108" font-size="9.4" fill="#526365">• 有效秩低，弱方向学得慢</text>
+          <text x="0" y="122" font-size="9.4" fill="#526365">• 需存 mₜ 与 vₜ 两份状态</text>
+        </g>
+      </g>
+
+      <!-- Right: Muon -->
+      <g transform="translate(392,16)">
+        <rect x="0" y="0" width="350" height="206" rx="7" fill="#eaf2ee" stroke="#c5dbd1"/>
+        <text x="16" y="24" font-size="12.5" font-weight="700" fill="#0a4f47">Muon：矩阵级正交化（U Σ Vᵀ → U Vᵀ）</text>
+        <text x="16" y="42" font-size="10.2" fill="#526365">把各向异性椭圆“拉圆”，均衡放大每个方向</text>
+        <!-- Isotropic circle -->
+        <g transform="translate(112,126)">
+          <line x1="-82" y1="0" x2="82" y2="0" stroke="#c2cac4" stroke-width="1"/>
+          <line x1="0" y1="-58" x2="0" y2="58" stroke="#c2cac4" stroke-width="1"/>
+          <ellipse cx="0" cy="0" rx="70" ry="15" transform="rotate(-32)" fill="none" stroke="#526365" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.55"/>
+          <circle cx="0" cy="0" r="46" fill="#0f6b61" opacity="0.2" stroke="#0f6b61" stroke-width="2.4"/>
+          <line x1="0" y1="0" x2="39" y2="-24" stroke="#0f6b61" stroke-width="2.5"/>
+          <line x1="0" y1="0" x2="-24" y2="-39" stroke="#0f6b61" stroke-width="2.5"/>
+          <text x="43" y="-26" font-size="9.5" font-weight="700" fill="#0a4f47">σ₁ ≈ 1</text>
+          <text x="-28" y="-42" text-anchor="end" font-size="9.5" font-weight="700" fill="#0a4f47">σ₂ ≈ 1</text>
+        </g>
+        <!-- Flat bar chart -->
+        <g transform="translate(216,74)">
+          <text x="0" y="0" font-size="9.8" font-weight="700" fill="#162425">更新 ΔW 的奇异值</text>
+          <rect x="0" y="10" width="84" height="11" rx="2" fill="#0f6b61"/>
+          <rect x="0" y="27" width="90" height="11" rx="2" fill="#0f6b61"/>
+          <rect x="0" y="44" width="79" height="11" rx="2" fill="#0f6b61"/>
+          <rect x="0" y="61" width="86" height="11" rx="2" fill="#0f6b61"/>
+          <rect x="0" y="78" width="82" height="11" rx="2" fill="#0f6b61"/>
+          <line x1="84" y1="7" x2="84" y2="92" stroke="#162425" stroke-width="1" stroke-dasharray="2,2" opacity="0.6"/>
+          <text x="0" y="108" font-size="9.4" fill="#526365">• 满有效秩，样本效率更高</text>
+          <text x="0" y="122" font-size="9.4" fill="#526365">• 只存 Mₜ，状态显存减半</text>
+        </g>
+      </g>
+    </svg>
+    <figcaption><strong>图 16-1　AdamW 与 Muon 的更新方式。</strong>左图展示按元素调整步长后的奇异值分布。右图用 Newton-Schulz 迭代近似计算 U V<sup>⊤</sup>，使较小奇异值与较大奇异值之间的差距缩小。</figcaption>
+  </figure>
+
+  <p>在 Moonlight（16B MoE，2025）的对照实验中，Moonshot AI 报告使用 Muon 达到相同验证损失所需的训练计算量较低，训练后的权重矩阵也表现出更高的奇异值熵和有效秩。</p>
+
+  <!-- 16.2 -->
+  <h2 id="s2"><span class="sec-tag">16.2</span>用 Newton-Schulz 迭代近似正交化</h2>
+
+  <p>若对一个 7168 × 28672 的矩阵每步都执行精确 SVD，双对角化和后续迭代的开销会很高。Muon 改用一系列矩阵乘法，便于使用 GPU Tensor Core。</p>
+
+  <p>这一计算利用了矩阵多项式的性质。对于任意<strong>奇多项式</strong>（只含 <var>X</var>, <var>X</var><sup>3</sup>, <var>X</var><sup>5</sup>, … 项）<var>f</var>(<var>X</var>) = <var>a X</var> + <var>b</var> (<var>X X</var><sup>⊤</sup>) <var>X</var> + <var>c</var> (<var>X X</var><sup>⊤</sup>)<sup>2</sup> <var>X</var>，把 <var>X</var> = <var>U Σ V</var><sup>⊤</sup> 代进去，利用 <var>V</var><sup>⊤</sup><var>V</var> = <var>I</var> 和 <var>U</var><sup>⊤</sup><var>U</var> = <var>I</var>，左右奇异向量自动抵消提取出来：</p>
+
+  <div class="eq">
+    <var>X</var><sub>0</sub> = <span class="frac"><span><var>M</var></span><span>‖<var>M</var>‖<sub>F</sub> + <var>ε</var></span></span>, &nbsp;&nbsp;&nbsp;
+    <var>X<sub>k</sub></var> = <var>f</var>(<var>X</var><sub><var>k</var>−1</sub>) = <var>U</var> · <span class="hl-a"><var>f</var>(<var>Σ</var><sub><var>k</var>−1</sub>)</span> · <var>V</var><sup>⊤</sup>
+    <span class="eq-note">多项式 f(σ) = aσ + bσ³ + cσ⁵ 分别作用于每个奇异值。实现时只需矩阵乘法与线性组合，无需显式计算 SVD。</span>
+  </div>
+
+  <p>第一步先除以 Frobenius 范数 ‖<var>M</var>‖<sub>F</sub> = √(∑ <var>σ<sub>i</sub></var><sup>2</sup>)，保证最大奇异值 <var>σ</var><sub>max</sub> ≤ 1，从而落在多项式的收敛区间内。同时，如果 <var>M</var> 是高瘦矩阵（<var>n</var> &gt; <var>m</var>），先转置成矮胖矩阵再迭代，让内部方阵 <var>A</var> = <var>X X</var><sup>⊤</sup> 始终保持较小的 min(<var>n</var>, <var>m</var>) × min(<var>n</var>, <var>m</var>) 尺寸，最后再转置回来。</p>
+
+  <p>经典三次 Newton-Schulz 迭代使用 f(σ) = 1.5σ − 0.5σ³，原点处斜率为 1.5。若初值为 0.01，迭代 5 步后只有约 0.076。Keller Jordan 采用五次多项式，在固定的迭代预算下更快地增大小奇异值，允许结果在 1 附近波动。Moonlight 和 Kimi K2 也采用了下面这组系数。</p>
+
+  <div class="eq">
+    (<var>a</var>, <var>b</var>, <var>c</var>) = <span class="hl-w">(3.4445, &nbsp;−4.7750, &nbsp;2.0315)</span>
+    <span class="eq-note">原点斜率为 3.4445，有利于较快增大小奇异值。由于 f(1) = 0.7010，迭代结果可能在 1 附近振荡。</span>
+  </div>
+
+  <p>The Polar Express（2025）在不同迭代步使用不同的 Remez 多项式系数。DeepSeek-V4（2026）采用 10 步混合迭代。前 8 步使用 (3.4445, −4.7750, 2.0315)，后 2 步使用 (2, −1.5, 0.5)。后一组系数满足 g(1) = 1 且 g′(1) = 0，可以减小奇异值在 1 附近的波动。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">五步迭代的近似误差会怎样影响更新？</div>
+    <p>优化器使用的是带有采样噪声的梯度。近似正交化的主要目的，是减小各奇异方向更新幅度的差距。在下面的示例中，5 步后的奇异值大致落在 [0.68, 1.18] 内。实际所需步数取决于初始谱、计算精度和训练稳定性。</p>
+  </div>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e-7) -&gt; torch.Tensor:
+    """用 5 步 BF16 五次 Newton-Schulz 迭代近似计算 G 的正交因子 U @ V.T。"""
+    assert G.ndim == 2
+    a, b, c = 3.4445, -4.7750, 2.0315
+    X = G.bfloat16()
+    transposed = X.size(0) &gt; X.size(1)
+    if transposed:
+        X = X.T                                  # 保证行数 &lt;= 列数，缩小 A = X @ X.T
+    X = X / (X.norm() + eps)                     # 除以 Frobenius 范数，确保 σ_max &lt;= 1
+    for _ in range(steps):
+        A = X @ X.T                              # 形状: (min, min)
+        B = b * A + c * (A @ A)                  # 纯 Tensor Core BF16 GEMM
+        X = a * X + B @ X                        # 等价于 aX + b(XX^T)X + c(XX^T)^2 X
+    return X.T if transposed else X</pre>
+  </div>
+
+  <h3>手算验证：数值变化与算力开销</h3>
+  <p>取一组奇异值 <code>[1.0, 0.45, 0.18, 0.06, 0.015, 0.004]</code>（条件数 <var>κ</var> = 1.0 / 0.004 = <strong>250</strong>）来算：先算 Frobenius 范数 ‖<var>M</var>‖<sub>F</sub> ≈ <strong>1.1130</strong>，归一化后 <var>σ</var><sub>0</sub> ≈ <code>[0.8985, 0.4043, 0.1617, 0.0539, 0.0135, 0.0036]</code>。代入五次多项式 <var>f</var>(<var>σ</var>) = 3.4445<var>σ</var> − 4.7750<var>σ</var><sup>3</sup> + 2.0315<var>σ</var><sup>5</sup>，一个 <code>0.1</code> 的弱奇异值一步后增至 <code>0.3397</code>（放大 3.4 倍），而 <code>1.0</code> 被压回 <code>0.7010</code>。迭代 <strong>5 步</strong>后，条件数从 <strong>250 降至 1.73</strong>。如果接着按 DeepSeek-V4 的 8+2 方案跑完第 9、10 步，条件数进一步收敛到 <strong>1.039 → 1.0005</strong>。</p>
+
+  <p>以一个 <var>d</var> × <var>d</var> 的线性层为例，每步 Newton-Schulz 迭代包含 3 次矩阵乘法（<code>X@X.T</code>、<code>A@A</code>、<code>B@X</code>），约需 6<var>d</var><sup>3</sup> FLOPs。5 步合计约 <strong>30<var>d</var><sup>3</sup></strong> FLOPs。若全局 Batch 含 <var>B</var> 个 Token，该层前向与反向传播的计算量合计约为 <strong>6<var>B d</var><sup>2</sup></strong> FLOPs。用两者的比值即可估算迭代带来的额外开销。</p>
+
+  <div class="eq">
+    <span class="frac"><span>FLOPs<sub>NS-5</sub></span><span>FLOPs<sub>fwd+bwd</sub></span></span> = <span class="frac"><span>30 <var>d</var><sup>3</sup></span><span>6 <var>B d</var><sup>2</sup></span></span> = <span class="hl-a"><span class="frac"><span>5 <var>d</var></span><span><var>B</var></span></span></span>
+    <span class="eq-note">按 Kimi K2 的配置估算，d = 7,168、B = 67M Token 时，Dense 层额外计算量约占 0.053%。若单个专家处理 1.4M Token（7168×2048），这一比例约为 0.56%。</span>
+  </div>
+
+  <section class="widget" id="c16-demo1">
+    <div class="widget-kicker">交互演示 · 16.1</div>
+    <h3>奇异值谱与 Newton-Schulz 迭代模拟器</h3>
+    <p class="widget-desc">先用 Frobenius 范数把初始梯度奇异值谱归一化到 [0, 1]，再拖动迭代步数 <var>k</var> = 0…10（标准 Muon 停在 <var>k</var> = 5，DeepSeek-V4 混合方案在 <var>k</var> = 9, 10 切换平稳多项式），实时观察左图奇异值如何被拉平、条件数如何骤降，以及右图映射曲线 <var>f</var>(<var>σ</var>) 上 6 个点的实时跃迁。</p>
+    <div class="c16-btn-row" id="c16-spec-btns">
+      <button type="button" class="btn-w is-active" data-spec="typical">典型梯度 (κ=250)</button>
+      <button type="button" class="btn-w" data-spec="mild">温和 (κ=10)</button>
+      <button type="button" class="btn-w" data-spec="extreme">极端病态 (κ=1000)</button>
+      <button type="button" class="btn-w" data-spec="lowrank">低秩主导 (κ=500)</button>
+    </div>
+    <div class="c16-btn-row" id="c16-method-btns">
+      <button type="button" class="btn-w is-active" data-m="quintic">Keller/Kimi 五次 (3.4445, −4.775, 2.0315)</button>
+      <button type="button" class="btn-w" data-m="hybrid">DeepSeek-V4 混合 (8+2)</button>
+      <button type="button" class="btn-w" data-m="cubic">经典三次 (1.5σ − 0.5σ³)</button>
+      <button type="button" class="btn-w" data-m="adamw">逐元素 AdamW (示意)</button>
+    </div>
+    <div class="widget-controls">
+      <label>
+        <span>迭代步数 <var>k</var>：<strong id="c16-k-lbl" class="mono">5</strong> / 10</span>
+        <input type="range" id="c16-k-slider" min="0" max="10" step="1" value="5" style="min-width:200px;">
+      </label>
+      <button type="button" class="btn-w" id="c16-k-reset">重置 k=0</button>
+      <button type="button" class="btn-w" id="c16-k-step">+1 步</button>
+      <button type="button" class="btn-w" id="c16-k-five">跳到 k=5</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c16-dual">
+        <div>
+          <div class="c16-panel-title">奇异值谱对比（灰底 = 初始 k=0 归一化值，虚线 = 1.0）</div>
+          <div id="c16-sv-bars"></div>
+        </div>
+        <div>
+          <div class="c16-panel-title" id="c16-curve-title">迭代映射曲线 f(σ) 与当前 σᵢ 位置</div>
+          <svg id="c16-ns-svg" viewBox="0 0 320 228" role="img" aria-label="Newton-Schulz 多项式映射曲线与当前奇异值位置"></svg>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前条件数 κ = σ_max / σ_min</small><strong id="c16-st-cond">—</strong></div>
+      <div class="stat-card"><small>初始 κ₀ → 压缩倍率</small><strong id="c16-st-drop">—</strong></div>
+      <div class="stat-card"><small>σ_max / σ_min</small><strong id="c16-st-mm">—</strong></div>
+      <div class="stat-card"><small>有效秩 exp(H)（满分 6.0）</small><strong id="c16-st-erank">—</strong></div>
+    </div>
+    <p class="widget-note" id="c16-ns-note">选择“Keller/Kimi 五次”，查看 k = 5 时奇异值在 0.68–1.18 间的分布。再选择“DeepSeek-V4 混合 (8+2)”，将 k 调至 10，比较最后两步对条件数的影响。</p>
+  </section>
+
+  <!-- 16.3 -->
+  <h2 id="s3"><span class="sec-tag">16.3</span>MuonClip 与 QK-Clip 如何限制注意力分数？</h2>
+
+  <p>从 Moonlight（16B）扩展到 Kimi K2（1.04T 总参数、32.6B 激活参数）时，团队需要处理 Attention Logits 过大的问题。Kimi K2 有 61 层、64 个 MLA 头，每个 Token 从 384 个路由专家中选择 8 个，另有 1 个共享专家，训练数据量为 15.5T Token。</p>
+
+  <p>在 53B 总参数、9B 激活参数的 MoE 先导实验中，使用原始 Muon 时最大注意力分数 S<sub>max</sub> 在约 1.6 万步内超过 1,200，增加了训练不稳定的风险。Kimi K2 附录 B 从投影矩阵的谱范数分析了这一现象。</p>
+
+  <div class="eq">
+    |<var>q<sub>i</sub></var> · <var>k<sub>j</sub></var>| ≤ ‖<var>x<sub>i</sub></var>‖ ‖<var>x<sub>j</sub></var>‖ · <span class="hl-w">‖<var>W<sub>q</sub></var>‖<sub>2</sub> ‖<var>W<sub>k</sub></var>‖<sub>2</sub></span>
+    <span class="eq-note">RMSNorm 控制输入向量的尺度后，还需要关注 W_q 与 W_k 的谱范数乘积。</span>
+  </div>
+
+  <p>一种可能的解释是，Muon 更新覆盖较多奇异方向，其中一些方向可能与原权重的主奇异方向一致，累积后使谱范数增大。注意力分数同时依赖 W<sub>q</sub> 和 W<sub>k</sub>。若两者的范数均按相同比例增长，点积上界就会按该比例的平方增长。</p>
+
+  <p>第 07 章介绍的两种方案各有局限。Logit Soft-Capping 在点积之后限制分数，不能直接限制投影权重的增长。QK-Norm 需要访问投影后的向量，而 Kimi K2 的 MLA 在推理时使用矩阵吸收，通常不显式构造完整的 Key。</p>
+
+  <p>Kimi K2 因此采用 <strong>QK-Clip</strong>（与 Muon、Weight Decay、RMS 匹配合称 <strong>MuonClip</strong>）。在每步常规 Muon 权重更新<strong>之后</strong>，直接读取前向计算得到的每个注意力头 <var>h</var> 的最大 Logit <var>S</var><sub>max</sub><sup><var>h</var></sup> = (1/√<var>d</var>) max<sub><var>i,j</var></sub> (<var>Q<sub>i</sub><sup>h</sup> K<sub>j</sub><sup>h</sup></var><sup>⊤</sup>)。设目标阈值 <var>τ</var>（Kimi K2 取 <strong><var>τ</var> = 100</strong>），计算该头的缩放系数 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>)（记作 <var>γ<sub>h</sub></var> 以区别于学习率 <var>η</var>）。只在 <var>S</var><sub>max</sub><sup><var>h</var></sup> &gt; <var>τ</var> 时按头（Per-Head）缩放权重：</p>
+
+  <div class="eq">
+    标准 MHA：&nbsp; <var>W<sub>q</sub><sup>h</sup></var> ← <var>γ<sub>h</sub></var><sup><var>α</var></sup> <var>W<sub>q</sub><sup>h</sup></var>, &nbsp;&nbsp; <var>W<sub>k</sub><sup>h</sup></var> ← <var>γ<sub>h</sub></var><sup>1−<var>α</var></sup> <var>W<sub>k</sub><sup>h</sup></var> &nbsp;&nbsp;(默认 <var>α</var> = 0.5，各乘 √<var>γ<sub>h</sub></var>)
+    <br>
+    MLA 非对称缩放：&nbsp;
+    <var>W<sub>qc</sub><sup>h</sup></var> ← <span class="hl-a">√<var>γ<sub>h</sub></var></span> · <var>W<sub>qc</sub><sup>h</sup></var>, &nbsp;
+    <var>W<sub>kc</sub><sup>h</sup></var> ← <span class="hl-a">√<var>γ<sub>h</sub></var></span> · <var>W<sub>kc</sub><sup>h</sup></var>, &nbsp;
+    <var>W<sub>qr</sub><sup>h</sup></var> ← <span class="hl-w"><var>γ<sub>h</sub></var></span> · <var>W<sub>qr</sub><sup>h</sup></var>, &nbsp;
+    <var>k<sup>R</sup></var> <strong>保持不变 (×1)</strong>
+    <span class="eq-note">MLA 的位置键 kᴿ 由 64 个头共享，调整它会同时改变其余 63 个头的分数。因此，位置分支将 γₕ 全部作用于该头独立的 W<sub>qr</sub><sup>h</sup>。这样，内容点积和位置点积都乘以 γₕ，其他头保持不变。</span>
+  </div>
+
+  <p>QK-Clip 在参数更新后按头检查阈值，不改变当前步的前向与反向计算图。Kimi K2 训练了 15.5T Token，全局 Batch 约 67M Token，共约 23.1 万步。论文报告，前 7 万步约有 12.7% 的头至少触发过一次裁剪。此后最大分数降至约 30–35，低于阈值，裁剪不再触发。报告中的训练曲线未出现 Loss Spike。在 3B 总参数、0.5B 激活参数的消融实验中，即使将 τ 设为 30，两组验证损失也很接近。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 225" role="img" aria-label="原生 Muon 与 MuonClip (Kimi K2, τ=100) 的 Max Attention Logits 演变对比">
+      <rect x="0" y="0" width="760" height="225" rx="8" fill="#ffffff"/>
+      <!-- Left: Vanilla Muon (9B/53B MoE) -->
+      <g transform="translate(18,14)">
+        <rect x="0" y="0" width="350" height="196" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.2" font-weight="700" fill="#a64624">原生 Muon（53B/9B MoE 先导实验）</text>
+        <line x1="42" y1="30" x2="42" y2="162" stroke="#c2cac4"/>
+        <line x1="42" y1="162" x2="334" y2="162" stroke="#c2cac4"/>
+        <!-- Y ticks 0..1200 -->
+        <line x1="42" y1="118" x2="334" y2="118" stroke="#dde1dc" stroke-dasharray="2,2"/>
+        <line x1="42" y1="74" x2="334" y2="74" stroke="#dde1dc" stroke-dasharray="2,2"/>
+        <line x1="42" y1="30" x2="334" y2="30" stroke="#dde1dc" stroke-dasharray="2,2"/>
+        <text x="36" y="165" text-anchor="end" font-size="9" fill="#526365">0</text>
+        <text x="36" y="121" text-anchor="end" font-size="9" fill="#526365">400</text>
+        <text x="36" y="77" text-anchor="end" font-size="9" fill="#526365">800</text>
+        <text x="36" y="34" text-anchor="end" font-size="9" fill="#526365">1200</text>
+        <!-- Curve mirroring muon-MN-max-logits.pdf -->
+        <path d="M 44 161 L 85 157 L 130 153 L 175 147 L 220 138 L 260 116 L 290 88 L 315 54 L 328 28" fill="none" stroke="#a64624" stroke-width="2.4"/>
+        <circle cx="328" cy="28" r="3.2" fill="#a64624"/>
+        <text x="276" y="46" text-anchor="end" font-size="9.5" font-weight="700" fill="#a64624">超过 1,200</text>
+        <text x="44" y="175" font-size="8.8" fill="#526365">0</text>
+        <text x="132" y="175" text-anchor="middle" font-size="8.8" fill="#526365">5k</text>
+        <text x="220" y="175" text-anchor="middle" font-size="8.8" fill="#526365">10k</text>
+        <text x="308" y="175" text-anchor="middle" font-size="8.8" fill="#526365">15k</text>
+        <text x="188" y="189" text-anchor="middle" font-size="9" fill="#526365">Training Steps</text>
+      </g>
+
+      <!-- Right: Kimi K2 with MuonClip -->
+      <g transform="translate(392,14)">
+        <rect x="0" y="0" width="350" height="196" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+        <text x="12" y="19" font-size="11.2" font-weight="700" fill="#0a4f47">Kimi K2 + MuonClip（1.04T MoE，τ = 100）</text>
+        <line x1="42" y1="30" x2="42" y2="162" stroke="#c2cac4"/>
+        <line x1="42" y1="162" x2="334" y2="162" stroke="#c2cac4"/>
+        <!-- Y ticks 0..100 -->
+        <line x1="42" y1="118" x2="334" y2="118" stroke="#dde1dc" stroke-dasharray="2,2"/>
+        <line x1="42" y1="74" x2="334" y2="74" stroke="#dde1dc" stroke-dasharray="2,2"/>
+        <line x1="42" y1="34" x2="334" y2="34" stroke="#a64624" stroke-width="1.1" stroke-dasharray="4,3"/>
+        <text x="332" y="45" text-anchor="end" font-size="8.8" fill="#a64624">阈值 τ = 100</text>
+        <text x="36" y="165" text-anchor="end" font-size="9" fill="#526365">0</text>
+        <text x="36" y="121" text-anchor="end" font-size="9" fill="#526365">33</text>
+        <text x="36" y="77" text-anchor="end" font-size="9" fill="#526365">67</text>
+        <text x="36" y="37" text-anchor="end" font-size="9" fill="#526365">100</text>
+        <!-- Shaded active region 0..70k -->
+        <rect x="42" y="34" width="84" height="128" fill="#eaf2ee" opacity="0.8"/>
+        <text x="84" y="142" text-anchor="middle" font-size="8.5" fill="#0a4f47">前 70k 步</text>
+        <text x="84" y="153" text-anchor="middle" font-size="8.5" fill="#0a4f47">12.7% 头触发</text>
+        <!-- Curve mirroring muon-K2-max-logits.pdf -->
+        <path d="M 44 161 L 52 96 L 56 34 L 122 35 L 130 58 L 140 108 L 148 119 L 175 117 L 220 121 L 280 120 L 330 121" fill="none" stroke="#0f6b61" stroke-width="2.4"/>
+        <text x="242" y="109" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0a4f47">无需裁剪，稳定在约 32</text>
+        <text x="44" y="175" font-size="8.8" fill="#526365">0</text>
+        <text x="104" y="175" text-anchor="middle" font-size="8.8" fill="#526365">50k</text>
+        <text x="164" y="175" text-anchor="middle" font-size="8.8" fill="#526365">100k</text>
+        <text x="224" y="175" text-anchor="middle" font-size="8.8" fill="#526365">150k</text>
+        <text x="284" y="175" text-anchor="middle" font-size="8.8" fill="#526365">200k</text>
+        <text x="188" y="189" text-anchor="middle" font-size="9" fill="#526365">Training Steps（15.5T Token）</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 16-2　最大 Attention Logit 随训练步数的变化。</strong>按 Kimi K2（2025）报告的趋势重绘。左图为 53B/9B MoE 使用原始 Muon 的先导实验。右图为 Kimi K2 使用 MuonClip（τ = 100）的记录，约 7 万步后最大分数降至 32 附近。两图的模型规模不同。
+      <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-MN-max-logits.pdf" target="_blank" rel="noopener">原生 Muon PDF ↗</a>
+      <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-K2-max-logits.pdf" target="_blank" rel="noopener">K2 Max Logits PDF ↗</a>
+      <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/muon-qkclip_vs_noclip.pdf" target="_blank" rel="noopener">QK-Clip 消融 PDF ↗</a>
+      <a class="fig-src" href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/source/figures/doubleQheads.pdf" target="_blank" rel="noopener">MLA 头数缩放 PDF ↗</a>
+    </figcaption>
+  </figure>
+
+  <section class="widget" id="c16-demo2">
+    <div class="widget-kicker">交互演示 · 16.2</div>
+    <h3>QK-Clip / MuonClip 阈值与非对称缩放模拟器</h3>
+    <p class="widget-desc">假设某层有 8 个注意力头。调整阈值 <var>τ</var>（50–200，Kimi K2 默认为 100），对比 <strong>MLA 非对称缩放</strong>与<strong>标准 MHA</strong>。只有超过阈值的头会按 <var>γ<sub>h</sub></var> = min(1, <var>τ</var> / <var>S</var><sub>max</sub><sup><var>h</var></sup>) 缩放，其余头和 MLA 共享的 <var>k<sup>R</sup></var> 保持不变。</p>
+    <div class="c16-btn-row" id="c16-qk-scen">
+      <button type="button" class="btn-w is-active" data-s="early">训练早期尖峰（少数头超标）</button>
+      <button type="button" class="btn-w" data-s="severe">多个头超过阈值</button>
+      <button type="button" class="btn-w" data-s="stable">中后期（无需裁剪）</button>
+    </div>
+    <div class="widget-controls">
+      <label>
+        <span>阈值 <var>τ</var>：<strong id="c16-tau-lbl" class="mono">100</strong></span>
+        <input type="range" id="c16-tau-slider" min="50" max="200" step="5" value="100">
+      </label>
+      <button type="button" class="btn-w is-active" id="c16-arch-mla">MLA (Kimi K2 非对称)</button>
+      <button type="button" class="btn-w" id="c16-arch-mha">标准 MHA (γ^α / γ^(1−α))</button>
+      <label id="c16-alpha-wrap" hidden>
+        <span>平衡系数 <var>α</var>：<strong id="c16-alpha-lbl" class="mono">0.50</strong></span>
+        <input type="range" id="c16-alpha-slider" min="0" max="1" step="0.1" value="0.5" style="min-width:110px;">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div id="c16-qk-bars"></div>
+      <div class="tbl-wrap" style="margin:0.65rem 0 0;">
+        <table class="c16-qk-tbl" id="c16-qk-tbl"></table>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card" id="c16-card-trig"><small>触发裁剪的头数</small><strong id="c16-st-trig">3 / 8 (37.5%)</strong></div>
+      <div class="stat-card"><small>最强单头缩放 γ_min</small><strong id="c16-st-gmin">—</strong></div>
+      <div class="stat-card"><small>裁剪前最大 Logit</small><strong id="c16-st-smax">—</strong></div>
+      <div class="stat-card"><small id="c16-st-fourth-lbl">MLA 共享 kᴿ 缩放</small><strong id="c16-st-fourth-val">1.000×（不动）</strong></div>
+    </div>
+    <p class="widget-note" id="c16-qk-note">阈值设为 100 时，观察哪些头需要缩放。切换到“中后期稳定期”，各头的最大分数均低于 100，缩放系数 γₕ 都为 1。</p>
+  </section>
+
+  <!-- 16.4 -->
+  <h2 id="s4"><span class="sec-tag">16.4</span>工程细节：形状缩放、Per-Head Muon 与切换</h2>
+
+  <p>在大规模训练中，除了迭代本身，还需要确定更新量的尺度、按头分块方式、跨卡矩阵布局，以及后训练阶段是否沿用同一优化器。</p>
+
+  <h3>1. 矩阵形状缩放（RMS 匹配）与 Weight Decay</h3>
+  <p>刚算完的半正交矩阵 <var>O</var>′ = <var>U V</var><sup>⊤</sup> ∈ ℝ<sup><var>n</var>×<var>m</var></sup> 有 min(<var>n</var>, <var>m</var>) 个奇异值等于 1，因此其 Frobenius 范数平方 ‖<var>O</var>′‖<sub>F</sub><sup>2</sup> = min(<var>n</var>, <var>m</var>)。整张矩阵共有 <var>n · m</var> 个元素，所以它每个元素的 Root Mean Square (RMS) 是：</p>
+
+  <div class="eq">
+    RMS(<var>O</var>′) = <span class="frac"><span>√min(<var>n</var>, <var>m</var>)</span><span>√(<var>n · m</var>)</span></span> = <span class="frac"><span>1</span><span>√max(<var>n</var>, <var>m</var>)</span></span>
+    &nbsp;&nbsp;⟶&nbsp;&nbsp;
+    <var>O<sub>t</sub></var> = <var>O</var>′ · <span class="hl-a">√max(<var>n</var>, <var>m</var>) · 0.2</span>
+    <span class="eq-note">乘以 √max(n, m) 先把不同长宽比矩阵的 RMS 统一拉回 1.0；再乘以 0.2（Moonlight / Kimi K2；DeepSeek-V4 取 γ = 0.18）去对齐 AdamW 更新的经验 RMS（~0.2）。</span>
+  </div>
+
+  <p>将更新量的 RMS 调整到相近尺度后，可以从已有的 AdamW 学习率和权重衰减设置开始试验。Kimi K2 在 15.5T Token 训练中采用 WSD，峰值学习率为 2e−4，最终降至 2e−5，Weight Decay 为 0.1。Kimi K2 和 DeepSeek-V4 主要对隐藏层的二维权重使用 Muon，Embedding、LM Head、归一化权重、偏置和标量门控等仍使用 AdamW。</p>
+
+  <h3>2. Kimi K3 的 Per-Head Muon</h3>
+  <p>Kimi K2 对拼接后的 Q、K、V 投影矩阵做正交化，这使各头的更新相互关联。Kimi K3（约 2.8T 总参数、104B 激活参数，原生多模态，1M 上下文）进一步调整了正交化的粒度。</p>
+
+  <p>Kimi K3 的<strong>Per-Head Muon</strong>沿头维度拆分 Q、K、V 的动量矩阵，分别对各头执行 Newton-Schulz 迭代，并继续使用 QK-Clip。按头计算可以独立调整各头的更新，同时减小中间方阵 A = XX<sup>⊤</sup> 的边长。例如，将 4096 维划分为 32 个 128 维的头，在本例的估算下，计算量由约 4.12×10<sup>11</sup> 降至 8.72×10<sup>9</sup> FLOPs，约为原来的 1/47。</p>
+
+  <h3>3. DeepSeek-V4 与 Kimi K3 的分布式工程</h3>
+  <p>ZeRO 可以把参数切分到不同 GPU 上。AdamW 按元素更新，能够独立处理各分片。Newton-Schulz 迭代则需要访问待正交化的完整逻辑矩阵。下面比较两种组织分片和通信的做法。</p>
+  <ul>
+    <li><strong>DeepSeek-V4（Flash 284B/13B，Pro 1.6T/49B）：</strong>采用 Nesterov 动量（<code>μ = 0.95</code>）、Weight Decay <code>0.1</code>、RMS 系数 <code>0.18</code> 与 <strong>8+2 混合 Newton-Schulz</strong>；且因其新型注意力架构可直接对 Q 和 KV 施加 RMSNorm，<strong>不再需要 QK-Clip</strong>。在分布式上，它用<strong>背包算法</strong>把完整的 Dense 矩阵打包分配到 ZeRO 各 Rank（Padding 显存开销 &lt; 10%），把所有 MoE 专家的 gate/up/down 矩阵分别展平对齐分配、保留各专家矩阵的完整性，并把同形状矩阵合并做 <strong>Batched Newton-Schulz</strong>；此外，团队把 MoE 梯度随机舍入成 BF16 后用 <strong>All-to-All + 本地 FP32 求和</strong>代替传统 Ring Reduce-Scatter，通信量减半且避免低精度累加误差。</li>
+    <li><strong>Kimi K3：</strong>放弃了 Moonlight 时期把整块参数缓冲区全量 All-Gather 到每张卡的朴素做法（显存与通信双瓶颈），改用 <strong>P2P-based Muon 正交化</strong>——每张卡只向对应的 Owner Rank 点对点拉取自己负责的那几张矩阵的分片，并按 Model-Chunk 与计算流水重叠。</li>
+  </ul>
+
+  <h3>4. 预训练与后训练之间能切换优化器吗？</h3>
+  <p>用 Muon 预训练的 Base Model 在 SFT 或 RL 阶段能否改用 AdamW？从 AdamW 切换到 Muon 又需要注意什么？</p>
+  <p>Moonlight 和 Kimi K2 的实验支持在微调时优先沿用预训练优化器。Kimi K2 在 SFT 和 RL 阶段均继续使用 Muon。更换优化器会改变更新矩阵的奇异值分布，已有的动量与二阶矩状态也未必能直接迁移。若从 AdamW 切换到 Muon，可以先进行 RMS 匹配（系数约 0.2），保留一维参数和 Embedding 的 AdamW 更新，并安排较短的学习率预热。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">Kimi K2、DeepSeek-V4 与 Kimi K3 的 Muon 配置</div>
+    <p><strong>Kimi K2 (1.04T/32.6B)：</strong>标准 5 步五次 NS，RMS 系数 <code>0.2</code>，WSD（<code>2e-4 → 2e-5</code>），<code>wd = 0.1</code>，配 Per-Head <strong>QK-Clip (<code>τ = 100</code>)</strong> 与 MLA 非对称缩放；SFT/RL 均延续 Muon。<br>
+    <strong>DeepSeek-V4 (Flash 284B/13B, Pro 1.6T/49B)：</strong>Nesterov <code>μ = 0.95</code>，<strong>8+2 混合 NS</strong>，RMS 系数 <code>0.18</code>，<code>wd = 0.1</code>，因 Q/KV 直接加 RMSNorm 而<strong>省去 QK-Clip</strong>；Embedding / LM Head / mHC 偏置门控 / RMSNorm 留给 AdamW (<code>ε = 1e-20</code>)。<br>
+    <strong>Kimi K3 (2.8T/104B)：</strong><strong>Per-Head Muon</strong>（按头切分 Q/K/V 正交化）+ Kimi K2 的 QK-Clip，Cosine 调度（1% Warmup），<code>wd = 0.1</code>，P2P 分布式正交化通信。</p>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">哪些情况下应先评估 Muon 的额外开销？</div>
+    <p>对 Embedding、LM Head、RMSNorm、偏置与标量门控，本章的配置仍使用 AdamW。小批量微调还应估算正交化成本。例如 d = 4096、B = 8192 时，开销比 5d/B = 2.5，Newton-Schulz 的计算量可能超过前向和反向传播之和。可以比较增加梯度累积步数和继续使用 AdamW 两种方案。</p>
+  </div>
+
+  <!-- Part 3 Closing Deliverable Template -->
+  <section class="c16-tpl-box" id="part3-template">
+    <div class="c16-tpl-tag">第 03 篇实战产出 · PART 3 DELIVERABLE</div>
+    <h2>固定算力预训练方案与稳定性监控清单</h2>
+    <p style="font-size:0.88rem;color:var(--muted);margin-bottom:0.85rem;">至此，我们走完了第 03 篇的全部五章（第 12–16 章）。下面以一个具体的算力预算——<strong><var>C</var> = 1.0 × 10<sup>23</sup> FLOPs</strong>（约相当于 128 张 H100 BF16 @ 989 TFLOP/s、45% MFU 连跑 <strong>~20.3 天</strong>）——给出可直接套用的预训练方案模板与上线前核对清单。</p>
+    <div class="tbl-wrap" style="margin:0;">
+      <table class="book-tbl">
+        <thead>
+          <tr>
+            <th style="width:18%;">设计模块</th>
+            <th style="width:42%;">推荐配置 / 示例算例</th>
+            <th style="width:40%;">核心依据与检查项</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. 规模与 Token 配比</strong><br><small class="c16-muted">（第 12 章）</small></td>
+            <td>按 <var>C</var> ≈ 6<var>ND</var> = 10<sup>23</sup>：<br>• <strong>Chinchilla (20:1)</strong>：<var>N</var> ≈ 28.9B，<var>D</var> ≈ 577B<br>• <strong>Over-training (500:1)</strong>：<var>N</var> ≈ 5.8B，<var>D</var> ≈ 2.89T<br>• <strong>常见 7B Dense</strong>：<var>D</var> ≈ 2.38T（~340 Token/Param）</td>
+            <td>若上线调用量大，果断选 Inference-Optimal 的小模型过训；若只追单次训练最低 Loss，选 Chinchilla 比例。</td>
+          </tr>
+          <tr>
+            <td><strong>2. 数据配比与多阶段 WSD</strong><br><small class="c16-muted">（第 13–14 章）</small></td>
+            <td>• <strong>Warmup (0.5–1%)</strong>：线性升至峰值 LR，同步 Warmup Batch Size<br>• <strong>Stable (75–85%)</strong>：通用清洗网页（FineWeb-Edu 级）+ 代码（15–20%）+ 数学/知识<br>• <strong>Decay / Annealing (10–20%)</strong>：切入高纯度数学/代码/合成改写数据，LR 衰减 10×<br>• <strong>Mid-training</strong>：扩窗（4k → 32k → 128k+），调大 RoPE Base / YaRN</td>
+            <td>确保完成 URL + MinHash 模糊去重；跨词表对比统一换算为 BPB；可选加 1 步 MTP（衰减期降权如 0.3 → 0.1）提升表征密度。</td>
+          </tr>
+          <tr>
+            <td><strong>3. 精度、优化器与 μP</strong><br><small class="c16-muted">（第 15–16 章）</small></td>
+            <td>• <strong>精度</strong>：BF16 前反向 + FP32 Master Weights &amp; Softmax<br>• <strong>优化器（稳妥）</strong>：AdamW（<code>β₁=0.9, β₂=0.95, wd=0.1</code>）<br>• <strong>优化器（高效）</strong>：2D 矩阵用 Muon/MuonClip（5 步或 8+2 混合 NS，RMS 匹配 <code>0.18–0.2</code>）；Embedding/LM Head/1D 留给 AdamW<br>• <strong>调参</strong>：256 宽代理模型用 μP 搜 LR 后零样本迁移</td>
+            <td>正式开跑前必做 <strong>5 步 μP Coordinate Check</strong>；若用 Muon + 无 QK-Norm 的 MLA，开启 Per-Head QK-Clip（<code>τ = 100</code>）；必要时加 <code>z-loss</code>（<code>c_z ≈ 1e-4</code>）。</td>
+          </tr>
+          <tr>
+            <td><strong>4. 稳定性监控与应急 SOP</strong><br><small class="c16-muted">（第 15 章）</small></td>
+            <td>• <strong>必看指标</strong>：Loss、<strong>裁剪前</strong> Global/Per-Layer Grad Norm、逐层 Activation Norm、Max Attention Logit、|log <var>Z</var>|、QK-Clip 触发率、Adam <code>v_t</code><br>• <strong>Checkpoint 策略</strong>：每 500–1,000 步异步落盘，保留最近 3–5 个</td>
+            <td>遇尖刺先<strong>换健康节点复现同一 Batch</strong>：不复现 → DCGM 踢出坏卡（SDC）；必复现 → 回滚 100–200 步，跳过 Batch 或微调 LR / 开启 EGS / 检查离群层。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <p>本篇讨论了预训练的预算、语料、目标、稳定性与优化器。Kimi K2、DeepSeek-V4 和 Kimi K3 还采用了混合专家（MoE）架构。下一篇从第 17 章开始，分析每个 Token 如何选择部分专家参与计算，以及如何在多张 GPU 上分配这些专家。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Muon</strong>通过近似计算 msign(Mₜ) = UV<sup>⊤</sup> 减小不同奇异方向的更新幅度差异。对使用 Muon 的矩阵，只需存储一阶动量。</li>
+      <li><strong>Newton-Schulz 的计算成本随批量变化：</strong>先除以 ‖<var>M</var>‖<sub>F</sub> 并必要时转置，再用奇多项式 <var>f</var>(<var>X</var>) = <var>aX</var> + <var>b</var>(<var>XX</var><sup>⊤</sup>)<var>X</var> + <var>c</var>(<var>XX</var><sup>⊤</sup>)<sup>2</sup><var>X</var> 纯靠 BF16 矩阵乘逼近。标准 5 步五次系数 <code>(3.4445, −4.7750, 2.0315)</code> 凭高初始斜率把奇异值迅速拉进 [0.68, 1.18]；DeepSeek-V4 在 8 步后追加 2 步 <code>(2, −1.5, 0.5)</code> 精准收敛到 1.0。大 Batch 下总 FLOPs 开销不足 1%。</li>
+      <li><strong>QK-Clip</strong>在更新后按头检查最大注意力分数，只缩放超过阈值的头。Kimi K2 的 MLA 保持共享位置键不变。</li>
+      <li><strong>前沿工程落地细节：</strong>乘以 <code>0.2 · √max(n, m)</code>（DeepSeek-V4 用 <code>0.18</code>）匹配 AdamW RMS 以直接复用学习率与 Weight Decay；Embedding/LM Head/1D 参数留给 AdamW；Kimi K3 提出按头正交化的 Per-Head Muon 与 P2P 通信；DeepSeek-V4 用背包分桶 + Batched NS + BF16 All-to-All 解决 ZeRO 切片冲突；后训练建议沿用与预训练一致的优化器。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 Newton-Schulz 迭代前必须把动量矩阵除以 Frobenius 范数 ‖M‖<sub>F</sub>，而不是直接除以元素最大值 max|M<sub>ij</sub>|？</summary>
+      <div class="q-ans">
+        Frobenius 范数是最大奇异值的上界。用它归一化非零矩阵，可保证 σ<sub>max</sub> ≤ 1。按元素最大绝对值缩放则没有这个保证。例如 100×100 的全 1 矩阵，最大元素为 1，最大奇异值却是 100，直接代入五次多项式会使数值迅速增大。
+      </div>
+    </details>
+    <details>
+      <summary>2. 在 Kimi K2 的 MLA 中，假设第 3 号头触发了 QK-Clip 且 γ₃ = 0.25，如果工程师不小心把 W<sub>qr</sub>³ 和共享的 k<sup>R</sup> 各乘以 √0.25 = 0.5，会发生什么？</summary>
+      <div class="q-ans">
+        第 3 个头的旋转点积会变为原来的 0.25 倍，但共享 kᴿ 的其余 63 个头也会受影响，位置分数变为原来的一半。应保持 kᴿ 不变，只将第 3 个头的位置 Query 投影乘以 0.25。
+      </div>
+    </details>
+    <details>
+      <summary>3. 为什么 Kimi K2 必须靠 QK-Clip 压住 Attention Logits，而同样使用 Muon 且规模更大的 DeepSeek-V4-Pro（1.6T）却可以省去 QK-Clip？</summary>
+      <div class="q-ans">
+        Kimi K2 的标准 MLA 通过矩阵吸收避免显式展开完整的 Key，难以在投影后直接应用 QK-Norm，因此采用更新后的 QK-Clip。DeepSeek-V4 的注意力结构支持对 Query 和 KV 条目直接应用 RMSNorm，可以在前向计算中控制尺度。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Kimi/2025-07-28.%20Kimi%20K2/README.md" target="_blank" rel="noopener">Kimi K2 (Kimi Team, 2025)</a>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 (DeepSeek-AI, 2026)</a>
+      <a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3 (Kimi Team, 2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2502.16982" target="_blank" rel="noopener">Muon is Scalable for LLM Training / Moonlight (Liu et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2505.16932" target="_blank" rel="noopener">The Polar Express (Amsel et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2605.10468" target="_blank" rel="noopener">Adam to Muon Switching (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  // ===== Widget 1: Singular Value Spectrum & Newton-Schulz Simulator =====
+  const SPECS = {
+    typical: [1.0, 0.45, 0.18, 0.06, 0.015, 0.004],
+    mild:    [1.0, 0.72, 0.50, 0.34, 0.20, 0.10],
+    extreme: [1.0, 0.30, 0.08, 0.02, 0.005, 0.001],
+    lowrank: [1.0, 0.92, 0.05, 0.012, 0.005, 0.002],
+  };
+
+  let curSpec = 'typical';
+  let curMethod = 'quintic';
+  let curK = 5;
+
+  const polyQ = x => 3.4445 * x - 4.7750 * x * x * x + 2.0315 * Math.pow(x, 5);
+  const polyS = x => 2.0 * x - 1.5 * x * x * x + 0.5 * Math.pow(x, 5);
+  const polyC = x => 1.5 * x - 0.5 * x * x * x;
+
+  function stepPoly(method, stepIdx) {
+    if (method === 'quintic') return polyQ;
+    if (method === 'hybrid') return stepIdx <= 8 ? polyQ : polyS;
+    if (method === 'cubic') return polyC;
+    return x => x;
+  }
+
+  function normFro(arr) {
+    const f = Math.sqrt(arr.reduce((a, b) => a + b * b, 0));
+    return arr.map(v => v / f);
+  }
+
+  function computeSpectrum(specKey, method, k) {
+    const s0 = normFro(SPECS[specKey]);
+    if (method === 'adamw') {
+      // Stylized elementwise diagonal scaling: keeps skewed low-rank profile with mild compression
+      const out = s0.map((v, i) => {
+        const lift = Math.pow(v, 0.82);
+        return v + (lift - v) * Math.min(1, k / 5) * 0.55;
+      });
+      const m = Math.max(...out);
+      return { s0, s: out.map(v => v / m * 0.98) };
+    }
+    let s = s0.slice();
+    for (let t = 1; t <= k; t++) {
+      const fn = stepPoly(method, t);
+      s = s.map(fn);
+    }
+    return { s0, s };
+  }
+
+  const specBtns = document.getElementById('c16-spec-btns');
+  const methodBtns = document.getElementById('c16-method-btns');
+  const kSlider = document.getElementById('c16-k-slider');
+  const kLbl = document.getElementById('c16-k-lbl');
+  const svBars = document.getElementById('c16-sv-bars');
+  const nsSvg = document.getElementById('c16-ns-svg');
+  const curveTitle = document.getElementById('c16-curve-title');
+  const stCond = document.getElementById('c16-st-cond');
+  const stDrop = document.getElementById('c16-st-drop');
+  const stMm = document.getElementById('c16-st-mm');
+  const stErank = document.getElementById('c16-st-erank');
+  const nsNote = document.getElementById('c16-ns-note');
+
+  function effectiveRank(arr) {
+    const sum = arr.reduce((a, b) => a + Math.max(0, b), 0);
+    if (sum <= 0) return 0;
+    let H = 0;
+    for (const v of arr) {
+      const p = v / sum;
+      if (p > 1e-12) H -= p * Math.log(p);
+    }
+    return Math.exp(H);
+  }
+
+  function renderNS() {
+    specBtns.querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b.dataset.spec === curSpec));
+    methodBtns.querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b.dataset.m === curMethod));
+    kSlider.value = String(curK);
+    kLbl.textContent = curMethod === 'adamw' ? `${curK}（示意）` : String(curK);
+
+    const { s0, s } = computeSpectrum(curSpec, curMethod, curK);
+    const maxScale = 1.28;
+    const refPct = (1.0 / maxScale) * 100;
+    const fillCls = curMethod === 'adamw' ? ' is-warm' : (curMethod === 'cubic' ? ' is-blue' : '');
+
+    svBars.innerHTML = s.map((v, i) => {
+      const p0 = window.BookUI.clamp((s0[i] / maxScale) * 100, 0.5, 100);
+      const pv = window.BookUI.clamp((v / maxScale) * 100, 0.5, 100);
+      return `
+        <div class="c16-sv-row">
+          <span>σ<sub>${i + 1}</sub></span>
+          <div class="c16-sv-track">
+            <div class="c16-sv-ref" style="left:${refPct.toFixed(1)}%;"></div>
+            <div class="c16-sv-ghost" style="width:${p0.toFixed(1)}%;"></div>
+            <div class="c16-sv-fill${fillCls}" style="width:${pv.toFixed(1)}%;"></div>
+          </div>
+          <span class="c16-sv-out">${s0[i].toFixed(3)} → <strong>${v.toFixed(3)}</strong></span>
+        </div>`;
+    }).join('');
+
+    const c0 = Math.max(...s0) / Math.min(...s0);
+    const smax = Math.max(...s);
+    const smin = Math.min(...s);
+    const ck = smax / smin;
+    const er = effectiveRank(s);
+
+    stCond.textContent = ck >= 100 ? ck.toFixed(0) : ck.toFixed(ck < 1.05 ? 4 : (ck < 2 ? 3 : 2));
+    stDrop.textContent = `${c0.toFixed(0)} → 降 ${(c0 / ck).toFixed(1)}×`;
+    stMm.textContent = `${smax.toFixed(3)} / ${smin.toFixed(3)}`;
+    stErank.textContent = `${er.toFixed(2)} / 6.00`;
+
+    // Render f(σ) curve SVG
+    const pL = 36, pR = 14, pT = 18, pB = 32;
+    const W = 320, H = 228, pw = W - pL - pR, ph = H - pT - pB;
+    const sx = x => pL + (x / 1.25) * pw;
+    const sy = y => pT + ((1.25 - y) / 1.25) * ph;
+    const nextStep = Math.min(10, curK + 1);
+    const activeFn = stepPoly(curMethod, curMethod === 'hybrid' && curK >= 8 ? 9 : nextStep);
+    const strokeCol = curMethod === 'adamw' ? '#a64624' : (curMethod === 'cubic' ? '#235789' : '#0f6b61');
+
+    if (curMethod === 'hybrid') {
+      curveTitle.textContent = curK >= 8 ? '当前曲线：后 2 步平稳 f(σ)=2σ−1.5σ³+0.5σ⁵' : '当前曲线：前 8 步速升 f(σ)=3.4445σ−4.775σ³+2.0315σ⁵';
+    } else if (curMethod === 'quintic') {
+      curveTitle.textContent = '映射曲线：f(σ)=3.4445σ−4.775σ³+2.0315σ⁵';
+    } else if (curMethod === 'cubic') {
+      curveTitle.textContent = '映射曲线：f(σ)=1.5σ−0.5σ³（经典三次）';
+    } else {
+      curveTitle.textContent = '对照：逐元素 AdamW 不直接拉平奇异值（示意）';
+    }
+
+    let svg = `<rect x="0" y="0" width="${W}" height="${H}" rx="6" fill="#faf9f6" stroke="#dde1dc"/>`;
+    [0, 0.25, 0.5, 0.75, 1.0, 1.25].forEach(t => {
+      const gx = sx(t), gy = sy(t);
+      svg += `<line x1="${gx.toFixed(1)}" y1="${pT}" x2="${gx.toFixed(1)}" y2="${pT + ph}" stroke="#dde1dc" stroke-width="0.9"/>`;
+      svg += `<line x1="${pL}" y1="${gy.toFixed(1)}" x2="${pL + pw}" y2="${gy.toFixed(1)}" stroke="#dde1dc" stroke-width="0.9"/>`;
+      if (t === 0 || t === 0.5 || t === 1.0) {
+        svg += `<text x="${gx.toFixed(1)}" y="${pT + ph + 14}" text-anchor="middle" font-size="9" fill="#526365">${t.toFixed(1)}</text>`;
+        svg += `<text x="${pL - 5}" y="${(gy + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#526365">${t.toFixed(1)}</text>`;
+      }
+    });
+    // Reference y=1 and y=x
+    svg += `<line x1="${pL}" y1="${sy(1).toFixed(1)}" x2="${pL + pw}" y2="${sy(1).toFixed(1)}" stroke="#162425" stroke-width="1" stroke-dasharray="3,3" opacity="0.55"/>`;
+    svg += `<line x1="${sx(0).toFixed(1)}" y1="${sy(0).toFixed(1)}" x2="${sx(1.25).toFixed(1)}" y2="${sy(1.25).toFixed(1)}" stroke="#8a9696" stroke-width="1" stroke-dasharray="2,2"/>`;
+
+    // Polynomial curve
+    const pts = [];
+    for (let i = 0; i <= 100; i++) {
+      const x = (i / 100) * 1.22;
+      const y = window.BookUI.clamp(activeFn(x), 0, 1.25);
+      pts.push(`${sx(x).toFixed(1)},${sy(y).toFixed(1)}`);
+    }
+    svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${strokeCol}" stroke-width="2.3"/>`;
+
+    // Current singular values plotted along y = x (or (σ, f(σ)))
+    s.forEach((v, i) => {
+      const cx = sx(window.BookUI.clamp(v, 0, 1.24));
+      const cy = sy(window.BookUI.clamp(curMethod === 'adamw' ? v : activeFn(v), 0, 1.24));
+      svg += `<line x1="${cx.toFixed(1)}" y1="${sy(0).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#a64624" stroke-width="0.9" opacity="0.45"/>`;
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="#a64624" stroke="#ffffff" stroke-width="1.2"/>`;
+      if (i === 0 || i === 5) {
+        svg += `<text x="${(cx + (i === 5 ? -5 : 5)).toFixed(1)}" y="${(cy - 6).toFixed(1)}" text-anchor="${i === 5 ? 'end' : 'start'}" font-size="8.5" font-weight="700" fill="#162425">σ${i + 1}</text>`;
+      }
+    });
+
+    svg += `<text x="${pL + pw / 2}" y="${H - 5}" text-anchor="middle" font-size="9.2" fill="#526365">当前奇异值 σ →</text>`;
+    svg += `<text x="${pL + 4}" y="${pT - 5}" font-size="8.8" fill="#526365">下一步 f(σ)</text>`;
+    nsSvg.innerHTML = svg;
+
+    if (curMethod === 'quintic') {
+      nsNote.textContent = curK === 5
+        ? 'k=5 是标准 Muon 默认步数：虽然没有精确收敛到 1.0，但条件数已从 ' + c0.toFixed(0) + ' 压到 ' + ck.toFixed(2) + '，有效秩升至 ' + er.toFixed(2) + ' / 6。'
+        : '五次系数 (3.4445, −4.7750, 2.0315) 在原点处的斜率为 3.4445，可更快增大小奇异值，但 f(1) 不再等于 1。';
+    } else if (curMethod === 'hybrid') {
+      nsNote.textContent = curK >= 9
+        ? `DeepSeek-V4 第 ${curK} 步：已切换至平稳五次 (2, −1.5, 0.5)（满足 g(1)=1, g′(1)=0），条件数为 ${ck.toFixed(4)}。`
+        : 'DeepSeek-V4 混合方案：前 8 步提高较小的奇异值，最后两步使各奇异值进一步接近 1。';
+    } else if (curMethod === 'cubic') {
+      nsNote.textContent = '经典三次多项式 1.5σ − 0.5σ³ 在原点处的斜率为 1.5。将 k 设为 5，比较它和五次多项式对最小奇异值的影响。';
+    } else {
+      nsNote.textContent = '示意图：AdamW 只在标准坐标轴上逐元素除以 √v_t，无法旋转去耦合，更新矩阵的奇异值依然高度偏斜（有效秩远低于 Muon）。';
+    }
+  }
+
+  specBtns.addEventListener('click', e => {
+    const b = e.target.closest('button[data-spec]');
+    if (!b) return;
+    curSpec = b.dataset.spec;
+    renderNS();
+  });
+  methodBtns.addEventListener('click', e => {
+    const b = e.target.closest('button[data-m]');
+    if (!b) return;
+    curMethod = b.dataset.m;
+    renderNS();
+  });
+  kSlider.addEventListener('input', () => { curK = Number(kSlider.value); renderNS(); });
+  document.getElementById('c16-k-reset').addEventListener('click', () => { curK = 0; renderNS(); });
+  document.getElementById('c16-k-step').addEventListener('click', () => { curK = Math.min(10, curK + 1); renderNS(); });
+  document.getElementById('c16-k-five').addEventListener('click', () => { curK = 5; renderNS(); });
+  renderNS();
+
+  // ===== Widget 2: QK-Clip / MuonClip Threshold Simulator =====
+  const QK_SCENS = {
+    early:  [28, 46, 185, 62, 134, 41, 95, 240],
+    severe: [82, 260, 410, 145, 520, 96, 310, 195],
+    stable: [24, 31, 38, 29, 42, 27, 35, 33],
+  };
+  let qkScen = 'early';
+  let qkArch = 'mla';
+  let qkTau = 100;
+  let qkAlpha = 0.5;
+
+  const scenBtns = document.getElementById('c16-qk-scen');
+  const tauSlider = document.getElementById('c16-tau-slider');
+  const tauLbl = document.getElementById('c16-tau-lbl');
+  const btnMLA = document.getElementById('c16-arch-mla');
+  const btnMHA = document.getElementById('c16-arch-mha');
+  const alphaWrap = document.getElementById('c16-alpha-wrap');
+  const alphaSlider = document.getElementById('c16-alpha-slider');
+  const alphaLbl = document.getElementById('c16-alpha-lbl');
+  const qkBars = document.getElementById('c16-qk-bars');
+  const qkTbl = document.getElementById('c16-qk-tbl');
+  const stTrig = document.getElementById('c16-st-trig');
+  const cardTrig = document.getElementById('c16-card-trig');
+  const stGmin = document.getElementById('c16-st-gmin');
+  const stSmax = document.getElementById('c16-st-smax');
+  const stFourthLbl = document.getElementById('c16-st-fourth-lbl');
+  const stFourthVal = document.getElementById('c16-st-fourth-val');
+  const qkNote = document.getElementById('c16-qk-note');
+
+  function renderQK() {
+    scenBtns.querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b.dataset.s === qkScen));
+    btnMLA.classList.toggle('is-active', qkArch === 'mla');
+    btnMHA.classList.toggle('is-active', qkArch === 'mha');
+    alphaWrap.hidden = qkArch !== 'mha';
+    tauLbl.textContent = String(qkTau);
+    alphaLbl.textContent = qkAlpha.toFixed(2);
+
+    const vals = QK_SCENS[qkScen];
+    const maxAxis = Math.max(260, ...vals) * 1.04;
+    const tauPct = (qkTau / maxAxis) * 100;
+
+    let trig = 0, gmin = 1.0;
+    const rows = vals.map((s, idx) => {
+      const clipped = s > qkTau;
+      const g = clipped ? qkTau / s : 1.0;
+      if (clipped) trig++;
+      if (g < gmin) gmin = g;
+      const after = clipped ? qkTau : s;
+      return { h: idx, s, clipped, g, after };
+    });
+
+    qkBars.innerHTML = rows.map(r => {
+      const pBefore = (r.s / maxAxis) * 100;
+      const pAfter = (r.after / maxAxis) * 100;
+      return `
+        <div class="c16-sv-row" style="grid-template-columns:3.4rem minmax(0,1fr) 7.2rem;margin:0.32rem 0;">
+          <span>Head ${r.h}</span>
+          <div class="c16-sv-track" style="height:15px;">
+            <div class="c16-sv-ref" style="left:${tauPct.toFixed(1)}%;border-left-color:#a64624;opacity:0.85;"></div>
+            ${r.clipped ? `<div class="c16-sv-ghost" style="width:${pBefore.toFixed(1)}%;background:#e1b8a6;opacity:0.9;"></div>` : ''}
+            <div class="c16-sv-fill${r.clipped ? ' is-warm' : ''}" style="width:${pAfter.toFixed(1)}%;"></div>
+          </div>
+          <span class="c16-sv-out">${r.clipped ? `<span style="color:var(--warm)">${r.s} → ${r.after}</span>` : `${r.s} (不变)`}</span>
+        </div>`;
+    }).join('');
+
+    if (qkArch === 'mla') {
+      qkTbl.innerHTML = `
+        <thead><tr>
+          <th>Head</th><th class="num">S_max^h</th><th class="num">γ_h = min(1, τ/S)</th>
+          <th class="num">W_qc (×√γ)</th><th class="num">W_kc (×√γ)</th>
+          <th class="num">W_qr (×γ)</th><th class="num">共享 kᴿ</th>
+        </tr></thead>
+        <tbody>${rows.map(r => `
+          <tr class="${r.clipped ? 'is-clip' : ''}">
+            <td class="mono">H${r.h}${r.clipped ? ' ✂' : ''}</td>
+            <td class="num">${r.s}</td>
+            <td class="num"><strong>${r.g.toFixed(3)}</strong></td>
+            <td class="num">${Math.sqrt(r.g).toFixed(3)}</td>
+            <td class="num">${Math.sqrt(r.g).toFixed(3)}</td>
+            <td class="num">${r.g.toFixed(3)}</td>
+            <td class="num">1.000</td>
+          </tr>`).join('')}
+        </tbody>`;
+    } else {
+      qkTbl.innerHTML = `
+        <thead><tr>
+          <th>Head</th><th class="num">S_max^h</th><th class="num">γ_h = min(1, τ/S)</th>
+          <th class="num">W_q (×γ^α)</th><th class="num">W_k (×γ^(1−α))</th>
+          <th class="num">点积总缩放</th>
+        </tr></thead>
+        <tbody>${rows.map(r => `
+          <tr class="${r.clipped ? 'is-clip' : ''}">
+            <td class="mono">H${r.h}${r.clipped ? ' ✂' : ''}</td>
+            <td class="num">${r.s}</td>
+            <td class="num"><strong>${r.g.toFixed(3)}</strong></td>
+            <td class="num">${Math.pow(r.g, qkAlpha).toFixed(3)}</td>
+            <td class="num">${Math.pow(r.g, 1 - qkAlpha).toFixed(3)}</td>
+            <td class="num">${r.g.toFixed(3)}</td>
+          </tr>`).join('')}
+        </tbody>`;
+    }
+
+    stTrig.textContent = `${trig} / ${rows.length} (${((trig / rows.length) * 100).toFixed(1)}%)`;
+    cardTrig.classList.toggle('warn', trig > 0);
+    stGmin.textContent = gmin.toFixed(3) + '×';
+    stSmax.textContent = String(Math.max(...vals));
+    if (qkArch === 'mla') {
+      stFourthLbl.textContent = 'MLA 共享 kᴿ 缩放';
+      stFourthVal.textContent = '1.000×（不动）';
+    } else {
+      stFourthLbl.textContent = 'MHA 缩放乘积检验';
+      stFourthVal.textContent = 'γ^α·γ^(1−α) = γ';
+    }
+
+    if (trig === 0) {
+      qkNote.textContent = `全部 ${rows.length} 个头的 S_max^h 均 ≤ ${qkTau}，γ_h 全部为 1.000，本步无需裁剪。`;
+    } else if (qkArch === 'mla') {
+      qkNote.textContent = `有 ${trig} 个头触发裁剪（红色虚线为 τ = ${qkTau}）。注意 MLA 共享 kᴿ 保持 1.000× 不动，W_qr 承担完整的 γ_h 缩放，因此 W_qc·W_kc 与 W_qr·kᴿ 均精确缩放 γ_h 倍。`;
+    } else {
+      qkNote.textContent = `MHA 模式下 W_q 乘 γ^${qkAlpha.toFixed(2)}、W_k 乘 γ^${(1 - qkAlpha).toFixed(2)}，两者相乘恒等于 γ_h，点积方向与相对排序完全不变。`;
+    }
+  }
+
+  scenBtns.addEventListener('click', e => {
+    const b = e.target.closest('button[data-s]');
+    if (!b) return;
+    qkScen = b.dataset.s;
+    renderQK();
+  });
+  tauSlider.addEventListener('input', () => { qkTau = Number(tauSlider.value); renderQK(); });
+  btnMLA.addEventListener('click', () => { qkArch = 'mla'; renderQK(); });
+  btnMHA.addEventListener('click', () => { qkArch = 'mha'; renderQK(); });
+  alphaSlider.addEventListener('input', () => { qkAlpha = Number(alphaSlider.value); renderQK(); });
+  renderQK();
+})();
+</script>
+</body>
+</html>

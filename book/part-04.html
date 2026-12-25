@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 04 篇导读 · MoE 与超大规模训练系统 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="4">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 04 篇 · 篇导读（第 17–21 章）</div>
+    <h1>MoE 与超大规模训练系统</h1>
+    <p class="essay-sub">模型总参数量达到数千亿甚至万亿级时，如何控制每个 Token 的计算量？本篇从 MoE 的专家路由出发，分析大规模训练中的显存、通信和数值精度。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-17.html">直接去第 17 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">Dense 模型扩展时的计算与存储成本</h2>
+
+  <p><a href="part-03.html">第 03 篇</a>讨论了训练预算、语料和优化器。对于其中常见的 Dense Transformer，无论当前 Token 是一个逗号还是一段数学推导中的符号，它都要经过同一组前馈网络（FFN）权重。增加 FFN 的宽度或层数，会直接增加处理每个 Token 的成本。</p>
+
+  <p>显存是另一个约束。以 70B 模型为例，按 FP32 估算，权重、梯度和 AdamW 状态合计超过 1 TB，而一张 H100 或 H800 的显存可能只有 80 GB。下面分别讨论如何降低单个 Token 的计算量，以及如何让多张 GPU 共同承担训练任务。</p>
+
+  <h2 id="moe">专家路由与负载均衡</h2>
+
+  <p>混合专家模型（Mixture-of-Experts，MoE）将 FFN 划分为多个专家。每个 Token 到达这一层时，Router 根据其隐藏状态选择部分专家，再合并这些专家的输出。这样，模型可以拥有数千亿甚至万亿个参数，每个 Token 实际激活的参数量却只有数百亿。估算显存时要考虑全部权重，估算计算量时则要关注激活的部分。</p>
+
+  <p><a href="chapter-17.html">第 17 章</a>从 Switch Transformer 的单专家路由讲到 Mixtral 8×7B 的 8 选 2。由于各专家共享 Attention 和 Embedding 等组件，Mixtral 的总参数量约为 46.7B。DeepSeekMoE 进一步细分专家，并保留始终激活的共享专家以学习通用特征。Kimi K3 从 896 个专家中选择 16 个，并通过 Stable LatentMoE 在分发前降低向量维度，减少跨卡传输。</p>
+
+  <p>训练初期，如果 Router 更常选中某些专家，这些专家就会获得更多更新，差异可能继续扩大，形成路由塌缩（Routing Collapse）。在多卡环境中，负载最重的 GPU 还可能决定整步耗时。<a href="chapter-18.html">第 18 章</a>比较专家容量限制与辅助损失（Auxiliary Loss）的取舍。DeepSeek-V3 在选择专家时使用动态偏置，计算输出权重时仍用原始分数。Kimi K3 则采用 Quantile Balancing 调节更多专家之间的负载。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 226" role="img" aria-label="第 04 篇从 MoE 稀疏计算和路由介绍到分布式并行、通信调度与 FP8">
+      <rect x="0" y="0" width="760" height="226" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">MoE 的模型设计与训练系统</text>
+
+      <!-- Left: Architecture -->
+      <rect x="34" y="52" width="290" height="146" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="52" y="76" font-size="11" font-weight="700" fill="#0f6b61">模型结构与路由</text>
+      <rect x="52" y="90" width="254" height="42" rx="6" fill="#ffffff" stroke="#d5e4dc"/>
+      <text x="66" y="110" font-size="12" font-weight="700" fill="#162425">第 17 章　MoE 架构演进</text>
+      <text x="66" y="125" font-size="10" fill="#5e6b6c">每个 Token 只激活部分专家</text>
+      <rect x="52" y="142" width="254" height="42" rx="6" fill="#ffffff" stroke="#d5e4dc"/>
+      <text x="66" y="162" font-size="12" font-weight="700" fill="#162425">第 18 章　负载均衡</text>
+      <text x="66" y="177" font-size="10" fill="#5e6b6c">平衡各专家接收的 Token 数量</text>
+
+      <!-- Bridge -->
+      <text x="372" y="118" text-anchor="middle" font-size="10" fill="#8b9694">如何分配</text>
+      <text x="372" y="132" text-anchor="middle" font-size="10" fill="#8b9694">到多张卡？</text>
+      <text x="372" y="148" text-anchor="middle" font-size="14" fill="#a64624">→</text>
+
+      <!-- Right: Systems -->
+      <rect x="420" y="52" width="306" height="146" rx="8" fill="#fbf3ee" stroke="#e8cbb9"/>
+      <text x="438" y="76" font-size="11" font-weight="700" fill="#a64624">分布式训练与精度选择</text>
+      <rect x="438" y="88" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
+      <text x="450" y="107" font-size="11.5" fill="#162425">19　分布式并行与 ZeRO</text>
+      <rect x="438" y="124" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
+      <text x="450" y="143" font-size="11.5" fill="#162425">20　DualPipe 与计算通信重叠</text>
+      <rect x="438" y="160" width="270" height="30" rx="5" fill="#ffffff" stroke="#edd8cb"/>
+      <text x="450" y="179" font-size="11.5" fill="#162425">21　FP8 混合精度与细粒度缩放</text>
+    </svg>
+    <figcaption>第 17–18 章讨论专家的选择和负载。第 19–21 章分析这些计算如何分布在集群上，以及怎样降低通信和存储开销。</figcaption>
+  </figure>
+
+  <h2 id="sys">模型切分、通信调度与混合精度</h2>
+
+  <p>每个 Token 只访问部分专家，但训练系统仍要保存所有专家的权重。<a href="chapter-19.html">第 19 章</a>先估算单卡的显存需求，再用四张 GPU 分别保存一个矩阵的不同部分，说明四种常用集合通信操作。随后对照 DP、ZeRO、TP、PP、CP 和 EP，分析 DeepSeek-V3 如何在两千多张 GPU 上训练 671B 参数的模型。</p>
+
+  <p>专家分布在不同节点时，Router 的选择决定了 Token 需要发往哪些节点。跨机 InfiniBand 的带宽通常低于机内 NVLink，All-to-All 通信可能使计算单元等待数据。<a href="chapter-20.html">第 20 章</a>介绍 DeepSeek-V3 的调度方式。先限制每个 Token 访问的节点数，再将反向传播分成输入梯度和权重梯度两部分。前者需要及时传回上一层，后者可以延后，用来减少流水线空闲。DualPipe 从流水线两端调度数据，使不同方向的计算与通信重叠。</p>
+
+  <p>减少每个数值占用的字节数，也能降低存储和通信成本。<a href="chapter-21.html">第 21 章</a>讨论 FP8 混合精度训练。当整块矩阵共用一个缩放因子时，少数离群值可能增加其他元素的量化误差。DeepSeek-V3 分别以 1×128 和 128×128 的粒度缩放激活与权重，并在累加过程中每隔 128 个元素将部分和转入 FP32，以控制误差。</p>
+
+  <h2 id="end">序列长度对计算量的影响</h2>
+
+  <p>第 21 章末尾将这些设计放在同一个训练步中分析。MoE 可以控制 FFN 的计算量，但全量 Attention 仍需要比较每一对位置。序列长度增加到原来的 10 倍，相关计算量就增至约 100 倍。处理整套代码仓库或百万 Token 的输入时，如何减少这部分开销？<a href="part-05.html">第 05 篇</a>将比较几种长序列建模方法。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">17</span><a href="chapter-17.html">MoE 的稀疏激活与专家路由</a></li>
+      <li><span class="ei-num">18</span><a href="chapter-18.html">MoE 的负载均衡与路由塌缩</a></li>
+      <li><span class="ei-num">19</span><a href="chapter-19.html">大模型训练中的分布式并行</a></li>
+      <li><span class="ei-num">20</span><a href="chapter-20.html">DualPipe 与计算、通信重叠</a></li>
+      <li><span class="ei-num">21</span><a href="chapter-21.html">FP8 混合精度训练与数值稳定性</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-17.html">开始阅读第 17 章 →</a>
+    <a class="cta-secondary" href="chapter-16.html">← 回看第 16 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

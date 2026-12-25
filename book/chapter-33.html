@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 33 章　长链强化学习中的 DAPO、CISPO 与 GSPO · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c33-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .c33-box {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 0.65rem 0.85rem;
+    background: var(--bg);
+  }
+  .c33-box h4 {
+    margin: 0 0 0.45rem;
+    font-size: 0.84rem;
+    color: var(--ink);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .c33-tag {
+    font: 700 0.68rem/1.3 var(--mono);
+    padding: 0.05rem 0.35rem;
+    border-radius: 4px;
+    background: var(--surface-soft);
+    color: var(--muted);
+  }
+  .c33-tag.good { background: var(--tint); color: var(--accent-dark); }
+  .c33-tag.bad { background: var(--warm-bg); color: var(--warm); }
+  .c33-box .bar-row { grid-template-columns: 6.4rem minmax(0, 1fr) 4.4rem; font-size: 0.75rem; margin: 0.28rem 0; }
+  .c33-box .bar-track { height: 12px; }
+  .c33-subpanel {
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--line-strong);
+  }
+  .c33-subpanel-title {
+    font-weight: 700;
+    font-size: 0.83rem;
+    color: var(--ink);
+    margin-bottom: 0.45rem;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .c33-probe-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.45rem;
+    margin-top: 0.45rem;
+  }
+  .c33-probe-cell {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.38rem 0.58rem;
+    font-size: 0.76rem;
+  }
+  .c33-probe-cell small { display: block; color: var(--muted); font-size: 0.7rem; }
+  .c33-probe-cell strong { font: 700 0.88rem/1.3 var(--mono); color: var(--ink); }
+  .c33-btn-group { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
+  .c33-ctrl-block { display: grid; gap: 0.2rem; font-size: 0.78rem; color: var(--muted); }
+  @media (max-width: 680px) {
+    .c33-cols { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="33">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 07 篇 · 第 33 章</div>
+    <h1>长链强化学习中的 DAPO、CISPO 与 GSPO</h1>
+    <p class="lead-q"><strong>核心问题：</strong>用 GRPO 训练长达 32K Token 的推理序列时，为什么可能出现回答冗长或策略熵过低的问题？</p>
+    <p class="ch-intro">将 GRPO 用于长推理序列时，回答长度、题目难度和采样策略都会影响梯度。使用 MoE 时，训练与推理引擎的数值差异还可能改变专家选择。本章逐项比较 Dr. GRPO、DAPO、CISPO 和 GSPO 对这些问题的处理。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 17 章 · 第 32 章</b></span>
+      <span>代表模型：<b>DAPO · MiniMax-M1 · Magistral · Qwen3</b></span>
+      <span><a href="#c33-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">33.1</span>Dr. GRPO 对长度偏差和难度偏差的分析</h2>
+  <p>把上一章 <code>grpo_loss</code> 的目标函数完整展开到逐 Token 层面（先忽略 KL 项）：</p>
+
+  <div class="eq">
+    𝒥<sub>GRPO</sub>(θ) = 𝔼 [ <span class="hl-w"><span class="frac"><span>1</span><span><var>G</var></span></span></span> ∑<sub><var>i</var>=1</sub><sup><var>G</var></sup> <span class="hl-w"><span class="frac"><span>1</span><span>|<var>o</var><sub><var>i</var></sub>|</span></span></span> ∑<sub><var>t</var>=1</sub><sup>|<var>o</var><sub><var>i</var></sub>|</sup> min( <var>r</var><sub><var>i</var>,<var>t</var></sub> <var>A</var><sub><var>i</var></sub>, clip(<var>r</var><sub><var>i</var>,<var>t</var></sub>, 1−ε, 1+ε) <var>A</var><sub><var>i</var></sub> ) ]
+    <span class="eq-note">注意高亮的双重平均：先按每条回答自身长度 |o<sub>i</sub>| 除以平均，再按组大小 G 平均（Sample-level averaging）。</span>
+  </div>
+
+  <p>原始 GRPO 先对每条回答内部的 Token 求平均，再对回答求平均。系数 1/|oᵢ| 使单个 Token 的权重与回答长度成反比，这会引入<strong>回答长度偏差（Response-Level Length Bias）</strong>。</p>
+  <ul>
+    <li><strong>回答错误时（Aᵢ &lt; 0）</strong>，设同组有两条长度分别为 10 和 100 个 Token 的错答，优势均为 −0.707。归一化后，单个 Token 的系数分别为 1/(G·10) 和 1/(G·100)。长错答中每个 Token 的负向更新权重只有短错答的十分之一，可能使模型在未能解题时仍持续生成。</li>
+    <li><strong>回答正确时（Aᵢ &gt; 0）</strong>，相同的归一化也让短回答中每个 Token 获得更大的正向更新权重。对需要多步推导的题目，这可能抑制必要的中间步骤。</li>
+  </ul>
+  <p>第二个问题是<strong>题目难度偏差（Question-Level Difficulty Bias）</strong>。在 Aᵢ = (rᵢ − μ)/σ 中，σ 的大小也与题目难度有关。对于 0/1 奖励，若单次通过率为 p，伯努利分布的标准差为 σ = √(p(1 − p))。</p>
+  <ul>
+    <li><strong>中等题（<var>p</var> = 0.50）：</strong><code>σ = 0.50</code>，答对 <code>A = +1.00</code>，答错 <code>A = −1.00</code>。</li>
+    <li>通过率较高时（p = 0.90），σ = 0.30，偶尔答错的优势为 (0 − 0.9)/0.3 = −3.00。对 p = 0.10 的难题，偶尔答对时则为 +3.00。与 p = 0.50 时相比，两种情况的标准差归一化系数都增至约 0.5/0.3 ≈ 1.67 倍，少见结果对更新的影响更大。</li>
+  </ul>
+  <p><strong>Dr. GRPO（GRPO Done Right）</strong>用与回答长度无关的常数代替 1/|oᵢ|，并省去标准差归一化，令 Aᵢ = rᵢ − mean({r₁, …, r<sub>G</sub>})。这样可分别减小长度和题目通过率对样本权重的影响。下文的 DAPO 则用全组 Token 数作分母。</p>
+
+  <section class="widget" id="c33-demo1">
+    <span class="widget-kicker">交互实验 · 33.1</span>
+    <h3>比较长度归一化与 Clip-Higher 的影响</h3>
+    <p class="widget-desc">拖动两条回答的 Token 长度 <code>L<sub>short</sub></code> 与 <code>L<sub>long</sub></code>，对比<strong>原版 GRPO（Sample-level 平均）</strong>与 <strong>DAPO / Dr. GRPO（Token-level 平均）</strong>下<strong>单个 Token</strong> 分到的梯度权重（以 <code>|g<sub>t</sub>|</code> 相对幅值展示，设 <code>r<sub>i,t</sub> = 1</code> 未裁剪）。</p>
+    <div class="widget-controls">
+      <div class="c33-ctrl-block">
+        <span>组内结果场景</span>
+        <div class="c33-btn-group" id="c33-mode-btns">
+          <button type="button" class="btn-w is-active" data-val="2w1r">2 错 1 对 (G=3)</button>
+          <button type="button" class="btn-w" data-val="1r1w">1 对 1 错 (G=2)</button>
+        </div>
+      </div>
+      <label>
+        <span><code id="c33-ls-lbl">短错答</code> <code>L<sub>short</sub></code>：<strong class="mono" id="c33-ls-val">10</strong> tok</span>
+        <input type="range" id="c33-ls" min="4" max="60" step="1" value="10">
+      </label>
+      <label>
+        <span><code id="c33-ll-lbl">长错答</code> <code>L<sub>long</sub></code>：<strong class="mono" id="c33-ll-val">100</strong> tok</span>
+        <input type="range" id="c33-ll" min="20" max="400" step="5" value="100">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c33-cols" id="c33-cols"></div>
+      <div class="c33-subpanel">
+        <div class="c33-subpanel-title">
+          <span>附：Clip-Higher 低概率探索探针（假设稀有转折词如 <code>"Wait"</code> 被新策略抬升至 <code>p<sub>old</sub> × 1.25</code>）</span>
+          <div class="c33-btn-group" id="c33-eps-btns">
+            <button type="button" class="btn-w is-active" data-val="0.20">GRPO ε_high = 0.20</button>
+            <button type="button" class="btn-w" data-val="0.28">DAPO ε_high = 0.28</button>
+          </div>
+        </div>
+        <div class="widget-controls" style="margin-bottom:0.35rem">
+          <label>
+            <span>初始概率 <code>p<sub>old</sub></code>：<strong class="mono" id="c33-pold-val">0.02</strong></span>
+            <input type="range" id="c33-pold" min="0.01" max="0.80" step="0.01" value="0.02">
+          </label>
+        </div>
+        <div class="c33-probe-grid" id="c33-probe"></div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card" id="c33-st-ratio-card"><small>GRPO 单 Token 惩罚缩放比</small><strong id="c33-st-ratio">—</strong></div>
+      <div class="stat-card"><small>DAPO 单 Token 权重比</small><strong>1.0×（完全平等）</strong></div>
+      <div class="stat-card"><small>全组总 Token 数 Σ|oᵢ|</small><strong id="c33-st-tot">—</strong></div>
+    </div>
+    <p class="widget-note">“2 错 1 对”预设中包含一条 40 Token 的正确回答，使两条错答的优势为负。若全组答错，优势都为 0。“1 对 1 错”预设中短答正确、长答错误，可用于比较两种归一化方式下的单 Token 权重。</p>
+  </section>
+
+  <h2 id="s2"><span class="sec-tag">33.2</span>DAPO 对采样、裁剪和损失的调整</h2>
+  <p>字节跳动 Seed 团队在 2025 年 3 月发布 DAPO（Decoupled Clip and Dynamic sAmpling Policy Optimization，arXiv:2503.14476）。论文的长链推理训练设置中，KL 惩罚系数 β 取 0，并对以下四个环节进行调整。</p>
+  <ol>
+    <li><strong>Clip-Higher</strong>分别设置上下裁剪边界。对正优势样本，若上界为 1.20，旧概率 0.80 和 0.02 对应的裁剪位置分别是 0.96 和 0.024，绝对增量为 0.16 和 0.004。DAPO 保留 ε<sub>low</sub> = 0.20，将 ε<sub>high</sub> 提高到 0.28，扩大低概率候选获得正向更新的范围。</li>
+    <li><strong>Dynamic Sampling</strong>处理组内奖励相同的情形。对二元正确性奖励，若同题回答全对或全错，组内优势均为 0。DAPO 在 Rollout 时增加采样，筛除这两类组，再从 0 &lt; 答对数 &lt; G 的组中构造训练批次。</li>
+    <li><strong>Token-Level Policy Gradient Loss</strong> 将外层系数从 <code>(1/G) · (1/|o<sub>i</sub>|)</code> 改为 <code>1 / ∑<sub>i=1</sub><sup>G</sup> |o<sub>i</sub>|</code>。如 33.1 节所述，这样可以消除按回答长度归一化引入的权重差异。若其他条件相同，每个 Token 的权重相等，100 个 Token 的错误回答所受的总惩罚是 10 个 Token 的错误回答的 10 倍。</li>
+    <li><strong>Overlong Reward Shaping</strong>处理达到最大生成长度的回答。被截断的推导可能尚未写出最终结果，直接给零分会混淆推理错误与长度不足。可以在 [L<sub>max</sub> − L<sub>cache</sub>, L<sub>max</sub>] 内逐步增加长度惩罚，或屏蔽截断样本的损失。
+      <div class="eq" style="margin:0.55rem 0 0.25rem;padding:0.55rem 0.8rem;font-size:0.93rem">
+        <var>R</var><sub>len</sub>(|<var>y</var>|) = 0（|<var>y</var>| ≤ <var>L</var><sub>max</sub> − <var>L</var><sub>cache</sub>）；&nbsp;
+        <span class="frac"><span>(<var>L</var><sub>max</sub> − <var>L</var><sub>cache</sub>) − |<var>y</var>|</span><span><var>L</var><sub>cache</sub></span></span>（缓冲区间内线性降至 −1）；&nbsp;
+        −1（|<var>y</var>| &gt; <var>L</var><sub>max</sub>）
+      </div>
+    </li>
+  </ol>
+
+  <p>Cui 等人（2025）观察到，长推理中很多位置的候选分布较集中，少数高熵位置则对应多种可能的后续步骤。若低概率候选的正向更新过早进入裁剪区，策略保留不同解题路径的能力可能下降。</p>
+  <figure class="paper-fig">
+    <img src="../LLM/Magistral/2025-06-12.%20Magistral/source/images/entropy_bonus_math_and_code.png" alt="Magistral 论文中 3B 模型在 math and code 数据上对比 ε_high=0.2、0.28 与 entropy bonus 的 Entropy 曲线" loading="lazy">
+    <figcaption><strong>图 33-1　Entropy Bonus 与 Clip-Higher 的消融。</strong>Magistral 报告在 3B 模型的数学和代码混合数据上加入 7×10⁻⁴ 的熵奖励后，蓝线在第 160 步附近超过 2.0。相同系数在纯数学数据上却未能阻止熵下降。图中 Clip-Higher（红线，ε<sub>high</sub> = 0.28）的曲线较平稳，后期熵高于上界为 0.20 的对照组。正式训练中采用的设置在 0.26–0.28 之间。<a class="fig-src" href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">本地底本 README ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s3"><span class="sec-tag">33.3</span>CISPO 与 GSPO：改变裁剪与重要性采样的粒度</h2>
+  <p>DAPO 将裁剪上界从 1.20 放宽到 1.28，但对正优势样本，概率比超过上界后，PPO 的裁剪目标仍会进入零梯度区。MiniMax 和 Qwen 分别改变了裁剪对象与计算比率的粒度。</p>
+
+  <h3 id="s3-cispo">CISPO 对重要性采样权重进行裁剪</h3>
+  <p>MiniMax-M1（456B 总参数、45.9B 激活参数，32 个专家）每 7 层 Lightning Attention 配 1 层 Softmax Attention，支持 1M 上下文。论文报告 40K 与 80K 输出设置下的 AIME 2024 成绩分别为 83.3% 和 86.0%，RL 训练使用 512 张 H800 约 3 周，估算租用成本为 53 万美元。该实验关注了 However、Recheck、Wait、Aha 等可能改变推理方向的低概率 Token。</p>
+  <p>当旧策略对某个 Token 的概率很低时，绝对概率的小幅增加也可能让比率 rᵢ,ₜ 超过 1.20 或 1.28。对正优势样本，后续更新就可能失去相应的梯度。MiniMax-M1 的<strong>Clipped IS-weight Policy Optimization（CISPO）</strong>在带重要性采样的 REINFORCE 目标中只裁剪权重，并用 sg(·) 阻断该权重的梯度。</p>
+
+  <div class="eq">
+    𝒥<sub>CISPO</sub>(θ) = 𝔼 [ <span class="frac"><span>1</span><span>∑<sub><var>i</var>=1</sub><sup><var>G</var></sup> |<var>o</var><sub><var>i</var></sub>|</span></span> ∑<sub><var>i</var>=1</sub><sup><var>G</var></sup> ∑<sub><var>t</var>=1</sub><sup>|<var>o</var><sub><var>i</var></sub>|</sup>
+    <span class="hl-a">sg(<var>r̂</var><sub><var>i</var>,<var>t</var></sub>(θ))</span> · <var>Â</var><sub><var>i</var>,<var>t</var></sub> · log π<sub>θ</sub>(<var>o</var><sub><var>i</var>,<var>t</var></sub> | <var>q</var>, <var>o</var><sub><var>i</var>,&lt;<var>t</var></sub>) ]
+    <span class="eq-note">其中 <var>r̂</var><sub><var>i</var>,<var>t</var></sub>(θ) = clip(<var>r</var><sub><var>i</var>,<var>t</var></sub>(θ), 1 − ε<sub>low</sub><sup>IS</sup>, 1 + ε<sub>high</sub><sup>IS</sup>)。实验中作者把 ε<sub>low</sub><sup>IS</sup> 设得极大（等价于不设下界），仅调节上界。</span>
+  </div>
+
+  <p>对 θ 求导，得到 ∇J<sub>CISPO</sub> ∝ r̂ᵢ,ₜ · Âᵢ,ₜ · ∇log πθ。例如，“Wait”的概率比达到 1.65 时，重要性权重被限制在上界，但对数概率仍能提供梯度。下面的 PyTorch 示例用 <code>detach()</code> 处理裁剪后的比率，并按 Token 汇总损失。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · CISPO &amp; GSPO 核心差异</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import torch
+
+def cispo_loss(logp, old_logp, adv, mask, eps_high: float = 0.28):
+    # logp/old_logp/mask: [G, T], adv: [G, 1]; eps_high 为示例上界，按任务调节
+    ratio = torch.exp(logp - old_logp)
+    # 仅裁剪 IS 权重并 stop-gradient，保留 logp 对所有 Token 的梯度
+    is_weight = ratio.clamp(max=1.0 + eps_high).detach()
+    loss = -(is_weight * adv * logp) * mask
+    return loss.sum() / mask.sum().clamp_min(1.0)
+
+def gspo_seq_ratio(logp, old_logp, mask):
+    # 在 log 空间求长度归一化均值，避免 80K 序列连乘直接下溢为 0
+    avg_log_ratio = ((logp - old_logp) * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
+    return torch.exp(avg_log_ratio)  # [G] 序列级几何平均比率 s_i(θ)</pre>
+  </div>
+
+  <h3 id="s3-gspo">GSPO：回到序列级重要性采样（Qwen）</h3>
+  <p>Qwen 团队的 Group Sequence Policy Optimization（GSPO，arXiv:2507.18071）关注奖励和重要性比率的粒度。结果奖励通常针对整条回答，GRPO 却为每个 Token 分别估算比率。序列越长，越容易出现个别比率偏差较大的位置。MoE 中的专家切换还可能进一步放大这种波动。</p>
+  <p>GSPO 把重要性比率提升回<strong>整段序列的几何平均</strong>（按长度 <code>1 / |y<sub>i</sub>|</code> 归一化，防止长序列连乘下溢）：</p>
+
+  <div class="eq">
+    <span class="hl-a"><var>s</var><sub><var>i</var></sub>(θ)</span> = ( <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub><var>i</var></sub> | <var>x</var>)</span><span>π<sub>θ_old</sub>(<var>y</var><sub><var>i</var></sub> | <var>x</var>)</span></span> )<sup>1/|<var>y</var><sub><var>i</var></sub>|</sup>
+    = exp ( <span class="frac"><span>1</span><span>|<var>y</var><sub><var>i</var></sub>|</span></span> ∑<sub><var>t</var>=1</sub><sup>|<var>y</var><sub><var>i</var></sub>|</sup> log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub><var>i</var>,<var>t</var></sub> | <var>x</var>, <var>y</var><sub><var>i</var>,&lt;<var>t</var></sub>)</span><span>π<sub>θ_old</sub>(<var>y</var><sub><var>i</var>,<var>t</var></sub> | <var>x</var>, <var>y</var><sub><var>i</var>,&lt;<var>t</var></sub>)</span></span> )
+    <span class="eq-note">随后直接在序列级做裁剪：min(s<sub>i</sub>(θ) Â<sub>i</sub>, clip(s<sub>i</sub>(θ), 1 − ε, 1 + ε) Â<sub>i</sub>)，整条序列同进同退，所有 Token 共享同一裁剪决策。</span>
+  </div>
+
+  <p>设一条回答有 4,000 个 Token，每个位置的概率比都是 0.99。直接连乘得到 0.99<sup>4000</sup> ≈ 3.5 × 10⁻¹⁸，而几何平均仍是 0.99。长度归一化有助于比较长短不同的回答。但如果一条序列进入裁剪区，整条回答的策略梯度都可能受到影响。GSPO 的序列级裁剪阈值通常比逐 Token 的阈值小，例如取 10⁻⁴ 量级。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO/GRPO、CISPO 与 GSPO 在关键转折词 Wait 上的梯度处理对比">
+      <rect x="0" y="0" width="760" height="245" fill="#ffffff" rx="6"/>
+      <text x="20" y="25" font-size="12.5" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">比较正优势回答（Âᵢ = +1.2）中“Wait”的概率比达到 1.65 时的梯度</text>
+
+      <!-- Row 1: GRPO -->
+      <rect x="18" y="40" width="724" height="58" fill="#fbf1ec" stroke="#e1b8a6" rx="6"/>
+      <text x="32" y="64" font-size="11.5" font-weight="700" fill="#a64624" font-family="ui-monospace,monospace">PPO / GRPO</text>
+      <text x="32" y="81" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">裁剪目标值 (Token 级)</text>
+      <rect x="170" y="51" width="90" height="36" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="215" y="66" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">"So x=3."</text>
+      <text x="215" y="80" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r=1.02 · 保留</text>
+      <rect x="272" y="51" width="118" height="36" fill="#a64624" rx="4"/>
+      <text x="331" y="66" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="#ffffff">"Wait," r=1.65</text>
+      <text x="331" y="80" text-anchor="middle" font-size="9" font-weight="700" font-family="ui-monospace,monospace" fill="#f8ede6">超 1.2 → 梯度 = 0 !</text>
+      <rect x="402" y="51" width="102" height="36" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="453" y="66" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">"let's check"</text>
+      <text x="453" y="80" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r=0.98 · 保留</text>
+      <text x="520" y="66" font-size="10" font-weight="700" fill="#a64624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">结果：关键反思词被直接</text>
+      <text x="520" y="82" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">静音，探索路径难以强化</text>
+
+      <!-- Row 2: CISPO -->
+      <rect x="18" y="108" width="724" height="58" fill="#f2f8f5" stroke="#c5dbd1" rx="6"/>
+      <text x="32" y="132" font-size="11.5" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">CISPO</text>
+      <text x="32" y="149" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">仅裁剪 IS 权重 (Token 级)</text>
+      <rect x="170" y="119" width="90" height="36" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="215" y="134" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">"So x=3."</text>
+      <text x="215" y="148" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r̂=1.02 · ∇logπ</text>
+      <rect x="272" y="119" width="118" height="36" fill="#0f6b61" rx="4"/>
+      <text x="331" y="134" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="#ffffff">"Wait," r̂=1+ε</text>
+      <text x="331" y="148" text-anchor="middle" font-size="9" font-weight="700" font-family="ui-monospace,monospace" fill="#eaf2ee">裁剪权重，保留 ∇logπ</text>
+      <rect x="402" y="119" width="102" height="36" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="453" y="134" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#162425">"let's check"</text>
+      <text x="453" y="148" text-anchor="middle" font-size="9" font-family="ui-monospace,monospace" fill="#0f6b61">r̂=0.98 · ∇logπ</text>
+      <text x="520" y="134" font-size="10" font-weight="700" fill="#0a4f47" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">结果：所有 Token 梯度均</text>
+      <text x="520" y="150" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">完整保留，仅限制步长上限</text>
+
+      <!-- Row 3: GSPO -->
+      <rect x="18" y="176" width="724" height="58" fill="#edf3f9" stroke="#c8daeb" rx="6"/>
+      <text x="32" y="200" font-size="11.5" font-weight="700" fill="#235789" font-family="ui-monospace,monospace">GSPO</text>
+      <text x="32" y="217" font-size="9.5" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">序列级几何平均比率</text>
+      <rect x="170" y="187" width="334" height="36" fill="#ffffff" stroke="#235789" stroke-width="1.5" rx="4"/>
+      <text x="337" y="202" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace,monospace" fill="#235789">整段共享 sᵢ = (1.02 × 1.65 × 0.98)^(1/3) ≈ 1.18</text>
+      <text x="337" y="216" text-anchor="middle" font-size="9" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">单点毛刺被几何平均吸收 → 整条序列按同一 sᵢ 统一更新或裁剪</text>
+      <text x="520" y="202" font-size="10" font-weight="700" fill="#235789" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">结果：与序列级奖励同粒度</text>
+      <text x="520" y="218" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">减小个别路由变化的影响</text>
+    </svg>
+    <figcaption><strong>图 33-2　三种方法在正优势样本上的梯度。</strong>PPO/GRPO 在超过上界后采用常数项。CISPO 通过 sg(r̂) 保留对数概率的梯度。GSPO 用整条序列的几何平均比率进行裁剪。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/acc_compare_cropped.pdf" target="_blank" rel="noopener">MiniMax-M1 acc_compare_cropped.pdf ↗</a> <a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/figure2_computation_scaling.pdf" target="_blank" rel="noopener">figure2_computation_scaling.pdf ↗</a></figcaption>
+  </figure>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>算法</th>
+          <th>IS 比率粒度</th>
+          <th>Loss 归约</th>
+          <th>优势分母</th>
+          <th>裁剪行为与核心定位</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>GRPO</strong></td>
+          <td>Token 级</td>
+          <td>Sample-level <code>1/(G|oᵢ|)</code></td>
+          <td>除以 <code>σ</code></td>
+          <td>对称硬裁剪（归零梯度）；极简基线</td>
+        </tr>
+        <tr>
+          <td><strong>Dr. GRPO</strong></td>
+          <td>Token 级</td>
+          <td>定常数（无 <code>1/|oᵢ|</code>）</td>
+          <td><strong>无分母</strong></td>
+          <td>消除长度偏差与难度偏差</td>
+        </tr>
+        <tr>
+          <td><strong>DAPO</strong></td>
+          <td>Token 级</td>
+          <td>Token-level <code>1/∑|oᵢ|</code></td>
+          <td>除以 <code>σ</code></td>
+          <td>Clip-Higher + Dynamic Sampling + 超长塑形</td>
+        </tr>
+        <tr>
+          <td><strong>CISPO</strong></td>
+          <td>Token 级</td>
+          <td>Token-level <code>1/∑|oᵢ|</code></td>
+          <td>除以 <code>σ</code></td>
+          <td>仅裁剪 IS 权重，<strong>保留全部 Token 梯度</strong></td>
+        </tr>
+        <tr>
+          <td><strong>GSPO</strong></td>
+          <td><strong>Sequence 级</strong></td>
+          <td>Sequence-level</td>
+          <td>除以 <code>σ</code></td>
+          <td>几何平均比率，对齐奖励粒度、稳住 MoE RL</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">33.4</span>MoE 与混合架构的训练和推理一致性</h2>
+  <p>在 MoE 和混合注意力模型上进行强化学习时，即使使用同一份权重，生成引擎和训练引擎也可能给出不同的 Token 概率。这类差异称为<strong>训练与推理不一致（Train-Inference Mismatch）</strong>，它会直接影响用于更新的概率比。</p>
+  <p>现代 RL 系统为了快，通常用 <strong>vLLM / SGLang</strong> 做 Rollout 采样（产出 <code>π<sub>infer</sub></code>），再把轨迹送给 <strong>Megatron / FSDP</strong> 做梯度反传（算出 <code>π<sub>train</sub></code>）。两套引擎虽然加载了完全相同的权重，但矩阵分块大小、算子融合顺序、<code>BF16</code> 累加舍入和 <code>All-to-All</code> 并行方式略有不同，导致同一个 Token 的 Logits 出现 <code>10<sup>−4</sup></code> 量级的微小漂移。</p>
+  <p>在 MoE 的 Top-k 路由中，若两个候选专家的分数非常接近，10⁻⁴ 量级的数值差异就可能改变入选集合。例如，同一 Token 在推理时分给专家 5，训练时却分给专家 12。即使策略参数没有更新，π<sub>train</sub>/π<sub>infer</sub> 也可能由预期的 1 偏离到 0.3 或 3.5，使重要性比率无法准确反映策略变化。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">MiniMax-M1 的 FP32 输出层实验</div>
+    <p>MiniMax-M1 团队在强化学习早期观察到训练与推理概率偏差较大、奖励停滞，而较小的稠密模型没有出现同样现象。逐层检查后，团队将原因定位到 LM Head 中大幅度激活带来的精度损失。将 LM Head 改为 FP32 后，两套引擎的概率相关性由约 0.9x 提高到约 0.99x，奖励也开始提高。<a class="fig-src" href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/source/figures/precision_comparison_v2.pdf" target="_blank" rel="noopener">查看 precision_comparison_v2.pdf ↗</a></p>
+  </div>
+
+  <p>可以分别从精度、专家选择和重要性比率三个方面检查这一问题。</p>
+  <ul>
+    <li><strong>关键层升精度：</strong>把 <code>LM head</code> 与 <code>Router</code> 门控层固定在 <code>FP32</code>，并持续监控 <code>π<sub>train</sub></code> 与 <code>π<sub>infer</sub></code> 的 KL / 相关性仪表盘。</li>
+    <li><strong>Routing Replay（路由重放）：</strong>在 Rollout 采样时记录每个 Token 选中的专家索引，在训练引擎反传时<strong>强制重放同一组专家</strong>（参考 <code>arXiv:2510.11370</code>），直接消除 <code>Top-k</code> 翻转。</li>
+    <li><strong>冻结 Router 或使用 GSPO。</strong>微调幅度较小时可以冻结 Router 的权重。如果需要同时调整路由，序列级几何平均比率可以减小个别位置的概率波动对更新的影响。</li>
+    <li><strong>Rollout 重要性采样修正：</strong>用推理引擎真实采样的 <code>log π<sub>infer</sub></code> 而非训练引擎重算的 <code>log π<sub>old</sub></code> 当作分母，配合截断重要性采样（Truncated IS）纠正引擎间的分布偏移。</li>
+  </ul>
+  <p>长链推理还会影响集群调度。若同一批回答的长度从几百到 32K 甚至 80K Token 不等，同步训练就要等待最长的一条完成。下一章分析如何通过异步 RL 减少等待，并按任务难度分配推理预算。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Dr. GRPO</strong>去掉按单条回答长度和组内奖励标准差的归一化，减小回答长度与题目难度对梯度权重的影响。</li>
+      <li><strong>DAPO</strong>调整上下裁剪边界，筛选组内存在奖励差异的样本，按 Token 汇总损失，并单独处理超长回答。</li>
+      <li><strong>CISPO 与 GSPO</strong>分别改变裁剪对象和比率粒度。CISPO 限制重要性权重，GSPO 则计算序列级的几何平均比率。</li>
+      <li><strong>训练与推理一致性</strong>对 MoE 尤其重要。可以提高关键层精度、重放路由或调整重要性比率，并持续监测两套引擎的概率差异。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在“2 错 1 对”的组里，短错答 10 Token、长错答 100 Token、正确答 40 Token。切换到 DAPO 的 Token-Level Loss 后，短错答和长错答“单个 Token”的梯度大小一样了，那它们“整条回答合计”的梯度大小还一样吗？</summary>
+      <div class="q-ans">全组共有 10 + 100 + 40 = 150 个 Token。若两条错答的优势相同，单个 Token 的权重都是 |A<sub>wrong</sub>| / 150。长、短错答的权重之和分别与 100/150 和 10/150 成正比，相差 10 倍。实际梯度还取决于每个 Token 的对数概率梯度方向。</div>
+    </details>
+    <details>
+      <summary>2. 为什么 DAPO 的 Clip-Higher 只放宽上界 <code>ε<sub>high</sub></code>（0.20 → 0.28），而不顺便把下界 <code>ε<sub>low</sub></code> 也放宽到 0.28？</summary>
+      <div class="q-ans">上界影响正优势样本的概率增加到什么程度后停止获得额外激励。下界则影响负优势样本的概率降低到什么程度后停止受到惩罚。放宽下界会允许错误轨迹中的低概率候选被进一步压低，可能减少后续采样的多样性。</div>
+    </details>
+    <details>
+      <summary>3. 在 CISPO 公式 <code>sg(clip(r, 1−ε<sub>low</sub>, 1+ε<sub>high</sub>)) · Â · log π<sub>θ</sub></code> 中，如果省略 <code>sg(·)</code>（<code>.detach()</code>），在未裁剪区域会出现什么数学错误？</summary>
+      <div class="q-ans">设 r = πθ / π<sub>old</sub>。若在未裁剪区间省略 sg(·)，乘积法则给出 ∇(r · log πθ) = r · (1 + log πθ) · ∇log πθ。相较预期的梯度，多了一个因子 1 + log πθ。当 πθ &lt; 1/e ≈ 0.368 时，该因子为负，会使这一项的梯度方向反转。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/MiniMax/2025-06-16.%20MiniMax-M1/README.md" target="_blank" rel="noopener">MiniMax-M1 / CISPO (2025, arXiv:2506.13585v1)</a>
+      <a href="../LLM/Magistral/2025-06-12.%20Magistral/README.md" target="_blank" rel="noopener">Magistral (Mistral, 2025, arXiv:2506.10910v1)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2503.14476" target="_blank" rel="noopener">DAPO (Yu et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2503.20783" target="_blank" rel="noopener">Dr. GRPO (Liu et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2505.22617" target="_blank" rel="noopener">The Entropy Mechanism of RL (Cui et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2507.18071" target="_blank" rel="noopener">GSPO (Zheng et al., 2025)</a>
+      <a href="https://arxiv.org/abs/2510.11370" target="_blank" rel="noopener">Aligning MoE Training &amp; Inference Routers (2025)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  let mode = '2w1r'; // '2w1r' | '1r1w'
+  let lShort = 10;
+  let lLong = 100;
+  let epsHigh = 0.20;
+  let pOld = 0.02;
+
+  function render() {
+    const lsLbl = document.getElementById('c33-ls-lbl');
+    const llLbl = document.getElementById('c33-ll-lbl');
+    let seqs;
+    if (mode === '2w1r') {
+      lsLbl.textContent = '短错答';
+      llLbl.textContent = '长错答';
+      // 2 wrong (r=0), 1 right (r=1, L=40): mu=1/3, sd=sqrt(2)/3
+      const mu = 1 / 3;
+      const sd = Math.sqrt(2) / 3;
+      seqs = [
+        { name: `短错答 (${lShort})`, L: lShort, A: (0 - mu) / sd, warm: true },
+        { name: `长错答 (${lLong})`,  L: lLong,  A: (0 - mu) / sd, warm: true },
+        { name: '中对答 (40)',         L: 40,     A: (1 - mu) / sd, warm: false },
+      ];
+    } else {
+      lsLbl.textContent = '短对答';
+      llLbl.textContent = '长错答';
+      // 1 right (r=1, lShort), 1 wrong (r=0, lLong): mu=0.5, sd=0.5
+      seqs = [
+        { name: `短对答 (${lShort})`, L: lShort, A: +1.0, warm: false },
+        { name: `长错答 (${lLong})`,  L: lLong,  A: -1.0, warm: true },
+      ];
+    }
+
+    const G = seqs.length;
+    const totL = seqs.reduce((s, x) => s + x.L, 0);
+    const grpoVals = seqs.map(x => Math.abs(x.A) / (G * x.L));
+    const dapoVals = seqs.map(x => Math.abs(x.A) / totL);
+    const maxVal = Math.max(...grpoVals, ...dapoVals, 1e-6);
+
+    function makeBox(title, tag, tagCls, vals) {
+      return `
+        <div class="c33-box">
+          <h4><span>${title}</span><span class="c33-tag ${tagCls}">${tag}</span></h4>
+          ${seqs.map((x, i) => {
+            const v = vals[i];
+            const pct = Math.max(1.5, (v / maxVal) * 100);
+            const sign = x.A < 0 ? '−' : '+';
+            return `<div class="bar-row"><span>${x.name}</span><span class="bar-track"><i class="${x.warm ? 'warm' : ''}" style="width:${pct.toFixed(1)}%"></i></span><output>${sign}${(v * 100).toFixed(2)}%</output></div>`;
+          }).join('')}
+        </div>`;
+    }
+
+    document.getElementById('c33-cols').innerHTML =
+      makeBox('原版 GRPO (单 Token |gₜ|)', '1/(G·|oᵢ|)', 'bad', grpoVals) +
+      makeBox('DAPO (单 Token |gₜ|)', '1/Σ|oᵢ|', 'good', dapoVals);
+
+    const ratio = lLong / lShort;
+    document.getElementById('c33-st-ratio').textContent = ratio.toFixed(1) + '×';
+    document.getElementById('c33-st-ratio-card').classList.toggle('warn', ratio >= 2.0);
+    document.getElementById('c33-st-tot').textContent = totL.toLocaleString() + ' tok';
+
+    // Clip-Higher probe
+    const pMax = Math.min(1, pOld * (1 + epsHigh));
+    const dp = pMax - pOld;
+    const pCand = Math.min(1, pOld * 1.25);
+    const alive = 1.25 <= 1 + epsHigh;
+    const target = Math.min(0.95, Math.max(pOld * 2, 0.10));
+    const steps = pOld >= target ? 0 : Math.ceil(Math.log(target / pOld) / Math.log(1 + epsHigh));
+    document.getElementById('c33-probe').innerHTML = `
+      <div class="c33-probe-cell"><small>单步裁剪上限 p<sub>max</sub></small><strong>${pMax.toFixed(4)} (+${dp.toFixed(4)})</strong></div>
+      <div class="c33-probe-cell"><small>当 p<sub>new</sub> = ${pCand.toFixed(4)} (r=1.25)</small><strong style="color:${alive ? 'var(--accent-dark)' : 'var(--warm)'}">${alive ? '✓ 梯度存活' : '✕ 被截成 0'}</strong></div>
+      <div class="c33-probe-cell"><small>涨到 ${target.toFixed(2)} 最少需连续更新</small><strong>${steps} 步</strong></div>
+      <div class="c33-probe-cell"><small>对比：高频词 p=0.80 单步上限</small><strong>${Math.min(1, 0.8 * (1 + epsHigh)).toFixed(2)} (+${(Math.min(1, 0.8 * (1 + epsHigh)) - 0.8).toFixed(2)})</strong></div>
+    `;
+  }
+
+  function bindGroup(id, fn) {
+    const el = document.getElementById(id);
+    el.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-val]');
+      if (!btn) return;
+      el.querySelectorAll('button').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      fn(btn.dataset.val);
+      render();
+    });
+  }
+
+  bindGroup('c33-mode-btns', v => { mode = v; });
+  bindGroup('c33-eps-btns', v => { epsHigh = Number(v); });
+
+  const lsIn = document.getElementById('c33-ls');
+  const llIn = document.getElementById('c33-ll');
+  const pIn = document.getElementById('c33-pold');
+  lsIn.addEventListener('input', () => {
+    lShort = Number(lsIn.value);
+    if (lShort > lLong) { lLong = lShort; llIn.value = String(lLong); document.getElementById('c33-ll-val').textContent = String(lLong); }
+    document.getElementById('c33-ls-val').textContent = String(lShort);
+    render();
+  });
+  llIn.addEventListener('input', () => {
+    lLong = Number(llIn.value);
+    if (lLong < lShort) { lShort = lLong; lsIn.value = String(lShort); document.getElementById('c33-ls-val').textContent = String(lShort); }
+    document.getElementById('c33-ll-val').textContent = String(lLong);
+    render();
+  });
+  pIn.addEventListener('input', () => {
+    pOld = Number(pIn.value);
+    document.getElementById('c33-pold-val').textContent = pOld.toFixed(2);
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

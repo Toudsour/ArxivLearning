@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 03 篇导读 · Scaling Laws 与预训练方法 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="3">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 03 篇 · 篇导读（第 12–16 章）</div>
+    <h1>Scaling Laws 与预训练方法</h1>
+    <p class="essay-sub">给定一笔 GPU 预算，模型应该有多少参数、使用多少训练数据？规模确定后，还要安排训练阶段，选择优化器，并监测训练是否稳定。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-12.html">直接去第 12 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">从模型结构到训练方案</h2>
+
+  <p>第 01 篇实现了小型 GPT-2 的训练和生成。第 02 篇比较了 RMSNorm、SwiGLU、RoPE、GQA、MLA 和 FlashAttention 等设计。接下来要考虑的是，如何利用这些结构，在有限的时间和算力下训练一个基础模型。</p>
+
+  <p>预训练（Pre-training）通过大量样本更新模型参数，使模型学习语言、代码和其他数据中的规律。大规模训练往往需要数百到数千张 GPU，持续数周甚至数月。许多决策会同时影响成本和训练结果，因此需要先用小规模实验估算，再根据训练中的观测调整方案。</p>
+
+  <h2 id="plan">确定规模、准备语料与安排训练阶段</h2>
+
+  <p>GPT-3 使用约 300B Token 训练了 175B 参数。为什么后来一些 70B 甚至 8B 模型会使用数万亿 Token？<a href="chapter-12.html">第 12 章</a>介绍 Scaling Laws。在一定范围内，Loss 随参数量、数据量和计算预算的变化近似符合幂律，可以据此从小规模实验估计更大模型的表现。Chinchilla 的实验给出了每个参数约配 20 个 Token 的参考比例。如果还要考虑上线后的大量推理请求，Llama 3、Qwen 等模型采用的做法也有合理性，即用更多数据训练较小模型（Over-training），降低长期服务成本。本章还会讨论模型如何根据输入中的示例完成新任务（In-Context Learning）。</p>
+
+  <p>相同数量的 Token 可能包含不同数量的有效信息。<a href="chapter-13.html">第 13 章</a>从 Common Crawl 网页出发，讨论如何过滤广告和乱码、进行精确去重与近似去重，再确定网页、图书、代码和数学语料的配比。我们还会分析代码数据对通用推理的影响，以及为什么比较不同 Tokenizer 的模型时，按字节计算的 Bits-Per-Byte（BPB）通常比直接比较 Perplexity 更合适。</p>
+
+  <p>训练过程中可以调整数据和学习率。<a href="chapter-14.html">第 14 章</a>比较 GPT-2、GPT-3 的训练方式与后来的分阶段方案。主预训练使用覆盖面较广的语料，退火阶段（Annealing）提高数学、代码和合成数据的比例，Mid-training 则可用于扩展上下文等专项训练。Warmup-Stable-Decay（WSD）允许从稳定阶段的同一 Checkpoint 试验不同方案。除下一 Token 预测外，本章还讨论代码补全中的 Fill-in-the-Middle（FIM）、多 Token 预测（MTP）和预训练蒸馏。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 218" role="img" aria-label="从早年单段预训练到现代多阶段预训练与稳定性保障的对照">
+      <rect x="0" y="0" width="760" height="218" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">预训练的五项设计选择</text>
+
+      <!-- Top row: 3 phases of recipe -->
+      <rect x="38" y="54" width="196" height="66" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="136" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">1. 算力与模型规模</text>
+      <text x="136" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Scaling Laws · 20:1 与 Over-training</text>
+      <text x="136" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 12 章</text>
+
+      <rect x="282" y="54" width="196" height="66" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="380" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">2. 语料清洗与配比</text>
+      <text x="380" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">过滤 · 去重 · 领域配比 · BPB</text>
+      <text x="380" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 13 章</text>
+
+      <rect x="526" y="54" width="196" height="66" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="624" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">3. 分阶段训练</text>
+      <text x="624" y="99" text-anchor="middle" font-size="10.5" fill="#5e6b6c">WSD · 退火 · Mid-training · MTP</text>
+      <text x="624" y="113" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 14 章</text>
+
+      <line x1="238" y1="87" x2="276" y2="87" stroke="#8b9694" stroke-width="1.4"/>
+      <line x1="482" y1="87" x2="520" y2="87" stroke="#8b9694" stroke-width="1.4"/>
+
+      <!-- Bottom foundation bar: stability & optimizer -->
+      <rect x="38" y="142" width="328" height="50" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="202" y="164" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">训练稳定性与超参数迁移（第 15 章）</text>
+      <text x="202" y="181" text-anchor="middle" font-size="10" fill="#5e6b6c">BF16、Loss Spike 监测与 μP</text>
+
+      <rect x="394" y="142" width="328" height="50" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="558" y="164" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">从 AdamW 到 Muon（第 16 章）</text>
+      <text x="558" y="181" text-anchor="middle" font-size="10" fill="#5e6b6c">矩阵更新与 QK-Clip</text>
+    </svg>
+    <figcaption>规模、语料和训练阶段决定了计算预算如何使用。数值精度、监测手段和优化器选择则影响每次更新的稳定性与效率。</figcaption>
+  </figure>
+
+  <h2 id="guard">怎样保持训练稳定？</h2>
+
+  <p>小模型上验证过的设置，扩大规模后仍可能出现 Loss Spike 或 NaN。<a href="chapter-15.html">第 15 章</a>比较 FP16 和 BF16 的表示范围，结合 GLM-130B、OPT 的训练记录，说明如何根据监测指标定位异常并恢复训练。由于在大模型上反复搜索学习率成本较高，还会介绍 μP（Maximal Update Parametrization）如何把小模型上的超参数选择迁移到更大的模型。</p>
+
+  <p>第 05 章的 AdamW 为每个参数分别估计更新步长。一个权重矩阵还表示一个整体的线性变换，能否利用这种结构？<a href="chapter-16.html">第 16 章</a>介绍矩阵级优化器 Muon。它用 Newton-Schulz 迭代近似正交化更新方向，调整不同奇异方向的相对更新幅度。我们会分析 Kimi K2 在大规模训练中如何用 MuonClip 控制过大的注意力分数，并对照 Kimi K3 和 DeepSeek-V4 的优化器选择。</p>
+
+  <h2 id="end">总参数量与每个 Token 的计算量</h2>
+
+  <p>在传统 Dense 模型中，增加参数量通常也会增加每个 Token 的计算量。若将总参数量扩展到数千亿甚至万亿级，还需要考虑单卡显存和跨卡通信。<a href="part-04.html">第 04 篇</a>介绍 MoE 如何让每个 Token 只激活部分参数，以及分布式训练如何在多张 GPU 之间分配参数、数据和计算。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">12</span><a href="chapter-12.html">Scaling Laws 与预训练算力分配</a></li>
+      <li><span class="ei-num">13</span><a href="chapter-13.html">预训练数据的筛选、去重与配比</a></li>
+      <li><span class="ei-num">14</span><a href="chapter-14.html">分阶段预训练与 Mid-training</a></li>
+      <li><span class="ei-num">15</span><a href="chapter-15.html">训练稳定性、Loss Spike 与超参数迁移</a></li>
+      <li><span class="ei-num">16</span><a href="chapter-16.html">矩阵级优化器 Muon 与 MuonClip</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-12.html">开始阅读第 12 章 →</a>
+    <a class="cta-secondary" href="chapter-11.html">← 回看第 11 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

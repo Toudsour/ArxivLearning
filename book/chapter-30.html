@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 30 章　DPO、在线偏好优化与分布偏移 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c30-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
+  .c30-label-row { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+  .c30-ctrl-val { font: 700 0.82rem/1 var(--mono); color: var(--ink); }
+  .c30-bars { display: grid; gap: 0.65rem; }
+  .c30-brow {
+    display: grid; grid-template-columns: 9.2rem minmax(0, 1fr) 8.4rem;
+    gap: 0.65rem; align-items: center; font-size: 0.82rem;
+  }
+  .c30-blbl strong { display: block; color: var(--ink); font-size: 0.83rem; }
+  .c30-blbl small { color: var(--muted); font: 500 0.74rem/1.3 var(--mono); }
+  .c30-track {
+    position: relative; height: 22px; background: #e8eeea;
+    border-radius: 4px; border: 1px solid #d1dfd7; overflow: visible;
+  }
+  .c30-fill {
+    height: 100%; border-radius: 3px; transition: width 0.16s ease;
+    background: var(--accent);
+  }
+  .c30-fill.is-lose { background: #6b7d80; }
+  .c30-fill.is-ood { background: var(--warm); }
+  .c30-ref {
+    position: absolute; top: -4px; bottom: -4px; width: 2px;
+    background: #162425; pointer-events: none;
+  }
+  .c30-ref::after {
+    content: "ref"; position: absolute; top: -13px; left: 50%;
+    transform: translateX(-50%); font: 600 9px/1 var(--mono); color: #526365;
+  }
+  .c30-bval { text-align: right; font: 700 0.82rem/1.3 var(--mono); color: var(--ink); }
+  .c30-bval small { display: block; font-weight: 500; font-size: 0.72rem; color: var(--muted); }
+  .c30-tag-max {
+    display: inline-block; margin-left: 0.25rem; padding: 0.02rem 0.28rem;
+    border-radius: 3px; font: 700 0.65rem/1.4 var(--mono);
+    background: var(--tint); color: var(--accent-dark); border: 1px solid var(--tint-border);
+  }
+  .c30-tag-max.is-bad { background: var(--warm-bg); color: var(--warm); border-color: var(--warm-border); }
+  #c30-alert {
+    margin-top: 0.8rem; padding: 0.7rem 0.95rem; border-radius: 6px;
+    background: var(--warm-bg); border: 1px solid var(--warm-border);
+    border-left: 4px solid var(--warm); color: #6e2d16; font-size: 0.85rem; line-height: 1.55;
+  }
+  #c30-alert strong { color: var(--warm); }
+  .c30-cap-box {
+    margin: 1rem 0; padding: 0.8rem 1rem; background: var(--surface-soft);
+    border: 1px solid var(--line); border-radius: 6px; font-size: 0.88rem;
+  }
+  .c30-cap-box p { margin: 0.25rem 0; }
+  @media (max-width: 640px) {
+    .c30-brow { grid-template-columns: 1fr; gap: 0.25rem; }
+    .c30-bval { text-align: left; }
+  }
+</style>
+</head>
+<body data-chapter="30">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 06 篇 · 第 30 章</div>
+    <h1>DPO、在线偏好优化与分布偏移</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何直接用成对的偏好数据训练模型？当模型生成的回答与训练样本差异增大时会怎样？</p>
+    <p class="ch-intro">上一章的 RLHF-PPO 先训练奖励模型，再通过在线采样更新策略。直接偏好优化（Direct Preference Optimization，DPO）把偏好对中两份回答的对数概率写进一个监督式目标。本章推导这个目标，再用三个候选回答说明为什么损失下降时，受偏好回答的概率也可能下降。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 29 章 RLHF 与 PPO</b></span>
+      <span>代表模型：<b>Llama 3 / Qwen2.5</b></span>
+      <span><a href="#c30-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>回顾第 29 章，PPO 优化的是带 KL 约束的预期奖励。Rafailov 等人（2023）从这一目标的理论最优策略出发，用策略与参考模型的概率比表示奖励，再代入偏好模型。这样就可以直接利用偏好对更新语言模型。</p>
+
+  <h2 id="s1"><span class="sec-tag">30.1</span>从 KL 正则化目标推导 DPO</h2>
+
+  <p><strong>第一步：写出带 KL Penalty 的 RL 优化目标。</strong>给定冻结的参考模型 <code>π<sub>ref</sub></code>（通常是 SFT 模型）与任意奖励函数 <code>r(x, y)</code>，我们希望最大化：</p>
+
+  <div class="eq">
+    max<sub>π</sub>  𝔼<sub><var>y</var>∼π(·|<var>x</var>)</sub> [ <var>r</var>(<var>x</var>, <var>y</var>) − β log
+    <span class="frac"><span>π(<var>y</var> | <var>x</var>)</span><span>π<sub>ref</sub>(<var>y</var> | <var>x</var>)</span></span> ]
+  </div>
+
+  <p><strong>第二步：配凑成 KL 散度，得到闭式最优解。</strong>把 <code>−β</code> 提到括号外，引入归一化配分函数 <code>Z(x) = ∑<sub>y</sub> π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>，并定义一个合法的概率分布 <code>π*(y | x) = (1 / Z(x)) π<sub>ref</sub>(y | x) exp(r(x, y) / β)</code>。经过一次恒等变形，上式恰好等于 <code>−β D<sub>KL</sub>(π(·|x) ∥ π*(·|x)) + β log Z(x)</code>。由于 KL 散度恒非负且仅在 <code>π = π*</code> 时取 0，而 <code>Z(x)</code> 与 <code>π</code> 无关，可以得到以下<strong>最优策略</strong>。</p>
+
+  <div class="eq">
+    π*(<var>y</var> | <var>x</var>) =
+    <span class="frac"><span>1</span><span><var>Z</var>(<var>x</var>)</span></span>
+    π<sub>ref</sub>(<var>y</var> | <var>x</var>) exp<big>(</big><span class="frac"><span><var>r</var>(<var>x</var>, <var>y</var>)</span><span>β</span></span><big>)</big>
+    <span class="eq-note">直觉极清晰：在参考策略 π<sub>ref</sub> 上，按奖励 <var>r</var>/β 做指数重加权。以前没法直接用它，只因 <var>Z</var>(<var>x</var>) 需要对全词表所有可能句子求和，根本算不出来。</span>
+  </div>
+
+  <p><strong>第三步：两边取对数，反解出奖励函数。</strong></p>
+
+  <div class="eq">
+    <var>r</var>(<var>x</var>, <var>y</var>) =
+    <span class="hl-a">β log <span class="frac"><span>π*(<var>y</var> | <var>x</var>)</span><span>π<sub>ref</sub>(<var>y</var> | <var>x</var>)</span></span></span>
+    + <span class="hl-w">β log <var>Z</var>(<var>x</var>)</span>
+    <span class="eq-note">青色项被称为<strong>隐式奖励（implicit reward）</strong> <var>r̂</var>(<var>x</var>, <var>y</var>)；陶土色项 <var>β log Z</var>(<var>x</var>) 只依赖 Prompt <var>x</var>，与具体回答 <var>y</var> 无关。</span>
+  </div>
+
+  <p><strong>第四步：代回 Bradley-Terry 模型，消掉 <code>Z(x)</code>。</strong>在同一 Prompt <code>x</code> 下比较胜出回答 <code>y<sub>w</sub></code> 与落败回答 <code>y<sub>l</sub></code> 时，两个 <code>β log Z(x)</code> <strong>相互抵消</strong>。用参数化策略 <code>π<sub>θ</sub></code> 替换 <code>π*</code>，得到 DPO 损失函数：</p>
+
+  <div class="eq">
+    <var>L</var><sub>DPO</sub>(θ) = −𝔼<sub>(<var>x</var>, <var>y</var><sub>w</sub>, <var>y</var><sub>l</sub>)∼<var>D</var></sub>
+    <big>[</big> log σ<big>(</big>
+      β log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>w</sub> | <var>x</var>)</span><span>π<sub>ref</sub>(<var>y</var><sub>w</sub> | <var>x</var>)</span></span>
+      − β log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>l</sub> | <var>x</var>)</span><span>π<sub>ref</sub>(<var>y</var><sub>l</sub> | <var>x</var>)</span></span>
+    <big>)</big> <big>]</big>
+  </div>
+
+  <p>对 <code>θ</code> 求导可以看出每个样本的更新权重。记隐式奖励 <code>r̂<sub>θ</sub>(x, y) = β log(π<sub>θ</sub>(y|x) / π<sub>ref</sub>(y|x))</code>，则</p>
+
+  <div class="eq">
+    ∇<sub>θ</sub> <var>L</var><sub>DPO</sub>(θ) = −β 𝔼
+    <big>[</big> <span class="hl-w">σ( <var>r̂</var><sub>θ</sub>(<var>x</var>, <var>y</var><sub>l</sub>) − <var>r̂</var><sub>θ</sub>(<var>x</var>, <var>y</var><sub>w</sub>) )</span>
+    · <big>(</big> ∇<sub>θ</sub> log π<sub>θ</sub>(<var>y</var><sub>w</sub> | <var>x</var>) − ∇<sub>θ</sub> log π<sub>θ</sub>(<var>y</var><sub>l</sub> | <var>x</var>) <big>)</big> <big>]</big>
+    <span class="eq-note">更新方向有利于提高偏好回答 <var>y</var><sub>w</sub> 的相对概率，降低另一回答 <var>y</var><sub>l</sub> 的相对概率。当非偏好回答的隐式奖励明显更高时，Sigmoid 权重接近 1。当偏好回答的隐式奖励明显更高时，权重接近 0。</span>
+  </div>
+
+  <p>在静态偏好数据集上训练 DPO 时，无需单独训练奖励模型和 Critic，也不用在每次更新时进行在线 Rollout。按上一章四个 7B 模型的估算，PPO 的静态状态为 252 GB。DPO 需要 112 GB 的可训练策略状态与 14 GB 的冻结参考权重，合计 126 GB。若提前保存参考模型的对数概率，训练时只需常驻约 112 GB 的策略状态。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PPO 四模型在线流程与 DPO 两模型离线流程对比图">
+      <defs>
+        <marker id="c30-a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#526365"/>
+        </marker>
+      </defs>
+      <!-- Top row: PPO -->
+      <rect x="12" y="14" width="716" height="86" rx="8" fill="#f8ede6" stroke="#e1b8a6"/>
+      <text x="28" y="36" font-size="12" font-weight="700" fill="#a64624">PPO（两阶段 · 4 模型常驻 · 7B 约 252 GB）</text>
+      <rect x="28" y="48" width="110" height="38" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="83" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">偏好对 (x, y_w, y_l)</text>
+      <text x="83" y="79" text-anchor="middle" font-size="9.5" fill="#526365">单独训 RM</text>
+      <path d="M 138 67 L 166 67" stroke="#526365" stroke-width="1.3" marker-end="url(#c30-a)"/>
+
+      <rect x="168" y="48" width="128" height="38" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="232" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">在线 Rollout y∼π_θ</text>
+      <text x="232" y="79" text-anchor="middle" font-size="9.5" fill="#526365">自回归采样（最耗时）</text>
+      <path d="M 296 67 L 324 67" stroke="#526365" stroke-width="1.3" marker-end="url(#c30-a)"/>
+
+      <rect x="326" y="48" width="196" height="38" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="424" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">RM 打分 + Ref KL + Critic GAE</text>
+      <text x="424" y="79" text-anchor="middle" font-size="9.5" fill="#526365">同时维护 4 套权重</text>
+      <path d="M 522 67 L 550 67" stroke="#526365" stroke-width="1.3" marker-end="url(#c30-a)"/>
+
+      <rect x="552" y="48" width="160" height="38" rx="5" fill="#a64624"/>
+      <text x="632" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">L_CLIP + L_VF 更新</text>
+      <text x="632" y="79" text-anchor="middle" font-size="9.5" fill="#f8ede6">更新 Actor 与 Critic</text>
+
+      <!-- Bottom row: DPO -->
+      <rect x="12" y="118" width="716" height="86" rx="8" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="28" y="140" font-size="12" font-weight="700" fill="#0a4f47">DPO（单阶段 · 2 模型 / 预计算可 1 模型 · 7B 约 126 GB）</text>
+      <rect x="28" y="152" width="150" height="38" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="103" y="169" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">静态偏好对 (x, y_w, y_l)</text>
+      <text x="103" y="183" text-anchor="middle" font-size="9.5" fill="#526365">无需在线 Rollout</text>
+      <path d="M 178 171 L 218 171" stroke="#526365" stroke-width="1.3" marker-end="url(#c30-a)"/>
+
+      <rect x="220" y="152" width="236" height="38" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="338" y="169" text-anchor="middle" font-size="11" font-weight="700" fill="#162425">仅 π_θ 与冻结 π_ref 前向算 log p</text>
+      <text x="338" y="183" text-anchor="middle" font-size="9.5" fill="#526365">作差自动消去配分函数 Z(x)</text>
+      <path d="M 456 171 L 496 171" stroke="#526365" stroke-width="1.3" marker-end="url(#c30-a)"/>
+
+      <rect x="498" y="152" width="214" height="38" rx="5" fill="#0f6b61"/>
+      <text x="605" y="169" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">单行 −log σ(r̂_w − r̂_l) 更新</text>
+      <text x="605" y="183" text-anchor="middle" font-size="9.5" fill="#eaf2ee">仅更新 Actor π_θ</text>
+    </svg>
+    <figcaption><strong>图 30.1　PPO 和 DPO 的训练流程与静态显存。</strong>DPO 通过最优策略反解奖励，直接对偏好对做前向与反向计算。图中的显存估算不包含激活与运行时缓冲区。</figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">30.2</span>为什么两份回答的概率可能同时下降？</h2>
+
+  <p>训练日志有时会显示 DPO Loss 下降、隐式奖励差增大，但两份回答的对数概率都在降低。如何解释这组看似矛盾的指标？</p>
+
+  <p>将损失中的对数差改写成概率比，就能看出目标函数直接约束的量。</p>
+
+  <div class="eq">
+    Δ = log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>w</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>w</sub>)</span></span>
+    − log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>l</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>l</sub>)</span></span>
+    = log <span class="frac"><span>π<sub>θ</sub>(<var>y</var><sub>w</sub>)</span><span>π<sub>θ</sub>(<var>y</var><sub>l</sub>)</span></span>
+    − log <span class="frac"><span>π<sub>ref</sub>(<var>y</var><sub>w</sub>)</span><span>π<sub>ref</sub>(<var>y</var><sub>l</sub>)</span></span>
+  </div>
+
+  <p>参考模型固定时，DPO 直接优化<strong>受偏好回答与另一份回答的概率比</strong>。如果后者的概率下降得更快，即使前者的绝对概率也下降，损失仍可降低。假设只有三个候选 y<sub>w</sub>、y<sub>l</sub> 和未参与比较的 y<sub>ood</sub>。取 <code>π<sub>ref</sub> = [0.50, 0.40, 0.10]</code>，β = 0.20，比较三种情况。</p>
+
+  <ul>
+    <li><strong>初始状态 <code>(0.50, 0.40, 0.10)</code>：</strong><code>Δ = 0</code>，<code>L<sub>DPO</sub> = −ln σ(0) = ln 2 ≈ 0.693</code>，好回答 Perplexity <code>1 / π(y<sub>w</sub>) = 2.00</code>。</li>
+    <li><strong>理想提升 <code>(0.85, 0.10, 0.05)</code>：</strong><code>Δ = ln(1.7) − ln(0.25) ≈ 1.917</code>，<code>βΔ ≈ 0.383</code>，<code>L<sub>DPO</sub> ≈ 0.520</code>，<code>y<sub>w</sub></code> 稳居第一。</li>
+    <li><strong>两者同时下降 (0.20, 0.01, 0.79)。</strong>ln(0.20/0.50) ≈ −0.916，ln(0.01/0.40) ≈ −3.689，因此 Δ = ln 16 ≈ 2.773，βΔ ≈ 0.555，L<sub>DPO</sub> ≈ 0.454。损失比初始值低约 34.5%，也低于上一组的 0.520。但 y<sub>w</sub> 的概率已降至 0.20，概率最高的是没有参加偏好比较的第三个回答（0.79）。</li>
+  </ul>
+
+  <p>语言模型的候选空间远大于三个回答。降低 y<sub>l</sub> 的概率后，增加的概率质量可能分散到许多未参与比较的序列。数学、代码和人工编辑的回答还常共享较长前缀。计算 ∇log π(y<sub>w</sub>) − ∇log π(y<sub>l</sub>) 时，相同前缀上的梯度项会相互抵消，更新信号主要来自两份回答出现差异之后的位置。</p>
+
+  <section class="widget" id="c30-demo1">
+    <span class="widget-kicker">交互演示 · 30.2</span>
+    <h3>用三个候选比较 DPO 损失与回答概率</h3>
+    <p class="widget-desc">参考分布固定为 [0.50, 0.40, 0.10]，以竖线 ref 标出。拖动前两个候选的概率，剩余部分自动分配给第三个候选。依次选择三种预设，再改变 β，比较损失和受偏好回答的概率。</p>
+    <div class="c30-presets">
+      <button type="button" class="btn-w is-active" id="c30-p-init">初始状态 (0.50, 0.40, 0.10)</button>
+      <button type="button" class="btn-w" id="c30-p-good">理想提升 (0.85, 0.10, 0.05)</button>
+      <button type="button" class="btn-w" id="c30-p-bad">概率同时下降 (0.20, 0.01, 0.79)</button>
+    </div>
+    <div class="widget-controls">
+      <label>
+        <span class="c30-label-row"><span>好回答 π(<var>y</var><sub>w</sub>)</span><span class="c30-ctrl-val" id="c30-vw">0.50</span></span>
+        <input type="range" id="c30-w" min="0.01" max="0.98" step="0.01" value="0.50">
+      </label>
+      <label>
+        <span class="c30-label-row"><span>坏回答 π(<var>y</var><sub>l</sub>)</span><span class="c30-ctrl-val" id="c30-vl">0.40</span></span>
+        <input type="range" id="c30-l" min="0.01" max="0.98" step="0.01" value="0.40">
+      </label>
+      <label>
+        <span class="c30-label-row"><span>温度/KL 系数 β</span><span class="c30-ctrl-val" id="c30-vb">0.20</span></span>
+        <input type="range" id="c30-b" min="0.05" max="0.50" step="0.01" value="0.20">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c30-bars">
+        <div class="c30-brow">
+          <div class="c30-blbl"><strong>好回答 y<sub>w</sub><span class="c30-tag-max" id="c30-tag-w">argmax</span></strong><small id="c30-rw">r̂_w = +0.000</small></div>
+          <div class="c30-track"><div class="c30-fill" id="c30-fw" style="width:50%"></div><div class="c30-ref" style="left:50%"></div></div>
+          <div class="c30-bval"><span id="c30-pw">50%</span><small>ref 50%</small></div>
+        </div>
+        <div class="c30-brow">
+          <div class="c30-blbl"><strong>坏回答 y<sub>l</sub><span class="c30-tag-max" id="c30-tag-l" hidden>argmax</span></strong><small id="c30-rl">r̂_l = +0.000</small></div>
+          <div class="c30-track"><div class="c30-fill is-lose" id="c30-fl" style="width:40%"></div><div class="c30-ref" style="left:40%"></div></div>
+          <div class="c30-bval"><span id="c30-pl">40%</span><small>ref 40%</small></div>
+        </div>
+        <div class="c30-brow">
+          <div class="c30-blbl"><strong>未知/乱码 y<sub>ood</sub><span class="c30-tag-max is-bad" id="c30-tag-o" hidden>argmax</span></strong><small>不在偏序对中</small></div>
+          <div class="c30-track"><div class="c30-fill is-ood" id="c30-fo" style="width:10%"></div><div class="c30-ref" style="left:10%"></div></div>
+          <div class="c30-bval"><span id="c30-po">10%</span><small>ref 10%</small></div>
+        </div>
+      </div>
+    </div>
+    <div id="c30-alert" hidden></div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>隐式奖励差 βΔ = r̂<sub>w</sub> − r̂<sub>l</sub></small><strong id="c30-st-m">+0.000</strong></div>
+      <div class="stat-card" id="c30-card-loss"><small>L<sub>DPO</sub>（初始 0.693）</small><strong id="c30-st-loss">0.693</strong></div>
+      <div class="stat-card" id="c30-card-ppl"><small>PPL(<var>y</var><sub>w</sub>) = 1 / π<sub>w</sub></small><strong id="c30-st-ppl">2.00</strong></div>
+      <div class="stat-card"><small>加 0.2×NLL 后总 Loss</small><strong id="c30-st-nll">0.832</strong></div>
+    </div>
+    <p class="widget-note" id="c30-note">在第三种预设中，DPO 损失由 0.693 降到 0.454。加入 0.2 × (−ln π<sub>w</sub>) 后，受偏好回答的概率越低，额外的惩罚就越大。</p>
+  </section>
+
+  <p>一种缓解方法是在 DPO 目标上加入受偏好回答的<strong>负对数似然（NLL）</strong>作为正则项。对于两份回答都包含的角色 Header 和结束符，还可以在偏好损失中屏蔽这些格式 Token。下面的 PyTorch 示例展示了损失掩码与长度归一化的处理。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · DPO + NLL Loss</span><button type="button" class="code-copy">复制</button></div>
+<pre>import torch
+import torch.nn.functional as F
+
+def seq_logps(logits: torch.Tensor, labels: torch.Tensor, mask: torch.Tensor):
+    """logits: [B, T, V], labels: [B, T], mask: [B, T] (1=有效回复 token，0=prompt/pad/格式符)"""
+    shift_logits = logits[:, :-1, :]                      # [B, T-1, V]
+    shift_labels = labels[:, 1:].clamp(min=0)             # [B, T-1]
+    shift_mask = mask[:, 1:].to(shift_logits.dtype)       # [B, T-1]
+    tok_logp = F.log_softmax(shift_logits, dim=-1).gather(
+        dim=-1, index=shift_labels.unsqueeze(-1)
+    ).squeeze(-1)                                         # [B, T-1]
+    return (tok_logp * shift_mask).sum(dim=-1), shift_mask.sum(dim=-1).clamp(min=1.0)
+
+def dpo_nll_loss(pi_w_lp, pi_l_lp, ref_w_lp, ref_l_lp, w_len, beta=0.1, nll_coef=0.2):
+    """所有 *_lp 均为 [B]；ref_*_lp 在 torch.no_grad() 下计算（或离线预存）"""
+    r_w = beta * (pi_w_lp - ref_w_lp)                     # 隐式奖励 r_hat(x, y_w)
+    r_l = beta * (pi_l_lp - ref_l_lp)                     # 隐式奖励 r_hat(x, y_l)
+    margin = r_w - r_l                                    # [B]
+    loss_dpo = -F.logsigmoid(margin).mean()               # 原始 DPO 损失
+    loss_nll = (-pi_w_lp / w_len).mean()                  # 按 token 平均的 SFT 正则，防 y_w 概率塌缩
+    return loss_dpo + nll_coef * loss_nll, margin.detach().mean()</pre>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">30.3</span>离线（Off-Policy）的分布偏移</h2>
+
+  <p>标准离线 DPO 使用固定的偏好数据。随着参数更新，当前策略产生的回答可能逐渐偏离采集数据时的分布。例如，上例中概率升至 79% 的第三个回答，在实际对话里可能对应新出现的重复、事实错误或格式异常。若数据集中没有这类样本，训练目标就缺少直接的比较信号。</p>
+
+  <p>可以从生成样本的来源比较 PPO 和离线 DPO。</p>
+
+  <ul>
+    <li><strong>PPO（On-Policy）</strong>根据当前策略采样，再用 RM 评价新回答。如果 RM 能识别新出现的错误，就可以在本轮更新中提供负向信号。</li>
+    <li><strong>离线 DPO（Off-Policy）</strong>反复使用既有的偏好对。如果策略出现了采样时尚未观察到的行为，需要补充数据才能直接对它进行比较。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">选择 DPO Checkpoint 时还应检查哪些指标？</div>
+    <p>验证集损失下降与人工胜率提高未必同步。可以分别跟踪两类回答的对数概率、隐式奖励差和偏好排序准确率，并定期用当前策略生成新样本，由独立 RM 或指令遵循基准评估。若受偏好回答来自更强的外部模型，且与参考模型的输出差异较大，可以先用这些回答进行短期 SFT。</p>
+  </div>
+
+  <p>Llama 3 报告还讨论了多轮对话中的格式 Token。若把角色 Header 和结束标记纳入偏好比较，模型可能出现重复生成或提前结束。团队在 DPO 损失中屏蔽了这些格式位置（上例的 mask = 0），以减少这类问题。</p>
+
+  <h2 id="s4"><span class="sec-tag">30.4</span>Iterative DPO 与分阶段偏好优化</h2>
+
+  <p>可以在两轮离线 DPO 之间，用更新后的策略重新生成候选并收集偏好，再用新数据训练下一轮。这样既能复用离线训练流程，也能减小样本与当前策略之间的分布差异。</p>
+
+  <p><strong>Llama 3 / 3.1 的六轮迭代。</strong>Meta 在 405B 模型上比较 PPO 与 DPO，报告 DPO 所需算力较少，在 IFEval 等评测中表现较好。每轮用累计偏好数据训练 RM，去掉 Llama 2 的间隔项，部分样本包含 edited &gt; chosen &gt; rejected 三档排序。RM 负责筛选合成数据，并从每题 10–30 份回答中选出 SFT 样本。DPO 只用最新一轮采集的偏好批次，保留 significantly better 和 better 两档。学习率设为 10⁻⁵，β = 0.1，屏蔽格式 Token，并对受偏好回答加入系数为 0.2 的 NLL。各阶段结束后，还会对不同配置得到的 Checkpoint 做权重平均。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Llama 3 六轮 Iterative DPO 后训练闭环示意图">
+      <defs>
+        <marker id="c30-mk-t" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c30-mk-w" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <!-- Outer dashed box -->
+      <rect x="148" y="42" width="570" height="118" rx="10" fill="#faf9f6" stroke="#c5dbd1" stroke-dasharray="6 4" stroke-width="1.4"/>
+      <text x="433" y="61" text-anchor="middle" font-size="11" font-weight="700" fill="#0a4f47">重复 6 轮迭代（每轮刷新策略分布与采样数据）</text>
+
+      <!-- Base -->
+      <rect x="16" y="84" width="102" height="50" rx="6" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="67" y="105" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">Base Model</text>
+      <text x="67" y="121" text-anchor="middle" font-size="9.5" fill="#526365">预训练权重</text>
+      <path d="M 118 109 L 166 109" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c30-mk-t)"/>
+
+      <!-- Step 1: RM -->
+      <rect x="168" y="76" width="142" height="66" rx="7" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="239" y="96" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0a4f47">1. 全量数据训 RM</text>
+      <text x="239" y="112" text-anchor="middle" font-size="9.5" fill="#526365">edited &gt; chosen &gt; rejected</text>
+      <text x="239" y="126" text-anchor="middle" font-size="9.5" fill="#526365">去掉 margin 项</text>
+      <path d="M 310 109 L 340 109" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c30-mk-t)"/>
+
+      <!-- Step 2: RS + SFT -->
+      <rect x="342" y="76" width="152" height="66" rx="7" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="418" y="96" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0a4f47">2. RS + 合成数据 SFT</text>
+      <text x="418" y="112" text-anchor="middle" font-size="9.5" fill="#526365">每题采样 K = 10..30 选优</text>
+      <text x="418" y="126" text-anchor="middle" font-size="9.5" fill="#526365">从 Base 重新 SFT</text>
+      <path d="M 494 109 L 524 109" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c30-mk-t)"/>
+
+      <!-- Step 3: DPO -->
+      <rect x="526" y="76" width="174" height="66" rx="7" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="613" y="96" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a64624">3. 最新批次 DPO + 均权</text>
+      <text x="613" y="112" text-anchor="middle" font-size="9.5" fill="#526365">β=0.1 · lr=1e-5 · mask 格式符</text>
+      <text x="613" y="126" text-anchor="middle" font-size="9.5" fill="#a64624">+ 0.2× NLL 防概率塌缩</text>
+
+      <!-- Feedback loop -->
+      <path d="M 613 142 L 613 178 L 239 178 L 239 144" fill="none" stroke="#a64624" stroke-width="1.6" marker-end="url(#c30-mk-w)"/>
+      <rect x="332" y="166" width="190" height="22" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
+      <text x="427" y="181" text-anchor="middle" font-size="10" font-weight="600" fill="#a64624">部署最新模型采样并收集新偏好对</text>
+    </svg>
+    <figcaption><strong>图 30.2　Llama 3 的迭代式后训练。</strong>RM 用历史偏好数据训练，DPO 使用最近一轮的样本。格式掩码和 0.2 倍 NLL 分别用于减少格式异常和约束受偏好回答的概率。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/posttraining_overview.pdf" target="_blank" rel="noopener">查看论文原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <p><strong>Qwen2.5 的两阶段方案。</strong>若每个批次都按当前策略采样并重新评分，就可以进行 Online DPO 或在线策略梯度训练。Qwen2.5（2024）先用静态偏好对训练，再转向在线强化学习。</p>
+
+  <ol>
+    <li><strong>第一阶段使用离线 DPO。</strong>在数学、代码、指令遵循和逻辑推理任务中，团队用 SFT 模型重新采样，通过单元测试或答案匹配筛选候选，再结合人工与自动复核构造约 15 万对偏好数据。使用 Online Merging Optimizer，学习率为 7×10⁻⁷，共训练 1 个 Epoch。</li>
+    <li><strong>第二阶段使用在线 GRPO。</strong>团队按真实性、有帮助性、简洁性、相关性、无害性和去偏见六项准则训练多维 RM。GRPO 每题采样 8 个回答，全局批大小为 2048。优先选择组内奖励方差较大的问题，以获得更明显的相对偏好信号。</li>
+  </ol>
+
+  <h2 id="s5"><span class="sec-tag">30.5</span>第 06 篇后训练方法对比</h2>
+
+  <p>下面用同一道 Python 题比较五种训练方法，分别关注样本形式、梯度来源、显存需求和常见局限。</p>
+
+  <div class="c30-cap-box">
+    <p><strong>统一 Prompt <code>x</code>：</strong>“Python 里把列表去重并保持原顺序，最简洁怎么写？”</p>
+    <p><strong>胜出回答 <code>y<sub>w</sub></code>：</strong><code>list(dict.fromkeys(lst))</code>（Python 3.7+ 字典保序，时间复杂度 <code>O(n)</code>）。</p>
+    <p><strong>落败回答 <code>y<sub>l</sub></code>：</strong><code>list(set(lst))</code>（集合不保序，结果错误）。</p>
+    <p><strong>在线新采样 <code>y<sub>new</sub></code>：</strong>当前策略生成的冗余双层循环，或误写为 <code>sorted(set(lst))</code>。</p>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>范式 / 阶段</th>
+          <th>数据形态</th>
+          <th>梯度来源（目标）</th>
+          <th>常驻模型（7B 静态）</th>
+          <th>On / Off-Policy</th>
+          <th>核心失效模式</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>SFT</strong><br><small>（第 27 章）</small></td>
+          <td><code>(x, y<sub>w</sub>)</code> 单条示范</td>
+          <td>仅在 <code>y<sub>w</sub></code> 回复 Token 上做 Cross-Entropy</td>
+          <td>1 个训练<br>（<code>112 GB</code>）</td>
+          <td>Off-Policy</td>
+          <td>无负反馈、Exposure Bias、所有 Token 等权</td>
+        </tr>
+        <tr>
+          <td><strong>Reward Model</strong><br><small>（第 29.1 节）</small></td>
+          <td><code>(x, y<sub>w</sub> ≻ y<sub>l</sub>)</code> 偏序对（或 K 排序）</td>
+          <td>BT 损失 <code>−log σ(r<sub>w</sub> − r<sub>l</sub> − m)</code></td>
+          <td>1 个训练（标量头）<br>（<code>112 GB</code>）</td>
+          <td>Off-Policy<br><small>（需随迭代刷新）</small></td>
+          <td>多轮过拟合、长度/风格偏置、尺度未校准</td>
+        </tr>
+        <tr>
+          <td><strong>RLHF-PPO</strong><br><small>（第 29.2–29.4 节）</small></td>
+          <td>仅需无标注 <code>x</code>；现场采样 <code>y<sub>new</sub></code></td>
+          <td><code>L<sub>CLIP</sub></code>（靠 GAE <code>Â<sub>t</sub></code>）+ Critic <code>L<sub>VF</sub></code> + KL Penalty</td>
+          <td>2 训练 + 2 冻结<br>（<code>252 GB</code>）</td>
+          <td>On-Policy<br><small>（每批多 minibatch）</small></td>
+          <td>显存重、Critic 难训、Reward Hacking、对齐税</td>
+        </tr>
+        <tr>
+          <td><strong>Offline DPO</strong><br><small>（第 30.1–30.3 节）</small></td>
+          <td>静态旧 <code>(x, y<sub>w</sub>, y<sub>l</sub>)</code></td>
+          <td><code>−log σ(r̂<sub>w</sub> − r̂<sub>l</sub>)</code>（+ <code>λ L<sub>NLL</sub></code>）</td>
+          <td>1 训练 + 1 冻结<br>（<code>126 GB</code>，预存 <code>112</code>）</td>
+          <td>Off-Policy</td>
+          <td>两份回答的概率同步下降、分布偏移、重复生成格式标记</td>
+        </tr>
+        <tr>
+          <td><strong>Iterative / Online DPO</strong><br><small>（第 30.4 节）</small></td>
+          <td>每轮/每步由最新 <code>π<sub>θ</sub></code> 采样 <code>y<sub>new</sub></code> 并判胜负</td>
+          <td>同 DPO，但批次紧贴最新策略分布</td>
+          <td>2 个（+ 周期性 RM 与采样引擎）</td>
+          <td>准 / 近似 On-Policy</td>
+          <td>依赖裁判（RM/人工）质量；仍受主观偏好噪声制约</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>对于列表去重，可以执行 <code>assert f([3,1,2,1]) == [3,1,2]</code> 来验证一个具体条件。测试结果提供了可直接计算的奖励，但仍受测试覆盖范围限制。像 Qwen2.5 那样用 GRPO 的组内相对奖励替代独立 Critic，还可以减少训练状态。第 07 篇将讨论如何在数学和代码等任务上利用这些信号训练推理模型。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>DPO 闭式消去 RM：</strong>由带 KL 约束的 RL 目标配凑出最优解 <code>π*(y|x) ∝ π<sub>ref</sub>(y|x) exp(r/β)</code>，反解隐式奖励代回 BT 模型后，不可计算的配分函数 <code>Z(x)</code> 恰好抵消，7B 静态显存从 252 GB 降至 126 GB。</li>
+      <li><strong>回答概率与相对偏好。</strong>即使两份回答的概率同时下降，只要另一份下降得更快，DPO Loss 仍可能降低。可以用 NLL 正则项和格式 Token 掩码缓解相关问题。</li>
+      <li><strong>分布偏移。</strong>静态偏好对无法直接评价新策略产生的全部行为。选择 Checkpoint 时还应检查两类回答的对数概率、偏好差和实际生成表现。</li>
+      <li><strong>迭代与在线训练。</strong>Llama 3 进行了六轮 RM、SFT 和 DPO 训练。Qwen2.5 先用约 15 万对偏好做离线 DPO，再用每题 8 个回答做在线 GRPO。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 DPO 推导中，配分函数 Z(x) 为什么能被消掉？如果换用依赖单一回答绝对分数的回归损失，还能消掉吗？</summary>
+      <div class="q-ans">因为 <code>Z(x) = ∑<sub>y</sub> π<sub>ref</sub>(y|x) exp(r(x,y)/β)</code> 只与 Prompt <code>x</code> 有关、与回答 <code>y</code> 无关，而 Bradley-Terry 模型恰好只依赖同一 <code>x</code> 下两份回答的奖励<strong>差值</strong> <code>r(x, y<sub>w</sub>) − r(x, y<sub>l</sub>)</code>，两个 <code>β log Z(x)</code> 直接相减抵消。若换用单一回答的绝对回归损失，没有作差项，<code>Z(x)</code> 就无法直接消去（需额外估计或引入近似基线，例如 KTO 等方法）。</div>
+    </details>
+    <details>
+      <summary>2. Llama 3 既然选择了 DPO 而不是 PPO，为什么论文里仍然训练了 Reward Model，而且给 DPO 额外加了 0.2× NLL 损失？</summary>
+      <div class="q-ans">RM 使用累计偏好数据训练，用于对每题 10–30 份回答进行拒绝采样和筛选合成数据。DPO 本身无需调用 RM。加入系数 0.2 的 NLL 可以直接鼓励模型提高受偏好回答的概率，减少两份回答概率同步下降的情况。</div>
+    </details>
+    <details>
+      <summary>3. 在上面 30.2 的反例里，如果只把 β 从 0.20 调大到 0.50，能消除“塌缩反例的 Loss 比理想提升更低”吗？为什么？</summary>
+      <div class="q-ans"><strong>不能。</strong>因为 <code>L<sub>DPO</sub> = −log σ(βΔ)</code> 关于 <code>Δ</code> 严格单调递减。塌缩反例的 <code>Δ = ln 16 ≈ 2.773</code> 大于理想提升的 <code>Δ ≈ 1.917</code>；只要 <code>β &gt; 0</code>，无论 <code>β</code> 取多大，乘以正数都不改变不等号方向，塌缩反例的纯 DPO Loss 永远更低（真正限制它偏离太远的，是梯度步数、<code>π<sub>ref</sub></code> 起点以及额外的 NLL 正则项）。你可以在上方交互演示中拖动 β 滑块亲手验证。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Llama/2023-07-18.%20Llama%202/README.md" target="_blank" rel="noopener">Llama 2 (2023)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Qwen/2024-12-19.%20Qwen2.5/README.md" target="_blank" rel="noopener">Qwen2.5 (2024)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2305.18290" target="_blank" rel="noopener">Rafailov et al., DPO (2023)</a>
+      <a href="https://arxiv.org/abs/2407.21783v3" target="_blank" rel="noopener">Llama Team, The Llama 3 Herd of Models (2024)</a>
+      <a href="https://arxiv.org/abs/2412.15115v2" target="_blank" rel="noopener">Qwen Team, Qwen2.5 Technical Report (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const REF_W = 0.50, REF_L = 0.40, LN2 = Math.log(2);
+  const elW = document.getElementById('c30-w');
+  const elL = document.getElementById('c30-l');
+  const elB = document.getElementById('c30-b');
+  const vW = document.getElementById('c30-vw');
+  const vL = document.getElementById('c30-vl');
+  const vB = document.getElementById('c30-vb');
+  const fW = document.getElementById('c30-fw');
+  const fL = document.getElementById('c30-fl');
+  const fO = document.getElementById('c30-fo');
+  const pW = document.getElementById('c30-pw');
+  const pL = document.getElementById('c30-pl');
+  const pO = document.getElementById('c30-po');
+  const rWEl = document.getElementById('c30-rw');
+  const rLEl = document.getElementById('c30-rl');
+  const tagW = document.getElementById('c30-tag-w');
+  const tagL = document.getElementById('c30-tag-l');
+  const tagO = document.getElementById('c30-tag-o');
+  const alertBox = document.getElementById('c30-alert');
+  const stM = document.getElementById('c30-st-m');
+  const stLoss = document.getElementById('c30-st-loss');
+  const stPpl = document.getElementById('c30-st-ppl');
+  const stNll = document.getElementById('c30-st-nll');
+  const cardLoss = document.getElementById('c30-card-loss');
+  const cardPpl = document.getElementById('c30-card-ppl');
+  const note = document.getElementById('c30-note');
+
+  const presets = [
+    [document.getElementById('c30-p-init'), 0.50, 0.40],
+    [document.getElementById('c30-p-good'), 0.85, 0.10],
+    [document.getElementById('c30-p-bad'), 0.20, 0.01],
+  ];
+
+  const fmtS = (x, d = 3) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d);
+  const softplus = (z) => (z > 30 ? z : Math.log1p(Math.exp(z)));
+
+  function render(changed) {
+    let w = Math.round(parseFloat(elW.value) * 100);
+    let l = Math.round(parseFloat(elL.value) * 100);
+    if (w + l > 100) {
+      if (changed === 'w') {
+        l = Math.max(1, 100 - w);
+        if (w + l > 100) w = 99;
+        elL.value = (l / 100).toFixed(2);
+        elW.value = (w / 100).toFixed(2);
+      } else {
+        w = Math.max(1, 100 - l);
+        if (w + l > 100) l = 99;
+        elW.value = (w / 100).toFixed(2);
+        elL.value = (l / 100).toFixed(2);
+      }
+    }
+    const o = Math.max(0, 100 - w - l);
+    const pw = w / 100, pl = l / 100, po = o / 100;
+    const beta = parseFloat(elB.value);
+
+    vW.textContent = pw.toFixed(2);
+    vL.textContent = pl.toFixed(2);
+    vB.textContent = beta.toFixed(2);
+
+    presets.forEach(([btn, bw, bl], idx) => {
+      const match = Math.abs(pw - bw) < 1e-6 && Math.abs(pl - bl) < 1e-6;
+      btn.classList.toggle('is-active', match && idx !== 2);
+      btn.classList.toggle('is-warm', match && idx === 2);
+    });
+
+    const rw = beta * Math.log(pw / REF_W);
+    const rl = beta * Math.log(pl / REF_L);
+    const margin = rw - rl;
+    const lossDpo = softplus(-margin);
+    const pplW = 1 / pw;
+    const lossTotal = lossDpo + 0.2 * (-Math.log(pw));
+    const dropPct = ((LN2 - lossDpo) / LN2) * 100;
+
+    fW.style.width = w + '%';
+    fL.style.width = l + '%';
+    fO.style.width = o + '%';
+    pW.textContent = w + '%';
+    pL.textContent = l + '%';
+    pO.textContent = o + '%';
+    rWEl.textContent = 'r̂_w = ' + fmtS(rw, 3);
+    rLEl.textContent = 'r̂_l = ' + fmtS(rl, 3);
+
+    const maxV = Math.max(w, l, o);
+    tagW.hidden = !(w === maxV);
+    tagL.hidden = !(l === maxV && l > w);
+    tagO.hidden = !(o === maxV && o > w && o > l);
+
+    stM.textContent = fmtS(margin, 3);
+    const pctTxt = Math.abs(dropPct) < 0.05 ? '' : (dropPct > 0 ? ` (−${dropPct.toFixed(1)}%)` : ` (+${Math.abs(dropPct).toFixed(1)}%)`);
+    stLoss.textContent = lossDpo.toFixed(3) + pctTxt;
+    stPpl.textContent = pplW.toFixed(2);
+    stNll.textContent = lossTotal.toFixed(3);
+
+    const oodWins = o > w && o > l && lossDpo < LN2 - 1e-6;
+    const silentDrop = !oodWins && pw < REF_W - 1e-6 && lossDpo < LN2 - 1e-6;
+
+    cardLoss.classList.toggle('warn', oodWins);
+    cardPpl.classList.toggle('warn', pw < REF_W - 1e-6);
+
+    if (oodWins) {
+      alertBox.hidden = false;
+      alertBox.innerHTML = `<strong>两个回答的概率同时下降。</strong>L<sub>DPO</sub> 已从 0.693 降至 <strong>${lossDpo.toFixed(3)}</strong>（下降 ${dropPct.toFixed(1)}%），隐式奖励差 βΔ = ${fmtS(margin, 3)}。贪心解码将选择 <strong>未参与比较的 y<sub>ood</sub>（${o}%）</strong>，受偏好回答的概率降至 ${w}%（PPL 从 2.00 升至 ${pplW.toFixed(2)}）。`;
+    } else if (silentDrop) {
+      alertBox.hidden = false;
+      alertBox.innerHTML = `<strong>注意回答的绝对概率。</strong>L<sub>DPO</sub>（${lossDpo.toFixed(3)}）虽低于初始 0.693，但受偏好回答 π(y<sub>w</sub>) 已从 50% 降至 <strong>${w}%</strong>。另一份回答 π(y<sub>l</sub>) 的概率下降得更快（${l}%）。`;
+    } else {
+      alertBox.hidden = true;
+    }
+
+    note.textContent = o === 0
+      ? '当前 π(y_ood) = 0%，全部概率质量集中在偏好对内部。'
+      : `当前相对对数比 Δ = ln(π_w/π_l) − ln(0.5/0.4) = ${fmtS(margin / beta, 3)}。注意改变 β 只缩放间距，不改变纯 L_DPO 对不同分布的优劣排序。`;
+  }
+
+  elW.addEventListener('input', () => render('w'));
+  elL.addEventListener('input', () => render('l'));
+  elB.addEventListener('input', () => render('b'));
+  presets.forEach(([btn, bw, bl]) => {
+    btn.addEventListener('click', () => {
+      elW.value = bw.toFixed(2);
+      elL.value = bl.toFixed(2);
+      render('preset');
+    });
+  });
+  render('init');
+})();
+</script>
+</body>
+</html>

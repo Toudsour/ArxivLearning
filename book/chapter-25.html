@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 25 章　Sparse Attention 的候选检索与计算 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c25-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  @media (max-width: 780px) { .c25-layout { grid-template-columns: 1fr; } }
+  .c25-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; }
+  .c25-cell {
+    position: relative; aspect-ratio: 1.15 / 1; border-radius: 5px; border: 1.5px solid var(--line);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font: 600 0.7rem/1.15 var(--mono); color: var(--ink); cursor: pointer;
+    transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease;
+    padding: 2px; background: var(--surface-soft);
+  }
+  .c25-cell:hover { transform: translateY(-1px); border-color: var(--ink); z-index: 2; }
+  .c25-cell.is-sel { border-color: var(--accent-dark); box-shadow: inset 0 0 0 1.5px var(--accent-dark); }
+  .c25-cell.is-pinned { border-color: var(--blue); border-style: solid; box-shadow: inset 0 0 0 1px var(--blue); }
+  .c25-cell.is-needle-hit { border-color: var(--accent-dark); box-shadow: 0 0 0 2px #0f6b61, inset 0 0 0 1.5px #ffffff; }
+  .c25-cell.is-needle-miss { border-color: var(--warm); border-style: dashed; box-shadow: 0 0 0 2px rgba(166,70,36,0.35); }
+  .c25-cell.is-focus { outline: 2px solid var(--ink); outline-offset: 1px; z-index: 3; }
+  .c25-badge {
+    position: absolute; top: 1px; right: 2px; font: 700 0.58rem/1 var(--sans);
+    padding: 1px 2px; border-radius: 2px;
+  }
+  .c25-badge.sink { background: var(--blue-bg); color: var(--blue); }
+  .c25-badge.loc { background: var(--blue-bg); color: var(--blue); }
+  .c25-badge.hit { background: #0f6b61; color: #fff; }
+  .c25-badge.miss { background: var(--warm); color: #fff; }
+  .c25-score { font-size: 0.58rem; opacity: 0.85; font-weight: 500; }
+  .c25-legend { display: flex; flex-wrap: wrap; gap: 0.55rem 0.9rem; margin-top: 0.65rem; font-size: 0.74rem; color: var(--muted); }
+  .c25-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; border: 1.5px solid var(--line-strong); }
+  .c25-panel { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 7px; padding: 0.75rem 0.85rem; }
+  .c25-panel-title { font: 700 0.82rem/1.3 var(--sans); color: var(--ink); margin: 0 0 0.55rem; }
+  .c25-inspect { margin-top: 0.75rem; padding-top: 0.65rem; border-top: 1px dashed var(--line-strong); font-size: 0.78rem; color: var(--ink-soft); line-height: 1.55; }
+  .c25-inspect code { font-family: var(--mono); font-size: 0.74rem; background: var(--surface); padding: 1px 4px; border-radius: 3px; border: 1px solid var(--line); }
+  #c25-demo1 .bar-row { grid-template-columns: 5.8rem minmax(0, 1fr) 3.8rem; font-size: 0.74rem; }
+  #c25-demo1 .bar-row .bar-track { height: 9px; background: #e3e8e4; border-radius: 99px; overflow: hidden; display: block; }
+  #c25-demo1 .bar-row .bar-track i { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width .18s ease; }
+  #c25-demo1 .bar-row.is-warm-bar .bar-track i { background: var(--warm); }
+  #c25-demo1 .bar-row.is-muted-bar .bar-track i { background: #8c9b9d; }
+</style>
+</head>
+<body data-chapter="25">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 05 篇 · 第 25 章</div>
+    <h1>Sparse Attention 的候选检索与计算</h1>
+    <p class="lead-q"><strong>核心问题：</strong>保留历史信息时，如何只对与当前 Query 相关的一部分位置计算 Attention？</p>
+    <p class="ch-intro">Linear Attention 将历史信息压缩到固定大小的状态中。Sparse Attention 则保留历史位置的表示，按查询选择参与计算的候选。以 DeepSeek、MiniMax 和 Qwen 的方案为例，轻量索引器先选出 Top-k 候选，主 Attention 再对这些位置计算权重。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 12 章、第 22–24 章</b></span>
+      <span>代表模型：<b>DeepSeek-V3.2、MiniMax-M3、Qwen3.8-Flash-Next</b></span>
+      <span><a href="#c25-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">25.1</span>两阶段稀疏的共同范式</h2>
+  <p>假设在一份很长的代码仓库记录中查找“auth.py 第 412 行的超时参数是多少”。回答这个问题可能只需要访问不到 1% 的内容。如果保留全部 Key 和 Value，能否先确定哪些位置与查询相关，再缩小注意力计算的范围？</p>
+  <p>给定长度为 <var>L</var> 的序列与第 <var>t</var> 个 Query 位置的隐藏状态 <var>h<sub>t</sub></var> ∈ ℝ<sup><var>d</var></sup>，两阶段稀疏注意力可以写成以下形式：</p>
+  <div class="eq">
+    <var>I<sub>t,s</sub></var> = Indexer(<var>h<sub>t</sub></var>, <var>h<sub>s</sub></var>) &nbsp;(1 ≤ <var>s</var> ≤ <var>t</var>), &emsp;&emsp;
+    <var>𝒮<sub>t</sub></var> = Top-<var>k</var>(<var>I<sub>t,:</sub></var>) ∪ <var>𝒮</var><sub>pin</sub>(<var>t</var>), &emsp;&emsp;
+    <var>u<sub>t</sub></var> = Attn(<var>q<sub>t</sub></var>, <var>K</var>[<var>𝒮<sub>t</sub></var>], <var>V</var>[<var>𝒮<sub>t</sub></var>])
+    <span class="eq-note">第一阶段由轻量 Indexer 打分并选出 Top-k 候选；𝒮<sub>pin</sub>(t) 为强制保留的局部窗口（及可选的 Attention Sink）；第二阶段仅对 𝒮<sub>t</sub> 加载 KV 做精确 Softmax Attention。</span>
+  </div>
+  <p>将两个阶段的计算量分别列出，可以看出稀疏化节省了哪些运算。</p>
+  <div class="eq">
+    FLOPs<sub>sparse</sub> = <span class="hl-w"><var>c</var><sub>idx</sub> · <var>L</var><sup>2</sup></span> + <span class="hl-a"><var>c</var><sub>main</sub> · <var>L</var> · |<var>𝒮<sub>t</sub></var>|</span>
+    &emsp; vs. &emsp;
+    FLOPs<sub>dense</sub> = <var>c</var><sub>main</sub> · <var>L</var><sup>2</sup>
+    <span class="eq-note">其中 c<sub>idx</sub> 与 c<sub>main</sub> 分别是 Indexer 与主 Attention 的单对 Token 计算常数；注意标准情况下第一项仍是 O(L<sup>2</sup>)。</span>
+  </div>
+  <p>这套设计有两个限制。第一，逐位置打分的索引器仍可能需要 O(L²) 次计算，因此单位打分成本 c<sub>idx</sub> 应明显低于主分支的 c<sub>main</sub>。减少头数、采用 FP8 或 FP4、用 ReLU 简化评分和压缩候选序列都能降低开销。第二，Top-k 的索引选择是离散的，语言建模损失不能直接通过索引求导。一些方案使用<strong>KL 散度蒸馏</strong>，以主 Attention 的权重分布监督索引器。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">状态压缩与候选检索分别会丢失什么？</div>
+    若问题要求返回一份文档第 318 页脚注里的某个常数，固定状态可能没有保留这个细节。采用稀疏注意力时，原始位置仍可供检索，但索引器必须把对应的文本块选入候选集。此外，模型通常还保留局部窗口，有些实现也会保留初始位置（Attention Sink）。
+  </div>
+
+  <p>候选预算 k 越大，通常越容易包含关键证据，主 Attention 的计算量也越大。如果证据没有入选，第二阶段就无法直接利用它。下面的演示可以比较不同索引器质量和候选预算下的召回结果。</p>
+
+  <section class="widget" id="c25-demo1">
+    <div class="widget-kicker">交互演示 · 25.1</div>
+    <h3>索引排序与候选集内的 Attention 权重</h3>
+    <p class="widget-desc">将上下文分为 64 个块（<code>B0</code>–<code>B63</code>，每块 128 个 Token，共 8,192 个 Token），其中 2 个块包含关键证据（★）。系统固定保留作为 Attention Sink 的 <code>B0</code> 和用作局部窗口的 <code>B60–B63</code>。调整 <strong>Top-k 动态预算</strong>或切换 Indexer 质量，观察召回率与精确 Attention 权重的变化。点击任意块可查看详情。</p>
+    <div class="widget-controls">
+      <label>动态 Top-k 预算：<output id="c25-k-val">8</output> 块
+        <input id="c25-k" type="range" min="4" max="32" step="1" value="8">
+      </label>
+      <button type="button" class="btn-w is-active" id="c25-mode-good">高质量 Indexer（KL 对齐后）</button>
+      <button type="button" class="btn-w" id="c25-mode-weak">弱 Indexer（未对齐）</button>
+      <button type="button" class="btn-w" id="c25-shuffle">随机换针位置</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c25-layout">
+        <div>
+          <div class="c25-grid" id="c25-grid"></div>
+          <div class="c25-legend">
+            <span><i class="c25-swatch" style="background:#0f6b61;border-color:#0a4f47"></i>高粗筛分 / 已选中</span>
+            <span><i class="c25-swatch" style="background:#edf3f9;border-color:#235789"></i>固定保留（S=Sink, L=局部）</span>
+            <span><i class="c25-swatch" style="background:#eaf2ee;border-color:#0a4f47;box-shadow:0 0 0 1px #0f6b61"></i>证据命中（✓）</span>
+            <span><i class="c25-swatch" style="background:#f8ede6;border-color:#a64624;border-style:dashed"></i>证据漏检（✗）</span>
+          </div>
+        </div>
+        <div class="c25-panel">
+          <div class="c25-panel-title">第二阶段：已加载块的精确 Softmax 权重分布</div>
+          <div class="bar-row" id="c25-bar-a"><span>证据 A (<em id="c25-na-lbl">B11</em>)</span><span class="bar-track"><i id="c25-wa-bar" style="width:0%"></i></span><output id="c25-wa-val">0%</output></div>
+          <div class="bar-row" id="c25-bar-b"><span>证据 B (<em id="c25-nb-lbl">B42</em>)</span><span class="bar-track"><i id="c25-wb-bar" style="width:0%"></i></span><output id="c25-wb-val">0%</output></div>
+          <div class="bar-row is-muted-bar"><span>Sink (B0)</span><span class="bar-track"><i id="c25-ws-bar" style="width:0%"></i></span><output id="c25-ws-val">0%</output></div>
+          <div class="bar-row is-muted-bar"><span>局部窗口 (4块)</span><span class="bar-track"><i id="c25-wl-bar" style="width:0%"></i></span><output id="c25-wl-val">0%</output></div>
+          <div class="bar-row is-muted-bar"><span>其余选中块</span><span class="bar-track"><i id="c25-wo-bar" style="width:0%"></i></span><output id="c25-wo-val">0%</output></div>
+          <div class="c25-inspect" id="c25-inspect">点击左侧任意块，查看其粗筛得分、真实主 Attention Logit 与是否被加载。</div>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card" id="c25-st-recall"><small>关键证据召回率</small><strong id="c25-recall">2 / 2 (100%)</strong></div>
+      <div class="stat-card"><small>主 Attention 计算节省</small><strong id="c25-saved">79.7%</strong></div>
+      <div class="stat-card"><small>实际加载 KV（含固定 5 块）</small><strong id="c25-loaded">13 块 · 1,664 tok</strong></div>
+      <div class="stat-card" id="c25-st-mass"><small>证据获得的精确权重合计</small><strong id="c25-mass">0.0%</strong></div>
+    </div>
+    <p class="widget-note" id="c25-note"></p>
+  </section>
+
+  <h2 id="s2"><span class="sec-tag">25.2</span>NSA、MoBA 与硬件友好的块级选择</h2>
+  <p>只保留 5% 的位置，可以减少主 Attention 中的矩阵运算。为什么按单个 Token 随机读取时，实际耗时仍可能高于稠密 FlashAttention？</p>
+  <p>首先，HBM 以连续的内存事务读写。若依次访问第 17、1042、8931 个 Token，一次读取的数据可能只有少量得到利用。其次，Tensor Core 更适合规则的矩阵块，不连续索引带来额外的 Gather 和 Padding 开销。最后，GQA 依赖同组 Query 头复用 KV。若 16 个头选择的 Token 完全不重叠，相同候选数下的读取量最多可能增至共享索引时的 16 倍。</p>
+  <p>NSA 和 MoBA 都将连续的 Token 块作为选择单位，便于匹配 GPU 的分块计算。</p>
+  <ul>
+    <li><strong>Native Sparse Attention（NSA，2025）</strong>包含三条并行分支。压缩分支提取连续块的概要，选择分支访问得分较高的原始块，滑动窗口分支处理邻近上下文。可学习门控组合三路输出。同一 GQA 组内的 Query 头共享选中的块索引，从而复用已读入 SRAM 的 KV。</li>
+    <li><strong>MoBA（Mixture of Block Attention，2025）</strong>对每个历史块的 Key 做均值池化，得到块表示，再计算 Query 与各块的内积，选择 Top-k 并保留当前块。这个路由方式几乎不增加投影参数，也便于在全量与块稀疏 Attention 之间切换。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">如何从理论稀疏度估算端到端加速？</div>
+    把主 Attention 的参与位置从 128K 减至 2,048，保留比例为 1.56%。端到端性能还取决于未变的 FFN、MoE 和投影计算，以及索引打分、Top-k 排序、反向索引表和非连续读取的开销。在 4K–16K 的短序列上，优化过的稠密内核可能更快。序列增至 32K–64K 或更长时，稀疏计算的优势才可能更加明显。
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">25.3</span>DeepSeek-V3.2 的 DSA (DeepSeek Sparse Attention)</h2>
+  <p>DeepSeek-V3.2-Exp（2025 年 9 月）在 V3.1-Terminus 的基础上引入 DeepSeek Sparse Attention（DSA）。这一设计后来用于正式版 DeepSeek-V3.2。它以单个 Token 为单位选择历史位置，主要得益于底层 MLA 的缓存复用方式。</p>
+  <p>回顾第 10 章的<strong>Multi-Head Latent Attention（MLA）</strong>。在 MQA 模式下，全部 Query 头可以复用同一份压缩潜向量 c<sub>s</sub>。以 128 个头为例，一次读取可以服务 128 组点积，从而提高算术强度。在短序列 Prefill 中，团队则采用 Masked MHA 模式提高吞吐量。</p>
+  <p>DSA 由 <strong>Lightning Indexer</strong> 和<strong>细粒度 Top-k 选择器</strong>组成。对当前位置 <var>t</var> 与历史位置 <var>s</var>，索引得分按下式计算。</p>
+  <div class="eq">
+    <var>I<sub>t,s</sub></var> = ∑<sub><var>j</var>=1</sub><sup><var>H<sup>I</sup></var></sup>
+    <var>w<sub>t,j</sub><sup>I</sup></var> · ReLU(<var>q<sub>t,j</sub><sup>I</sup></var> · <var>k<sub>s</sub><sup>I</sup></var>),
+    &emsp;&emsp;
+    <var>u<sub>t</sub></var> = Attn(<var>h<sub>t</sub></var>, { <var>c<sub>s</sub></var> | <var>I<sub>t,s</sub></var> ∈ Top-<var>k</var>(<var>I<sub>t,:</sub></var>) })
+    <span class="eq-note">H<sup>I</sup> 为索引器 Query 头数，q<sub>t,j</sub><sup>I</sup> ∈ ℝ<sup>d<sup>I</sup></sup> 与标量权重 w<sub>t,j</sub><sup>I</sup> ∈ ℝ 来自 h<sub>t</sub>；k<sub>s</sub><sup>I</sup> ∈ ℝ<sup>d<sup>I</sup></sup> 在所有索引头间共享（MQA 形式）。</span>
+  </div>
+  <p>Lightning Indexer 用 ReLU 简化评分，省去长序列上的指数运算与全局归一化，并采用 FP8 计算。为将 128K 的 DeepSeek-V3.1-Terminus 迁移到 DSA，团队将继续预训练（CPT）分为两个阶段。</p>
+  <ol>
+    <li><strong>Dense Warm-up（稠密热身）</strong>：保持主分支为全注意力，<strong>冻结主干全部参数</strong>，只训练新增的 Lightning Indexer。将主 Attention 所有头的注意力分数相加并沿序列做 L1 归一化，得到目标分布 <var>p<sub>t,:</sub></var> ∈ ℝ<sup><var>t</var></sup>，以 KL 散度最小化为目标：<var>ℒ<sup>I</sup></var> = ∑<sub><var>t</var></sub> D<sub>KL</sub>(<var>p<sub>t,:</sub></var> ‖ Softmax(<var>I<sub>t,:</sub></var>))。学习率 10<sup>−3</sup>，仅训 <strong>1,000 步</strong>（每步 16 条 128K 序列，总计约 <strong>2.1B Token</strong>）。</li>
+    <li><strong>Sparse Training（稀疏训练）</strong>：开启细粒度 Top-k 选择（每个 Query 选 <strong><var>k</var> = 2,048</strong> 条 KV），解冻全模型参数协同适应稀疏模式。此时 <var>ℒ<sup>I</sup></var> 只在已选中的集合 <var>𝒮<sub>t</sub></var> 上计算，且<strong>显式切断（detach）索引器输入与主干计算图的梯度连接</strong>。索引器根据 <var>ℒ<sup>I</sup></var> 更新，主模型根据语言建模损失更新。学习率 7.3 × 10<sup>−6</sup>，共训 <strong>15,000 步</strong>（每步 480 条 128K 序列，总计约 <strong>943.7B Token</strong>）。</li>
+  </ol>
+  <p>主注意力的计算复杂度由 O(L²) 降至 O(Lk)。Lightning Indexer 仍为 O(L²)，但较少的头数与 FP8 实现降低了每个位置的评分成本。报告中，V3.2-Exp 在常规评测和 Chatbot Arena 上与 V3.1-Terminus 接近，在 AA-LCR 推理模式下高出 4 分，在 Fiction.liveBench 的多项指标上也有改善。团队还报告了 H800 集群上 128K 输入的推理成本下降。</p>
+
+  <h2 id="s4"><span class="sec-tag">25.4</span>MiniMax-M3 的 MSA 与 Qwen3.8 的 QSA</h2>
+  <p>MiniMax-M3 和 Qwen3.8-Flash-Next 分别在 GQA 与 GDN 混合架构中使用轻量索引和 KL 对齐。下面比较两者如何选择候选、隔离梯度和处理 Attention Sink。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 315" width="860" height="315" role="img" aria-label="DSA、MSA 与 QSA 三种两阶段稀疏注意力对比">
+      <rect x="0" y="0" width="860" height="315" rx="8" fill="#ffffff"/>
+      <text x="430" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#162425">三种前沿两阶段 Sparse Attention 的索引与选择粒度对比</text>
+
+      <!-- Col 1: DSA -->
+      <rect x="18" y="44" width="262" height="252" rx="8" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="149" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6b61">1. DSA（DeepSeek-V3.2）</text>
+      <text x="149" y="85" text-anchor="middle" font-size="11" fill="#526365">MLA (MQA 模式) · Token 级选择</text>
+      <rect x="34" y="98" width="230" height="44" rx="6" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="149" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">Lightning Indexer（FP8 · ReLU）</text>
+      <text x="149" y="132" text-anchor="middle" font-size="10" fill="#526365">对全部 L 个 Token 逐一打分 · O(L²)</text>
+      <line x1="149" y1="142" x2="149" y2="159" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="144,157 154,157 149,164" fill="#0f6b61"/>
+      <!-- scattered tokens -->
+      <rect x="34" y="166" width="230" height="48" rx="6" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="149" y="182" text-anchor="middle" font-size="10" fill="#526365">所有 Query 头共享同一组 Top-k 潜向量</text>
+      <g transform="translate(46,190)">
+        <rect x="0" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+        <rect x="17" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="34" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+        <rect x="51" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="68" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="85" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+        <rect x="102" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="119" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="136" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+        <rect x="153" y="0" width="14" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="170" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+        <rect x="187" y="0" width="14" height="14" rx="2" fill="#0f6b61"/>
+      </g>
+      <rect x="34" y="226" width="230" height="54" rx="6" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="149" y="244" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">预算：k = 2,048 Token</text>
+      <text x="149" y="260" text-anchor="middle" font-size="10" fill="#526365">全部头复用单条潜向量 c_s</text>
+      <text x="149" y="273" text-anchor="middle" font-size="10" fill="#526365">→ 兼顾细粒度与算术强度</text>
+
+      <!-- Col 2: MSA / NSA / MoBA -->
+      <rect x="299" y="44" width="262" height="252" rx="8" fill="#f8ede6" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="430" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#a64624">2. MSA（MiniMax-M3）</text>
+      <text x="430" y="85" text-anchor="middle" font-size="11" fill="#526365">GQA 分组 · 硬件 Block 级选择</text>
+      <rect x="315" y="98" width="230" height="44" rx="6" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="430" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">Token 打分 → Block MaxPool</text>
+      <text x="430" y="132" text-anchor="middle" font-size="10" fill="#526365">每 GQA 组 1 个 Q_idx，共享 1 个 K_idx</text>
+      <line x1="430" y1="142" x2="430" y2="159" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="425,157 435,157 430,164" fill="#a64624"/>
+      <rect x="315" y="166" width="230" height="48" rx="6" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="430" y="182" text-anchor="middle" font-size="10" fill="#526365">不同 GQA 组独立挑选 Top-k 连续块</text>
+      <g transform="translate(327,188)">
+        <text x="0" y="8" font-size="8.5" fill="#526365">G1</text>
+        <rect x="18" y="0" width="42" height="9" rx="2" fill="#a64624"/>
+        <rect x="64" y="0" width="42" height="9" rx="2" fill="#dde1dc"/>
+        <rect x="110" y="0" width="42" height="9" rx="2" fill="#dde1dc"/>
+        <rect x="156" y="0" width="42" height="9" rx="2" fill="#a64624"/>
+        <text x="0" y="21" font-size="8.5" fill="#526365">G2</text>
+        <rect x="18" y="13" width="42" height="9" rx="2" fill="#dde1dc"/>
+        <rect x="64" y="13" width="42" height="9" rx="2" fill="#a64624"/>
+        <rect x="110" y="13" width="42" height="9" rx="2" fill="#dde1dc"/>
+        <rect x="156" y="13" width="42" height="9" rx="2" fill="#a64624"/>
+      </g>
+      <rect x="315" y="226" width="230" height="54" rx="6" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="430" y="244" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">预算：B_k=128，k=16（2,048 tok）</text>
+      <text x="430" y="260" text-anchor="middle" font-size="10" fill="#526365">仅强制保留当前局部块</text>
+      <text x="430" y="273" text-anchor="middle" font-size="10" fill="#526365">sg(X) 切断 KL 梯度，防污染主干</text>
+
+      <!-- Col 3: QSA -->
+      <rect x="580" y="44" width="262" height="252" rx="8" fill="#edf3f9" stroke="#bfd3e6" stroke-width="1.2"/>
+      <text x="711" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#235789">3. QSA（Qwen3.8-Flash-Next）</text>
+      <text x="711" y="85" text-anchor="middle" font-size="11" fill="#526365">3:1 GDN 混合 · 压缩微块索引</text>
+      <rect x="596" y="98" width="230" height="44" rx="6" fill="#ffffff" stroke="#bfd3e6"/>
+      <text x="711" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">AvgPool(r=4) → Partial RoPE</text>
+      <text x="711" y="132" text-anchor="middle" font-size="10" fill="#526365">4 头 MQA Indexer · 复杂度 O(L²/r)</text>
+      <line x1="711" y1="142" x2="711" y2="159" stroke="#235789" stroke-width="1.8"/>
+      <polygon points="706,157 716,157 711,164" fill="#235789"/>
+      <rect x="596" y="166" width="230" height="48" rx="6" fill="#ffffff" stroke="#bfd3e6"/>
+      <text x="711" y="182" text-anchor="middle" font-size="10" fill="#526365">选 Top-512 微块 → 展开回原始 Token</text>
+      <g transform="translate(608,189)">
+        <rect x="0" y="0" width="24" height="14" rx="2" fill="#235789"/>
+        <text x="12" y="10" text-anchor="middle" font-size="7.5" fill="#fff">4 tok</text>
+        <rect x="28" y="0" width="24" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="56" y="0" width="24" height="14" rx="2" fill="#235789"/>
+        <text x="68" y="10" text-anchor="middle" font-size="7.5" fill="#fff">4 tok</text>
+        <rect x="84" y="0" width="24" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="112" y="0" width="24" height="14" rx="2" fill="#dde1dc"/>
+        <rect x="140" y="0" width="24" height="14" rx="2" fill="#235789"/>
+        <text x="152" y="10" text-anchor="middle" font-size="7.5" fill="#fff">4 tok</text>
+        <rect x="168" y="0" width="32" height="14" rx="2" fill="#0f6b61"/>
+        <text x="184" y="10" text-anchor="middle" font-size="7.5" fill="#fff">尾块</text>
+      </g>
+      <rect x="596" y="226" width="230" height="54" rx="6" fill="#ffffff" stroke="#bfd3e6"/>
+      <text x="711" y="244" text-anchor="middle" font-size="11" font-weight="600" fill="#162425">预算：K = 2,048（512×4 + 尾块）</text>
+      <text x="711" y="260" text-anchor="middle" font-size="10" fill="#526365">CPT 替换全部 1/4 全注意力层</text>
+      <text x="711" y="273" text-anchor="middle" font-size="10" fill="#526365">1M 内核提速：7.6× Prefill / 4.9× Decode</text>
+    </svg>
+    <figcaption>DSA、MSA 与 QSA 在底层注意力、索引压缩与选择粒度上的核心差异。查看 DeepSeek-V3.2 原图：<a class="fig-src" href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/source/figures/v32_arch.pdf" target="_blank" rel="noopener">v32_arch.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/source/figures/cost_prefilling.pdf" target="_blank" rel="noopener">cost_prefilling.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/source/figures/cost_decoding.pdf" target="_blank" rel="noopener">cost_decoding.pdf ↗</a>；Qwen3.8 原图：<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/qsa_arch.pdf" target="_blank" rel="noopener">qsa_arch.pdf ↗</a></figcaption>
+  </figure>
+
+  <h3 id="s4-msa">MiniMax-M3 的 MSA：GQA 分组块稀疏与梯度隔离</h3>
+  <p>MiniMax-M3 的 <strong>MiniMax Sparse Attention (MSA, 2026-06)</strong> 面向标准 GQA 主干。在其技术报告的 41 层 MoE 主干（约 109B 总参数、6B 激活，<var>H<sub>q</sub></var>=64、<var>H<sub>kv</sub></var>=4、每组 <var>G</var>=16、<var>d<sub>h</sub></var>=128）中，MSA 仅额外增加两个投影矩阵：为每个 GQA 组生成一个索引 Query 头 <var>Q</var><sup>idx</sup> ∈ ℝ<sup><var>N</var>×<var>H<sub>kv</sub></var>×<var>d</var><sub>idx</sub></sup>，以及一个跨组共享的索引 Key 头 <var>K</var><sup>idx</sup> ∈ ℝ<sup><var>N</var>×1×<var>d</var><sub>idx</sub></sup>。先算 Token 级点积，再对每个大小为 <var>B<sub>k</sub></var>=128 的连续块做<strong>最大池化（Block Max Pooling）</strong>，最后<strong>每个 GQA 组独立</strong>选出 <var>k</var>=16 个块（总预算 <var>kB<sub>k</sub></var>=2,048 Token，并强制包含当前所在的局部块）。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/source/figures/msa_arch.png" alt="MiniMax Sparse Attention (MSA) 架构与按 GQA 分组独立的块稀疏掩码示意图" loading="lazy">
+    <figcaption>MiniMax-M3 MSA 架构原图。左：轻量 Index Branch 经 Norm &amp; RoPE、点积打分与 Block Max Pooling 输出 Top-K 索引，驱动右侧 Main Branch 仅对选中 KV 块做精确 Attention。右：不同 GQA Query Group（如 Group 1 与 Group 2）独立选择各自关注的历史块，同组内所有 Query 头共享该块掩码。</figcaption>
+  </figure>
+
+  <p>MiniMax-M3 的消融实验主要考察了三个问题。</p>
+  <ul>
+    <li><strong>KL 梯度传到哪里？</strong>若索引投影直接使用 X，KL 损失的梯度会沿残差流传回主干。系数较大时可能引起训练不稳定，也可能使主注意力分布向索引器偏移。MSA 对教师分布和索引输入都使用 stop-gradient，即 Q<sub>idx</sub> = sg(X)W<sub>q</sub><sup>idx</sup>、K<sub>idx</sub> = sg(X)W<sub>k</sub><sup>idx</sup>。</li>
+    <li><strong>索引器使用什么监督？</strong>早期实验给索引分支增加 Value 头，对比仅用 LM Loss、仅用 KL Loss 和联合训练。无预热时，仅用 LM Loss 的长文检索成绩降低约 9 分。全规模实验先做 40B Token 的索引预热，随后只用 KL 监督即可去掉额外 Value 头。在 3T Token 的匹配预算下，从零训练（MSA-PT）和从 2.6T 稠密模型继续训练（MSA-CPT）的表现均接近全量注意力。MSA-CPT 的 RULER-128K 得分为 72.12，基线为 72.00。</li>
+    <li><strong>哪些块需要固定保留？</strong>移除首块和大局部窗口的强制保留规则后，训练好的索引器仍经常选中第 0 块和邻近块。MSA 最终只要求保留当前块。增加可学习 Sink 在下游 Agent 困惑度上未带来稳定收益，部分头仍为首个 Token 分配较高权重。</li>
+  </ul>
+
+  <figure class="paper-fig">
+    <img src="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/source/figures/idx_grad_1.png" alt="MSA 试点消融：三种索引器梯度来源相对 GQA 全注意力基线的评测分数差值" loading="lazy">
+    <figcaption>MSA 附录试点实验原图（相对 GQA 全注意力基线的能力差值）。在无热身条件下，仅靠 LM Loss（浅蓝）虽保住短文，但在 Long-Context Retrieval 上大幅下滑约 8.8 分；仅靠 KL Loss（青色）保住检索但短文知识受损；LM+KL 折中最佳。后续全规模实验表明，引入 Indexer Warmup 后即可去掉额外的索引 Value 头，仅保留 KL 监督。</figcaption>
+  </figure>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+<pre><span class="c"># 两阶段块稀疏 Attention（MSA 风格）核心前向与梯度隔离示意</span>
+<span class="c"># x: [N, d_model], B_k=128, k=16, H_q=64, H_kv=4 (每组 G=16)</span>
+q, k_m, v_m = proj_qkv(x)                             <span class="c"># [N, H_q, d_h], [N, H_kv, d_h]</span>
+x_det = x.detach()                                    <span class="c"># 阻止索引分支的 KL 梯度传回主干</span>
+q_idx = rope(norm(x_det @ W_qi))                      <span class="c"># [N, H_kv, d_idx]</span>
+k_idx = rope(norm(x_det @ W_ki))                      <span class="c"># [N, 1, d_idx]（跨组共享）</span>
+
+scores = (q_idx @ k_idx.transpose(-1, -2)) / (d_idx ** 0.5)
+blk_scores = causal_block_maxpool(scores, B_k)        <span class="c"># [N, H_kv, ceil(N / B_k)]</span>
+top_blks = topk_with_local_block(blk_scores, k=16)    <span class="c"># 强制保留 i // B_k 所在块</span>
+
+out, p_main = sparse_gqa_attn(q, k_m, v_m, top_blks)  <span class="c"># p_main 沿组内 G 个头求概率均值</span>
+kl_loss = kl_div(p_main.detach(), softmax(scores_on(top_blks)))
+<span class="c"># total_loss = lm_loss(out) + lam * kl_loss</span></pre>
+  </div>
+
+  <h3 id="s4-qsa">Qwen3.8-Flash-Next 的 QSA：在索引器内部做微块压缩</h3>
+  <p>MSA 和 DSA 的索引器逐 Token 扫描历史。序列达到 1M 时，这部分 O(L²) 计算可能成为主要开销。Qwen3.8-Flash-Next 使用 125B 总参数、6B 激活参数和 51B 主机端 N-gram 嵌入表。两个全局注意力层之间隔了 3 层 GDN，直接跨层复用索引的效果有限。因此，团队在 256K 继续预训练阶段将全局层和 MTP 模块中的注意力改为 Qwen Sparse Attention（QSA），先压缩索引器使用的 Key。</p>
+  <p>QSA 的索引器把历史 Key 切成互不重叠、长度为 <strong><var>r</var> = 4</strong> 的微块，先做均值池化与 RMSNorm，<strong>再施加 Partial Rotary Position Embedding (RoPE)</strong>（仅旋转 128 维中的 64 维，位置统一取微块起点 <var>p<sub>b</sub></var> = <var>b</var>·<var>r</var>）：</p>
+  <div class="eq">
+    <var>k̂<sub>b</sub></var> = RMSNorm(AvgPool(<var>k</var><sub><var>p<sub>b</sub></var>:<var>p<sub>b</sub></var>+<var>r</var>−1</sub>)),
+    &emsp;&emsp;
+    <var>I<sub>i,b</sub></var> = ∑<sub><var>h</var>=1</sub><sup>4</sup> ReLU(⟨PRoPE(<var>q̂<sub>i</sub><sup>h</sup></var>, <var>i</var>), PRoPE(<var>k̂<sub>b</sub></var>, <var>p<sub>b</sub></var>)⟩)
+    <span class="eq-note">先压缩再做 RoPE，避免把旋转相位不同的 Token 直接平均导致方向抵消；采用 4 个索引 Query 头 + 1 个共享 Key 头，仅对完整可见微块（p<sub>b</sub> + r − 1 ≤ i）打分，复杂度降至 O(L<sup>2</sup> / r)。</span>
+  </div>
+  <p>给定 Token 预算 <strong><var>K</var> = 2,048</strong>，QSA 选出得分最高的 <var>K<sub>B</sub></var> = <strong>512</strong> 个完整微块，随后<strong>重新展开回原始的 2,048 条未压缩 KV Token</strong>，再拼上末尾尚未凑满 4 个的当前尾块，交给主 Attention 做精确计算。CPT 同样分两步：第一阶段稠密蒸馏 1,000 步（每步 8 条 256K，约 2B Token，学习率 10<sup>−3</sup>，注意对老师分布用 <strong>MaxPool</strong> 而非 AvgPool，以免关键 Token 的尖峰信号被稀释）；第二阶段稀疏训练 8,000 步（每步 96 条 256K，约 200B Token，学习率 2.5×10<sup>−5</sup>），LM 损失与全注意力基线之差仅在 <strong>10<sup>−4</sup> 量级</strong>。</p>
+  <p>在报告的 8 项通用评测上，QSA 的平均分为 76.8，完整注意力基线为 75.9。RULER（&gt;512K）的得分从 90.08 提高到 93.00，MRCR（1M）从 20.71 提高到 26.44。在 1M 上下文下，论文报告的<strong>注意力算子</strong>Prefill 和 Decode 加速比分别为 7.6 倍与 4.9 倍。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">128K 序列下的 FLOPs 估算</div>
+    以 MSA 的复杂度公式为例：因果稠密 GQA 的主注意力 FLOPs 为 <code>2 · H_q · d_h · N²</code>，而 MSA 为 <code>H_kv · d_idx · N² + 4 · H_q · d_h · N · k · B_k</code>。代入 MSA 实验配置 <code>H_q = 64, H_kv = 4, d_h = 128, B_k = 128, k = 16</code>（预算 <code>k·B_k = 2,048</code>），在 <code>N = 131,072</code>（128K）时：
+    <br>• 稠密 GQA：<code>2 × 64 × 128 × (131,072)² ≈ 2.81 × 10¹⁴</code> FLOPs（单层每序列）。
+    <br>• MSA 主分支：只挑 <code>16 / 1,024 = 1.56%</code> 的块，因果有效 FLOPs <code>≈ 4 × 64 × 128 × 131,072 × 2,048 ≈ 8.80 × 10¹²</code> FLOPs（约降为 <strong>1 / 32</strong>；注意稠密有因果下三角 0.5 因子，而稀疏固定满预算 2,048，故 <code>(4 × 2048) / (2 × 131072) = 1/32</code>）。
+    <br>• MSA 索引分支：若设示意维度 <code>d_idx = 128</code>，则 <code>4 × 128 × (131,072)² ≈ 8.80 × 10¹²</code> FLOPs，与主分支的估算值接近。若增至 <code>N = 1M</code>，索引分支将达主分支的 8 倍，因此 QSA 引入了索引压缩因子 <code>r = 4</code>。下一章的 CSA 进一步压缩序列本身。
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>方案（年份）</th>
+          <th>底层架构</th>
+          <th>选择粒度</th>
+          <th>索引器与复杂度</th>
+          <th>典型预算 / Query</th>
+          <th>核心工程亮点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>NSA</strong> (2025)</td>
+          <td>GQA</td>
+          <td>硬件连续块（组内共享）</td>
+          <td>三分支门控融合</td>
+          <td>压缩+选择+滑窗</td>
+          <td>与 FlashAttention 分块内核原生对齐</td>
+        </tr>
+        <tr>
+          <td><strong>MoBA</strong> (2025)</td>
+          <td>MHA / GQA</td>
+          <td>固定连续块</td>
+          <td>均值池化路由，无额外参数</td>
+          <td>Top-k 块 + 当前块</td>
+          <td>MoE 式路由，可在全/稀疏间无缝切换</td>
+        </tr>
+        <tr>
+          <td><strong>DSA</strong> (2025)</td>
+          <td>MLA (MQA)</td>
+          <td>Token 级（全头共享）</td>
+          <td>ReLU · FP8 · <var>O</var>(<var>L</var><sup>2</sup>)</td>
+          <td class="num">2,048 tok</td>
+          <td>利用 MLA 的跨头共享减少重复读取</td>
+        </tr>
+        <tr>
+          <td><strong>MSA</strong> (2026)</td>
+          <td>GQA</td>
+          <td>块级（<var>B<sub>k</sub></var>=128，按组独立）</td>
+          <td>点积 + MaxPool · <var>O</var>(<var>L</var><sup>2</sup>)</td>
+          <td class="num">16 × 128 = 2,048</td>
+          <td>验证 KL 梯度 detach、仅强制保留当前局部块</td>
+        </tr>
+        <tr>
+          <td><strong>QSA</strong> (2026)</td>
+          <td>3:1 GDN 混合</td>
+          <td>微块索引（<var>r</var>=4）→ 展开 Token</td>
+          <td>AvgPool+PRoPE · 4 头 · <var>O</var>(<var>L</var><sup>2</sup>/<var>r</var>)</td>
+          <td class="num">512 × 4 + 尾块</td>
+          <td>CPT 替换 1/4 全注意力层，先池化后 RoPE</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>稀疏检索减少了每次查询的候选数，但保存全部历史 KV 的显存需求仍随序列长度增长。下一章以 DeepSeek-V4 和 V4.1-Flash 为例，分析序列压缩、跨层复用与量化如何共同降低这部分开销。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Sparse Attention</strong>先由轻量索引器选出 Top-k 候选，再在候选集内计算 Softmax Attention。候选召回率影响后续计算能否利用关键证据。</li>
+      <li>由于 HBM 连续访存与 Tensor Core 分块约束，GQA 架构通常采用<strong>组内共享的块级选择</strong>（NSA、MoBA、MSA）；DSA 之所以能实现 <strong>Token 级</strong>细粒度选择，依赖的是 MLA 的 MQA 模式让全部 Query 头共享同一条潜向量。</li>
+      <li><strong>索引器训练</strong>通常先用稠密注意力分布做 KL 预热，再适应稀疏选择。MSA 使用 stop-gradient，避免索引损失直接更新主干。</li>
+      <li>当上下文逼近 1M 时，索引器自身的 <var>O</var>(<var>L</var><sup>2</sup>) 开销会反超主注意力；QSA 通过在层内对 Key 做 <var>r</var>=4 微块平均池化（先池化再施加 Partial RoPE），把索引复杂度直接压缩到 <var>O</var>(<var>L</var><sup>2</sup>/<var>r</var>)。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 DSA 可以选择单个 Token，而 MSA 和 NSA 通常按连续块选择？</summary>
+      <div class="q-ans">两类方法在<strong>算术强度（Arithmetic Intensity）</strong>和访存合并效率上有所不同。在标准 GQA 中，同组的少数 Query 头共享一条 KV 向量（如 <var>G</var> = 8 或 16）。若按单个 Token 离散读取，Tensor Core 和 HBM 带宽的利用率都可能偏低。MSA 和 NSA 通常将连续的 32–128 个 Token 分为一块，组内各头共享索引。DSA 在 MLA 的 MQA 模式下运行，一条压缩潜向量 <var>c<sub>s</sub></var> 由该层<strong>全部 Query 头（如 128 个）</strong>共享。每次读取后能复用这条向量的计算更多，因此可以采用单个 Token 粒度的 Gather。</div>
+    </details>
+    <details>
+      <summary>2. 在 DSA 和 MSA 的稀疏训练阶段，如果不对索引器输入做 <code>detach()</code>，会出现什么微妙的退化现象？</summary>
+      <div class="q-ans">KL 损失会沿索引投影传回隐藏状态 X 和残差流。系数过大时可能出现梯度尖峰。即使训练保持稳定，主干也可能通过简化自身的注意力分布来降低 KL 距离。这种变化无法说明检索质量提高，还可能影响短文本评测。</div>
+    </details>
+    <details>
+      <summary>3. QSA 为什么要先对每 4 个 Token 的 Key 做 AvgPool，再施加 Partial RoPE，而不是先做 RoPE 再平均？</summary>
+      <div class="q-ans">RoPE 会根据绝对位置给每个 Token 的向量施加不同角度的旋转相位（高频维度相邻位置夹角很大）。如果先做 RoPE 再平均，相位相反的高频分量会相互抵消，破坏位置与内容表征；先在未旋转空间做 AvgPool 提取纯内容摘要，再统一赋予微块起点位置 <var>p<sub>b</sub></var>=<var>b</var>·<var>r</var> 的旋转编码，就能既保住内容又给出清晰的块级相对位置。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2025-09-29.%20DeepSeek-V3.2-Exp/README.md" target="_blank" rel="noopener">DeepSeek-V3.2-Exp (2025-09)</a>
+      <a href="../LLM/DeepSeek/2025-12-02.%20DeepSeek-V3.2/README.md" target="_blank" rel="noopener">DeepSeek-V3.2 / DSA (2025-12)</a>
+      <a href="../LLM/MiniMax/2026-06-11.%20MiniMax-M3%20-%20MSA%20Architecture%20Report/README.md" target="_blank" rel="noopener">MiniMax-M3 MSA Report (2026-06)</a>
+      <a href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md" target="_blank" rel="noopener">Qwen3.8-Flash-Next / QSA (2026-08)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2502.11089" target="_blank" rel="noopener">Native Sparse Attention / NSA (2025)</a>
+      <a href="https://arxiv.org/abs/2502.13189" target="_blank" rel="noopener">MoBA: Mixture of Block Attention (2025)</a>
+      <a href="https://arxiv.org/abs/2512.02556v1" target="_blank" rel="noopener">DeepSeek-V3.2 (arXiv:2512.02556)</a>
+      <a href="https://arxiv.org/abs/2606.13392v2" target="_blank" rel="noopener">MiniMax Sparse Attention (arXiv:2606.13392)</a>
+      <a href="https://arxiv.org/abs/2608.30320v1" target="_blank" rel="noopener">Qwen3.8-Flash-Next (arXiv:2608.30320)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const N = 64, BLK_TOK = 128;
+  const PINNED = new Set([0, 60, 61, 62, 63]);
+  let needles = [11, 42];
+  let mode = 'good';
+  let focused = 11;
+  let seed = 1337;
+
+  const rand = (s) => {
+    let x = Math.sin(s * 127.1 + 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  };
+
+  const elK = document.getElementById('c25-k');
+  const elKVal = document.getElementById('c25-k-val');
+  const elGood = document.getElementById('c25-mode-good');
+  const elWeak = document.getElementById('c25-mode-weak');
+  const elShuffle = document.getElementById('c25-shuffle');
+  const elGrid = document.getElementById('c25-grid');
+  const elInspect = document.getElementById('c25-inspect');
+  const elRecall = document.getElementById('c25-recall');
+  const elSaved = document.getElementById('c25-saved');
+  const elLoaded = document.getElementById('c25-loaded');
+  const elMass = document.getElementById('c25-mass');
+  const elStRecall = document.getElementById('c25-st-recall');
+  const elStMass = document.getElementById('c25-st-mass');
+  const elNote = document.getElementById('c25-note');
+  const elNaLbl = document.getElementById('c25-na-lbl');
+  const elNbLbl = document.getElementById('c25-nb-lbl');
+  const elBarA = document.getElementById('c25-bar-a');
+  const elBarB = document.getElementById('c25-bar-b');
+  const bars = {
+    a: [document.getElementById('c25-wa-bar'), document.getElementById('c25-wa-val')],
+    b: [document.getElementById('c25-wb-bar'), document.getElementById('c25-wb-val')],
+    s: [document.getElementById('c25-ws-bar'), document.getElementById('c25-ws-val')],
+    l: [document.getElementById('c25-wl-bar'), document.getElementById('c25-wl-val')],
+    o: [document.getElementById('c25-wo-bar'), document.getElementById('c25-wo-val')],
+  };
+
+  const sm = (arr) => (window.BookUI && window.BookUI.softmax)
+    ? window.BookUI.softmax(arr)
+    : (() => {
+        const m = Math.max(...arr);
+        const e = arr.map(v => Math.exp(v - m));
+        const sum = e.reduce((a, b) => a + b, 0);
+        return e.map(v => v / sum);
+      })();
+
+  function buildScores() {
+    const idx = new Array(N).fill(0);
+    const logit = new Array(N).fill(0);
+    for (let i = 0; i < N; i++) {
+      const n1 = rand(seed + i * 7.3);
+      const n2 = rand(seed + i * 19.7 + 50);
+      if (i === 0) {
+        idx[i] = 0.88;
+        logit[i] = 5.1;
+      } else if (i >= 60) {
+        idx[i] = 0.72 + (i - 60) * 0.06;
+        logit[i] = 3.8 + (i - 60) * 0.32;
+      } else if (i === needles[0] || i === needles[1]) {
+        const isFirst = i === needles[0];
+        logit[i] = isFirst ? 6.05 : 5.72;
+        if (mode === 'good') {
+          idx[i] = isFirst ? 0.94 : 0.81;
+        } else {
+          // Weak unaligned indexer: one needle drifts to mid-rank, the other to low-mid rank
+          idx[i] = isFirst ? 0.56 : 0.37;
+        }
+      } else {
+        // Distractor peaks near semantic decoys
+        const isDecoy = ((i + seed) % 13 === 0);
+        logit[i] = isDecoy ? 2.55 + n1 * 0.45 : 0.9 + n1 * 1.1;
+        if (mode === 'good') {
+          idx[i] = isDecoy ? 0.62 + n2 * 0.14 : 0.06 + n2 * 0.46;
+        } else {
+          // Noisy unaligned scores with strong false-positive distractors
+          idx[i] = isDecoy ? 0.78 + n2 * 0.18 : 0.18 + n2 * 0.66;
+        }
+      }
+    }
+    return { idx, logit };
+  }
+
+  function heatColor(score, isGood) {
+    const t = Math.max(0, Math.min(1, score));
+    if (isGood) {
+      const r = Math.round(244 + (15 - 244) * t * 0.82);
+      const g = Math.round(247 + (107 - 247) * t * 0.82);
+      const b = Math.round(244 + (97 - 244) * t * 0.82);
+      return `rgb(${r},${g},${b})`;
+    }
+    const r = Math.round(248 + (166 - 248) * t * 0.72);
+    const g = Math.round(242 + (70 - 242) * t * 0.72);
+    const b = Math.round(237 + (36 - 237) * t * 0.72);
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function render() {
+    const k = parseInt(elK.value, 10);
+    elKVal.textContent = k;
+    elNaLbl.textContent = `B${needles[0]}`;
+    elNbLbl.textContent = `B${needles[1]}`;
+
+    const { idx, logit } = buildScores();
+    const candidates = [];
+    for (let i = 0; i < N; i++) {
+      if (!PINNED.has(i)) candidates.push({ i, s: idx[i] });
+    }
+    candidates.sort((a, b) => b.s - a.s);
+    const selected = new Set(candidates.slice(0, k).map(c => c.i));
+    const rankMap = new Map();
+    candidates.forEach((c, r) => rankMap.set(c.i, r + 1));
+
+    const loaded = [];
+    for (let i = 0; i < N; i++) {
+      if (PINNED.has(i) || selected.has(i)) loaded.push(i);
+    }
+
+    const loadedLogits = loaded.map(i => logit[i]);
+    const weights = sm(loadedLogits);
+    const wMap = new Map();
+    loaded.forEach((id, pos) => wMap.set(id, weights[pos]));
+
+    const wA = wMap.get(needles[0]) || 0;
+    const wB = wMap.get(needles[1]) || 0;
+    const wS = wMap.get(0) || 0;
+    let wL = 0, wO = 0;
+    loaded.forEach(id => {
+      const w = wMap.get(id);
+      if (id >= 60) wL += w;
+      else if (id !== 0 && id !== needles[0] && id !== needles[1]) wO += w;
+    });
+
+    const hitA = selected.has(needles[0]);
+    const hitB = selected.has(needles[1]);
+    const hits = (hitA ? 1 : 0) + (hitB ? 1 : 0);
+
+    // Render 8x8 grid
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < N; i++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'c25-cell';
+      const isPin = PINNED.has(i);
+      const isSel = selected.has(i);
+      const isNeedle = (i === needles[0] || i === needles[1]);
+
+      if (isPin) {
+        btn.style.background = '#edf3f9';
+        btn.classList.add('is-pinned');
+      } else {
+        btn.style.background = heatColor(idx[i], mode === 'good');
+        if (idx[i] > 0.62 && mode === 'good') btn.style.color = '#ffffff';
+        if (idx[i] > 0.72 && mode === 'weak') btn.style.color = '#ffffff';
+        if (isSel) btn.classList.add('is-sel');
+      }
+      if (isNeedle) btn.classList.add(isSel ? 'is-needle-hit' : 'is-needle-miss');
+      if (i === focused) btn.classList.add('is-focus');
+
+      let badge = '';
+      if (i === 0) badge = '<span class="c25-badge sink">S</span>';
+      else if (i >= 60) badge = '<span class="c25-badge loc">L</span>';
+      else if (isNeedle) badge = isSel ? '<span class="c25-badge hit">✓</span>' : '<span class="c25-badge miss">✗</span>';
+
+      btn.innerHTML = `${badge}<span>B${i}</span><span class="c25-score">${isPin ? '固定' : idx[i].toFixed(2)}</span>`;
+      btn.addEventListener('click', () => { focused = i; render(); });
+      frag.appendChild(btn);
+    }
+    elGrid.innerHTML = '';
+    elGrid.appendChild(frag);
+
+    // Update bars
+    const setBar = (pair, val) => {
+      pair[0].style.width = `${(val * 100).toFixed(1)}%`;
+      pair[1].textContent = `${(val * 100).toFixed(1)}%`;
+    };
+    setBar(bars.a, wA);
+    setBar(bars.b, wB);
+    setBar(bars.s, wS);
+    setBar(bars.l, wL);
+    setBar(bars.o, wO);
+    elBarA.classList.toggle('is-warm-bar', !hitA);
+    elBarB.classList.toggle('is-warm-bar', !hitB);
+
+    // Update inspect
+    const role = focused === 0 ? 'Attention Sink（固定保留）'
+      : focused >= 60 ? '近期局部窗口（固定保留）'
+      : focused === needles[0] ? '关键证据 A ★'
+      : focused === needles[1] ? '关键证据 B ★'
+      : '普通历史 / 干扰块';
+    const status = PINNED.has(focused) ? '固定加载'
+      : selected.has(focused) ? `已入选 Top-${k}（粗筛第 ${rankMap.get(focused)} 名）`
+      : `未入选（粗筛第 ${rankMap.get(focused)} 名，超出 Top-${k}）`;
+    const fw = wMap.has(focused) ? `${(wMap.get(focused) * 100).toFixed(1)}%` : '0.0%（未加载）';
+    elInspect.innerHTML = `<strong>当前查看：<code>B${focused}</code></strong>（Token ${focused * BLK_TOK}–${(focused + 1) * BLK_TOK - 1}）· ${role}<br>`
+      + `粗筛得分：<code>${idx[focused].toFixed(2)}</code> ｜ 真实 Logit：<code>${logit[focused].toFixed(2)}</code> ｜ 状态：<strong>${status}</strong> ｜ 最终权重：<code>${fw}</code>`;
+
+    // Stats
+    const pctSaved = (1 - loaded.length / N) * 100;
+    const mass = (wA + wB) * 100;
+    elRecall.textContent = `${hits} / 2 (${hits * 50}%)`;
+    elSaved.textContent = `${pctSaved.toFixed(1)}%`;
+    elLoaded.textContent = `${loaded.length} 块 · ${(loaded.length * BLK_TOK).toLocaleString()} tok`;
+    elMass.textContent = `${mass.toFixed(1)}%`;
+    elStRecall.classList.toggle('warn', hits < 2);
+    elStMass.classList.toggle('warn', hits < 2);
+
+    const rA = rankMap.get(needles[0]), rB = rankMap.get(needles[1]);
+    if (hits === 2) {
+      elNote.textContent = mode === 'good'
+        ? `两块证据分别排在粗筛第 ${rA}、${rB} 名，在 Top-${k} 下均被选中。主 Attention 跳过 ${N - loaded.length} 个无关块，节省 ${pctSaved.toFixed(1)}% 计算量，同时把 ${mass.toFixed(1)}% 的注意力集中在关键证据上。`
+        : `两块证据排名为第 ${rA}、${rB} 名，Top-${k} 仍能召回两块证据，但同时加载了更多候选。估算的计算节省比例为 ${pctSaved.toFixed(1)}%。`;
+    } else if (hits === 1) {
+      elNote.textContent = `漏检 1 块关键证据（两块证据粗筛排名为第 ${rA}、${rB} 名）。未选中的块权重为零，其余可见位置的权重会重新归一化。`;
+    } else {
+      elNote.textContent = `两块证据均未进入 Top-${k}（排名第 ${rA}、${rB} 名）。主 Attention 无法直接访问这两块证据。`;
+    }
+  }
+
+  elK.addEventListener('input', render);
+  elGood.addEventListener('click', () => {
+    mode = 'good';
+    elGood.classList.add('is-active');
+    elWeak.classList.remove('is-warm');
+    render();
+  });
+  elWeak.addEventListener('click', () => {
+    mode = 'weak';
+    elWeak.classList.add('is-warm');
+    elGood.classList.remove('is-active');
+    render();
+  });
+  elShuffle.addEventListener('click', () => {
+    seed += 97;
+    const a = 2 + Math.floor(rand(seed + 1) * 26);
+    const b = 30 + Math.floor(rand(seed + 2) * 28);
+    needles = [a, b];
+    focused = a;
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

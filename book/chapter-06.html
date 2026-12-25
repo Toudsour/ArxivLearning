@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 06 章　文本生成中的 Sampling 策略与 KV Cache · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c06-prompt-box {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+    font: 0.86rem/1.55 var(--mono);
+    color: var(--ink);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .c06-prompt-slot {
+    display: inline-block;
+    min-width: 5.2rem;
+    padding: 0.08rem 0.45rem;
+    border-radius: 4px;
+    background: var(--warm-bg);
+    border: 1.5px dashed var(--warm);
+    color: var(--warm);
+    font-weight: 700;
+    text-align: center;
+  }
+  .c06-tok-row {
+    display: grid;
+    grid-template-columns: 6.2rem 3.4rem minmax(0, 1fr) 8.4rem 4.4rem;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.28rem 0.45rem;
+    border-radius: 5px;
+    font: 0.79rem/1.4 var(--mono);
+    transition: background 0.15s, opacity 0.15s;
+  }
+  .c06-tok-row.is-pruned { opacity: 0.42; }
+  .c06-tok-row.is-picked {
+    background: var(--warm-bg);
+    outline: 1.8px solid var(--warm);
+    opacity: 1;
+  }
+  .c06-tok-name { font-weight: 700; color: var(--ink); }
+  .c06-tok-z { color: var(--muted); text-align: right; font-size: 0.74rem; }
+  .c06-tok-track {
+    position: relative;
+    height: 15px;
+    background: #e1e8e4;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .c06-tok-raw {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: #9bb8b1;
+    transition: width 0.18s;
+  }
+  .c06-tok-final {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: var(--accent);
+    transition: width 0.18s;
+  }
+  .c06-tok-row.is-picked .c06-tok-final { background: var(--warm); }
+  .c06-tok-row.is-pruned .c06-tok-raw { background: #9aa3a0; }
+  .c06-tok-p { text-align: right; font-size: 0.75rem; color: var(--ink); white-space: nowrap; }
+  .c06-tok-tag {
+    text-align: center;
+    font-size: 0.68rem;
+    font-weight: 700;
+    border-radius: 3px;
+    padding: 0.06rem 0.25rem;
+    font-family: var(--sans);
+  }
+  .c06-tag-keep { background: var(--tint); color: var(--accent-dark); }
+  .c06-tag-k { background: #e8e6e2; color: #5c5a55; }
+  .c06-tag-p { background: #f3e4dc; color: #8c4125; }
+  .c06-hist {
+    margin-top: 0.65rem;
+    font-size: 0.78rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.32rem;
+    align-items: center;
+  }
+  .c06-chip {
+    font: 600 0.74rem/1.3 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--tint-border);
+    color: var(--accent-dark);
+    padding: 0.08rem 0.38rem;
+    border-radius: 4px;
+  }
+  .c06-chip.is-new { background: var(--warm); border-color: var(--warm); color: #fff; }
+  .c06-kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.9rem;
+    align-items: start;
+  }
+  .c06-capstone {
+    margin: 2rem 0 1.4rem;
+    padding: 1.15rem 1.3rem;
+    background: var(--blue-bg);
+    border: 1px solid #c0d4e8;
+    border-left: 4px solid var(--blue);
+    border-radius: var(--radius);
+  }
+  .c06-capstone h3 { margin: 0 0 0.5rem; color: var(--blue); font-size: 1.12rem; }
+  .c06-capstone > p:last-child { margin-bottom: 0; }
+  @media (max-width: 720px) {
+    .c06-tok-row { grid-template-columns: 4.8rem 2.6rem minmax(0, 1fr) 5.8rem; font-size: 0.72rem; }
+    .c06-tok-tag { display: none; }
+    .c06-kv-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body data-chapter="6">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 01 篇 · 第 06 章 · 本篇收束</div>
+    <h1>文本生成中的 Sampling 策略与 KV Cache</h1>
+    <p class="lead-q"><strong>核心问题：</strong>模型如何逐步选择下一个 Token，并复用已经计算过的历史信息？</p>
+    <p class="ch-intro">训练时，目标序列是已知的，模型可以并行计算各位置的损失。生成时，模型需要先处理 Prompt，再把每次选出的 Token 追加到序列末尾。本章比较几种采样策略，分析 Prefill 和 Decode 的计算特点，并说明 KV Cache 如何减少重复计算。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>24 min</b></span>
+      <span>前置：<b>第 03–05 章</b></span>
+      <span>代表技术：<b>Top-p · KV Cache · Zero-shot</b></span>
+      <span><a href="#c06-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">06.1</span>解码与采样策略</h2>
+  <p>给定前缀序列 <code>x<sub>1:t</sub></code>，将整个序列输入训练好的 GPT-2，我们会拿到形状 <code>[1, t, V]</code> 的 Logits。推理只关心<strong>最后一个位置</strong>的向量 <code>z = logits[0, −1, :] ∈ ℝ<sup>V</sup></code>，它代表模型对第 <code>t + 1</code> 个 Token 的打分。经过 Softmax 后，我们得到词表上 50,257 个候选词的概率分布 <code>p</code>。接下来该怎么从 <code>p</code> 里挑出下一个词，就是 <strong>Decoding（解码）</strong>策略的核心。</p>
+  <p><strong>Greedy Decoding（贪心解码）</strong>每一步都选概率最大的 Token，即 x<sub>t+1</sub> = argmax<sub>i</sub> p<sub>i</sub>。它的结果容易复现，但用于开放式续写时，有时会重复生成“I don’t know.”等短句。Holtzman 等人（2019）在 <em>The Curious Case of Neural Text Degeneration</em> 中分析了高概率序列与重复生成之间的关系。</p>
+  <p>直接按完整分布 p 采样则会引入长尾候选。例如，在“The scientist discovered a new”后接“banana”通常不符合语境。单个低概率 Token 影响很小，但若有 50,000 个候选各占 <code>10<sup>−5</sup></code> 的概率，它们合计就占<strong>0.5</strong>。生成较长文本时，需要考虑抽中这些候选的影响。</p>
+
+  <h3 id="s1-1">Temperature、Top-k 与 Top-p（Nucleus Sampling）</h3>
+  <p>常见做法是先改变概率分布的集中程度，再筛选可供采样的候选。</p>
+  <ul>
+    <li><strong>Temperature（温度 <code>T &gt; 0</code>）：</strong>在做 Softmax 之前，先把每个 Logit 除以 <code>T</code>：
+      <div class="eq">
+        <var>p</var><sub><var>i</var></sub> = <span class="frac"><span>exp(<var>z</var><sub><var>i</var></sub> / <var>T</var>)</span><span>∑<sub><var>j</var>=1</sub><sup><var>V</var></sup> exp(<var>z</var><sub><var>j</var></sub> / <var>T</var>)</span></span>
+        <span class="eq-note"><code>T → 0⁺</code> 逼近 Greedy；<code>T = 1</code> 保持原分布；<code>T &gt; 1</code> 抹平差距、提高随机性与熵。</span>
+      </div>
+      <strong>以 3 个候选词的 Logits <code>[4.0, 3.0, 1.0]</code> 为例。</strong>当 <code>T = 1.0</code> 时，Softmax 概率为 <code>[70.5%, 25.9%, 3.5%]</code>（熵 <code>1.030 bits</code>）。温度降到 <code>T = 0.5</code>，缩放后的 Logits 为 <code>[8.0, 6.0, 2.0]</code>，概率更集中，变为 <code>[87.9%, 11.9%, 0.2%]</code>（熵 <code>0.548 bits</code>）。温度升到 <code>T = 2.0</code>，缩放后的 Logits 为 <code>[2.0, 1.5, 0.5]</code>，概率更均匀，变为 <code>[54.7%, 33.1%, 12.2%]</code>（熵 <code>1.375 bits</code>）。实现时，对 <code>T = 0</code> 的情形应直接使用 <code>argmax</code>，避免除以零。
+    </li>
+    <li><strong>Top-k Sampling（Fan et al., 2018）</strong>保留概率最高的 k 个候选，将其余 Logits 设为 −∞，再归一化。GPT-2 论文的开放式续写样例使用 k = 40，在 CNN/DailyMail 摘要任务上则使用 k = 2。固定的候选数难以适应不同语境。例如，“The capital of France is”后只有少数候选合理，而“Today I decided to”后可以接许多不同的动词。</li>
+    <li><strong>Top-p / Nucleus Sampling（Holtzman et al., 2019）</strong>将候选按概率降序排列，保留累计概率达到阈值 <code>p ∈ (0, 1]</code> 的最小前缀，再重新归一化。常用阈值包括 0.9 和 0.95。即使排名第一的候选已经超过阈值，也应保留它。这样，“法国首都”一例可能只留下 Paris，续写故事时则可能保留上百个候选。</li>
+  </ul>
+  <p>本章演示先按温度缩放 Logits 并计算 Softmax，再依次应用 Top-k 和 Top-p，最后归一化并采样。这里的 Top-p 使用原始 Softmax 概率。若先对 Top-k 保留的概率重新归一化，再计算累计概率，得到的候选集合可能不同。</p>
+
+  <!-- Widget #c06-demo1: Temperature / Top-k / Top-p Visualizer -->
+  <section class="widget" id="c06-demo1">
+    <span class="widget-kicker">交互演示 · 06A</span>
+    <h3>比较 Temperature、Top-k 和 Top-p 对概率分布的影响</h3>
+    <p class="widget-desc">在 10 个固定候选中调整 T、k 和 p，观察哪些 Token 被保留，以及低概率候选 banana 的采样概率如何变化。浅灰色表示 Softmax(z/T)，深色表示截断并重新归一化后的分布。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w" data-c06-preset="greedy">近似 Greedy</button>
+      <button type="button" class="btn-w is-active" data-c06-preset="bal">平衡 (T=1.0, p=0.9)</button>
+      <button type="button" class="btn-w" data-c06-preset="sum">GPT-2 摘要 (k=2)</button>
+      <button type="button" class="btn-w" data-c06-preset="wild">高随机 (T=2.0)</button>
+      <button type="button" class="btn-w is-warm" id="c06-sample-btn">🎲 采样一次</button>
+    </div>
+    <div class="widget-controls">
+      <label>Temperature T：<strong id="c06-t-val" class="mono">1.00</strong>
+        <input type="range" id="c06-t" min="0.1" max="2.5" step="0.05" value="1.0">
+      </label>
+      <label>Top-k：<strong id="c06-k-val" class="mono">10</strong>
+        <input type="range" id="c06-k" min="1" max="10" step="1" value="10">
+      </label>
+      <label>Top-p：<strong id="c06-p-val" class="mono">0.90</strong>
+        <input type="range" id="c06-p" min="0.1" max="1.0" step="0.05" value="0.9">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c06-prompt-box">
+        <span>Prompt:</span>
+        <span>&quot;The scientist discovered a new</span>
+        <span class="c06-prompt-slot" id="c06-slot">?</span>
+        <span>&quot;</span>
+      </div>
+      <div id="c06-bars"></div>
+      <div class="c06-hist" id="c06-hist"><span>最近采样记录：</span><span>尚未采样，点击上方按钮试试</span></div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>保留候选数</small><strong id="c06-st-kept">—</strong></div>
+      <div class="stat-card"><small>保留原始概率质量</small><strong id="c06-st-mass">—</strong></div>
+      <div class="stat-card"><small>分布熵（截断前 → 后）</small><strong id="c06-st-ent">—</strong></div>
+      <div class="stat-card warn" id="c06-st-tail-card"><small>banana 的采样概率</small><strong id="c06-st-tail">—</strong></div>
+    </div>
+  </section>
+
+  <h2 id="s2"><span class="sec-tag">06.2</span>Prefill 与 Decode 的计算特点</h2>
+  <p>假设一个请求包含 512 个输入 Token，需要生成 256 个 Token。GPU 执行的计算可以分为两个阶段。</p>
+  <ol>
+    <li><strong>Prefill</strong>并行处理形状为 <code>[B, P]</code> 的输入。Causal Mask 限制各位置的可见范围，模型计算历史 K 和 V，并用末尾位置的 Logits 采样第一个新 Token。这一阶段的耗时直接影响首个 Token 延迟（Time To First Token，TTFT）。</li>
+    <li><strong>Decode</strong>每条请求每步输入一个新 Token，批次的输入形状为 <code>[B, 1]</code>。模型复用历史缓存，预测下一个 Token。循环中的单步耗时影响后续每个输出 Token 的生成时间（Time Per Output Token，TPOT）。</li>
+  </ol>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 248" width="740" height="248" role="img" aria-label="Prefill 与 Decode 两阶段硬件瓶颈对比">
+      <defs>
+        <marker id="c06-at" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c06-aw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <!-- Left: Prefill -->
+      <rect x="12" y="12" width="346" height="224" rx="8" fill="#eaf2ee" fill-opacity="0.52" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="185" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#0a4f47" font-family="-apple-system, 'PingFang SC', sans-serif">阶段 1：Prefill（读入 Prompt）</text>
+      <text x="185" y="54" text-anchor="middle" font-size="10.5" fill="#526365" font-family="ui-monospace, monospace">输入 [1, P] · 决定 TTFT</text>
+      <!-- Prompt tiles -->
+      <g font-family="ui-monospace, monospace" font-size="10" text-anchor="middle" fill="#ffffff">
+        <rect x="44" y="72" width="44" height="26" rx="4" fill="#0f6b61"/><text x="66" y="89">The</text>
+        <rect x="94" y="72" width="60" height="26" rx="4" fill="#0f6b61"/><text x="124" y="89">scientist</text>
+        <rect x="160" y="72" width="62" height="26" rx="4" fill="#0f6b61"/><text x="191" y="89">discovered</text>
+        <rect x="228" y="72" width="28" height="26" rx="4" fill="#0f6b61"/><text x="242" y="89">a</text>
+        <rect x="262" y="72" width="42" height="26" rx="4" fill="#0f6b61"/><text x="283" y="89">new</text>
+      </g>
+      <line x1="185" y1="98" x2="185" y2="122" stroke="#0f6b61" stroke-width="2" marker-end="url(#c06-at)"/>
+      <text x="200" y="114" font-size="9.5" fill="#0a4f47" font-family="-apple-system, sans-serif">全部并行</text>
+      <rect x="76" y="126" width="218" height="40" rx="6" fill="#ffffff" stroke="#0f6b61" stroke-width="1.6"/>
+      <text x="185" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">GEMM: [P, C] × [C, C]</text>
+      <text x="185" y="159" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">权重读 1 次，复用 P 个 Token</text>
+      <line x1="185" y1="166" x2="185" y2="186" stroke="#0f6b61" stroke-width="2" marker-end="url(#c06-at)"/>
+      <rect x="72" y="190" width="226" height="32" rx="5" fill="#0f6b61"/>
+      <text x="185" y="205" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="-apple-system, sans-serif">算力受限（Compute-bound）</text>
+      <text x="185" y="217" text-anchor="middle" font-size="9" fill="#d9ebe4" font-family="ui-monospace, monospace">强度 ≈ B·P FLOPs/B · 首个 Token</text>
+
+      <!-- Right: Decode -->
+      <rect x="382" y="12" width="346" height="224" rx="8" fill="#f8ede6" fill-opacity="0.46" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="555" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#a64624" font-family="-apple-system, 'PingFang SC', sans-serif">阶段 2 · Decode 逐步生成</text>
+      <text x="555" y="54" text-anchor="middle" font-size="10.5" fill="#526365" font-family="ui-monospace, monospace">输入 [1, 1] · 决定 TPOT</text>
+      <!-- Single new tile + KV cache -->
+      <rect x="414" y="72" width="142" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61" stroke-dasharray="4,2"/>
+      <text x="485" y="89" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0a4f47" font-family="ui-monospace, monospace">KV Cache (历史已存)</text>
+      <rect x="572" y="72" width="66" height="26" rx="4" fill="#a64624"/>
+      <text x="605" y="89" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff" font-family="ui-monospace, monospace">species</text>
+      <line x1="605" y1="98" x2="605" y2="122" stroke="#a64624" stroke-width="2" marker-end="url(#c06-aw)"/>
+      <text x="620" y="114" font-size="9.5" fill="#a64624" font-family="-apple-system, sans-serif">仅 1 词</text>
+      <rect x="446" y="126" width="218" height="40" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.6"/>
+      <text x="555" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425" font-family="ui-monospace, monospace">GEMV: [1, C] × [C, C]</text>
+      <text x="555" y="159" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">单条请求每步处理 1 行</text>
+      <line x1="555" y1="166" x2="555" y2="186" stroke="#a64624" stroke-width="2" marker-end="url(#c06-aw)"/>
+      <rect x="442" y="190" width="226" height="32" rx="5" fill="#a64624"/>
+      <text x="555" y="205" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="-apple-system, sans-serif">带宽受限（Memory-bound）</text>
+      <text x="555" y="217" text-anchor="middle" font-size="9" fill="#f8ede6" font-family="ui-monospace, monospace">强度 ≈ B FLOPs/B · 串行回送末尾</text>
+      <!-- Loop back arrow -->
+      <path d="M 664 146 L 696 146 L 696 85 L 642 85" fill="none" stroke="#a64624" stroke-width="1.6" stroke-dasharray="3,2" marker-end="url(#c06-aw)"/>
+      <text x="706" y="118" font-size="9" fill="#a64624" font-family="-apple-system, sans-serif" transform="rotate(90 706 118)">重复</text>
+    </svg>
+    <figcaption><strong>图 6-1　Prefill 和 Decode 的权重复用。</strong>Prefill 中，多个输入位置共享一次权重读取。小批量 Decode 中，每步能复用权重的位置较少，性能更容易受显存带宽限制。</figcaption>
+  </figure>
+
+  <p>用<strong>算术强度（Arithmetic Intensity）</strong>估算线性层每读写 1 字节数据能完成多少次浮点运算。FP16/BF16 权重 <code>W ∈ ℝ<sup>C×C</sup></code> 占 <code>2C²</code> 字节，与形状为 <code>[B·T, C]</code> 的激活相乘约需 <code>2·B·T·C²</code> FLOPs。只计权重读取时，算术强度约为 <code>B·T</code> FLOPs/byte。单条请求在 Prefill（T = 512）和 Decode（T = 1）时的估算值分别为 512 和 1。对脊点为 150–300 FLOPs/byte 的 GPU，后者更容易受带宽限制。第 40、41 章将分别介绍连续批处理和权重量化。</p>
+
+  <h2 id="s3"><span class="sec-tag">06.3</span>KV Cache：为什么不用重算历史？</h2>
+  <p>假设输入为 <code>[x₁, x₂, x₃, x₄]</code>。第一步得到 x₅，第二步若将 <code>[x₁, x₂, x₃, x₄, x₅]</code> 整体输入模型来生成 x₆，就会重复计算前四个位置。</p>
+  <p>由于 Causal Mask 限制了可见范围，追加 x₅ 不会改变前四个位置的输入和隐藏状态。在推理设置不变时，各层历史 K 和 V 可以直接复用。第二步只需为 x₅ 计算 q₅、k₅、v₅，将新得到的 K 和 V 追加到缓存，再用 q₅ 与全部可见的 Key 计算注意力。</p>
+  <div class="eq">
+    <var>K</var><sub>cache</sub> ← Concat([<var>K</var><sub>cache</sub>, <var>k</var><sub><var>t</var></sub>]), &nbsp;&nbsp;
+    <var>V</var><sub>cache</sub> ← Concat([<var>V</var><sub>cache</sub>, <var>v</var><sub><var>t</var></sub>]), &nbsp;&nbsp;
+    <var>o</var><sub><var>t</var></sub> = Softmax(<span class="frac"><span><var>q</var><sub><var>t</var></sub> <var>K</var><sub>cache</sub><sup>⊤</sup></span><span>√<var>d</var><sub><var>k</var></sub></span></span>) <var>V</var><sub>cache</sub>
+    <span class="eq-note">为什么无需缓存 Q？生成到位置 t 时，只有当前的 q<sub>t</sub> 用于查询可见位置的 Key。后续计算不再使用前面各步的 Query。</span>
+  </div>
+  <p>这种保存历史 K、V 并在后续步骤复用的机制称为<strong>KV Cache</strong>。设 Prompt 长度为 P，需要生成 S 个 Token。第 0 步 Prefill 处理 P 个输入并生成第一个新 Token，之后的 S−1 步 Decode 各生成一个 Token。下面分别计算两种实现的投影次数和点积对数。</p>
+  <ul>
+    <li><strong>无 KV Cache：</strong>每步重算全序列 <code>P + s</code> 个 Token。总 Token 投影次数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s) = S·P + S(S−1)/2</code>；总因果 Attention 点积对数为 <code>∑<sub>s=0</sub><sup>S−1</sup> (P + s)(P + s + 1)/2</code>，复杂度为 <strong><code>O(T³)</code></strong>（设总长 <code>T = P + S</code>）。</li>
+    <li><strong>有 KV Cache：</strong>Prefill 算 <code>P</code> 个词，之后每步只算 <code>1</code> 个新词。总 Token 投影次数降为 <code>P + S − 1</code>（降为 <strong><code>O(T)</code></strong>）；总因果 Attention 点积对数为 <code>P(P+1)/2 + ∑<sub>s=1</sub><sup>S−1</sup> (P + s) = (P + S − 1)(P + S)/2</code>（降为 <strong><code>O(T²)</code></strong>，即每一对可见的 <code>(q, k)</code> <strong>只需计算一次</strong>）。</li>
+  </ul>
+  <p>以 <code>P = 128, S = 64</code> 为例，使用缓存后，Token 投影次数由 10,208 降至 191，Attention 点积对数由 830,112 降至 18,336。无缓存时的工作量分别为有缓存时的 53.4 倍和 45.3 倍。若 <code>P = 512, S = 256</code>，比值约为 213.4 和 180.4。这些比值描述计算次数，实际加速还取决于访存和算子实现。</p>
+
+  <!-- Widget #c06-demo2: KV Cache vs No-Cache Comparator -->
+  <section class="widget" id="c06-demo2">
+    <span class="widget-kicker">交互演示 · 06B</span>
+    <h3>KV Cache vs 无 Cache 计算量对比 &amp; 步进瓦片图</h3>
+    <p class="widget-desc">调整 <code>prompt_len (P)</code>、<code>gen_steps (S)</code>，拖动“观测生成步 <code>s</code>”（<code>s = 0</code> 为 Prefill），直观查看无 Cache（整条重算，红）与有 KV Cache（复用的旧 KV 为绿，新算的 1 格为红）的对比，以及累计计算量差距。</p>
+    <div class="widget-controls">
+      <label>prompt_len P：<strong id="c06-pl-val" class="mono">128</strong>
+        <input type="range" id="c06-pl" min="4" max="512" step="4" value="128">
+      </label>
+      <label>gen_steps S：<strong id="c06-gs-val" class="mono">64</strong>
+        <input type="range" id="c06-gs" min="2" max="256" step="2" value="64">
+      </label>
+      <label>当前观测步 s：<strong id="c06-step-val" class="mono">16</strong>
+        <input type="range" id="c06-step" min="0" max="63" step="1" value="16">
+      </label>
+      <button type="button" class="btn-w" id="c06-play-btn">▶ 步进 +1</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c06-kv-grid">
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;color:var(--ink);margin-bottom:0.35rem" id="c06-tile-title">第 s 步：K/V 槽位状态（红=本步重算，绿=复用缓存）</div>
+          <svg id="c06-tile-svg" viewBox="0 0 330 205" width="330" height="205" role="img" aria-label="单步 KV Cache 瓦片对比图"></svg>
+        </div>
+        <div>
+          <div style="font-size:0.78rem;font-weight:700;color:var(--ink);margin-bottom:0.35rem">累计 Attention 点积对数曲线（0 → S−1 步）</div>
+          <svg id="c06-curve-svg" viewBox="0 0 330 205" width="330" height="205" role="img" aria-label="累计计算量对比曲线"></svg>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>累计 Token 投影（无 vs 有）</small><strong id="c06-st-proj">—</strong></div>
+      <div class="stat-card"><small>累计 Attention 对（无 vs 有）</small><strong id="c06-st-attn">—</strong></div>
+      <div class="stat-card"><small>GPT-2 124M KV 显存 (FP16)</small><strong id="c06-st-mem">—</strong></div>
+      <div class="stat-card warn"><small>本步 Attention 节省倍率</small><strong id="c06-st-save">—</strong></div>
+    </div>
+  </section>
+
+  <h3 id="s3-1">KV Cache 的显存占用与实现细节</h3>
+  <p>缓存历史 K 和 V 可以减少计算，但也增加了显存需求。对于标准 MHA，若 H · d<sub>k</sub> = C，可以按下式计算 KV Cache 的字节数。</p>
+  <div class="eq">
+    Bytes<sub>KV</sub> = 2<sub>(K 与 V)</sub> × <var>L</var> × <var>B</var> × <var>T</var> × <var>C</var> × bytes_per_elem
+    <span class="eq-note">FP16 / BF16 取 2 字节。GPT-2 124M（L=12, C=768, T=1024, B=1）：<code>2×12×1×1024×768×2 = 36.0 MiB</code>；GPT-2 1.5B（L=48, C=1600）：<code>300.0 MiB</code>。</span>
+  </div>
+  <p>当 T = 1,024 时，上述配置分别需要 36 MiB 和 300 MiB 缓存。若将 48 层、C = 1,600 的模型扩展到 128K（131,072）上下文，同时处理 16 条请求，KV Cache 就需要<strong>600.0 GiB</strong>。第 10 章介绍 MQA、GQA 与 MLA 如何减少缓存量，第 40 章则讨论 PagedAttention 如何减少显存碎片。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">位置偏移与掩码形状</div>
+    <p><strong>1. 位置编号要加上缓存长度。</strong>在 Decode 阶段你传入 <code>idx</code> 形状是 <code>[B, 1]</code>。如果 <code>forward</code> 里还写 <code>pos = torch.arange(0, T)</code>，每个新 Token 的位置都会被设为 0。应改为 <code>pos = torch.arange(past_len, past_len + T, device=idx.device)</code>，其中 <code>past_len = past_kv[0].size(2)</code>。当 <code>past_len + T &gt; 1024</code> 时，GPT-2 固定长度的 <code>wpe</code> 会直接越界报错。</p>
+    <p><strong>2. 掩码要与 Query 的实际位置对应。</strong>Prefill 时 Query 长度等于 Key 长度（<code>P × P</code>），需要上三角 <code>−∞</code> 掩码；而 Decode 时 <code>T<sub>q</sub> = 1</code>、<code>T<sub>k</sub> = past_len + 1</code>，这唯一的新 Query 位于序列最末尾，可以合法关注<strong>全部</strong> <code>T<sub>k</sub></code> 个 Key（不存在未来 Token）。如果误套 <code>mask[:1, :T_k]</code>，新位置就只能访问第 0 个 Token。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">06.4</span>GPT-2 的 Zero-shot 任务表现</h2>
+  <p>GPT-2 使用的 WebText 包含约 40 GB 文本，来自 Reddit 上获得较多赞同的外部链接。清洗去重后保留了 800 多万篇文档，并排除维基百科以减少评测数据重叠。OpenAI 在 1.5B 模型上观察到，通过调整自然语言前缀，同一模型能够在没有任务专用微调的情况下完成多种任务。</p>
+  <p>GPT-2 论文将这一过程写为 <code>p(output | input, task)</code>，把输入和任务要求共同作为生成条件。</p>
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>任务与 Benchmark</th>
+          <th>Prompt 触发方式与解码策略</th>
+          <th>GPT-2 1.5B 成绩（无微调）</th>
+          <th>论文关键洞察</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>语言建模（8 项）</strong></td>
+          <td>直接续写算 Perplexity</td>
+          <td>8 项中 7 项优于当时基线（LAMBADA PPL 99.8 → 8.63）</td>
+          <td>WikiText-2 18.34、WikiText-103 17.48</td>
+        </tr>
+        <tr>
+          <td><strong>CoQA 阅读理解</strong></td>
+          <td>文档 + 对话历史 + <code>A:</code>（Greedy）</td>
+          <td><strong>55 F1</strong>（dev 集）</td>
+          <td>未用 127,000+ 训练样本，击败 3/4 有监督基线</td>
+        </tr>
+        <tr>
+          <td><strong>CNN/DM 摘要</strong></td>
+          <td>文章末尾追加 <code>TL;DR:</code>（Top-k, <code>k=2</code>）</td>
+          <td>R-AVG <strong>21.40</strong>（R-1 29.34）</td>
+          <td>去掉 <code>TL;DR:</code> 提示后骤降 6.4 分至 15.03</td>
+        </tr>
+        <tr>
+          <td><strong>WMT-14 翻译</strong></td>
+          <td><code>en = fr</code> 示例对（Greedy）</td>
+          <td>Fr→En <strong>11.5 BLEU</strong> / En→Fr 5 BLEU</td>
+          <td>WebText 以英文为主，法语约 10 MB</td>
+        </tr>
+        <tr>
+          <td><strong>Natural Questions</strong></td>
+          <td>若干问答对前缀（Greedy）</td>
+          <td><strong>4.1%</strong> Exact Match</td>
+          <td>最小模型不足 1.0%，知识随参数快速涌现</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>GPT-2 论文比较了 124M、355M、774M 和 1.5B 四种规模。在多项 Zero-shot 任务上，表现随模型规模增大而改善。论文还指出，1.5B 模型在 WebText 上仍有欠拟合迹象。这为后续 GPT-3（175B）和 Scaling Laws 的研究提供了实验依据。</p>
+
+  <!-- Part 1 Capstone -->
+  <section class="c06-capstone" id="capstone">
+    <h3>第 01 篇小结与两项单元测试</h3>
+    <p>前六章从自回归目标和 Cross-Entropy Loss 出发，依次实现了 BPE 与 Embedding、因果多头注意力、Pre-LN Decoder Block、参数更新和带 KV Cache 的文本生成。</p>
+    <p>可以用一个 <strong>4 层 / 4 头 / 隐藏维度 128</strong>（<code>d<sub>k</sub> = 32, block_size = 256</code>）的微型 GPT-2 在本地验证实现。若配紧凑词表 <code>V = 4,096</code>，总参数仅 <strong>1,350,400（1.35M）</strong>；若沿用 GPT-2 词表 <code>V = 50,257</code>，总参数为 <strong>7,259,008（7.26M）</strong>。训练前可以用以下<strong>两项单元测试</strong>检查因果性和缓存结果。</p>
+    <div class="code-wrap">
+      <div class="code-bar"><span>PYTHON · TWO MUST-PASS UNIT TESTS</span><button type="button" class="code-copy">复制</button></div>
+<pre>import torch
+
+@torch.no_grad()
+def test_causal_mask_no_leak(model):
+    """测试 1：篡改未来 Token（t &gt;= 5），前面位置（t &lt; 5）的 Logits 必须纹丝不动。"""
+    model.eval()
+    x1 = torch.randint(0, model.cfg.vocab_size, (2, 12))
+    x2 = x1.clone()
+    x2[:, 5:] = torch.randint(0, model.cfg.vocab_size, (2, 7))
+    out1, out2 = model(x1), model(x2)
+    assert torch.allclose(out1[:, :5], out2[:, :5], atol=1e-5), "Causal Mask 发生未来泄漏！"
+
+@torch.no_grad()
+def test_kv_cache_equivalence(model):
+    """测试 2：一次性整句前向，必须与 Prefill + 逐步 KV Cache Decode 完全等价。"""
+    model.eval()
+    idx = torch.randint(0, model.cfg.vocab_size, (1, 16))
+    P = 6
+    # 基准：无 Cache 一次性算完
+    logits_full, _ = model(idx, use_cache=False)
+
+    # 对比：先 Prefill 前 P 个词，再逐个喂入第 P..15 个词
+    logits_p, past_kv = model(idx[:, :P], past_kv=None, use_cache=True)
+    cached_steps = [logits_p[:, -1:, :]]
+    for t in range(P, idx.size(1)):
+        step_logits, past_kv = model(idx[:, t:t+1], past_kv=past_kv, use_cache=True)
+        cached_steps.append(step_logits)
+    logits_cached = torch.cat(cached_steps, dim=1)
+
+    max_diff = (logits_full[:, P-1:, :] - logits_cached).abs().max().item()
+    assert max_diff &lt; 1e-4, f"KV Cache 数值不等价！max_diff={max_diff:.3e}"</pre>
+    </div>
+    <p><strong>第 02 篇将讨论规模扩展。</strong>模型变大、序列变长后，归一化与 FFN 影响训练效率和稳定性，固定位置表限制输入长度，KV Cache 与 Attention 中间结果也会占用更多显存。第 07–11 章将分别介绍 RMSNorm、SwiGLU、QK-Norm、RoPE、MQA、GQA、MLA 和 FlashAttention。</p>
+  </section>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>采样策略</strong>影响重复率和输出多样性。Temperature 调整概率分布的集中程度，Top-k 限制候选数量，Top-p 根据累计概率选择候选。</li>
+      <li><strong>Prefill</strong>可以并行处理输入，影响 TTFT。<strong>Decode</strong>逐步生成，影响 TPOT。单条请求的线性层在 Decode 时算术强度约为 1 FLOP/byte，容易受显存带宽限制。</li>
+      <li><strong>KV Cache 用显存换算力：</strong>因 Causal Mask 保证历史 <code>K/V</code> 永不变动，缓存它们把总 Token 投影从 <code>O(T²)</code> 降至 <code>O(T)</code>、Attention 点积从 <code>O(T³)</code> 降至 <code>O(T²)</code>（每对恰好算一次）；实现时切记加位置偏移并关闭 Decode 步的方阵掩码。</li>
+      <li><strong>Zero-shot</strong>通过输入前缀表达任务要求。GPT-2 1.5B 在论文评估的 8 项语言建模基准中有 7 项超过当时的结果，也展示了阅读理解、摘要和翻译能力。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 当 Logits 的差值远小于 100 时，将 Temperature 设为 100 会怎样影响分布？</summary>
+      <div class="q-ans">各个 Logit 除以 100 后的差异很小，对应的指数值也很接近。若在完整词表上采样，概率趋近 <code>1 / 50,257</code>，熵趋近 <code>log₂(50,257) ≈ 15.62 bits</code>。此时采样结果受上下文的影响较弱。</div>
+    </details>
+    <details>
+      <summary>2. 开启 KV Cache 后，为什么在 Decode 阶段把 <code>batch_size</code> 从 1 提高到 8，单字延迟 TPOT 通常几乎不会慢 8 倍？</summary>
+      <div class="q-ans">若线性层主要受权重读取限制，将 B 从 1 增至 8 可以让 8 条请求复用同一份权重，算术强度从约 1 增至约 8 FLOPs/byte。单步耗时可能只小幅增加，总吞吐量却明显提高。并发继续增加后，还要考虑算力上限和各请求独立的 KV Cache 读取量。</div>
+    </details>
+    <details>
+      <summary>3. 在 <code>test_kv_cache_equivalence</code> 里，为什么要把 <code>model</code> 切成 <code>eval()</code> 模式再做比对？</summary>
+      <div class="q-ans">训练模式下，<code>Dropout</code> 会按随机掩码将部分激活置零。一次性前向计算与使用 KV Cache 的分步计算可能生成不同的掩码。即使缓存逻辑正确，两次计算得到的 Logits 也可能不同。测试两种计算方式是否等价、是否存在信息泄漏时，应先调用 <code>model.eval()</code> 关闭 Dropout。若无需计算梯度，还可配合 <code>torch.no_grad()</code> 使用。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">Radford et al. — Language Models are Unsupervised Multitask Learners (GPT-2, 2019)</a>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/README.md" target="_blank" rel="noopener">本地说明 README</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1904.09751" target="_blank" rel="noopener">The Curious Case of Neural Text Degeneration — Top-p / Nucleus Sampling (Holtzman et al., 2019)</a>
+      <a href="https://arxiv.org/abs/1805.04833" target="_blank" rel="noopener">Hierarchical Neural Story Generation — Top-k Sampling (Fan et al., 2018)</a>
+      <a href="https://arxiv.org/abs/2005.14165" target="_blank" rel="noopener">Language Models are Few-Shot Learners — GPT-3 (Brown et al., 2020)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { softmax, clamp, fmtBytes, esc } = window.BookUI;
+
+  /* ---------------- Widget 06A: Sampling Visualizer ---------------- */
+  const TOKENS = [
+    ['species', 4.6],
+    ['method', 4.2],
+    ['planet', 3.5],
+    ['enzyme', 3.1],
+    ['way', 2.7],
+    ['material', 2.3],
+    ['type', 1.8],
+    ['virus', 1.2],
+    ['theorem', 0.6],
+    ['banana', -1.2],
+  ];
+
+  const sState = { T: 1.0, k: 10, p: 0.90, picked: -1, history: [] };
+  const elT = document.getElementById('c06-t');
+  const elK = document.getElementById('c06-k');
+  const elP = document.getElementById('c06-p');
+  const sPresets = [...document.querySelectorAll('[data-c06-preset]')];
+  let lastFinal = [];
+
+  const entropy = ps => -ps.reduce((acc, q) => acc + (q > 1e-12 ? q * Math.log2(q) : 0), 0);
+
+  function computeSampling() {
+    const raw = softmax(TOKENS.map(([, z]) => z / sState.T));
+    const reason = TOKENS.map(() => 'keep');
+    // Apply Top-k
+    for (let i = 0; i < TOKENS.length; i++) {
+      if (i >= sState.k) reason[i] = 'k';
+    }
+    // Apply Top-p (keep smallest prefix with cumsum >= p, always at least 1)
+    let cum = 0;
+    let cut = false;
+    for (let i = 0; i < TOKENS.length; i++) {
+      if (reason[i] !== 'keep') continue;
+      if (cut) {
+        reason[i] = 'p';
+      } else {
+        cum += raw[i];
+        if (cum >= sState.p - 1e-12 && i >= 0) cut = true;
+      }
+    }
+    const keptMass = raw.reduce((acc, q, i) => acc + (reason[i] === 'keep' ? q : 0), 0);
+    const fin = raw.map((q, i) => (reason[i] === 'keep' && keptMass > 0 ? q / keptMass : 0));
+    return { raw, fin, reason, keptMass };
+  }
+
+  function renderSampling() {
+    elT.value = String(sState.T);
+    elK.value = String(sState.k);
+    elP.value = String(sState.p);
+    document.getElementById('c06-t-val').textContent = sState.T.toFixed(2);
+    document.getElementById('c06-k-val').textContent = String(sState.k);
+    document.getElementById('c06-p-val').textContent = sState.p.toFixed(2);
+
+    const { raw, fin, reason, keptMass } = computeSampling();
+    lastFinal = fin;
+
+    const bars = document.getElementById('c06-bars');
+    bars.innerHTML = TOKENS.map(([tok, z], i) => {
+      const keep = reason[i] === 'keep';
+      const picked = i === sState.picked && keep;
+      const cls = `c06-tok-row${keep ? '' : ' is-pruned'}${picked ? ' is-picked' : ''}`;
+      const tagCls = keep ? 'c06-tag-keep' : (reason[i] === 'k' ? 'c06-tag-k' : 'c06-tag-p');
+      const tagTxt = picked ? '命中 ★' : (keep ? '保留' : (reason[i] === 'k' ? 'Top-k 剪' : 'Top-p 剪'));
+      const rawPct = raw[i] * 100;
+      const finPct = fin[i] * 100;
+      const pLabel = keep
+        ? `${rawPct.toFixed(1)}% → ${finPct.toFixed(1)}%`
+        : `${rawPct.toFixed(1)}% → 0%`;
+      return `<div class="${cls}">` +
+        `<span class="c06-tok-name">${esc(tok)}</span>` +
+        `<span class="c06-tok-z">z=${z >= 0 ? '+' : ''}${z.toFixed(1)}</span>` +
+        `<span class="c06-tok-track">` +
+          `<i class="c06-tok-raw" style="width:${Math.max(rawPct > 0.05 ? 0.5 : 0, rawPct).toFixed(2)}%"></i>` +
+          `<i class="c06-tok-final" style="width:${finPct.toFixed(2)}%"></i>` +
+        `</span>` +
+        `<span class="c06-tok-p">${pLabel}</span>` +
+        `<span class="c06-tok-tag ${tagCls}">${tagTxt}</span>` +
+      `</div>`;
+    }).join('');
+
+    const keptCnt = reason.filter(r => r === 'keep').length;
+    document.getElementById('c06-st-kept').textContent = `${keptCnt} / ${TOKENS.length}`;
+    document.getElementById('c06-st-mass').textContent = (keptMass * 100).toFixed(1) + '%';
+    document.getElementById('c06-st-ent').textContent = `${entropy(raw).toFixed(2)} → ${entropy(fin).toFixed(2)} b`;
+
+    const bananaP = fin[TOKENS.length - 1] * 100;
+    document.getElementById('c06-st-tail').textContent = bananaP < 0.005 ? '0%（已屏蔽）' : bananaP.toFixed(2) + '%';
+    document.getElementById('c06-st-tail-card').classList.toggle('warn', bananaP >= 0.01);
+
+    if (sState.picked >= 0 && reason[sState.picked] === 'keep') {
+      document.getElementById('c06-slot').textContent = TOKENS[sState.picked][0];
+    } else if (sState.picked >= 0) {
+      document.getElementById('c06-slot').textContent = '?';
+    }
+  }
+
+  function renderHistory() {
+    const el = document.getElementById('c06-hist');
+    if (!sState.history.length) return;
+    el.innerHTML = '<span>最近采样记录：</span>' + sState.history.map((w, i) =>
+      `<span class="c06-chip${i === 0 ? ' is-new' : ''}">${esc(w)}</span>`
+    ).join('');
+  }
+
+  document.getElementById('c06-sample-btn').addEventListener('click', () => {
+    const u = Math.random();
+    let acc = 0, pick = 0;
+    for (let i = 0; i < lastFinal.length; i++) {
+      acc += lastFinal[i];
+      if (u <= acc) { pick = i; break; }
+    }
+    sState.picked = pick;
+    sState.history.unshift(TOKENS[pick][0]);
+    if (sState.history.length > 10) sState.history.pop();
+    renderSampling();
+    renderHistory();
+  });
+
+  sPresets.forEach(btn => btn.addEventListener('click', () => {
+    sPresets.forEach(b => b.classList.toggle('is-active', b === btn));
+    const k = btn.dataset.c06Preset;
+    if (k === 'greedy') { sState.T = 0.2; sState.k = 10; sState.p = 1.0; }
+    if (k === 'bal') { sState.T = 1.0; sState.k = 10; sState.p = 0.9; }
+    if (k === 'sum') { sState.T = 1.0; sState.k = 2; sState.p = 1.0; }
+    if (k === 'wild') { sState.T = 2.0; sState.k = 10; sState.p = 1.0; }
+    renderSampling();
+  }));
+  elT.addEventListener('input', () => { sState.T = Number(elT.value); renderSampling(); });
+  elK.addEventListener('input', () => { sState.k = Number(elK.value); renderSampling(); });
+  elP.addEventListener('input', () => { sState.p = Number(elP.value); renderSampling(); });
+  renderSampling();
+
+  /* ---------------- Widget 06B: KV Cache Comparator ---------------- */
+  const kState = { P: 128, S: 64, step: 16 };
+  const elPl = document.getElementById('c06-pl');
+  const elGs = document.getElementById('c06-gs');
+  const elStep = document.getElementById('c06-step');
+
+  const fmtCompact = n => {
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(Math.round(n));
+  };
+
+  function renderKv() {
+    const { P, S } = kState;
+    kState.step = clamp(kState.step, 0, S - 1);
+    const s = kState.step;
+    elStep.max = String(S - 1);
+    elStep.value = String(s);
+    document.getElementById('c06-pl-val').textContent = String(P);
+    document.getElementById('c06-gs-val').textContent = String(S);
+    document.getElementById('c06-step-val').textContent = s === 0 ? '0 (Prefill)' : `${s} (Decode)`;
+
+    // Cumulative metrics over 0..S-1
+    let projNo = 0, projKv = P + (S - 1);
+    let attnNo = 0, attnKv = 0;
+    const cumNo = [], cumKv = [];
+    for (let i = 0; i < S; i++) {
+      const n = P + i;
+      projNo += n;
+      attnNo += (n * (n + 1)) / 2;
+      attnKv += i === 0 ? (P * (P + 1)) / 2 : n;
+      cumNo.push(attnNo);
+      cumKv.push(attnKv);
+    }
+
+    // Current step tile visualization
+    const curLen = P + s;
+    const cachedCnt = s === 0 ? 0 : curLen - 1;
+    const newCnt = s === 0 ? P : 1;
+    const stepAttnNo = (curLen * (curLen + 1)) / 2;
+    const stepAttnKv = s === 0 ? stepAttnNo : curLen;
+
+    document.getElementById('c06-tile-title').textContent =
+      `第 ${s} 步（${s === 0 ? 'Prefill' : 'Decode'}，当前长度 ${curLen}）`;
+
+    const maxTiles = 20;
+    const useScaled = curLen > maxTiles;
+    const drawStrip = (yTop, mode) => {
+      let out = '';
+      if (!useScaled) {
+        const tw = Math.min(13, Math.floor(296 / curLen) - 2);
+        const gap = 2;
+        for (let i = 0; i < curLen; i++) {
+          const isNew = mode === 'no' || i >= cachedCnt;
+          const fill = isNew ? '#a64624' : '#0f6b61';
+          out += `<rect x="${16 + i * (tw + gap)}" y="${yTop}" width="${tw}" height="24" rx="2" fill="${fill}"/>`;
+        }
+      } else {
+        const W = 296;
+        if (mode === 'no') {
+          out += `<rect x="16" y="${yTop}" width="${W}" height="24" rx="3" fill="#a64624"/>`;
+          out += `<text x="${16 + W / 2}" y="${yTop + 15}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff" font-family="ui-monospace, monospace">全部重算 ${curLen} 个 K/V</text>`;
+        } else {
+          const cW = cachedCnt === 0 ? 0 : Math.min(W - 22, Math.max(20, (cachedCnt / curLen) * W));
+          const nW = W - cW;
+          if (cW > 0) {
+            out += `<rect x="16" y="${yTop}" width="${(cW - 2).toFixed(1)}" height="24" rx="3" fill="#0f6b61"/>`;
+            out += `<text x="${(16 + cW / 2).toFixed(1)}" y="${yTop + 15}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff" font-family="ui-monospace, monospace">复用缓存 ${cachedCnt}</text>`;
+          }
+          out += `<rect x="${(16 + cW).toFixed(1)}" y="${yTop}" width="${nW.toFixed(1)}" height="24" rx="3" fill="#a64624"/>`;
+          out += `<text x="${(16 + cW + nW / 2).toFixed(1)}" y="${yTop + 15}" text-anchor="middle" font-size="9" font-weight="700" fill="#fff" font-family="ui-monospace, monospace">${newCnt}</text>`;
+        }
+      }
+      return out;
+    };
+
+    // Ratio bars for this single step's attention pairs
+    const kvRatioPct = clamp((stepAttnKv / stepAttnNo) * 100, 1.5, 100);
+    document.getElementById('c06-tile-svg').innerHTML = `
+      <rect x="4" y="4" width="322" height="197" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+      <text x="16" y="24" font-size="10.5" font-weight="700" fill="#a64624" font-family="-apple-system, sans-serif">无 Cache：本步重算 ${curLen} 个 Token 的 K/V</text>
+      ${drawStrip(31, 'no')}
+      <text x="16" y="76" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="-apple-system, sans-serif">有 KV Cache：复用 ${cachedCnt} 个，仅新算 ${newCnt} 个</text>
+      ${drawStrip(83, 'kv')}
+      <line x1="16" y1="122" x2="312" y2="122" stroke="#dde1dc"/>
+      <text x="16" y="140" font-size="10" font-weight="700" fill="#162425" font-family="-apple-system, sans-serif">本步 Attention (q, k) 点积对数对比</text>
+      <rect x="16" y="148" width="210" height="14" rx="3" fill="#a64624"/>
+      <text x="232" y="159" font-size="9.5" fill="#a64624" font-family="ui-monospace, monospace">${fmtCompact(stepAttnNo)} (无)</text>
+      <rect x="16" y="168" width="210" height="14" rx="3" fill="#e1e8e4"/>
+      <rect x="16" y="168" width="${(2.1 * kvRatioPct).toFixed(1)}" height="14" rx="3" fill="#0f6b61"/>
+      <text x="232" y="179" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">${fmtCompact(stepAttnKv)} (有)</text>
+    `;
+
+    // Cumulative curve SVG
+    const x0 = 42, y0 = 18, w = 270, h = 148;
+    const yMax = Math.max(1, attnNo * 1.08);
+    const sx = i => x0 + (S === 1 ? 0 : (i / (S - 1)) * w);
+    const sy = v => y0 + h - (v / yMax) * h;
+    const stride = Math.max(1, Math.floor(S / 90));
+    let pNo = '', pKv = '';
+    for (let i = 0; i < S; i += stride) {
+      pNo += `${sx(i).toFixed(1)},${sy(cumNo[i]).toFixed(1)} `;
+      pKv += `${sx(i).toFixed(1)},${sy(cumKv[i]).toFixed(1)} `;
+    }
+    pNo += `${sx(S - 1).toFixed(1)},${sy(cumNo[S - 1]).toFixed(1)}`;
+    pKv += `${sx(S - 1).toFixed(1)},${sy(cumKv[S - 1]).toFixed(1)}`;
+
+    document.getElementById('c06-curve-svg').innerHTML = `
+      <rect x="4" y="4" width="322" height="197" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+      <rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#ffffff" stroke="#c2cac4"/>
+      <polyline points="${pNo}" fill="none" stroke="#a64624" stroke-width="2.4"/>
+      <polyline points="${pKv}" fill="none" stroke="#0f6b61" stroke-width="2.4"/>
+      <line x1="${sx(s).toFixed(1)}" y1="${y0}" x2="${sx(s).toFixed(1)}" y2="${y0 + h}" stroke="#162425" stroke-dasharray="3,2" stroke-width="1.2"/>
+      <circle cx="${sx(s).toFixed(1)}" cy="${sy(cumNo[s]).toFixed(1)}" r="3.8" fill="#a64624"/>
+      <circle cx="${sx(s).toFixed(1)}" cy="${sy(cumKv[s]).toFixed(1)}" r="3.8" fill="#0f6b61"/>
+      <text x="${x0 - 5}" y="${y0 + 10}" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace, monospace">${fmtCompact(attnNo)}</text>
+      <text x="${x0 - 5}" y="${y0 + h + 3}" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="${x0}" y="${y0 + h + 15}" text-anchor="middle" font-size="8.5" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="${x0 + w}" y="${y0 + h + 15}" text-anchor="middle" font-size="8.5" fill="#526365" font-family="ui-monospace, monospace">${S - 1}</text>
+      <text x="${x0 + w / 2}" y="${y0 + h + 28}" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">生成步数 s（红=无 Cache O(T³)，绿=有 Cache O(T²)）</text>
+      <rect x="${x0 + 8}" y="${y0 + 6}" width="112" height="32" rx="3" fill="#ffffff" fill-opacity="0.9" stroke="#dde1dc"/>
+      <line x1="${x0 + 14}" y1="${y0 + 17}" x2="${x0 + 30}" y2="${y0 + 17}" stroke="#a64624" stroke-width="2.2"/>
+      <text x="${x0 + 35}" y="${y0 + 20}" font-size="9" fill="#162425" font-family="-apple-system, sans-serif">无 Cache</text>
+      <line x1="${x0 + 14}" y1="${y0 + 30}" x2="${x0 + 30}" y2="${y0 + 30}" stroke="#0f6b61" stroke-width="2.2"/>
+      <text x="${x0 + 35}" y="${y0 + 33}" font-size="9" fill="#162425" font-family="-apple-system, sans-serif">有 KV Cache</text>
+    `;
+
+    // Stats
+    document.getElementById('c06-st-proj').textContent = `${fmtCompact(projNo)} vs ${fmtCompact(projKv)} (${(projNo / projKv).toFixed(1)}×)`;
+    document.getElementById('c06-st-attn').textContent = `${fmtCompact(attnNo)} vs ${fmtCompact(attnKv)} (${(attnNo / attnKv).toFixed(1)}×)`;
+    // GPT-2 124M: L=12, C=768, B=1, FP16 (2 B), total cached at end = P + S - 1
+    const kvBytes = 2 * 12 * 1 * (P + S - 1) * 768 * 2;
+    document.getElementById('c06-st-mem').textContent = fmtBytes(kvBytes);
+    document.getElementById('c06-st-save').textContent = s === 0 ? '1.0× (Prefill 同)' : `${(stepAttnNo / stepAttnKv).toFixed(1)}×`;
+  }
+
+  elPl.addEventListener('input', () => { kState.P = Number(elPl.value); renderKv(); });
+  elGs.addEventListener('input', () => { kState.S = Number(elGs.value); renderKv(); });
+  elStep.addEventListener('input', () => { kState.step = Number(elStep.value); renderKv(); });
+  document.getElementById('c06-play-btn').addEventListener('click', () => {
+    kState.step = (kState.step + 1) % kState.S;
+    renderKv();
+  });
+  renderKv();
+})();
+</script>
+</body>
+</html>

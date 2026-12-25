@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 31 章　CoT 与 Test-Time Compute · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c31-grid { display: grid; gap: 0.7rem; }
+  .c31-strat {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 0.65rem 0.85rem;
+    background: var(--bg);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .c31-strat.is-best {
+    border-color: var(--accent);
+    background: #f2f8f5;
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .c31-strat.is-trap {
+    border-color: var(--warm-border);
+    background: #fdf6f2;
+    box-shadow: inset 3px 0 0 var(--warm);
+  }
+  .c31-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.38rem;
+  }
+  .c31-name { font-weight: 700; font-size: 0.88rem; color: var(--ink); }
+  .c31-meta { font: 600 0.74rem/1.3 var(--mono); color: var(--muted); }
+  .c31-badge {
+    display: inline-block;
+    font: 700 0.68rem/1.4 var(--sans);
+    padding: 0.04rem 0.38rem;
+    border-radius: 4px;
+    margin-left: 0.35rem;
+    vertical-align: middle;
+  }
+  .c31-badge.best { background: var(--accent); color: #fff; }
+  .c31-badge.trap { background: var(--warm); color: #fff; }
+  .c31-bars .bar-row { grid-template-columns: 5.8rem minmax(0, 1fr) 3.8rem; margin: 0.22rem 0; font-size: 0.76rem; }
+  .c31-bars .bar-track { height: 10px; }
+  .c31-bars .bar-track i.soft { background: #6aa39b; }
+  .c31-btn-group { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
+  .c31-ctrl-block { display: grid; gap: 0.24rem; font-size: 0.79rem; color: var(--muted); }
+  .c31-alert {
+    margin-top: 0.7rem;
+    padding: 0.55rem 0.8rem;
+    border-radius: 6px;
+    background: var(--warm-bg);
+    border: 1px solid var(--warm-border);
+    color: var(--warm);
+    font-size: 0.82rem;
+    font-weight: 600;
+  }
+  @media (max-width: 600px) {
+    .c31-bars .bar-row { grid-template-columns: 4.8rem minmax(0, 1fr) 3.3rem; font-size: 0.72rem; }
+  }
+</style>
+</head>
+<body data-chapter="31">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 07 篇 · 第 31 章</div>
+    <h1>CoT 与 Test-Time Compute</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在模型权重不变的情况下，增加中间推理步骤或候选答案数量，何时能提高准确率？</p>
+    <p class="ch-intro">推理时，即使权重保持不变，模型也可以通过生成中间步骤、采样多个候选或检查已有解答来提高准确率。这些方法都需要额外计算。本章比较怎样在一条较长的推理路径与多条并行候选之间分配预算。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>18 min</b></span>
+      <span>前置：<b>第 6 章 · 第 29 章</b></span>
+      <span>代表模型：<b>OpenAI o1 · Gemini 2.5 Deep Think</b></span>
+      <span><a href="#c31-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">31.1</span>CoT 如何增加串行计算深度？</h2>
+  <p>考虑一个有 L 层的 Transformer。若要求模型直接给出 347 × 68 的答案，从读到等号到输出第一位数字，信号只经过 L 层计算。无论问题是 2 + 2 还是三位数乘法，这一步的网络深度都相同。</p>
+  <p>从计算复杂性的角度，在固定层数和特定精度假设下，单次前向计算可以用 TC⁰ 类电路描述，可用的串行计算深度有限。思维链（Chain-of-Thought，CoT）把中间结果写入序列，后续步骤可以通过 Self-Attention 利用这些结果。</p>
+  <p>若生成 T 个中间 Token，每次生成都执行一次前向计算，串行计算深度就从 L 扩展到 O(T · L)。在相应的理论假设下，允许中间序列长度随问题规模多项式增长，可以让模型逐步模拟更长的串行计算。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">中间步骤的计算和缓存成本</div>
+    <p>以 32 层、7B 参数的 Dense 模型为例，按每个 Token 约 2N FLOPs 估算，直接生成 23596（假设为 3 个 Token）约需 42 GFLOPs。若先算 347 × 60 = 20820 和 347 × 8 = 2776，再相加得到 23596，假设完整解法需要 120 个 Token，则约需 1.68 TFLOPs，约为前者的 40 倍，KV Cache 也要保存更多位置。增加计算的收益取决于分解后各步是否更容易完成。</p>
+  </div>
+
+  <p>以下两种提示方式都可以在不更新权重的条件下引导模型生成中间步骤。</p>
+  <ul>
+    <li><strong>Few-shot CoT</strong>（Wei et al., 2022）：在上下文里给出 4–8 道带完整推导步骤的示范题，利用 In-Context Learning (ICL) 引导模型照猫画虎。在 GSM8K 等多步算术题上，当 Base Model 规模增至数百亿参数后，部分实验观察到准确率明显提高。</li>
+    <li><strong>Zero-shot CoT</strong>（Kojima et al., 2022）：不给任何例题，只在问题末尾加上一句 <code>Let's think step by step.</code>，强制把模型拉进“逐步展开”的文本分布，再用第二轮提示提取最终答案。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">如何判断推理过程是否可靠？</div>
+    <p>表达连贯的推导未必准确反映得出答案的过程。例如，选项位置或 Prompt 中的暗示可能先影响模型的选择，随后生成的解释再为这一选择提供理由。因此，评估 CoT 时还要借助 Verifier、执行结果或可验证规则核对关键步骤。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">31.2</span>Self-Consistency（多数投票）与相关错误</h2>
+  <p>一条解答中只要出现一次算术错误，例如将 8 × 7 算成 54，后续步骤就可能得到错误结果。Wang 等人（2022）提出的<strong>Self-Consistency</strong>用带温度的采样生成多条解答，提取并归并等价答案，再选择得票最多的答案。</p>
+
+  <div class="eq">
+    <var>a</var><sup>*</sup> = argmax<sub><var>a</var></sub> ∑<sub><var>i</var>=1</sub><sup><var>N</var></sup> <strong>1</strong>[ extract(<var>r</var><sub><var>i</var></sub>) = <var>a</var> ]
+    <span class="eq-note">Self-Consistency 本质上是对隐变量“推理路径”做蒙特卡洛边缘化：P(a | q) ≈ (1/N) ∑ P(a | r<sub>i</sub>) P(r<sub>i</sub> | q)。</span>
+  </div>
+
+  <p>这里要严格区分评测中常并列出现的两个指标：<strong><code>cons@k</code></strong>（也记作 <code>maj@k</code>）衡量 <var>k</var> 次采样里得票最多的答案是否正确，它<strong>不需要</strong>事先知道标准答案，可以直接在线上部署；而 <strong><code>pass@k</code></strong> 衡量 <var>k</var> 次采样里<strong>至少有一条</strong>答对的概率，代表模型的“潜力上限”。为了降低方差，实践中从 <var>n</var> 次采样里统计答对次数 <var>c</var>，用无偏估计量计算：</p>
+
+  <div class="eq">
+    <span class="hl-a">pass@k</span> = 1 − <span class="frac"><span>C(<var>n</var> − <var>c</var>, <var>k</var>)</span><span>C(<var>n</var>, <var>k</var>)</span></span>
+    <span class="eq-note">当 <var>n</var> − <var>c</var> &lt; <var>k</var> 时分子为 0，pass@k = 1；若各次采样独立且单次正确率为 <var>p</var>，期望 pass@k = 1 − (1 − <var>p</var>)<sup>k</sup>。</span>
+  </div>
+
+  <p>多数投票的效果取决于错误答案的分布。下面两种情形中，单次答对的概率都为 40%。</p>
+  <ol>
+    <li><strong>错误分散。</strong>假设各次采样独立，其余 60% 的概率平均分给 6 个错误答案，每个占 10%。正确答案的概率虽然低于一半，却高于任一错误答案。根据大数定律，当采样次数 N 足够大时，正确答案获得最多票的概率趋近 100%。</li>
+    <li><strong>错误集中。</strong>假设模型常把排列当成组合，导致同一个错误答案的概率达到 50%，其他错误合计占 10%。此时，该错误答案的期望票数高于正确答案。在上述采样假设下，增加 N 会使多数投票选中这个错误答案的概率趋近 100%，而 <code>cons@N</code> 趋近 0%。</li>
+  </ol>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GPT/2024-12-21.%20OpenAI%20o1/source/prep_o1_images/aime_2024.png" alt="OpenAI o1 系列与 GPT-4o 在 AIME 2024 上的 cons@64 对比柱状图" loading="lazy">
+    <figcaption><strong>图 31-1　OpenAI o1 System Card 中的 AIME 2024（cons@64）对比。</strong>即使给非推理模型 GPT-4o 同样配齐 64 次多数投票，它的 AIME 2024 得分也只有 <code>10.0%</code>；而经过推理时计算扩展的 o1（Post-Mitigation）达到 <code>85.0%</code>，专攻 STEM 的轻量模型 o1-mini 甚至达到 <code>86.7%</code>，远超 USAMO 晋级线（红色虚线）。这直观说明：单纯靠平行投票无法弥补单条推理链的深度不足与系统性盲区。<a class="fig-src" href="../LLM/GPT/2024-12-21.%20OpenAI%20o1/README.md" target="_blank" rel="noopener">本地底本 README ↗</a></figcaption>
+  </figure>
+
+  <p>多数投票还要求答案可以按等价关系归并。整数和选择题选项通常可以直接比较，但修复同一个并发问题可能有多种正确的 Python 实现。此时可以引入验证器（Verifier），按候选的行为或质量进行排序。</p>
+
+  <h2 id="s3"><span class="sec-tag">31.3</span>PRM vs ORM 与 Verifier 重排</h2>
+  <p>代码候选可以通过编译和单元测试验证。以 OpenAI o1 System Card 中的部分编程评测为例，pass@128 衡量 128 次采样中是否至少有一次通过测试。若任务没有现成的执行器，可以训练模型为候选解答评分。Lightman 等人（2023）比较了两类验证器。</p>
+  <ul>
+    <li><strong>结果奖励模型（ORM）</strong>根据完整解答给出一个分数 s<sub>ORM</sub>(r) ∈ [0, 1]。有标准答案时可以自动标注，但只检查结果难以区分正确推导和偶然答对，也难以定位第一个错误步骤。</li>
+    <li><strong>Process Reward Model (PRM)：</strong>把解答按换行或逻辑切分成 <var>M</var> 个步骤 <code>s<sub>1</sub>, …, s<sub>M</sub></code>，为<strong>每一步</strong>预测正确概率 <var>p</var><sub><var>m</var></sub>。整条路径的得分通常取所有步骤的连乘 <code>∏ p<sub>m</sub></code> 或最小值 <code>min<sub>m</sub> p<sub>m</sub></code>（木桶效应：只要一步错，整条链就废）。在 PRM800K 的人工细粒度标注下，Lightman et al. 发现 PRM 在 MATH 数据集上优于 ORM 与 Majority Vote。</li>
+  </ul>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节：Weighted Majority Vote 与 PRM 的标注瓶颈</div>
+    <p><strong>加权投票（Weighted Majority Vote）</strong>把同一答案对应的多条路径的验证分数相加，再选择总分最高的答案，即 argmax<sub>a</sub> ∑ s(rᵢ) · 1[ans(rᵢ) = a]。它同时利用候选出现频率和验证器的评价。人工标注每一步的成本较高，也可以从第 m 步开始多次采样补全，用最终答对率估计该步的过程标签。</p>
+  </div>
+
+  <p>有了 PRM 之后，我们甚至不必等整条答案写完再做选择，可以在生成中途用 <strong>Step-level Beam Search</strong> 剪掉低分分支、集中算力拓展高分分支。下表总结了四种经典推理期搜索策略的开销与适用边界：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>策略</th>
+          <th>是否需要 Verifier</th>
+          <th>计算开销特征</th>
+          <th>核心优势与短板</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Majority Vote</strong></td>
+          <td>否（仅需等价归并）</td>
+          <td>生成 N 条完整路径，可并行采样</td>
+          <td>无需额外模型，受系统性错误影响，要求答案可归并</td>
+        </tr>
+        <tr>
+          <td><strong>Best-of-N (ORM)</strong></td>
+          <td>是（ORM / 单测）</td>
+          <td>生成 <var>N</var> 条 + <var>N</var> 次整段 Prefill 打分</td>
+          <td>能跨过多数陷阱；但如果所有 <var>N</var> 条都错（<code>pass@N = 0</code>），再好的裁判也无解</td>
+        </tr>
+        <tr>
+          <td><strong>Best-of-N (PRM)</strong></td>
+          <td>是（PRM）</td>
+          <td>生成 <var>N</var> 条 + 逐句/逐步打分</td>
+          <td>对多步数学更敏感，能识破“错步蒙对”；仍存在 PRM 自身被 Reward Hacking 的风险</td>
+        </tr>
+        <tr>
+          <td><strong>Step Beam Search</strong></td>
+          <td>是（PRM）</td>
+          <td>每步保留 <var>B</var> 个束宽，各扩展 <var>k</var> 个候选</td>
+          <td>可以提前剪枝并复用前缀缓存，需逐步同步与校准 PRM</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ORM、PRM 与 Majority Vote 对比，以及并行与串行 Test-Time Compute 架构图">
+      <rect x="0" y="0" width="760" height="310" fill="#ffffff" rx="6"/>
+      <!-- Panel A: Left -->
+      <rect x="12" y="12" width="420" height="286" fill="#faf9f6" stroke="#dde1dc" rx="6"/>
+      <text x="26" y="35" font-size="13" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">A. 并行采样后如何聚合：投票 vs ORM vs PRM</text>
+
+      <!-- Row 1: Majority Vote -->
+      <rect x="26" y="49" width="392" height="72" fill="#ffffff" stroke="#dde1dc" rx="5"/>
+      <text x="36" y="67" font-size="11.5" font-weight="700" fill="#0f6b61" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">Self-Consistency (Majority Vote)</text>
+      <rect x="36" y="76" width="74" height="32" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="73" y="96" text-anchor="middle" font-size="11" fill="#162425" font-family="ui-monospace,monospace">r₁ → 42</text>
+      <rect x="118" y="76" width="74" height="32" fill="#f8ede6" stroke="#e1b8a6" rx="4"/>
+      <text x="155" y="96" text-anchor="middle" font-size="11" fill="#a64624" font-family="ui-monospace,monospace">r₂ → 37</text>
+      <rect x="200" y="76" width="74" height="32" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="237" y="96" text-anchor="middle" font-size="11" fill="#162425" font-family="ui-monospace,monospace">r₃ → 42</text>
+      <line x1="280" y1="92" x2="310" y2="92" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="310,88 318,92 310,96" fill="#526365"/>
+      <rect x="322" y="76" width="84" height="32" fill="#0f6b61" rx="4"/>
+      <text x="364" y="96" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">计票：42 胜</text>
+
+      <!-- Row 2: ORM -->
+      <rect x="26" y="131" width="392" height="72" fill="#ffffff" stroke="#dde1dc" rx="5"/>
+      <text x="36" y="149" font-size="11.5" font-weight="700" fill="#235789" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">ORM (仅对完整终点打分)</text>
+      <rect x="36" y="159" width="146" height="30" fill="#f2f4f1" stroke="#c2cac4" rx="4"/>
+      <text x="109" y="178" text-anchor="middle" font-size="10.5" fill="#2b3c3e" font-family="ui-monospace,monospace">Step1 → Step2 → 42</text>
+      <rect x="190" y="159" width="60" height="30" fill="#edf3f9" stroke="#235789" rx="4"/>
+      <text x="220" y="178" text-anchor="middle" font-size="10.5" font-weight="700" fill="#235789" font-family="ui-monospace,monospace">s = 0.84</text>
+      <line x1="256" y1="174" x2="310" y2="174" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="310,170 318,174 310,178" fill="#526365"/>
+      <rect x="322" y="159" width="84" height="30" fill="#162425" rx="4"/>
+      <text x="364" y="178" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff" font-family="ui-monospace,monospace">argmax s(rᵢ)</text>
+
+      <!-- Row 3: PRM -->
+      <rect x="26" y="213" width="392" height="72" fill="#ffffff" stroke="#dde1dc" rx="5"/>
+      <text x="36" y="231" font-size="11.5" font-weight="700" fill="#a64624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">PRM (逐步打分，抓出错误步骤)</text>
+      <rect x="36" y="241" width="64" height="32" fill="#eaf2ee" stroke="#0f6b61" rx="4"/>
+      <text x="68" y="255" text-anchor="middle" font-size="9.5" fill="#162425" font-family="ui-monospace,monospace">Step 1</text>
+      <text x="68" y="268" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61" font-family="ui-monospace,monospace">0.95</text>
+      <line x1="100" y1="257" x2="112" y2="257" stroke="#526365" stroke-width="1.4"/>
+      <rect x="114" y="241" width="64" height="32" fill="#f8ede6" stroke="#a64624" stroke-width="1.5" rx="4"/>
+      <text x="146" y="255" text-anchor="middle" font-size="9.5" fill="#a64624" font-family="ui-monospace,monospace">Step 2 ✕</text>
+      <text x="146" y="268" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624" font-family="ui-monospace,monospace">0.12</text>
+      <line x1="178" y1="257" x2="190" y2="257" stroke="#526365" stroke-width="1.4"/>
+      <rect x="192" y="241" width="64" height="32" fill="#eaf2ee" stroke="#c5dbd1" rx="4"/>
+      <text x="224" y="255" text-anchor="middle" font-size="9.5" fill="#162425" font-family="ui-monospace,monospace">Step 3</text>
+      <text x="224" y="268" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61" font-family="ui-monospace,monospace">0.88</text>
+      <line x1="262" y1="257" x2="294" y2="257" stroke="#526365" stroke-width="1.6"/>
+      <polygon points="294,253 302,257 294,261" fill="#526365"/>
+      <rect x="306" y="241" width="100" height="32" fill="#a64624" rx="4"/>
+      <text x="356" y="255" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff" font-family="ui-monospace,monospace">∏ = 0.10</text>
+      <text x="356" y="268" text-anchor="middle" font-size="9" fill="#f8ede6" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">判为低分淘汰</text>
+
+      <!-- Panel B: Right -->
+      <rect x="444" y="12" width="304" height="286" fill="#faf9f6" stroke="#dde1dc" rx="6"/>
+      <text x="458" y="35" font-size="13" font-weight="700" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">B. Test-Time Compute 两条轴线</text>
+
+      <!-- Parallel -->
+      <rect x="458" y="52" width="276" height="106" fill="#ffffff" stroke="#dde1dc" rx="5"/>
+      <text x="470" y="72" font-size="11.5" font-weight="700" fill="#0f6b61" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">并行扩展 (Parallel · 独立宽度)</text>
+      <rect x="470" y="84" width="110" height="14" fill="#0f6b61" opacity="0.85" rx="3"/>
+      <rect x="470" y="103" width="110" height="14" fill="#0f6b61" opacity="0.65" rx="3"/>
+      <rect x="470" y="122" width="110" height="14" fill="#0f6b61" opacity="0.45" rx="3"/>
+      <text x="588" y="95" font-size="10" fill="#2b3c3e" font-family="ui-monospace,monospace">N 条并行解码</text>
+      <text x="588" y="114" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">适合批量并行</text>
+      <text x="588" y="133" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">彼此不共享纠错信息</text>
+
+      <!-- Sequential -->
+      <rect x="458" y="172" width="276" height="113" fill="#ffffff" stroke="#dde1dc" rx="5"/>
+      <text x="470" y="192" font-size="11.5" font-weight="700" fill="#a64624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">串行扩展 (Sequential · 连续深度)</text>
+      <rect x="470" y="208" width="58" height="24" fill="#eaf2ee" stroke="#0f6b61" rx="4"/>
+      <text x="499" y="224" text-anchor="middle" font-size="9.5" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">尝试解</text>
+      <line x1="528" y1="220" x2="540" y2="220" stroke="#a64624" stroke-width="1.5"/>
+      <rect x="542" y="208" width="58" height="24" fill="#f8ede6" stroke="#a64624" rx="4"/>
+      <text x="571" y="224" text-anchor="middle" font-size="9.5" fill="#a64624" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">验算/回溯</text>
+      <line x1="600" y1="220" x2="612" y2="220" stroke="#a64624" stroke-width="1.5"/>
+      <rect x="614" y="208" width="58" height="24" fill="#eaf2ee" stroke="#0f6b61" rx="4"/>
+      <text x="643" y="224" text-anchor="middle" font-size="9.5" fill="#162425" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">修正重推</text>
+      <line x1="672" y1="220" x2="684" y2="220" stroke="#0f6b61" stroke-width="1.5"/>
+      <rect x="686" y="208" width="36" height="24" fill="#0f6b61" rx="4"/>
+      <text x="704" y="224" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">答案</text>
+      <text x="470" y="254" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">· 每一步都能看到上一步的失败线索</text>
+      <text x="470" y="271" font-size="10" fill="#526365" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC',sans-serif">· 延迟随总长度线性增长（依赖 RLVR 学会）</text>
+    </svg>
+    <figcaption><strong>图 31-2　聚合机制对比与 Test-Time Compute 的两条正交轴线。</strong>左图比较了多数投票、ORM 与 PRM 如何从候选推理链中筛选结果；右图展示了并行扩展（靠宽度和 Verifier 提升覆盖）与串行扩展（靠连续修订与回溯突破深度限制）的根本差异。</figcaption>
+  </figure>
+
+  <h2 id="s4"><span class="sec-tag">31.4</span>如何分配推理计算预算？</h2>
+  <p>假设输出预算为 8,192 个 Token。是生成一条 8,192 Token 的推导，还是并行生成 16 条各 512 Token 的候选？如果进一步按 FLOPs 比较，还可以考虑让 14B 模型多次搜索，或改用 70B 模型单次生成。</p>
+  <p>Snell 等人（2024）在 <em>Scaling LLM Test-Time Compute Optimally</em> 中发现，合理的分配方式与问题难度和模型本身的能力有关。</p>
+  <ul>
+    <li><strong>较简单的问题</strong>单次答对率已经很高。多次采样的收益可能有限，验证器偶尔还会选错。可以先尝试少量修订或提前结束。</li>
+    <li><strong>中等难度的问题</strong>可能有较低的 pass@1 和较高的 pass@8。此时并行采样有机会覆盖正确解法，再由 PRM 或其他验证器排序。</li>
+    <li><strong>较难的问题</strong>若短路径的 pass@16 接近 0，重复短采样的收益也可能很低。可以增加单条路径的深度，尝试中间检查和修订。若仍难以得到正确候选，再比较更大基础模型的效果与成本。</li>
+  </ul>
+  <p>在 Snell 等人的部分实验中，按难度分配预算达到相近表现时，所需推理算力可降至固定 Best-of-N 策略的约四分之一。在较简单及中等难度的任务上，小模型增加推理计算后也可能优于参数量为其 14 倍、只生成一次的模型。实际系统可以结合这两个方向。例如，OpenAI o1 利用强化学习训练较长的串行推理，Gemini 2.5 Deep Think 则结合并行探索和强化学习比较多种候选假设。</p>
+
+  <section class="widget" id="c31-demo1">
+    <span class="widget-kicker">交互实验 · 31.1</span>
+    <h3>固定 Token 预算下的并行采样与串行修订</h3>
+    <p class="widget-desc">保持总输出预算 B 不变，选择题目难度并调整相关错误系数 ρ。观察单个错误答案的得票率何时超过正确答案，以及 Maj@16 何时低于单次 pass@1。</p>
+    <div class="widget-controls">
+      <div class="c31-ctrl-block">
+        <span>总 Token 预算 <var>B</var></span>
+        <div class="c31-btn-group" id="c31-budget-btns">
+          <button type="button" class="btn-w" data-val="4096">4K</button>
+          <button type="button" class="btn-w is-active" data-val="8192">8K</button>
+          <button type="button" class="btn-w" data-val="16384">16K</button>
+        </div>
+      </div>
+      <div class="c31-ctrl-block">
+        <span>题目难度</span>
+        <div class="c31-btn-group" id="c31-diff-btns">
+          <button type="button" class="btn-w" data-val="easy">简单</button>
+          <button type="button" class="btn-w is-active" data-val="med">中等</button>
+          <button type="button" class="btn-w" data-val="hard">困难</button>
+        </div>
+      </div>
+      <label>
+        <span>相关错误系数 <var>ρ</var>：<strong class="mono" id="c31-rho-val">0.20</strong></span>
+        <input type="range" id="c31-rho" min="0" max="0.8" step="0.05" value="0.20">
+      </label>
+    </div>
+    <div class="widget-stage">
+      <div class="c31-grid" id="c31-list"></div>
+      <div class="c31-alert" id="c31-alert" hidden></div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前最优策略</small><strong id="c31-st-best">—</strong></div>
+      <div class="stat-card"><small>最高最终准确率</small><strong id="c31-st-acc">—</strong></div>
+      <div class="stat-card" id="c31-st-trap-card"><small>Maj@16 陷阱错解得票期望</small><strong id="c31-st-trap">—</strong></div>
+    </div>
+    <p class="widget-note">本演示采用简化模型。单条回答正确率 <code>p(L)</code> 随推理长度 <code>L = B/N</code> 按对数趋势逐渐趋于饱和，较难的问题通常需要更长的推理过程。假设错误样本中有 <code>0.12 + 0.82ρ</code> 的比例给出同一个错误答案，其余分散到 6 个独立的错误答案。演示枚举多项分布的各种结果，计算 Majority Vote 的胜率。Verifier（BoN）的判别准确率则设为随 <var>ρ</var> 略微下降。</p>
+  </section>
+
+  <div class="callout paper">
+    <div class="callout-title">提示与外部验证的局限</div>
+    <p>本章的策略保持模型权重不变。要求模型重新检查，有时只能得到同一错误的另一种表述。外部 PRM 需要标注和训练，也可能出现评分偏差。下一章讨论能否利用数学答案、单元测试等可验证结果，直接训练模型改善推理与修正行为。</p>
+  </div>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>CoT</strong>把中间结果写入序列，让后续计算能使用已有结果。生成 T 个中间 Token 时，串行计算深度约为 O(T · L)，计算量和缓存需求也增加。</li>
+      <li><strong>Self-Consistency</strong>按候选答案的出现次数投票。当错误较分散时，单次正确率低于 50% 仍可能受益。若一个错误答案比正确答案更常见，增加采样次数可能降低准确率。</li>
+      <li><strong>ORM 与 PRM</strong>分别评价完整解答和中间步骤。过程奖励可用于提前剪枝，但标注与校准的成本更高。</li>
+      <li><strong>推理预算</strong>应结合题目难度、候选覆盖率和验证器质量，选择提前停止、串行修订、并行采样或更大的模型。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 对一道数学题，模型单次答对的概率为 35%，有 45% 的概率因同一个符号错误得到答案 B，其余 20% 均匀分布在 10 个不同的错误答案上。若独立采样，随着 Self-Consistency 的采样数 N 趋于无穷，多数投票的准确率趋近于多少？怎样改善结果？</summary>
+      <div class="q-ans">准确率趋近于 <strong>0%</strong>。根据大数定律，答案 B 的得票率趋近于 45%，高于正确答案的 35%，因此 B 几乎必然获得最多票数。可以引入外部 Verifier（PRM、ORM 或代码执行器）进行 Best-of-N 选择或加权投票，也可以混合不同的 Prompt 或模型，降低错误相关性 <var>ρ</var>。另一种方法是让模型在更长的串行推理中检查计算步骤。</div>
+    </details>
+    <details>
+      <summary>2. 在同一套 16 次采样结果里，能不能出现 <code>pass@16 = 95%</code> 但 <code>cons@16 = 30%</code>？这向算法工程师传递了什么信号？</summary>
+      <div class="q-ans">可能。在一组测试题上，pass@16 较高说明多数题在 16 条候选中至少有一条正确答案。cons@16 较低说明得票最多的答案经常出错。可以检查错误是否集中在同一种解法，评估验证器重排，或通过 RLVR 提高正确解法的生成概率。</div>
+    </details>
+    <details>
+      <summary>3. 相比 1 次 8,192 Token 的串行推理，16 次 512 Token 的并行采样生成了完全相同的 Token 总数，为什么线上系统的端到端延迟（Latency）通常差了一个数量级？</summary>
+      <div class="q-ans">16 条 512 Token 路径可以在 GPU 上组成一个 Batch 并行解码，只需走 <strong>512 步</strong>串行 <code>Decode</code>，而且每步的 <code>KV Cache</code> 长度最多只有 512，同时提高了权重读取的 Arithmetic Intensity；而 1 条 8,192 Token 的串行推理需要依次完成 <strong>8,192 步</strong>（步数是 16 倍），且随着序列变长，每步 <code>Self-Attention</code> 读出的 <code>KV Cache</code> 体积还在不断增大。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2024-12-21.%20OpenAI%20o1/README.md" target="_blank" rel="noopener">OpenAI o1 System Card (2024)</a>
+      <a href="../LLM/Gemini/2025-08-01.%20Gemini%202.5%20Deep%20Think/README.md" target="_blank" rel="noopener">Gemini 2.5 Deep Think Model Card (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2201.11903" target="_blank" rel="noopener">Chain-of-Thought Prompting (Wei et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2203.11171" target="_blank" rel="noopener">Self-Consistency (Wang et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2205.11916" target="_blank" rel="noopener">Zero-shot CoT (Kojima et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2305.20050" target="_blank" rel="noopener">Let's Verify Step by Step / PRM800K (Lightman et al., 2023)</a>
+      <a href="https://arxiv.org/abs/2408.03314" target="_blank" rel="noopener">Scaling LLM Test-Time Compute Optimally (Snell et al., 2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { clamp } = window.BookUI;
+  const logFact = [0];
+  for (let i = 1; i <= 20; i++) logFact.push(logFact[i - 1] + Math.log(i));
+
+  const DIFF_CFG = {
+    easy: { pMax: 0.94, lMid: 220, slope: 1.55, verAcc: 0.94 },
+    med:  { pMax: 0.72, lMid: 1200, slope: 1.15, verAcc: 0.87 },
+    hard: { pMax: 0.56, lMid: 4600, slope: 1.05, verAcc: 0.80 },
+  };
+
+  const STRATS = [
+    { id: 'seq1',  name: '1 次长推理 (Sequential)', n: 1,  mode: 'seq' },
+    { id: 'maj4',  name: '4 次中采样投票 (Maj@4)',  n: 4,  mode: 'maj' },
+    { id: 'bon8',  name: '8 次短采样 + Verifier (BoN)', n: 8, mode: 'ver' },
+    { id: 'maj16', name: '16 次 Majority Vote',     n: 16, mode: 'maj' },
+  ];
+
+  let budget = 8192;
+  let diff = 'med';
+  let rho = 0.20;
+
+  function singlePass(L, cfg) {
+    const z = cfg.slope * (Math.log2(L) - Math.log2(cfg.lMid));
+    const sig = 1 / (1 + Math.exp(-z));
+    return clamp(0.04 + (cfg.pMax - 0.04) * sig, 0.02, 0.98);
+  }
+
+  // Exact multinomial over (k_right, k_trap, k_other) where k_other scatters over M=6 random distractors.
+  function majVoteAcc(n, pRight, pTrap) {
+    const M = 6;
+    const pOther = Math.max(0, 1 - pRight - pTrap);
+    let win = 0;
+    for (let kr = 0; kr <= n; kr++) {
+      for (let kt = 0; kt <= n - kr; kt++) {
+        const ko = n - kr - kt;
+        const lp = logFact[n] - logFact[kr] - logFact[kt] - logFact[ko]
+          + (kr ? kr * Math.log(Math.max(pRight, 1e-12)) : 0)
+          + (kt ? kt * Math.log(Math.max(pTrap, 1e-12)) : 0)
+          + (ko ? ko * Math.log(Math.max(pOther, 1e-12)) : 0);
+        const prob = Math.exp(lp);
+        // Expected max bucket among M uniform bins for ko balls (smooth upper-mode approximation)
+        const maxOther = ko === 0 ? 0 : Math.max(1, ko / M + 0.55 * Math.sqrt(ko * (1 - 1 / M) / M));
+        if (kr > kt && kr > maxOther) {
+          win += prob;
+        } else if (kr === kt && kr > maxOther && kr > 0) {
+          win += 0.5 * prob;
+        } else if (kr > kt && Math.abs(kr - maxOther) < 0.35 && kr > 0) {
+          win += 0.5 * prob;
+        }
+      }
+    }
+    return clamp(win, 0, 1);
+  }
+
+  function fmtPct(x) { return (x * 100).toFixed(1) + '%'; }
+
+  function render() {
+    const cfg = DIFF_CFG[diff];
+    const wTrap = 0.12 + 0.82 * rho;
+    const rows = STRATS.map(s => {
+      const L = Math.round(budget / s.n);
+      const p1 = singlePass(L, cfg);
+      const nEff = 1 + (s.n - 1) * (1 - 0.72 * rho);
+      const pk = clamp(1 - Math.pow(1 - p1, nEff), 0, 1);
+      const pTrap = (1 - p1) * wTrap;
+      let eff = p1;
+      if (s.mode === 'maj') {
+        eff = majVoteAcc(s.n, p1, pTrap);
+      } else if (s.mode === 'ver') {
+        // Verifier shares partial correlation with generator when rho is high
+        const verQuality = clamp(cfg.verAcc - 0.24 * rho, 0.52, 0.96);
+        // Given at least one correct, probability verifier picks it over wrong candidates
+        const avgCorrect = p1 * s.n / Math.max(pk, 1e-6);
+        const oddsBoost = verQuality / (1 - verQuality);
+        const pickProb = (avgCorrect * oddsBoost) / (avgCorrect * oddsBoost + Math.max(0, s.n - avgCorrect));
+        eff = pk * pickProb;
+      }
+      return { ...s, L, p1, pk, eff, pTrap };
+    });
+
+    let best = rows[0];
+    for (const r of rows) if (r.eff > best.eff) best = r;
+
+    const list = document.getElementById('c31-list');
+    list.innerHTML = rows.map(r => {
+      const isBest = r.id === best.id;
+      const isTrap = r.mode === 'maj' && r.eff < r.p1 - 0.015;
+      const cls = 'c31-strat' + (isBest ? ' is-best' : '') + (isTrap ? ' is-trap' : '');
+      const badge = isBest
+        ? '<span class="c31-badge best">当前最优</span>'
+        : (isTrap ? '<span class="c31-badge trap">错误答案占优</span>' : '');
+      return `
+        <div class="${cls}">
+          <div class="c31-head">
+            <span class="c31-name">${r.name}${badge}</span>
+            <span class="c31-meta">N = ${r.n} · 单链 ${r.L.toLocaleString()} tok</span>
+          </div>
+          <div class="c31-bars">
+            <div class="bar-row"><span>单次 pass@1</span><span class="bar-track"><i class="soft" style="width:${(r.p1*100).toFixed(1)}%"></i></span><output>${fmtPct(r.p1)}</output></div>
+            <div class="bar-row"><span>覆盖 pass@${r.n}</span><span class="bar-track"><i style="width:${(r.pk*100).toFixed(1)}%;background:#235789"></i></span><output>${fmtPct(r.pk)}</output></div>
+            <div class="bar-row"><span>最终准确率</span><span class="bar-track"><i class="${isTrap ? 'warm' : ''}" style="width:${(r.eff*100).toFixed(1)}%"></i></span><output>${fmtPct(r.eff)}</output></div>
+          </div>
+        </div>`;
+    }).join('');
+
+    const maj16 = rows[3];
+    document.getElementById('c31-st-best').textContent = best.name.replace(/\s*\(.*\)/, '');
+    document.getElementById('c31-st-acc').textContent = fmtPct(best.eff);
+    document.getElementById('c31-st-trap').textContent = fmtPct(maj16.pTrap) + ' (正解 ' + fmtPct(maj16.p1) + ')';
+
+    const trapCard = document.getElementById('c31-st-trap-card');
+    const alertBox = document.getElementById('c31-alert');
+    if (maj16.pTrap > maj16.p1 && maj16.eff < maj16.p1) {
+      trapCard.classList.add('warn');
+      alertBox.hidden = false;
+      alertBox.textContent = `在 Maj@16 下，单个错误答案的期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）。多数投票的准确率为 ${fmtPct(maj16.eff)}（低于单次 ${fmtPct(maj16.p1)}）。`;
+    } else if (maj16.pTrap > maj16.p1) {
+      trapCard.classList.add('warn');
+      alertBox.hidden = false;
+      alertBox.textContent = `在 Maj@16 下，单个错误答案的期望得票率（${fmtPct(maj16.pTrap)}）已超过正解（${fmtPct(maj16.p1)}）。若这种分布保持不变，增加采样次数可能使投票更倾向于该错误答案。`;
+    } else {
+      trapCard.classList.remove('warn');
+      alertBox.hidden = true;
+    }
+  }
+
+  function bindGroup(id, setter) {
+    const el = document.getElementById(id);
+    el.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-val]');
+      if (!btn) return;
+      el.querySelectorAll('button').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      setter(btn.dataset.val);
+      render();
+    });
+  }
+
+  bindGroup('c31-budget-btns', v => { budget = Number(v); });
+  bindGroup('c31-diff-btns', v => { diff = v; });
+  const rhoInput = document.getElementById('c31-rho');
+  rhoInput.addEventListener('input', () => {
+    rho = Number(rhoInput.value);
+    document.getElementById('c31-rho-val').textContent = rho.toFixed(2);
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

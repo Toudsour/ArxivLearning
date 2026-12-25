@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 43 章　层间信息传递：mHC、AttnRes 与 Gated Residual · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  #c43-demo1 .c43-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  @media (max-width: 720px) {
+    #c43-demo1 .c43-layout { grid-template-columns: 1fr; }
+  }
+  .c43-mat-wrap { overflow-x: auto; }
+  .c43-mat {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(54px, 1fr)) minmax(62px, 1fr);
+    gap: 5px;
+    font: 600 0.78rem/1.25 var(--mono);
+    text-align: center;
+  }
+  .c43-cell {
+    padding: 0.58rem 0.2rem;
+    border-radius: 5px;
+    border: 1px solid #d1e2da;
+    transition: background-color 0.16s, color 0.16s;
+  }
+  .c43-sum {
+    padding: 0.58rem 0.2rem;
+    border-radius: 5px;
+    background: var(--surface-soft);
+    border: 1px solid var(--line-strong);
+    color: var(--ink);
+  }
+  .c43-sum.is-ok {
+    background: var(--tint);
+    border-color: var(--accent);
+    color: var(--accent-dark);
+  }
+  .c43-sum.is-far {
+    background: var(--warm-bg);
+    border-color: var(--warm-border);
+    color: var(--warm);
+  }
+  .c43-corner {
+    padding: 0.45rem 0.2rem;
+    border-radius: 5px;
+    background: #eef1ee;
+    border: 1px dashed var(--line-strong);
+    font-size: 0.68rem;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .c43-subhdr {
+    font: 700 0.74rem/1.3 var(--mono);
+    color: var(--muted);
+    margin: 0 0 0.45rem;
+    letter-spacing: 0.03em;
+  }
+  .c43-hc-box {
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--line-strong);
+  }
+  .c43-btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+</style>
+</head>
+<body data-chapter="43">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 10 篇 · 第 43 章</div>
+    <h1>层间信息传递：mHC、AttnRes 与 Gated Residual</h1>
+    <p class="lead-q"><strong>核心问题：</strong>在标准残差连接 x + f(x) 的基础上，如何调整不同深度之间的信息传递？</p>
+    <p class="ch-intro">第 04 章的标准残差连接把每层的增量加到同一条残差流中。网络加深后，后续层怎样有选择地利用早期特征？引入多条残差流后，怎样控制混合矩阵的尺度和显存读写量？本章比较 DeepSeek 的 mHC、Kimi 的 AttnRes 和 Qwen 的 Gated Residual。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 4 章（Residual / Pre-LN）、第 6 章（Attention）</b></span>
+      <span>代表模型：<b>DeepSeek-V4 / V4.1-Flash · Kimi K3 · Qwen3.8-Flash-Next</b></span>
+      <span><a href="#c43-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">43.1</span>标准残差的瓶颈</h2>
+  <p>对于带有 Pre-LN 的 L 层 Transformer，将残差连接从输入展开到第 l 层，可以得到下式。</p>
+  <div class="eq">
+    <var>x</var><sub><var>l</var></sub> = <var>x</var><sub>0</sub> + ∑<sub><var>i</var>=0</sub><sup><var>l</var>−1</sup> <var>F</var><sub><var>i</var></sub>(<var>x</var><sub><var>i</var></sub>)
+    <span class="eq-note"><var>x</var><sub>0</sub> ∈ ℝ<sup><var>d</var></sup> 为 Token Embedding，<var>F</var><sub><var>i</var></sub> 为第 <var>i</var> 个子层（Attention 或 FFN）。</span>
+  </div>
+  <p>反向传播时，加法路径为梯度提供了系数为 1 的直接通路。深度增加到 60 层、93 层甚至更深时，使用同一条残差流也会限制后续层访问已有表示的方式。</p>
+  <ul>
+    <li><strong>各层增量直接相加。</strong>第 50 层接收的是此前各层输出的累加结果。如果希望单独使用第 0 层提取的词法特征，标准残差路径没有直接选择这一层的机制。</li>
+    <li><strong>不同深度的特征共用尺度。</strong>若残差流的范数随层数增加，经过 RMSNorm 后，较早写入的单个增量所占的相对比例可能减小。相邻层与相距较远的层也难以分别选择保留强度。</li>
+    <li><strong>历史特征被汇总到单一状态。</strong>沿序列维度，Attention 可以直接访问多个位置。沿深度维度，标准残差连接仍以一个 d 维向量 xₗ 递推，类似 RNN 对历史的汇总。</li>
+  </ul>
+  <p>可以从两个方向调整这一结构。Hyper-Connections（HC）和 Manifold-Constrained Hyper-Connections（mHC）使用多条并行残差流。Attention Residuals（AttnRes）则沿深度方向计算注意力，选择较早层的输出。下图比较本章涉及的五种连接方式。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 308" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五种残差连接架构对比图">
+      <defs>
+        <marker id="c43-arr" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#162425"/>
+        </marker>
+        <marker id="c43-arr-t" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c43-arr-w" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Card 1: Standard Residual -->
+      <rect x="10" y="10" width="148" height="288" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="84" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">1. 标准 Residual</text>
+      <text x="84" y="45" text-anchor="middle" font-size="9.5" fill="#526365">x + F(x) · 单车道</text>
+      <rect x="52" y="64" width="64" height="22" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="84" y="79" text-anchor="middle" font-size="10" fill="#162425">x_l ∈ ℝ^d</text>
+      <line x1="84" y1="86" x2="84" y2="210" stroke="#162425" stroke-width="1.6" marker-end="url(#c43-arr)"/>
+      <text x="72" y="148" text-anchor="end" font-size="9.5" fill="#526365">×1</text>
+      <path d="M84,102 L124,102 L124,126" fill="none" stroke="#162425" stroke-width="1.3" marker-end="url(#c43-arr)"/>
+      <rect x="99" y="128" width="48" height="32" rx="5" fill="#ffffff" stroke="#162425" stroke-width="1.3"/>
+      <text x="123" y="148" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">F_l</text>
+      <path d="M124,160 L124,221 L96,221" fill="none" stroke="#162425" stroke-width="1.3" marker-end="url(#c43-arr)"/>
+      <circle cx="84" cy="221" r="10" fill="#eaf2ee" stroke="#162425" stroke-width="1.2"/>
+      <text x="84" y="225" text-anchor="middle" font-size="12" font-weight="700" fill="#162425">+</text>
+      <line x1="84" y1="231" x2="84" y2="246" stroke="#162425" stroke-width="1.5" marker-end="url(#c43-arr)"/>
+      <rect x="24" y="254" width="120" height="32" rx="5" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="84" y="268" text-anchor="middle" font-size="9" fill="#162425">等权累加 · 绝对稳定</text>
+      <text x="84" y="280" text-anchor="middle" font-size="8.8" fill="#526365">带宽受限 4d 访存</text>
+
+      <!-- Card 2: Unconstrained HC -->
+      <rect x="173" y="10" width="148" height="288" rx="8" fill="#f8ede6" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="247" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a64624">2. 未约束 HC</text>
+      <text x="247" y="45" text-anchor="middle" font-size="9.5" fill="#7a3e28">任意 B_l ∈ ℝ^(n×n)</text>
+      <!-- 4 streams -->
+      <rect x="193" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#a64624"/>
+      <text x="201" y="75" text-anchor="middle" font-size="8" font-weight="700" fill="#a64624">1</text>
+      <rect x="215" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#a64624"/>
+      <text x="223" y="75" text-anchor="middle" font-size="8" font-weight="700" fill="#a64624">2</text>
+      <rect x="237" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#a64624"/>
+      <text x="245" y="75" text-anchor="middle" font-size="8" font-weight="700" fill="#a64624">3</text>
+      <rect x="259" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#a64624"/>
+      <text x="267" y="75" text-anchor="middle" font-size="8" font-weight="700" fill="#a64624">4</text>
+      <line x1="201" y1="80" x2="201" y2="112" stroke="#a64624" stroke-width="1.2"/>
+      <line x1="223" y1="80" x2="223" y2="112" stroke="#a64624" stroke-width="1.2"/>
+      <line x1="245" y1="80" x2="245" y2="112" stroke="#a64624" stroke-width="1.2"/>
+      <line x1="267" y1="80" x2="267" y2="112" stroke="#a64624" stroke-width="1.2"/>
+      <rect x="191" y="112" width="84" height="32" rx="4" fill="#ffffff" stroke="#a64624" stroke-width="1.5"/>
+      <text x="233" y="126" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">无界混合 B_l</text>
+      <text x="233" y="138" text-anchor="middle" font-size="8.2" fill="#a64624">‖B_l‖₂ 不受限</text>
+      <line x1="201" y1="144" x2="201" y2="196" stroke="#a64624" stroke-width="2.1"/>
+      <line x1="223" y1="144" x2="223" y2="196" stroke="#a64624" stroke-width="2.8"/>
+      <line x1="245" y1="144" x2="245" y2="196" stroke="#a64624" stroke-width="0.9"/>
+      <line x1="267" y1="144" x2="267" y2="196" stroke="#a64624" stroke-width="2.5"/>
+      <path d="M275,92 L298,92 L298,128" fill="none" stroke="#162425" stroke-width="1.1"/>
+      <rect x="282" y="128" width="31" height="30" rx="4" fill="#ffffff" stroke="#162425"/>
+      <text x="297" y="147" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">F_l</text>
+      <path d="M298,158 L298,208 L279,208" fill="none" stroke="#162425" stroke-width="1.1" marker-end="url(#c43-arr)"/>
+      <rect x="191" y="198" width="84" height="22" rx="4" fill="#a64624"/>
+      <text x="233" y="213" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">∏ B_i 指数放大</text>
+      <text x="247" y="238" text-anchor="middle" font-size="8.8" fill="#a64624">⚠ 深层易 Loss 震荡/发散</text>
+      <rect x="187" y="254" width="120" height="32" rx="5" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="247" y="268" text-anchor="middle" font-size="9" fill="#a64624">表达力强但无守恒</text>
+      <text x="247" y="280" text-anchor="middle" font-size="8.8" fill="#526365">叠乘 L 层范数失控</text>
+
+      <!-- Card 3: mHC -->
+      <rect x="336" y="10" width="148" height="288" rx="8" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.4"/>
+      <text x="410" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0a4f47">3. mHC (DeepSeek)</text>
+      <text x="410" y="45" text-anchor="middle" font-size="9.5" fill="#0f6b61">n_hc = 4 · Birkhoff 流形</text>
+      <rect x="356" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#0f6b61"/>
+      <rect x="378" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#0f6b61"/>
+      <rect x="400" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#0f6b61"/>
+      <rect x="422" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#0f6b61"/>
+      <line x1="364" y1="80" x2="364" y2="112" stroke="#0f6b61" stroke-width="1.3"/>
+      <line x1="386" y1="80" x2="386" y2="112" stroke="#0f6b61" stroke-width="1.3"/>
+      <line x1="408" y1="80" x2="408" y2="112" stroke="#0f6b61" stroke-width="1.3"/>
+      <line x1="430" y1="80" x2="430" y2="112" stroke="#0f6b61" stroke-width="1.3"/>
+      <rect x="354" y="112" width="84" height="36" rx="4" fill="#0f6b61"/>
+      <text x="396" y="126" text-anchor="middle" font-size="9.2" font-weight="700" fill="#ffffff">双随机 H^res</text>
+      <text x="396" y="139" text-anchor="middle" font-size="8" fill="#d9efe9">Sinkhorn t=20 · ‖B‖₂≤1</text>
+      <line x1="364" y1="148" x2="364" y2="198" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="386" y1="148" x2="386" y2="198" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="408" y1="148" x2="408" y2="198" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="430" y1="148" x2="430" y2="198" stroke="#0f6b61" stroke-width="1.4"/>
+      <path d="M438,92 L461,92 L461,126" fill="none" stroke="#0f6b61" stroke-width="1.2" marker-end="url(#c43-arr-t)"/>
+      <text x="459" y="87" text-anchor="middle" font-size="8" fill="#0a4f47">H^pre</text>
+      <rect x="445" y="128" width="31" height="30" rx="4" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="460" y="147" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">F_l</text>
+      <path d="M461,158 L461,208 L442,208" fill="none" stroke="#0f6b61" stroke-width="1.2" marker-end="url(#c43-arr-t)"/>
+      <text x="461" y="220" text-anchor="middle" font-size="8" fill="#0a4f47">H^post</text>
+      <rect x="354" y="198" width="84" height="22" rx="4" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="396" y="213" text-anchor="middle" font-size="9" font-weight="700" fill="#0a4f47">X_{l+1} 尺度守恒</text>
+      <text x="410" y="238" text-anchor="middle" font-size="8.6" fill="#0a4f47">乘法封闭：∏ H^res ∈ M</text>
+      <rect x="350" y="254" width="120" height="32" rx="5" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="410" y="268" text-anchor="middle" font-size="9" fill="#0a4f47">V4: (4n+4)d 访存</text>
+      <text x="410" y="280" text-anchor="middle" font-size="8.6" fill="#526365">V4.1 单趟降至 (2n+2)d</text>
+
+      <!-- Card 4: Block AttnRes -->
+      <rect x="499" y="10" width="148" height="288" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="573" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">4. Block AttnRes</text>
+      <text x="573" y="45" text-anchor="middle" font-size="9.5" fill="#526365">Kimi K3 · 沿深度检索</text>
+      <rect x="513" y="64" width="32" height="22" rx="3" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="529" y="79" text-anchor="middle" font-size="9" fill="#162425">b_0</text>
+      <rect x="550" y="64" width="32" height="22" rx="3" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="566" y="79" text-anchor="middle" font-size="9" fill="#162425">b_1</text>
+      <text x="593" y="79" text-anchor="middle" font-size="9" fill="#526365">…</text>
+      <rect x="602" y="64" width="32" height="22" rx="3" fill="#f8ede6" stroke="#a64624"/>
+      <text x="618" y="79" text-anchor="middle" font-size="8.2" fill="#a64624">b_n^(i-1)</text>
+      <line x1="529" y1="86" x2="562" y2="120" stroke="#0f6b61" stroke-width="1.2"/>
+      <line x1="566" y1="86" x2="571" y2="120" stroke="#0f6b61" stroke-width="1.2"/>
+      <line x1="618" y1="86" x2="584" y2="120" stroke="#a64624" stroke-width="1.2"/>
+      <rect x="525" y="122" width="96" height="32" rx="5" fill="#edf3f9" stroke="#235789" stroke-width="1.2"/>
+      <text x="573" y="136" text-anchor="middle" font-size="9" font-weight="700" fill="#235789">Softmax Attn</text>
+      <text x="573" y="148" text-anchor="middle" font-size="8" fill="#235789">伪查询 w_l · RMSNorm(k)</text>
+      <line x1="573" y1="154" x2="573" y2="174" stroke="#162425" stroke-width="1.3" marker-end="url(#c43-arr)"/>
+      <rect x="546" y="176" width="54" height="26" rx="4" fill="#ffffff" stroke="#162425"/>
+      <text x="573" y="193" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">F_l(h_l)</text>
+      <line x1="573" y1="202" x2="573" y2="220" stroke="#162425" stroke-width="1.3" marker-end="url(#c43-arr)"/>
+      <text x="573" y="236" text-anchor="middle" font-size="8.6" fill="#526365">累加进当前块部分和 b_n^i</text>
+      <rect x="513" y="254" width="120" height="32" rx="5" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="573" y="268" text-anchor="middle" font-size="9" fill="#162425">O(Ld) → O(Nd) 显存</text>
+      <text x="573" y="280" text-anchor="middle" font-size="8.6" fill="#526365">K3: 8 块 + b_0 = 9 块</text>
+
+      <!-- Card 5: Gated Residual -->
+      <rect x="662" y="10" width="148" height="288" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="736" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#162425">5. Gated Residual</text>
+      <text x="736" y="45" text-anchor="middle" font-size="9.5" fill="#526365">Qwen3.8 · 无 H_res</text>
+      <rect x="682" y="64" width="16" height="16" rx="2" fill="#eaf2ee" stroke="#0f6b61"/>
+      <rect x="704" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#526365"/>
+      <rect x="726" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#526365"/>
+      <rect x="748" y="64" width="16" height="16" rx="2" fill="#ffffff" stroke="#526365"/>
+      <line x1="690" y1="80" x2="690" y2="206" stroke="#0f6b61" stroke-width="2"/>
+      <line x1="712" y1="80" x2="712" y2="206" stroke="#526365" stroke-width="1.1"/>
+      <line x1="734" y1="80" x2="734" y2="206" stroke="#526365" stroke-width="1.1"/>
+      <line x1="756" y1="80" x2="756" y2="206" stroke="#526365" stroke-width="1.1"/>
+      <rect x="682" y="137" width="82" height="20" rx="3" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="723" y="150" text-anchor="middle" font-size="8.2" fill="#526365">直通不互混</text>
+      <rect x="768" y="96" width="35" height="32" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="785" y="110" text-anchor="middle" font-size="8" font-weight="700" fill="#0a4f47">逐维门</text>
+      <text x="785" y="121" text-anchor="middle" font-size="7.6" fill="#0a4f47">G_i⊙R̂_i</text>
+      <line x1="785" y1="128" x2="785" y2="144" stroke="#162425" stroke-width="1.2" marker-end="url(#c43-arr)"/>
+      <rect x="769" y="146" width="32" height="28" rx="4" fill="#ffffff" stroke="#162425"/>
+      <text x="785" y="164" text-anchor="middle" font-size="9.2" font-weight="700" fill="#162425">F_l</text>
+      <path d="M785,174 L785,208 L766,208" fill="none" stroke="#162425" stroke-width="1.1" marker-end="url(#c43-arr)"/>
+      <text x="785" y="220" text-anchor="middle" font-size="7.8" fill="#526365">标量 s_i</text>
+      <text x="723" y="236" text-anchor="middle" font-size="8.4" fill="#0a4f47">1 路长程 + 3 路局部</text>
+      <rect x="676" y="254" width="120" height="32" rx="5" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="736" y="268" text-anchor="middle" font-size="9" fill="#162425">省去 H_res 与 Pre-LN</text>
+      <text x="736" y="280" text-anchor="middle" font-size="8.6" fill="#526365">残差可存 FP8 减半</text>
+    </svg>
+    <figcaption><strong>图 43-1　五种深度残差通路对比。</strong>从单车道等权累加到 4 路流形约束（mHC）、按块深度检索（Block AttnRes）与去混合门控（GR），2026 年的演进主线是在“跨层路由表达力”“深层数值稳定”与“残差流访存带宽”三者之间寻找最优平衡点。<a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/basic_arch.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4 原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">43.2</span>mHC 的双随机矩阵约束</h2>
+  <p>我们先看 <strong>Hyper-Connections (HC)</strong>。它把残差流的宽度放大 <var>n</var><sub>hc</sub> 倍，把单向量 <var>x</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup> 扩成矩阵 <var>X</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×<var>d</var></sup>，同时引入三个线性映射：读取权重 <var>H</var><sub><var>l</var></sub><sup>pre</sup>（V4 论文记为 <var>A</var><sub><var>l</var></sub> ∈ ℝ<sup>1×<var>n</var><sub>hc</sub></sup>）、流间混合矩阵 <var>H</var><sub><var>l</var></sub><sup>res</sup>（<var>B</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×<var>n</var><sub>hc</sub></sup>）和写回权重 <var>H</var><sub><var>l</var></sub><sup>post</sup>（<var>C</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var><sub>hc</sub>×1</sup>）：</p>
+  <div class="eq">
+    <var>X</var><sub><var>l</var>+1</sub> = <span class="hl-a"><var>B</var><sub><var>l</var></sub></span> <var>X</var><sub><var>l</var></sub> + <var>C</var><sub><var>l</var></sub> <var>F</var><sub><var>l</var></sub>(<var>A</var><sub><var>l</var></sub> <var>X</var><sub><var>l</var></sub>)
+    <span class="eq-note">内部子层 <var>F</var><sub><var>l</var></sub> 的输入 <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> 与输出仍保持 ℝ<sup><var>d</var></sup>，不改变 Attention 与 MoE 的矩阵尺寸。</span>
+  </div>
+  <p>HC 可以在保持主干隐藏维度 d 的同时扩大残差流宽度。但连续 L 层的混合会产生矩阵乘积 B<sub>L−1</sub>⋯B₀。若每层的谱范数为 1.12，60 层乘积的范数上界为 1.12⁶⁰ ≈ 898。若相邻矩阵放大的方向接近，激活和梯度就可能持续增大，引发训练不稳定。</p>
+
+  <h3 id="s2-1">Birkhoff Polytope 与 Sinkhorn-Knopp 投影</h3>
+  <p>DeepSeek-V4-Flash（284B/13B）和 DeepSeek-V4-Pro（1.6T/49B）采用 mHC，将层间混合矩阵 H<sub>res</sub> = Bₗ 约束在<strong>双随机矩阵集合（Birkhoff Polytope）</strong>中。这个集合要求每个元素非负，且每一行、每一列的元素之和均为 1。</p>
+  <div class="eq">
+    ℳ ≔ { <var>M</var> ∈ ℝ<sup><var>n</var>×<var>n</var></sup> ∣ <var>M</var><b>1</b><sub><var>n</var></sub> = <b>1</b><sub><var>n</var></sub>, &nbsp; <b>1</b><sub><var>n</var></sub><sup>⊤</sup><var>M</var> = <b>1</b><sub><var>n</var></sub><sup>⊤</sup>, &nbsp; <var>M</var> ≥ 0 }
+  </div>
+  <p>理想的双随机约束有三项与残差传播相关的性质。</p>
+  <ol>
+    <li><strong>非扩张性。</strong>双随机矩阵满足 ‖Bₗ‖₂ ≤ 1，因此单独考虑混合这一步时，Bₗ 与它的转置都不会放大输入向量的二范数。</li>
+    <li><strong>乘法封闭性。</strong>若 B₁ 和 B₂ 都是双随机矩阵，B₂B₁ 仍是双随机矩阵。对多层混合矩阵的乘积可以重复应用这一性质。</li>
+    <li><strong>跨流均值守恒。</strong>按 Birkhoff–von Neumann 定理，双随机矩阵可表示为置换矩阵的凸组合。混合改变了流之间的特征分配，但保持跨流均值。</li>
+  </ol>
+  <p>具体参数化上，先将 <var>X</var><sub><var>l</var></sub> 展平并做归一化得到 <var>X̂</var><sub><var>l</var></sub> = RMSNorm(vec(<var>X</var><sub><var>l</var></sub>)) ∈ ℝ<sup>1×<var>n</var><sub>hc</sub><var>d</var></sup>，再用“动态输入相关项 + 静态偏置项”生成未约束的原始参数（<var>α</var><sub><var>l</var></sub><sup>*</sup> 为初始化为小值的可学习标量）：</p>
+  <div class="eq eq-left">
+    <var>Ã</var><sub><var>l</var></sub> = <var>α</var><sub><var>l</var></sub><sup>pre</sup>(<var>X̂</var><sub><var>l</var></sub><var>W</var><sub><var>l</var></sub><sup>pre</sup>) + <var>S</var><sub><var>l</var></sub><sup>pre</sup>, &nbsp;&nbsp; <var>A</var><sub><var>l</var></sub> = <var>σ</var>(<var>Ã</var><sub><var>l</var></sub>)<br>
+    <var>C̃</var><sub><var>l</var></sub> = <var>α</var><sub><var>l</var></sub><sup>post</sup>(<var>X̂</var><sub><var>l</var></sub><var>W</var><sub><var>l</var></sub><sup>post</sup>)<sup>⊤</sup> + <var>S</var><sub><var>l</var></sub><sup>post</sup>, &nbsp;&nbsp; <var>C</var><sub><var>l</var></sub> = 2<var>σ</var>(<var>C̃</var><sub><var>l</var></sub>)<br>
+    <var>B̃</var><sub><var>l</var></sub> = <var>α</var><sub><var>l</var></sub><sup>res</sup> Mat(<var>X̂</var><sub><var>l</var></sub><var>W</var><sub><var>l</var></sub><sup>res</sup>) + <var>S</var><sub><var>l</var></sub><sup>res</sup>, &nbsp;&nbsp; <var>M</var><sup>(0)</sup> = exp(<var>B̃</var><sub><var>l</var></sub>), &nbsp;&nbsp; <var>M</var><sup>(<var>t</var>)</sup> = 𝒯<sub>r</sub>(𝒯<sub>c</sub>(<var>M</var><sup>(<var>t</var>−1)</sup>))
+    <span class="eq-note"><var>A</var><sub><var>l</var></sub>、<var>C</var><sub><var>l</var></sub> 用 Sigmoid 保持非负有界，避免正负号互相抵消；𝒯<sub>c</sub>、𝒯<sub>r</sub> 分别为列归一化与行归一化。</span>
+  </div>
+  <p>DeepSeek-V4-Flash（43 层，d = 4096）和 V4-Pro（61 层，d = 7168）均采用 4 条残差流，Sinkhorn-Knopp 迭代次数设为 20。以 V4-Pro 为例，展平后的输入维度为 4 × 7168 = 28,672，每个 Token 需要归一化的 4×4 混合矩阵则只有 16 个元素，可在寄存器中处理。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">数值稳定性细节：为什么先减最大值再做 exp？</div>
+    直接对较大的矩阵元素计算 exp 可能上溢。先减去全局最大值 m = max(B̃)，相当于给初始矩阵整体乘以 e<sup>−m</sup>。这个因子在第一次列归一化时抵消，且指数的自变量都不大于 0，可以避免指数上溢。
+  </div>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · SINKHORN-KNOPP 投影</span><button type="button" class="code-copy">复制</button></div>
+    <pre>def sinkhorn_knopp(H_tilde, t_max: int = 20, eps: float = 1e-12):
+    """H_tilde: [..., n, n] -> 近似双随机矩阵 H_res: [..., n, n]"""
+    # 全局平移不改变后续归一化结果，但能防止 exp 上溢
+    M = (H_tilde - H_tilde.amax(dim=(-2, -1), keepdim=True)).exp()
+    for _ in range(t_max):
+        M = M / (M.sum(dim=-2, keepdim=True) + eps)  # T_c: 列归一化
+        M = M / (M.sum(dim=-1, keepdim=True) + eps)  # T_r: 行归一化
+    return M</pre>
+  </div>
+
+  <section class="widget" id="c43-demo1">
+    <span class="widget-kicker">交互实验 · 43.1</span>
+    <h3>Sinkhorn-Knopp 双随机投影可视化</h3>
+    <p class="widget-desc">从正矩阵 M⁽⁰⁾ = exp(H̃) 出发，交替对列与行归一化。拖动滑块或单步推进，观察右侧行和与底部列和如何接近 1。再打开“对比未约束 HC”，比较 60 层连乘后的尺度变化。</p>
+    <div class="widget-controls">
+      <label>
+        <span>迭代次数 <var>t</var> = <b id="c43-t-val" class="mono">0</b> / 20</span>
+        <input type="range" id="c43-iter" min="0" max="20" step="1" value="0">
+      </label>
+      <div class="c43-btn-group">
+        <button type="button" class="btn-w" id="c43-prev">−1 步</button>
+        <button type="button" class="btn-w" id="c43-next">+1 步</button>
+        <button type="button" class="btn-w is-active" id="c43-play">播放 0→20</button>
+        <button type="button" class="btn-w" id="c43-t20">直达 t=20</button>
+      </div>
+      <div class="c43-btn-group">
+        <button type="button" class="btn-w" id="c43-rand">重新随机</button>
+        <button type="button" class="btn-w" id="c43-ill">极端病态初始化</button>
+        <button type="button" class="btn-w" id="c43-toggle-hc">对比未约束 HC (L=60)</button>
+      </div>
+    </div>
+    <div class="widget-stage">
+      <div class="c43-layout">
+        <div class="c43-mat-wrap">
+          <div class="c43-subhdr" id="c43-mat-title">4×4 矩阵 M^(0)（右列：行和，底行：列和）</div>
+          <div class="c43-mat" id="c43-mat-grid"></div>
+        </div>
+        <div>
+          <div class="c43-subhdr">收敛曲线：log₁₀ max(|行和−1|, |列和−1|)</div>
+          <svg id="c43-curve-svg" viewBox="0 0 320 205" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+      </div>
+      <div class="c43-hc-box" id="c43-hc-panel" hidden>
+        <div class="c43-subhdr">跨 L = 60 层叠乘范数增益：‖∏<sub>k=1..l</sub> B<sub>k</sub>‖₂（对数纵轴，初始单位范数 = 1）</div>
+        <svg id="c43-hc-svg" viewBox="0 0 740 165" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>当前迭代步</small><strong id="c43-st-t">t = 0</strong></div>
+      <div class="stat-card" id="c43-card-err"><small>最大行/列和误差</small><strong id="c43-st-err">—</strong></div>
+      <div class="stat-card"><small>谱范数 ‖M<sup>(t)</sup>‖₂</small><strong id="c43-st-spec">—</strong></div>
+      <div class="stat-card" id="c43-card-gain"><small>L=60 叠乘增益 (M<sup>(t)</sup>)</small><strong id="c43-st-gain">—</strong></div>
+    </div>
+    <p class="widget-note">本例的普通随机矩阵通常在 5–8 步后达到约 10⁻⁴ 的误差。若初始元素相差超过 10⁴ 倍，前几步收敛可能更慢。每次迭代最后执行行归一化，因此显示的行和接近 1，剩余误差主要反映在列和上。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">43.3</span>AttnRes 沿深度选择历史层输出</h2>
+  <p>mHC 将相邻层之间传递的状态从一条扩展到多条。Kimi K3 的 AttnRes 进一步让当前层根据需要为较早层的表示分配不同权重。</p>
+  <p>在 <strong>Full AttnRes</strong> 中，第 <var>l</var> 层拥有一个专属的可学习伪查询向量（Pseudo-Query）<var>q</var><sub><var>l</var></sub> = <var>w</var><sub><var>l</var></sub> ∈ ℝ<sup><var>d</var></sup>；所有前面层的输出则充当 Key 和 Value：<var>k</var><sub>0</sub> = <var>v</var><sub>0</sub> = <var>h</var><sub>1</sub>（Token Embedding），<var>k</var><sub><var>i</var></sub> = <var>v</var><sub><var>i</var></sub> = <var>f</var><sub><var>i</var></sub>(<var>h</var><sub><var>i</var></sub>)（1 ≤ <var>i</var> ≤ <var>l</var>−1）。注意力权重采用带 <code>RMSNorm</code> 的 Softmax 核，防止某些范数特别大的层在分数中占据过大的比重：</p>
+  <div class="eq">
+    <var>α</var><sub><var>i</var>→<var>l</var></sub> = <span class="frac"><span>exp(<var>w</var><sub><var>l</var></sub><sup>⊤</sup> RMSNorm(<var>k</var><sub><var>i</var></sub>))</span><span>∑<sub><var>j</var>=0</sub><sup><var>l</var>−1</sup> exp(<var>w</var><sub><var>l</var></sub><sup>⊤</sup> RMSNorm(<var>k</var><sub><var>j</var></sub>))</span></span>,
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    <var>h</var><sub><var>l</var></sub> = ∑<sub><var>i</var>=0</sub><sup><var>l</var>−1</sup> <var>α</var><sub><var>i</var>→<var>l</var></sub> · <var>v</var><sub><var>i</var></sub>
+  </div>
+  <p>模型深度 L 通常小于 100，远小于序列长度。Full AttnRes 的 O(L²d) 运算量相对有限，但保存历史层输出需要 O(Ld) 的空间。在流水线并行下，历史输出还要跨阶段传输。</p>
+
+  <h3 id="s3-1">Block AttnRes：按块汇总 + Online Softmax</h3>
+  <p>为控制显存和通信，<strong>Block AttnRes</strong> 将 <var>L</var> 层划分为 <var>N</var> 个块，每块含 <var>S</var> = <var>L</var>/<var>N</var> 层。块内恢复最省事的逐层求和：<var>b</var><sub><var>n</var></sub> = ∑<sub><var>j</var>∈ℬ<sub><var>n</var></sub></sub> <var>f</var><sub><var>j</var></sub>(<var>h</var><sub><var>j</var></sub>)，用 <var>b</var><sub><var>n</var></sub><sup><var>i</var></sup> 表示块内前 <var>i</var> 层的部分和，并把 <var>b</var><sub>0</sub> = <var>h</var><sub>1</sub> 始终保留为独立源块。跨块时，只在这 <var>N</var> 个块摘要（加上当前块内最新的部分和）上做 Full Attention：</p>
+  <div class="eq">
+    <b>V</b> = [<var>b</var><sub>0</sub>, …, <var>b</var><sub><var>n</var>−1</sub>]<sup>⊤</sup>（<var>i</var> = 1）&nbsp;&nbsp;|&nbsp;&nbsp; <b>V</b> = [<var>b</var><sub>0</sub>, …, <var>b</var><sub><var>n</var>−1</sub>, <var>b</var><sub><var>n</var></sub><sup><var>i</var>−1</sup>]<sup>⊤</sup>（<var>i</var> ≥ 2）
+  </div>
+  <p>按块保存摘要，可以将每个 Token 的存储与跨阶段通信量从 O(Ld) 降至 O(Nd)。Kimi K3（2.78T 总参数、104.2B 激活参数，93 层，d = 7168）每 12 层分一块，前 7 块各 12 层，最后一块 9 层。加上 Embedding 共保留 9 份表示。按 BF16 计算，保存全部层输出需要 93 × 7168 × 2 B ≈ 1.33 MB/Token，保留块摘要约需 9 × 7168 × 2 B ≈ 129 KB/Token。</p>
+  <p>同一块中的各层可以访问相同的历史块摘要。Kimi K3 进入一个新块时批量计算跨块 Attention，Decode 阶段使用独立执行流与主计算重叠。随后，各层通过 Online Softmax 合并最新的块内部分和，并将合并与 RMSNorm 融入前置的 TP All-Reduce。Prefill 阶段配合序列并行，使每个 Token 的块摘要只驻留在一个 Rank 上。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · BLOCK ATTNRES 核心逻辑（两阶段合并）</span><button type="button" class="code-copy">复制</button></div>
+    <pre>def block_attnres_forward(blocks_hist, partial_sum, w_l, is_first_in_block):
+    """
+    blocks_hist: 已封存块列表 [b_0, ..., b_{n-1}]，每项形状 [B, T, d]
+    partial_sum: 当前块内前 i-1 层输出之和 b_n^(i-1)，形状 [B, T, d]
+    w_l:         第 l 层可学习伪查询向量，形状 [d]
+    """
+    cands = blocks_hist if is_first_in_block else blocks_hist + [partial_sum]
+    V = torch.stack(cands, dim=-2)                 # [B, T, M, d]
+    K = rms_norm(V)                                # 防止大范数层垄断权重
+    logits = torch.einsum("d,btmd-&gt;btm", w_l, K)   # [B, T, M]
+    alpha = logits.softmax(dim=-1)                 # 实际推理用 Online Softmax 增量合并
+    return torch.einsum("btm,btmd-&gt;btd", alpha, V) # [B, T, d]</pre>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">43.4</span>Gated Residual 与残差分支的访存开销</h2>
+  <p>Qwen3.8-Flash-Next（125B 总参数、6B 激活参数）研究了残差扩展为 4 条分支后，读取、写入和跨流混合分别对模型表现和带宽需求产生哪些影响。</p>
+  <p>团队在 25B-A3B MoE 上用 560B Token 进行消融，主要观察到以下五项结果。</p>
+  <ol>
+    <li><strong>门控函数。</strong>在本组实验中，Sigmoid 的损失和稳定性指标优于 tanh。Sigmoid 输出有界且非负。</li>
+    <li><strong>预训练损失与下游评测的变化幅度不同。</strong>Pre-norm 基线的损失为 1.617，平均分为 50.91。静态 mHC 分别为 1.596 和 52.49。动态预测进一步将损失降低 0.002 至 1.594，平均分则提高 1.98 至 54.47。只看预训练损失会低估后一次改动对评测结果的影响。</li>
+    <li><strong>读取与写入粒度。</strong>将读取权重从每个分支一个标量细化为每个通道一个权重，收益较明显。细化写入权重带来的改善有限，因此保留每个分支一个标量。</li>
+    <li><strong>流间混合。</strong>在使用上述读写门控时，移除 4×4 混合矩阵 H<sub>res</sub> 后，实验表现变化较小，同时省去一次完整读取和 Sinkhorn-Knopp 迭代。</li>
+    <li><strong>合并 <code>Pre-LN</code></strong>：先对每条分支独立做分组 <code>RMSNorm</code> 得到 <var>R̂</var><sub><var>i</var></sub> = RMSNorm(<var>R</var><sub><var>i</var></sub>; <var>γ</var><sub><var>i</var></sub>)，再用低秩瓶颈（<var>r</var> = <var>d</var>/8）生成逐维门控 <var>G</var> ∈ ℝ<sup><var>n</var><sub>r</sub>×<var>d</var></sup>，读出后的输入已经同时归一化并门控，直接省掉子层原有的 <code>Pre-LN</code>。</li>
+  </ol>
+  <p>这就是 <strong>Gated Residual (GR)</strong> 的完整公式（最终均分 <code>54.66</code>，Loss <code>1.590</code>，MATH 从 <code>53.92</code> 提高到 <code>61.18</code>；且在 48 层对比中，GR 的 <code>1.707</code> 也优于 Block AttnRes <var>S</var>=4 的 <code>1.711</code>）：</p>
+  <div class="eq eq-left">
+    <var>G</var> = unvec <var>σ</var>(<var>W</var><sub>u</sub> SiLU(<span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span><var>W</var><sub>d</sub> vec(<var>R̂</var>))), &nbsp;&nbsp; <var>x</var> = <span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span>∑<sub><var>i</var>=1</sub><sup><var>n</var><sub>r</sub></sup> <var>G</var><sub><var>i</var></sub> ⊙ <var>R̂</var><sub><var>i</var></sub>, &nbsp;&nbsp; <var>y</var> = <var>F</var>(<var>x</var>)<br>
+    <var>s</var> = 2<var>σ</var>(<span class="frac"><span>1</span><span><var>n</var><sub>r</sub></span></span><var>W</var><sub>w</sub> vec(<var>R̂</var>)) ∈ ℝ<sup><var>n</var><sub>r</sub></sup>, &nbsp;&nbsp; <var>R′</var><sub><var>i</var></sub> = <var>R</var><sub><var>i</var></sub> + <var>s</var><sub><var>i</var></sub> · <var>y</var>
+    <span class="eq-note">每个 Attention 与 MLP 子层各自配一个 <var>n</var><sub>r</sub> = 4 的 GR 模块，瓶颈秩 <var>r</var> = <var>d</var>/8，无需静态偏置与特殊初始化。</span>
+  </div>
+
+  <div class="callout paper">
+    <div class="callout-title">四条残差分支分别保留多远的信息？</div>
+    移除 H<sub>res</sub> 后，可以分别分析各分支的历史贡献。团队在 20 层 MoE 的 780 个有序层对上比较了 5 个 Checkpoint。其中一条分支的典型跨度为 10.9 层，其余三条为 3.4–3.9 层。第 0 层 GDN 对第 15 层 Softmax Attention 输入的贡献比例由单路基线的 0.020 提高到 0.138，在第 10–19 层之间为 0.072–0.138。<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/paper_gr_excess_paths.pdf" target="_blank" rel="noopener">查看 GR 跨层路径原图 PDF ↗</a>
+  </div>
+
+  <h3 id="s4-1">Single-Pass mHC 如何减少访存？</h3>
+  <p>小批量 Decode 常受显存带宽限制。多路残差增加的 FLOPs 有限，但会增加 HBM 中激活的读写量。以 DeepSeek-V4.1-Flash 的 40 层、d = 5120、n = 4 为例，下面按每个子层的读取与写入次数估算。</p>
+  <p>理想情况下，两个子层之间的残差映射只是把 (<var>X</var><sub><var>l</var>−1</sub>, <var>Y</var><sub><var>l</var>−1</sub>) 变成 (<var>X</var><sub><var>l</var></sub>, <var>X̂</var><sub><var>l</var></sub>)，读 (<var>n</var>+1)<var>d</var>、写 (<var>n</var>+1)<var>d</var>，理论下界是 <strong><code>(2n + 2)d</code></strong>。但 DeepSeek-V4 原版因为数据依赖，必须串行跑 3 个 Kernel：</p>
+  <ol>
+    <li>残差更新：<var>X</var><sub><var>l</var></sub> = <var>B</var><sub><var>l</var>−1</sub><var>X</var><sub><var>l</var>−1</sub> + <var>C</var><sub><var>l</var>−1</sub><var>Y</var><sub><var>l</var>−1</sub>（读 (<var>n</var>+1)<var>d</var>）</li>
+    <li>系数预测：(<var>A</var><sub><var>l</var></sub>, <var>B</var><sub><var>l</var></sub>, <var>C</var><sub><var>l</var></sub>) = ℋ(<var>X</var><sub><var>l</var></sub>)（<strong>必须再读一遍 <var>X</var><sub><var>l</var></sub></strong>，即 <var>nd</var>，对全部 <var>nd</var> 维做归约）</li>
+    <li>输入混合：<var>X̂</var><sub><var>l</var></sub> = <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub>（等 <var>A</var><sub><var>l</var></sub> 归约完，<strong>第三次读 <var>X</var><sub><var>l</var></sub></strong>，又 <var>nd</var>）</li>
+  </ol>
+  <p>计入 Fₗ 中的 Pre-LN，原来的四内核实现需要读写 (4n + 4)d 个元素，是理论下界的两倍。即使将前两步融合，计算 Xₗ 时同步累加投影和平方和，第三步仍要等待 Aₗ 的归约结束。两次遍历的读写量约为 (3n + 2)d。</p>
+  <p>Single-Pass mHC 让输入混合使用前一块已算出的读取系数 A<sub>l−1</sub>，使该步骤不必等待当前块的系数计算。</p>
+  <div class="eq">
+    <var>X</var><sub><var>l</var>+1</sub> = <var>B</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> + <var>C</var><sub><var>l</var></sub> <var>F</var><sub><var>l</var></sub>(<span class="hl-w"><var>A</var><sub><var>l</var>−1</sub></span><var>X</var><sub><var>l</var></sub>), &nbsp;&nbsp;&nbsp;&nbsp; (<var>A</var><sub><var>l</var></sub>, <var>B</var><sub><var>l</var></sub>, <var>C</var><sub><var>l</var></sub>) = ℋ(<var>X</var><sub><var>l</var></sub>)
+    <span class="eq-note">这一调整消除了输入混合对当前 Xₗ 全维归约的依赖。论文报告的模型质量变化较小。</span>
+  </div>
+  <p>融合内核 Mega-mHC 沿隐藏维切分，在同一次遍历中完成残差更新、输入混合、下一块系数的累积、Pre-LN 和 FP8 转换。对 Xₗ 的 HBM 访问只需读写各一次，读写量达到上述估算的 (2n + 2)d。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 780 182" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Single-Pass mHC 访存量对比">
+      <text x="14" y="20" font-size="11" font-weight="700" fill="#162425">单 Token 每子层残差激活 HBM 读写量（以 V4.1-Flash：n = 4, d = 5120, BF16 为例）</text>
+      <!-- Row 1: 20d -->
+      <text x="14" y="54" font-size="10.5" fill="#162425">原版 V4 mHC (4 Kernel)</text>
+      <rect x="195" y="38" width="460" height="24" rx="4" fill="#a64624"/>
+      <text x="425" y="54" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">(4n+4)d = 20d · 2× 理论下界</text>
+      <text x="665" y="54" font-size="10.5" font-weight="700" fill="#a64624" font-family="ui-monospace,monospace">200 KiB</text>
+      <!-- Row 2: 14d -->
+      <text x="14" y="90" font-size="10.5" fill="#162425">两趟融合 mHC</text>
+      <rect x="195" y="74" width="322" height="24" rx="4" fill="#d98a5f"/>
+      <text x="356" y="90" text-anchor="middle" font-size="10" font-weight="700" fill="#162425">(3n+2)d = 14d · 多读一次 X_l</text>
+      <text x="527" y="90" font-size="10.5" font-weight="700" fill="#526365" font-family="ui-monospace,monospace">140 KiB</text>
+      <!-- Row 3: 10d -->
+      <text x="14" y="126" font-size="10.5" font-weight="700" fill="#0a4f47">Single-Pass mHC</text>
+      <rect x="195" y="110" width="230" height="24" rx="4" fill="#0f6b61"/>
+      <text x="310" y="126" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">(2n+2)d = 10d · 减少 50%</text>
+      <text x="435" y="126" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">100 KiB (下界)</text>
+      <!-- Row 4: 4d -->
+      <text x="14" y="162" font-size="10.5" fill="#526365">标准单路参考 (n=1)</text>
+      <rect x="195" y="146" width="92" height="24" rx="4" fill="#c2cac4"/>
+      <text x="241" y="162" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">4d</text>
+      <text x="297" y="162" font-size="10.5" fill="#526365" font-family="ui-monospace,monospace">40 KiB</text>
+      <!-- Ideal lower bound dashed line at 10d = 425 -->
+      <line x1="425" y1="30" x2="425" y2="174" stroke="#0f6b61" stroke-width="1.2" stroke-dasharray="4,3"/>
+    </svg>
+    <figcaption><strong>图 43-2　Single-Pass mHC 与 Mega-mHC 融合访存收益。</strong>将 <code>A<sub>l</sub></code> 替换为 <code>A<sub>l−1</sub></code> 后，<code>X<sub>l</sub></code> 只需一次读、一次写，总访存从 <code>20d</code>（<code>200 KiB/tok</code>）降至理论下界 <code>10d</code>（<code>100 KiB/tok</code>）。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4.1-Flash 架构原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">如何同时检查预训练和后训练表现？</div>
+    Qwen3.8-Flash-Next 尝试只读取门控权重最高的两条分支。预训练损失和基准分数变化较小，但后训练后质量下降，因此未采用。另一方案将 4 条残差分支保存为 FP8，并把读取（含分组 RMSNorm）与写入各融合成一个内核。在报告的门控配置下，这使存储位数减半，评测表现接近原方案。
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>方案</th>
+          <th>代表模型</th>
+          <th>深度状态宽度</th>
+          <th>稳定机制</th>
+          <th>核心访存/通信特点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>标准 Residual</td><td>GPT-2 ～ V3</td><td class="num">1 · d</td><td>恒等映射（权重 1）</td><td>最低（理想 <code>4d</code>），但等权累加易稀释</td></tr>
+        <tr><td>未约束 HC</td><td>原型研究</td><td class="num">n · d</td><td>无（易爆炸）</td><td>多路读写，深层 ‖∏<var>B</var>‖ 失控</td></tr>
+        <tr><td>mHC</td><td>DeepSeek-V4</td><td class="num">4 · d</td><td>Sinkhorn-Knopp (<var>t</var>=20) + σ</td><td>4-Kernel 访存 <code>(4n+4)d = 20d</code></td></tr>
+        <tr><td>Single-Pass mHC</td><td>DeepSeek-V4.1-Flash</td><td class="num">4 · d</td><td>同 mHC + <var>A</var><sub><var>l</var>−1</sub> 错位</td><td>Mega-mHC 降至理论下界 <code>(2n+2)d = 10d</code></td></tr>
+        <tr><td>Block AttnRes</td><td>Kimi K3</td><td class="num">N · d</td><td>Softmax + RMSNorm(<var>k</var>)</td><td><code>O(Ld)→O(Nd)</code>（K3 共 9 块），两阶段在线合并</td></tr>
+        <tr><td>Gated Residual</td><td>Qwen3.8-Flash-Next</td><td class="num">4 · d</td><td>无 <var>H</var><sub>res</sub> + 逐维 σ 门控</td><td>省去 <var>H</var><sub>res</sub> 与 Pre-LN，支持 <code>FP8</code> 残差存储</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>本章关注模型如何在不同深度之间传递信息。下一章转向另一类问题。识别“亚历山大大帝”这样的固定短语时，能否通过条件查表减少重复的特征计算？</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>单路残差的局限</strong>：<var>x</var><sub><var>l</var></sub> = <var>x</var><sub>0</sub> + ∑<var>F</var><sub><var>i</var></sub>(<var>x</var><sub><var>i</var></sub>) 等权累加导致早期特征被稀释，本质上仍是深度方向的 RNN。</li>
+      <li><strong>mHC 的约束</strong>：把 4×4 流间混合矩阵投影到双随机流形（Birkhoff Polytope），兼得 ‖<var>B</var><sub><var>l</var></sub>‖<sub>2</sub> ≤ 1、乘法封闭与均值守恒；<code>Single-Pass mHC</code> 借下标错位 <var>A</var><sub><var>l</var>−1</sub> 配合 <code>Mega-mHC</code> 将访存从 <code>(4n+4)d</code> 降至 <code>(2n+2)d</code>。</li>
+      <li><strong>Block AttnRes 的直觉</strong>：用伪查询 <var>w</var><sub><var>l</var></sub> 沿深度做 Softmax Attention，按块汇总将显存与流水线通信从 <code>O(Ld)</code> 压到 <code>O(Nd)</code>（Kimi K3 共 9 块），推理期用 Online Softmax 增量合并。</li>
+      <li><strong>Gated Residual</strong>使用逐通道门控读取与标量门控写入。在 Qwen 的消融中，4 条分支呈现不同的跨层跨度，FP8 可用于降低分支存储开销。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. mHC 为什么要求 B<sub>l</sub> 既是“行随机”又是“列随机”，只做一次行 Softmax 不够吗？</summary>
+      <div class="q-ans">单边行 Softmax 只能保证每行和为 1（行随机矩阵），无法约束列和，其谱范数 ‖<var>B</var>‖<sub>2</sub> 可以大于 1（例如所有行都把权重集中在第 1 列时，‖<var>B</var>‖<sub>2</sub> = √<var>n</var> = 2）。此外，在反向传播转置 <var>B</var><sup>⊤</sup> 时，所有流的梯度会同时涌向那一列而造成梯度失衡与流坍缩。双随机矩阵同时约束行和与列和为 1，确保前向与反向均非扩张且跨流信息不会坍缩到单一分支。</div>
+    </details>
+    <details>
+      <summary>2. Block AttnRes 中，为什么要在计算 w<sub>l</sub><sup>⊤</sup>k<sub>i</sub> 之前先对 k<sub>i</sub> 做 RMSNorm？</summary>
+      <div class="q-ans">不同层和块摘要的向量范数可能相差较大。直接计算点积时，较大的范数可能影响分数，使部分层的权重偏高。对 Key 使用 RMSNorm 可以减小这一影响，Value 仍保留原始幅度。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 Single-Pass mHC 仅把 A<sub>l</sub> 改成 A<sub>l−1</sub> 就能让 Mega-mHC 减少整整一趟 HBM 读取？</summary>
+      <div class="q-ans">计算 <var>A</var><sub><var>l</var></sub> 需要对整个 <var>X</var><sub><var>l</var></sub> ∈ ℝ<sup><var>n</var>×<var>d</var></sup> 做全隐藏维归约（投影 + RMS 平方和），而 <var>X</var><sub><var>l</var></sub> 太大无法整张留在寄存器/SRAM 里。因此等 <var>A</var><sub><var>l</var></sub> 算完时，早期 tile 早已被写回 HBM，想算 <var>A</var><sub><var>l</var></sub><var>X</var><sub><var>l</var></sub> 只能再从 HBM 重读一遍（多出 <var>nd</var> 读）。改用上一块已算好的 <var>A</var><sub><var>l</var>−1</sub> 后，每个 tile 刚算出 <var>X</var><sub><var>l</var></sub> 的一小段，就可以同时完成输入混合与下一块系数的部分归约。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 (2026)</a>
+      <a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash (2026)</a>
+      <a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3 (2026)</a>
+      <a href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md" target="_blank" rel="noopener">Qwen3.8-Flash-Next (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2512.24880" target="_blank" rel="noopener">mHC: Manifold-Constrained Hyper-Connections (2025)</a>
+      <a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">Attention Residuals / AttnRes (2026)</a>
+      <a href="https://arxiv.org/abs/2505.06708" target="_blank" rel="noopener">Gated Attention (2025)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const N = 4;
+  const T_MAX = 20;
+  const L_DEPTH = 60;
+  const EPS = 1e-15;
+
+  const slider = document.getElementById("c43-iter");
+  const tVal = document.getElementById("c43-t-val");
+  const btnPrev = document.getElementById("c43-prev");
+  const btnNext = document.getElementById("c43-next");
+  const btnPlay = document.getElementById("c43-play");
+  const btnT20 = document.getElementById("c43-t20");
+  const btnRand = document.getElementById("c43-rand");
+  const btnIll = document.getElementById("c43-ill");
+  const btnHC = document.getElementById("c43-toggle-hc");
+  const matTitle = document.getElementById("c43-mat-title");
+  const matGrid = document.getElementById("c43-mat-grid");
+  const curveSvg = document.getElementById("c43-curve-svg");
+  const hcPanel = document.getElementById("c43-hc-panel");
+  const hcSvg = document.getElementById("c43-hc-svg");
+  const stT = document.getElementById("c43-st-t");
+  const stErr = document.getElementById("c43-st-err");
+  const stSpec = document.getElementById("c43-st-spec");
+  const stGain = document.getElementById("c43-st-gain");
+  const cardErr = document.getElementById("c43-card-err");
+  const cardGain = document.getElementById("c43-card-gain");
+
+  let states = [];
+  let errs = [];
+  let hcCurve = [];
+  let timer = null;
+  let showHC = false;
+  let seed = 4301;
+  let modeLabel = "随机初始化";
+
+  function rng() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+
+  function clone(M) { return M.map(r => r.slice()); }
+
+  function rowSums(M) {
+    return M.map(r => r.reduce((a, b) => a + b, 0));
+  }
+
+  function colSums(M) {
+    const out = [0, 0, 0, 0];
+    for (let i = 0; i < N; i++)
+      for (let j = 0; j < N; j++) out[j] += M[i][j];
+    return out;
+  }
+
+  function maxErr(M) {
+    const rs = rowSums(M), cs = colSums(M);
+    let e = 0;
+    for (let i = 0; i < N; i++) {
+      e = Math.max(e, Math.abs(rs[i] - 1), Math.abs(cs[i] - 1));
+    }
+    return e;
+  }
+
+  function matVec(M, v) {
+    const y = [0, 0, 0, 0];
+    for (let i = 0; i < N; i++) {
+      let s = 0;
+      for (let j = 0; j < N; j++) s += M[i][j] * v[j];
+      y[i] = s;
+    }
+    return y;
+  }
+
+  function matTVec(M, v) {
+    const y = [0, 0, 0, 0];
+    for (let i = 0; i < N; i++)
+      for (let j = 0; j < N; j++) y[j] += M[i][j] * v[i];
+    return y;
+  }
+
+  function matMul(A, B) {
+    const C = Array.from({ length: N }, () => [0, 0, 0, 0]);
+    for (let i = 0; i < N; i++)
+      for (let k = 0; k < N; k++)
+        for (let j = 0; j < N; j++) C[i][j] += A[i][k] * B[k][j];
+    return C;
+  }
+
+  function specNorm(M) {
+    let v = [0.5, 0.5, 0.5, 0.5];
+    for (let it = 0; it < 28; it++) {
+      let u = matVec(M, v);
+      let nu = Math.hypot(...u) || 1;
+      u = u.map(x => x / nu);
+      let w = matTVec(M, u);
+      let nw = Math.hypot(...w) || 1;
+      v = w.map(x => x / nw);
+    }
+    return Math.hypot(...matVec(M, v));
+  }
+
+  function buildFromLogits(H, label) {
+    modeLabel = label;
+    const M0 = H.map(r => r.map(x => Math.exp(x)));
+    states = [M0];
+    errs = [maxErr(M0)];
+    let cur = clone(M0);
+    for (let t = 1; t <= T_MAX; t++) {
+      const cs = colSums(cur);
+      const tmp = cur.map(r => r.map((v, j) => v / (cs[j] + EPS)));
+      const rs = rowSums(tmp);
+      cur = tmp.map((r, i) => r.map(v => v / (rs[i] + EPS)));
+      states.push(cur);
+      errs.push(maxErr(cur));
+    }
+    // Build a deterministic sequence of unconstrained HC matrices: I + 0.14 * (tanh-like)
+    let P = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+    hcCurve = [1];
+    let s = 9187;
+    const r2 = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    for (let l = 1; l <= L_DEPTH; l++) {
+      const B = Array.from({ length: N }, (_, i) =>
+        Array.from({ length: N }, (_, j) => (i === j ? 1.03 : 0) + (r2() - 0.42) * 0.14)
+      );
+      P = matMul(B, P);
+      hcCurve.push(specNorm(P));
+    }
+  }
+
+  function makeRandom() {
+    const H = Array.from({ length: N }, () =>
+      Array.from({ length: N }, () => (rng() - 0.5) * 3.0)
+    );
+    buildFromLogits(H, "随机初始化");
+  }
+
+  function makeIll() {
+    const H = [
+      [ 5.2, -3.5, -2.0,  1.8],
+      [-4.1, -3.8,  4.9, -2.6],
+      [-3.2, -4.0, -3.9,  0.4],
+      [ 4.6,  0.2, -4.2, -3.7]
+    ];
+    buildFromLogits(H, "极端病态初始化");
+  }
+
+  function fmtCell(v) {
+    if (v >= 1000) return v.toExponential(1);
+    if (v >= 100) return v.toFixed(1);
+    if (v >= 10) return v.toFixed(2);
+    if (v >= 0.0005 || v === 0) return v.toFixed(4);
+    return v.toExponential(1);
+  }
+
+  function fmtErr(e) {
+    if (e === 0) return "0.00e+0";
+    if (e >= 100) return e.toExponential(2);
+    if (e >= 0.01) return e.toFixed(4);
+    return e.toExponential(2);
+  }
+
+  function fmtGain(g) {
+    if (!Number.isFinite(g) || g > 1e9) return g.toExponential(1) + "×";
+    if (g >= 1000) return Math.round(g).toLocaleString("en-US") + "×";
+    if (g >= 10) return g.toFixed(1) + "×";
+    return g.toFixed(4) + "×";
+  }
+
+  function cellStyle(v, maxV) {
+    const ratio = maxV > 0 ? Math.min(1, v / maxV) : 0;
+    const alpha = 0.08 + ratio * 0.82;
+    const bg = `rgba(15, 107, 97, ${alpha.toFixed(3)})`;
+    const color = alpha > 0.56 ? "#ffffff" : "#162425";
+    return `background:${bg};color:${color}`;
+  }
+
+  function renderCurve(tCur) {
+    const W = 320, H = 205;
+    const padL = 40, padR = 12, padT = 14, padB = 26;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    const minY = -10, maxY = 2.5;
+    const sx = t => padL + (t / T_MAX) * pw;
+    const sy = lg => padT + ((maxY - Math.max(minY, Math.min(maxY, lg))) / (maxY - minY)) * ph;
+
+    let s = "";
+    [-10, -8, -6, -4, -2, 0, 2].forEach(yv => {
+      const y = sy(yv);
+      s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#e6eae6" stroke-width="1"/>`;
+      s += `<text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1e${yv}</text>`;
+    });
+    [0, 5, 10, 15, 20].forEach(tv => {
+      const x = sx(tv);
+      s += `<text x="${x.toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">${tv}</text>`;
+    });
+    const pts = errs.map((e, t) => `${sx(t).toFixed(1)},${sy(Math.log10(Math.max(e, 1e-12))).toFixed(1)}`).join(" ");
+    s += `<polyline points="${pts}" fill="none" stroke="#0f6b61" stroke-width="2.2"/>`;
+    const cx = sx(tCur), cy = sy(Math.log10(Math.max(errs[tCur], 1e-12)));
+    s += `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${H - padB}" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,2"/>`;
+    s += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#a64624" stroke="#ffffff" stroke-width="1.5"/>`;
+    s += `<text x="${W / 2}" y="${H - 1}" text-anchor="middle" font-size="8" fill="#526365">迭代次数 t</text>`;
+    curveSvg.innerHTML = s;
+  }
+
+  function renderHC(tCur) {
+    const W = 740, H = 165;
+    const padL = 48, padR = 16, padT = 18, padB = 26;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    const mhcFinal = states[T_MAX];
+    const mhcSpec = specNorm(mhcFinal);
+    const curSpec = specNorm(states[tCur]);
+    const maxHC = Math.max(100, hcCurve[L_DEPTH]);
+    const maxY = Math.ceil(Math.log10(maxHC) + 0.3);
+    const minY = -0.3;
+    const sx = l => padL + (l / L_DEPTH) * pw;
+    const sy = v => {
+      const lg = Math.log10(Math.max(0.5, v));
+      return padT + ((maxY - Math.max(minY, Math.min(maxY, lg))) / (maxY - minY)) * ph;
+    };
+    let s = "";
+    for (let p = 0; p <= maxY; p++) {
+      const y = sy(Math.pow(10, p));
+      s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#e6eae6"/>`;
+      s += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">10^${p}</text>`;
+    }
+    [0, 10, 20, 30, 40, 50, 60].forEach(l => {
+      s += `<text x="${sx(l).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">L=${l}</text>`;
+    });
+    const hcPts = hcCurve.map((v, l) => `${sx(l).toFixed(1)},${sy(v).toFixed(1)}`).join(" ");
+    const mhcPts = Array.from({ length: L_DEPTH + 1 }, (_, l) => `${sx(l).toFixed(1)},${sy(Math.pow(mhcSpec, l)).toFixed(1)}`).join(" ");
+    s += `<polyline points="${hcPts}" fill="none" stroke="#a64624" stroke-width="2.2"/>`;
+    s += `<polyline points="${mhcPts}" fill="none" stroke="#0f6b61" stroke-width="2.4"/>`;
+    s += `<text x="${W - padR - 4}" y="${Math.max(padT + 10, sy(hcCurve[L_DEPTH]) - 5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="#a64624">未约束 HC: ${fmtGain(hcCurve[L_DEPTH])}</text>`;
+    s += `<text x="${W - padR - 4}" y="${(sy(Math.pow(mhcSpec, L_DEPTH)) - 6).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="#0a4f47">mHC (t=20): ${fmtGain(Math.pow(mhcSpec, L_DEPTH))}</text>`;
+    if (tCur < 20 && curSpec > 1.001) {
+      const curPts = Array.from({ length: L_DEPTH + 1 }, (_, l) => `${sx(l).toFixed(1)},${sy(Math.pow(curSpec, l)).toFixed(1)}`).join(" ");
+      s += `<polyline points="${curPts}" fill="none" stroke="#235789" stroke-width="1.5" stroke-dasharray="4,3"/>`;
+      s += `<text x="${padL + 8}" y="${padT + 12}" font-size="9" fill="#235789">当前 M^(${tCur}) 虚线: ‖M‖₂=${curSpec.toFixed(3)}</text>`;
+    }
+    hcSvg.innerHTML = s;
+  }
+
+  function render() {
+    const t = parseInt(slider.value, 10);
+    tVal.textContent = String(t);
+    btnPrev.disabled = t <= 0;
+    btnNext.disabled = t >= T_MAX;
+    const M = states[t];
+    const rs = rowSums(M), cs = colSums(M);
+    const maxV = t === 0 ? Math.max(...M.flat()) : Math.max(0.5, ...M.flat());
+    matTitle.textContent = `4×4 矩阵 M^(${t}) · ${modeLabel}（右：行和，底：列和）`;
+
+    let html = "";
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < N; j++) {
+        html += `<div class="c43-cell" style="${cellStyle(M[i][j], maxV)}">${fmtCell(M[i][j])}</div>`;
+      }
+      const re = Math.abs(rs[i] - 1);
+      const rc = re < 0.005 ? "is-ok" : re > 0.2 ? "is-far" : "";
+      html += `<div class="c43-sum ${rc}">Σ=${fmtCell(rs[i])}</div>`;
+    }
+    for (let j = 0; j < N; j++) {
+      const ce = Math.abs(cs[j] - 1);
+      const cc = ce < 0.005 ? "is-ok" : ce > 0.2 ? "is-far" : "";
+      html += `<div class="c43-sum ${cc}">Σ=${fmtCell(cs[j])}</div>`;
+    }
+    html += `<div class="c43-corner">目标 1.00</div>`;
+    matGrid.innerHTML = html;
+
+    const e = errs[t];
+    const sp = specNorm(M);
+    const g60 = Math.pow(sp, L_DEPTH);
+    stT.textContent = `t = ${t}`;
+    stErr.textContent = fmtErr(e);
+    stSpec.textContent = sp > 1000 ? sp.toExponential(2) : sp.toFixed(4);
+    stGain.textContent = fmtGain(g60);
+    cardErr.classList.toggle("warn", e > 0.05);
+    cardGain.classList.toggle("warn", g60 > 2.0);
+
+    renderCurve(t);
+    if (showHC) renderHC(t);
+  }
+
+  function stopPlay() {
+    if (timer) { clearInterval(timer); timer = null; }
+    btnPlay.textContent = "播放 0→20";
+  }
+
+  slider.addEventListener("input", () => { stopPlay(); render(); });
+  btnPrev.addEventListener("click", () => { stopPlay(); slider.value = Math.max(0, +slider.value - 1); render(); });
+  btnNext.addEventListener("click", () => { stopPlay(); slider.value = Math.min(T_MAX, +slider.value + 1); render(); });
+  btnT20.addEventListener("click", () => { stopPlay(); slider.value = T_MAX; render(); });
+  btnPlay.addEventListener("click", () => {
+    if (timer) { stopPlay(); return; }
+    slider.value = 0;
+    render();
+    btnPlay.textContent = "暂停";
+    timer = setInterval(() => {
+      const nxt = +slider.value + 1;
+      slider.value = nxt;
+      render();
+      if (nxt >= T_MAX) stopPlay();
+    }, 240);
+  });
+  btnRand.addEventListener("click", () => { stopPlay(); makeRandom(); slider.value = 0; render(); });
+  btnIll.addEventListener("click", () => { stopPlay(); makeIll(); slider.value = 0; render(); });
+  btnHC.addEventListener("click", () => {
+    showHC = !showHC;
+    hcPanel.hidden = !showHC;
+    btnHC.classList.toggle("is-warm", showHC);
+    if (showHC) renderHC(+slider.value);
+  });
+
+  makeRandom();
+  render();
+})();
+</script>
+</body>
+</html>

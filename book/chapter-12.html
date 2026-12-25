@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 12 章　Scaling Laws 与预训练算力分配 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c12-presets { display: flex; flex-wrap: wrap; gap: 0.38rem; margin-bottom: 0.8rem; }
+  .c12-presets .btn-w { font-size: 0.76rem; padding: 0.24rem 0.52rem; }
+  .c12-presets .c12-sep { width: 100%; font-size: 0.72rem; color: var(--muted); font-weight: 700; letter-spacing: 0.04em; margin-top: 0.2rem; }
+  .c12-sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.8rem 1.2rem; margin-bottom: 0.85rem; }
+  .c12-slider-box { background: var(--surface); border: 1px solid #d1e2da; border-radius: 6px; padding: 0.55rem 0.75rem; }
+  .c12-slider-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.82rem; margin-bottom: 0.3rem; }
+  .c12-slider-head b { font-family: var(--mono); color: var(--accent-dark); font-size: 0.96rem; }
+  .c12-slider-box input[type="range"] { width: 100%; margin: 0.15rem 0; }
+  .c12-slider-ticks { display: flex; justify-content: space-between; font: 0.7rem/1.2 var(--mono); color: var(--muted); }
+  .c12-badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; font: 700 0.76rem/1.4 var(--sans); margin-top: 0.12rem; }
+  .c12-badge.under { background: #f3d7cb; color: #8c3416; }
+  .c12-badge.opt { background: #d2ebe2; color: #0a4f47; }
+  .c12-badge.over { background: #dbe8f5; color: #1d4a75; }
+  .c12-badge.deep { background: #f3e4c3; color: #6e4b0c; }
+  .c12-opt-row { margin-top: 0.65rem; padding: 0.55rem 0.8rem; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; font-size: 0.82rem; color: var(--ink-soft); display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; justify-content: space-between; }
+  .c12-opt-row code { font-weight: 700; }
+  .c12-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; justify-content: center; margin-top: 0.45rem; font-size: 0.75rem; color: var(--muted); }
+  .c12-legend span { display: inline-flex; align-items: center; gap: 0.3rem; }
+  .c12-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .c12-line-sw { width: 16px; height: 2.5px; display: inline-block; }
+</style>
+</head>
+<body data-chapter="12">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 03 篇 · 第 12 章</div>
+    <h1>Scaling Laws 与预训练算力分配</h1>
+    <p class="lead-q"><strong>核心问题：</strong>GPT-3 用约 300B Token 训练了 175B 参数。为什么一些 8B 模型的训练数据量却超过 15T Token？</p>
+    <p class="ch-intro">训练一个更大的模型和让较小的模型学习更多 Token，都需要算力。两者怎样分配才能降低验证集损失？本章从 Dense Transformer 的计算量出发，比较 Kaplan 与 Chinchilla 的估算方法，再把数据质量和上线后的推理需求纳入分析。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 4–5 章</b></span>
+      <span>代表模型：<b>GPT-3 · Chinchilla · DeepSeek LLM · Llama 3</b></span>
+      <span><a href="#c12-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">12.1</span>Kaplan Scaling Laws 与 GPT-3</h2>
+  <p>先估算预训练所需的浮点运算量。在 Dense Transformer 中，绝大部分 Floating-Point Operations (FLOPs) 消耗在矩阵乘法 <code>Y = X W</code> 上（即 <code>Q/K/V/O</code> 投影与 FFN 线性层）。</p>
+  <p>对于包含 <var>P</var> 个权重的矩阵，每处理 1 个 Token，前向传播需要做 <var>P</var> 次乘加（1 次乘法 + 1 次加法 = 2 FLOPs），消耗 <code>2P</code> FLOPs；反向传播要同时计算两份梯度——对输入的梯度 <code>∂L/∂X = (∂L/∂Y) W<sup>⊤</sup></code> 消耗 <code>2P</code> FLOPs，对权重的梯度 <code>∂L/∂W = X<sup>⊤</sup> (∂L/∂Y)</code> 再消耗 <code>2P</code> FLOPs。三者相加，每个参数处理每个 Token 恰好需要 <code>2 + 2 + 2 = 6</code> FLOPs。若模型参数量为 <var>N</var>，总共训练 <var>D</var> 个 Token，可以用下式估算总计算量。</p>
+
+  <div class="eq">
+    <var>C</var> ≈ <span class="hl-a">6</span> · <var>N</var> · <var>D</var>
+    <span class="eq-note">其中 <var>C</var> 为总训练 FLOPs，<var>N</var> 为参数量，<var>D</var> 为训练 Token 总数（若开启全量 Activation Checkpointing 重算，实际硬件执行约 8ND，但论文通常仍以 6ND 作为统一口径）。</span>
+  </div>
+
+  <p>不过 <code>6ND</code> 是一个忽略了两项细节的近似：其一，它没有计入 Self-Attention 中 <code>QK<sup>⊤</sup></code> 与 <code>Softmax·V</code> 随序列长度 <var>l</var><sub>seq</sub> 增长的开销；其二，如果把词表 Embedding 和输出头也算进 <var>N</var>（记作完整参数 <var>N</var><sub>2</sub>），在小模型和大词表场景下会高估有效容量。2024 年 <strong>DeepSeek LLM</strong> 论文提出用更精确的“每 Token 非 Embedding FLOPs”<var>M</var> 替代 <var>6N</var>，使 <code>C = M D</code>：</p>
+
+  <div class="eq eq-left">
+    6<var>N</var><sub>1</sub> = 72 · <var>n</var><sub>layer</sub> · <var>d</var><sub>model</sub><sup>2</sup><br>
+    6<var>N</var><sub>2</sub> = 72 · <var>n</var><sub>layer</sub> · <var>d</var><sub>model</sub><sup>2</sup> + 6 · <var>n</var><sub>vocab</sub> · <var>d</var><sub>model</sub><br>
+    <var>M</var> &nbsp;= 72 · <var>n</var><sub>layer</sub> · <var>d</var><sub>model</sub><sup>2</sup> + <span class="hl-w">12 · <var>n</var><sub>layer</sub> · <var>d</var><sub>model</sub> · <var>l</var><sub>seq</sub></span>
+    <span class="eq-note">这里 72 来自每层约 12<var>d</var><sup>2</sup> 参数（Attention 4<var>d</var><sup>2</sup> + FFN 8<var>d</var><sup>2</sup>）乘以 6；12 来自每层 Attention 点积与加权求和前向 4<var>d</var><var>l</var><sub>seq</sub> 乘以 3（前向 + 反向）。</span>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">GPT-3 175B 的训练计算量与 Attention 占比</div>
+    <p>GPT-3 175B 共有 <var>n</var><sub>layer</sub> = 96，<var>d</var><sub>model</sub> = 12,288，序列长度 <var>l</var><sub>seq</sub> = 2,048，训练数据 <var>D</var> = 300B Token。</p>
+    <ul>
+      <li>按简化公式：<code>C ≈ 6 × 175 × 10<sup>9</sup> × 300 × 10<sup>9</sup> = 3.15 × 10<sup>23</sup> FLOPs</code>。换算成论文常用的 <code>PetaFLOP/s-day</code>（<code>10<sup>15</sup> × 86,400 = 8.64 × 10<sup>19</sup> FLOPs</code>），约合 <strong>3,646 PetaFLOP/s-days</strong>（与论文报告的 ~3,640 吻合）。</li>
+      <li>按精确公式拆解每 Token FLOPs：线性层 <code>72 × 96 × 12,288<sup>2</sup> ≈ 1.044 × 10<sup>12</sup></code>，Attention 项 <code>12 × 96 × 12,288 × 2,048 ≈ 2.90 × 10<sup>10</sup></code>，仅占 <strong>2.7%</strong>。可见在 2K 短上下文、超大宽度下 <code>6ND</code> 可以近似估算训练成本。当序列扩展到 128K 时，Attention 项会增至 <code>1.81 × 10<sup>12</sup></code>，超过线性层的合计值。</li>
+    </ul>
+  </div>
+
+  <p>Kaplan 等人（2020）研究了模型规模、数据量与训练计算量的关系。在其他因素没有成为主要限制时，验证集 Loss 分别与 <var>N</var>、<var>D</var>、<var>C</var> 满足平滑的幂律关系。基于他们的拟合，当训练算力预算 <var>C</var> 增加时，最优参数量与数据量应按 <code>N<sub>opt</sub> ∝ C<sup>0.73</sup></code>、<code>D<sub>opt</sub> ∝ C<sup>0.27</sup></code> 增长。例如，计算预算增至原来的 10 倍时，拟合结果对应的参数量和数据量分别约为原来的 5.4 倍和 1.9 倍。</p>
+  <p>GPT-3（2020）的实验覆盖了从 125M 到 175B 的 8 个模型，每个模型都使用 300B Token 训练。因此，模型越大，每个参数对应的训练 Token 越少。下表列出原论文表 2.1 的配置和相应的 D/N 比值。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型名称</th>
+          <th class="num">参数量 N</th>
+          <th class="num">层数</th>
+          <th class="num">d<sub>model</sub></th>
+          <th class="num">Batch Size</th>
+          <th class="num">峰值 LR</th>
+          <th class="num">D / N (D=300B)</th>
+          <th class="num">6ND (FLOPs)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GPT-3 Small</td><td class="num">125M</td><td class="num">12</td><td class="num">768</td><td class="num">0.5M</td><td class="num">6.0×10<sup>−4</sup></td><td class="num">2,400 : 1</td><td class="num">2.25×10<sup>20</sup></td></tr>
+        <tr><td>GPT-3 Medium</td><td class="num">350M</td><td class="num">24</td><td class="num">1,024</td><td class="num">0.5M</td><td class="num">3.0×10<sup>−4</sup></td><td class="num">857 : 1</td><td class="num">6.30×10<sup>20</sup></td></tr>
+        <tr><td>GPT-3 Large</td><td class="num">760M</td><td class="num">24</td><td class="num">1,536</td><td class="num">0.5M</td><td class="num">2.5×10<sup>−4</sup></td><td class="num">395 : 1</td><td class="num">1.37×10<sup>21</sup></td></tr>
+        <tr><td>GPT-3 XL</td><td class="num">1.3B</td><td class="num">24</td><td class="num">2,048</td><td class="num">1.0M</td><td class="num">2.0×10<sup>−4</sup></td><td class="num">231 : 1</td><td class="num">2.34×10<sup>21</sup></td></tr>
+        <tr><td>GPT-3 2.7B</td><td class="num">2.7B</td><td class="num">32</td><td class="num">2,560</td><td class="num">1.0M</td><td class="num">1.6×10<sup>−4</sup></td><td class="num">111 : 1</td><td class="num">4.86×10<sup>21</sup></td></tr>
+        <tr><td>GPT-3 6.7B</td><td class="num">6.7B</td><td class="num">32</td><td class="num">4,096</td><td class="num">2.0M</td><td class="num">1.2×10<sup>−4</sup></td><td class="num">44.8 : 1</td><td class="num">1.21×10<sup>22</sup></td></tr>
+        <tr><td>GPT-3 13B</td><td class="num">13.0B</td><td class="num">40</td><td class="num">5,140*</td><td class="num">2.0M</td><td class="num">1.0×10<sup>−4</sup></td><td class="num">23.1 : 1</td><td class="num">2.34×10<sup>22</sup></td></tr>
+        <tr><td><strong>GPT-3 175B</strong></td><td class="num"><strong>175.0B</strong></td><td class="num">96</td><td class="num">12,288</td><td class="num">3.2M</td><td class="num">0.6×10<sup>−4</sup></td><td class="num"><strong>1.71 : 1</strong></td><td class="num"><strong>3.15×10<sup>23</sup></strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:0.8rem;color:var(--muted);margin-top:-0.8rem;">*注：GPT-3 原论文 Table 2.1 中 13B 的 <code>d_model</code> 印作 5140（而 <code>40 × 128 = 5120</code>，系原表笔误，此处忠实保留原表数值并作说明）。</p>
+
+  <p>理解 <code>0.73 / 0.27</code> 这组指数时，需要注意两项实验设置。不同长度的实验共用固定步数的余弦学习率调度，短实验可能在衰减结束前停止。参数统计还排除了 Embedding，这对小模型的影响更大。GPT-3 175B 的 D/N 约为 <code>1.71∶1</code>，低于后续 Chinchilla 研究提出的参考比例。</p>
+
+  <h2 id="s2"><span class="sec-tag">12.2</span>Chinchilla Compute-Optimal 定律</h2>
+  <p>2022 年，DeepMind 的 Hoffmann 等人在 <strong>Chinchilla</strong> 论文中修正了学习率衰减窗口——为每一次不同 Token 预算的实验匹配各自完整的 Cosine 衰减，并训练了超过 400 个模型（70M 到 16B，5B 到 500B Token）。他们将最终验证集 Loss 拆解为直观的三项之和：</p>
+
+  <div class="eq">
+    <var>L</var>(<var>N</var>, <var>D</var>) = <var>E</var> + <span class="frac"><span><var>A</var></span><span><var>N</var><sup>α</sup></span></span> + <span class="frac"><span><var>B</var></span><span><var>D</var><sup>β</sup></span></span>
+    <span class="eq-note"><var>E</var> 表示自然语言的不可约熵，即使模型能准确描述数据分布，随机性仍然存在。<var>A</var>/<var>N</var><sup>α</sup> 表示模型容量有限带来的近似误差，<var>B</var>/<var>D</var><sup>β</sup> 表示样本有限带来的估计误差。</span>
+  </div>
+
+  <p>当训练算力 <var>C</var> = 6<var>N</var><var>D</var> 固定时，将 <var>D</var> = <var>C</var>/(6<var>N</var>) 代入上式并对 <var>N</var> 求导令其为零，可以解出使拟合损失最小的分配指数：</p>
+
+  <div class="eq">
+    <var>N</var><sub>opt</sub> ∝ <var>C</var><sup><var>a</var></sup>, &nbsp; <var>D</var><sub>opt</sub> ∝ <var>C</var><sup><var>b</var></sup>, &nbsp;&nbsp; 其中 &nbsp; <var>a</var> = <span class="frac"><span>β</span><span>α + β</span></span>, &nbsp; <var>b</var> = <span class="frac"><span>α</span><span>α + β</span></span>
+  </div>
+
+  <p>Chinchilla 在 MassiveText 上拟合得到 <code>α ≈ 0.34, β ≈ 0.28</code>。综合三种估计方法，作者给出的缩放指数约为 <code>a ≈ 0.49, b ≈ 0.51</code>。换言之，算力预算增至原来的 4 倍时，参数量与数据量各增至约 2 倍。常用的<strong>每个参数约 20 个训练 Token</strong>来自这些实验。Chinchilla 70B 使用 1.4T Token，与 Gopher（280B、300B Token）的训练预算相近，并在多项下游评测中超过 Gopher 和 GPT-3 175B。</p>
+
+  <h3 id="s2-pred">可预测缩放与数据质量的影响</h3>
+  <p>小规模实验也可以用于估算大规模训练的最终损失。2023 年 <strong>GPT-4</strong> 技术报告披露，OpenAI 在仅消耗最终算力 <strong>1/1,000 至 1/10,000</strong> 的一系列小模型上拟合幂律 <code>L(C) = a C<sup>b</sup> + c</code>，据此预测了 GPT-4 在内部代码库上的最终 Loss。</p>
+  <p>DeepSeek LLM（2024）进一步考察了数据质量的影响。研究者用 <code>C = MD</code> 估算计算量，对三个质量不同的数据集分别拟合等算力（IsoFLOP）曲线，得到以下分配指数。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>研究 / 数据集</th>
+          <th class="num">模型缩放指数 a</th>
+          <th class="num">数据缩放指数 b</th>
+          <th>含义解读</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Kaplan et al. (OpenWebText2)</td><td class="num">0.73</td><td class="num">0.27</td><td>早期未完整退火口径，极度偏向放大模型</td></tr>
+        <tr><td>Chinchilla (MassiveText)</td><td class="num">0.49</td><td class="num">0.51</td><td>接近 1:1 等比放大（~20 Tokens / Param）</td></tr>
+        <tr><td>DeepSeek LLM (Early Data)</td><td class="num">0.450</td><td class="num">0.550</td><td>早期噪声较多的数据，应多给数据预算</td></tr>
+        <tr><td>DeepSeek LLM (Current Data)</td><td class="num">0.524</td><td class="num">0.476</td><td><code>M<sub>opt</sub>=0.1715·C<sup>0.5243</sup></code>, <code>D<sub>opt</sub>=5.8316·C<sup>0.4757</sup></code></td></tr>
+        <tr><td>DeepSeek LLM (OpenWebText2)</td><td class="num">0.578</td><td class="num">0.422</td><td>高质量清洗语料信息密度更高，可养活更大模型</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>在这三组实验中，语料质量越高，拟合结果越倾向于把新增算力分配给更大的模型。对噪声较多的数据集，增加 Token 数量的相对收益更高。这也为第 13 章讨论的数据质量评估提供了一个间接指标。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/source/figures/flops_bpb.png" alt="DeepSeek LLM 验证集 Bits-per-Byte 随训练 FLOPs C=MD 的缩放曲线" loading="lazy">
+    <figcaption><strong>图 12.1　根据小规模实验预测 Loss。</strong>DeepSeek LLM（2024）采用 <code>C = MD</code> 和便于跨词表比较的 Bits-per-Byte 指标。虚线由 10<sup>17</sup>–10<sup>20.5</sup> FLOPs 的实验（灰点）拟合得到。蓝星是 7B MHA 与 67B GQA 各训练 2T Token 的实测值，可用于检验外推误差。</figcaption>
+  </figure>
+
+  <section class="widget" id="c12-demo1">
+    <span class="widget-kicker">交互演示 12.1</span>
+    <h3>6ND 与 Tokens/Param 试算器（Dense 模型）</h3>
+    <p class="widget-desc">点击经典 Dense 模型预设，或自由拖动参数量 <var>N</var> 与数据量 <var>D</var> 的对数滑块，实时对比 Chinchilla <code>20:1</code> 基准线、总训练算力与预估 H100 GPU-天。</p>
+    <div class="c12-presets" id="c12-preset-box">
+      <div class="c12-sep">GPT-3 系列（2020，固定 D = 300B）</div>
+      <button type="button" class="btn-w" data-n="0.125" data-d="0.3" data-name="GPT-3 125M">125M</button>
+      <button type="button" class="btn-w" data-n="0.35" data-d="0.3" data-name="GPT-3 350M">350M</button>
+      <button type="button" class="btn-w" data-n="0.76" data-d="0.3" data-name="GPT-3 760M">760M</button>
+      <button type="button" class="btn-w" data-n="1.3" data-d="0.3" data-name="GPT-3 1.3B">1.3B</button>
+      <button type="button" class="btn-w" data-n="2.7" data-d="0.3" data-name="GPT-3 2.7B">2.7B</button>
+      <button type="button" class="btn-w" data-n="6.7" data-d="0.3" data-name="GPT-3 6.7B">6.7B</button>
+      <button type="button" class="btn-w" data-n="13" data-d="0.3" data-name="GPT-3 13B">13B</button>
+      <button type="button" class="btn-w is-active" data-n="175" data-d="0.3" data-name="GPT-3 175B">175B</button>
+      <div class="c12-sep">现代代表模型（Chinchilla 与 Over-training）</div>
+      <button type="button" class="btn-w" data-n="70" data-d="1.4" data-name="Chinchilla 70B">Chinchilla 70B (1.4T)</button>
+      <button type="button" class="btn-w" data-n="8" data-d="15" data-name="Llama 3 8B">Llama 3 8B (15T)</button>
+      <button type="button" class="btn-w" data-n="72" data-d="18" data-name="Qwen2.5 72B">Qwen2.5 72B (18T)</button>
+    </div>
+    <div class="c12-sliders">
+      <div class="c12-slider-box">
+        <div class="c12-slider-head"><span>参数量 <var>N</var>（对数刻度）</span><b id="c12-n-val">175.0 B</b></div>
+        <input type="range" id="c12-n-rng" min="0" max="1000" value="877" aria-label="参数量 N">
+        <div class="c12-slider-ticks"><span>0.1B</span><span>1B</span><span>10B</span><span>100B</span><span>500B</span></div>
+      </div>
+      <div class="c12-slider-box">
+        <div class="c12-slider-head"><span>训练数据量 <var>D</var>（对数刻度）</span><b id="c12-d-val">0.30 T</b></div>
+        <input type="range" id="c12-d-rng" min="0" max="1000" value="268" aria-label="数据量 D">
+        <div class="c12-slider-ticks"><span>0.05T</span><span>0.3T</span><span>2T</span><span>10T</span><span>40T</span></div>
+      </div>
+    </div>
+    <div class="widget-stage">
+      <svg id="c12-svg" viewBox="0 0 680 330" role="img" aria-label="双对数坐标下的参数量 N 与数据量 D 及 Chinchilla 20:1 曲线"></svg>
+      <div class="c12-legend">
+        <span><i class="c12-line-sw" style="background:#0f6b61;"></i>Chinchilla 基准线 D = 20N（浅绿带 10N–40N）</span>
+        <span><i class="c12-line-sw" style="background:#9eb0aa;border-top:1px dashed #6b7d78;height:0;"></i>等算力线 6ND = const</span>
+        <span><i class="c12-dot" style="background:#526365;"></i>参考模型</span>
+        <span><i class="c12-dot" style="background:#a64624;"></i>当前配置</span>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>总训练算力 C = 6ND</small><strong id="c12-c-out">3.15 × 10²³</strong></div>
+      <div class="stat-card" id="c12-ratio-card"><small>Tokens / Param (D / N)</small><strong id="c12-r-out">1.7 : 1</strong></div>
+      <div class="stat-card" id="c12-status-card"><small>相对 Chinchilla (20:1)</small><div id="c12-status-out"><span class="c12-badge under">低于参考比例</span></div></div>
+      <div class="stat-card"><small>预估 H100 BF16 GPU-天</small><strong id="c12-gpu-out">9,216</strong></div>
+    </div>
+    <div class="c12-opt-row" id="c12-opt-out">
+      <span>当前配置：<code>GPT-3 175B</code></span>
+      <span>若保持同等算力 <var>C</var>，Chinchilla 最优配比约为：<code>N = 51.2 B</code>，<code>D = 1.02 T</code></span>
+    </div>
+    <p class="widget-note"><strong>口径说明：</strong>本试算器<strong>仅适用于 Dense 模型</strong>；对于 Mixture-of-Experts (MoE) 模型（如 DeepSeek-V3 总参 671B / 激活 37B），算力公式应改用激活参数量 <code>C ≈ 6 N<sub>active</sub> D</code>（详见第 17 章）。H100 SXM BF16 稠密峰值按 989 TFLOPS、Model FLOPs Utilization (MFU) 按 40% 估算（约 3.42 × 10<sup>19</sup> FLOPs / GPU-天）。</p>
+  </section>
+
+  <div class="callout warn">
+    <div class="callout-title">如何估算 MoE 的训练计算量？</div>
+    <p>如果将 DeepSeek-V3 的 671B 总参数代入 6ND，训练 14.8T Token 的估算值约为 <code>5.96 × 10<sup>25</sup> FLOPs</code>。实际上，每个 Token 只激活约 37B 参数。用激活参数量近似估算，得到 <code>6 × 37B × 14.8T ≈ 3.29 × 10<sup>24</sup> FLOPs</code>。论文报告的预训练开销为 2.664M H800 GPU 小时。比较 MoE 的数据与计算配比时，需要注明分母使用激活参数量还是总参数量。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">12.3</span>Inference-Optimal 与 Over-training</h2>
+  <p>如果把每个参数约 20 个 Token 作为训练预算的参考值，为什么许多模型会选择更高的比例？Llama 3 8B 使用约 15T Token，D/N 约为 1,875∶1。405B 版本使用 15.6T Token，约为 38.5∶1。Qwen2 0.5B 的 12T Token 对应约 24,000∶1。按 Qwen2.5 的 18T Token 估算，7B 的比例超过 2,500∶1，72B 约为 250∶1。</p>
+  <p>Chinchilla 关注给定训练预算下的模型表现。对于需要长期提供服务的模型，还应估算部署后的总推理量。若每个训练 Token 约需 6N FLOPs、每个推理 Token 约需 2N FLOPs，就可以写出训练与推理的总计算量。</p>
+
+  <div class="eq">
+    <var>C</var><sub>total</sub> ≈ 6 · <var>N</var> · <var>D</var><sub>train</sub> + 2 · <var>N</var> · <var>D</var><sub>infer</sub> = 2 · <var>N</var> · ( 3<var>D</var><sub>train</sub> + <var>D</var><sub>infer</sub> )
+  </div>
+
+  <p>当 <code>D<sub>infer</sub> ≫ 3D<sub>train</sub></code> 时，推理成本在总成本中占主导。此时可以采用<strong>Inference-Optimal</strong>的视角，在满足质量要求的前提下，增加较小模型的训练数据量（Over-training），降低每次推理的计算量。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">直观对比：Chinchilla 70B vs Llama 3 8B</div>
+    <p>用上面的试算器比较 Chinchilla 70B（1.4T）与 Llama 3 8B（15T）。它们的训练计算量分别约为 <code>5.88 × 10<sup>23</sup></code> 和 <code>7.20 × 10<sup>23</sup></code> FLOPs，后者高约 22%。但前者的参数量是后者的 8.75 倍。在相同精度下，8B 模型读取的权重更少，每个 Token 的线性层计算量也更小。是否值得增加训练成本，取决于目标质量和预计请求量。</p>
+  </div>
+
+  <p>Over-training 也有成本。当 <code>D/N</code> 达到数千时，Loss 曲线趋于平缓，每增加 1T Token 带来的收益逐渐减小。部分实验还发现，在极高的训练量下，模型权重携带的信息趋于饱和，模型对低比特训练后量化（PTQ）更敏感。第 41 章将讨论这一现象。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · 算力与全生命周期成本估算</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math
+
+def compute_flops(n_params, d_tokens, is_moe_active=False):
+    # 对 MoE 应传入激活参数量 N_active 而非总参数量
+    return 6.0 * n_params * d_tokens
+
+def chinchilla_split(c_flops, ratio=20.0):
+    # C = 6 * N * (ratio * N)  =&gt;  N = sqrt(C / (6 * ratio))
+    n_opt = math.sqrt(c_flops / (6.0 * ratio))
+    return n_opt, ratio * n_opt
+
+def lifecycle_flops(n_params, d_train, d_infer):
+    return 6.0 * n_params * d_train + 2.0 * n_params * d_infer
+
+# 对比: 70B@1.4T vs 8B@15T，假设上线累计推理 100T Token
+print("70B total:", f"{lifecycle_flops(70e9, 1.4e12, 100e12):.2e}")  # 1.46e+25
+print("8B  total:", f"{lifecycle_flops(8e9, 15.0e12, 100e12):.2e}")  # 2.32e+24 (省 ~6.3x!)</pre>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">12.4</span>模型规模、上下文学习与 Induction Heads</h2>
+  <p>GPT-3 的实验还考察了<strong>上下文学习（In-Context Learning，ICL）</strong>。保持模型参数不变，只在 Prompt 中给出任务说明，或附加一个、多个输入输出示例，分别对应 Zero-shot、One-shot 和 Few-shot 设置。比较这些条件下的表现，可以判断模型能否从上下文中推断任务规则。</p>
+  <p>在去除单词中随机插入符号的合成任务上，增加示例对 1.3B 模型的影响较小。13B 模型的准确率逐渐提高，175B 模型的提升更明显，加入几十个示例后准确率超过 60%。在示例充分时，即使没有自然语言说明，它也能利用输入输出之间的规律。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GPT/2020-05-28.%20GPT-3/source/graphs/img/in_context_learning.png" alt="GPT-3 在不同参数规模下的 In-Context Learning 曲线" loading="lazy">
+    <figcaption><strong>图 12.2　不同规模的 GPT-3 如何利用上下文示例。</strong>原论文图 1.2 的横轴为示例数 K，纵轴为剔除随机符号的准确率。在这项任务中，175B 模型的曲线比 13B 和 1.3B 更陡。</figcaption>
+  </figure>
+
+  <p>保持参数不变时，模型怎样利用前文的重复模式？Induction Heads 提供了一种可分析的机制。两层 Attention 通过残差流配合，使模型在看到 <code>[A][B] ... [A]</code> 时提高对下一个 <code>[B]</code> 的预测概率。</p>
+  <ol>
+    <li><strong>第一层的 Previous-Token Head</strong>在位置 2（Potter）关注前一个位置 1（Harry），将前驱 Token 的信息写入位置 2 的残差流。</li>
+    <li><strong>第二层的 Induction Head</strong>在位置 6 再次遇到 Harry。此时，位置 2 的 Key 包含前驱 Harry 的信息（K-Composition），可以与当前 Query 匹配。对应的 Value 提供 Potter 的特征，提高后续预测 Potter 的概率。</li>
+  </ol>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 720 265" role="img" aria-label="Induction Heads 两层注意力电路示意图">
+      <defs>
+        <marker id="c12-arr-t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c12-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+        <marker id="c12-arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#889894"/>
+        </marker>
+      </defs>
+      <!-- Layer bands -->
+      <rect x="18" y="18" width="684" height="58" rx="7" fill="#f8ede6" stroke="#e1b8a6"/>
+      <text x="32" y="42" font-size="12" font-weight="700" fill="#a64624">Layer 2</text>
+      <text x="32" y="59" font-size="10.5" fill="#7a341b">Induction Head</text>
+
+      <rect x="18" y="114" width="684" height="58" rx="7" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="32" y="138" font-size="12" font-weight="700" fill="#0f6b61">Layer 1</text>
+      <text x="32" y="155" font-size="10.5" fill="#0a4f47">Prev-Token Head</text>
+
+      <!-- Residual vertical lines -->
+      <line x1="175" y1="210" x2="175" y2="80" stroke="#c2cac4" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#c12-arr-g)"/>
+      <line x1="275" y1="210" x2="275" y2="80" stroke="#c2cac4" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#c12-arr-g)"/>
+      <line x1="375" y1="210" x2="375" y2="80" stroke="#c2cac4" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#c12-arr-g)"/>
+      <line x1="475" y1="210" x2="475" y2="80" stroke="#c2cac4" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#c12-arr-g)"/>
+      <line x1="575" y1="210" x2="575" y2="80" stroke="#c2cac4" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#c12-arr-g)"/>
+
+      <!-- Token boxes at bottom -->
+      <g font-size="12" font-weight="700" text-anchor="middle" fill="#162425">
+        <rect x="137" y="212" width="76" height="34" rx="5" fill="#ffffff" stroke="#0f6b61" stroke-width="1.6"/>
+        <text x="175" y="233">Harry</text>
+        <text x="175" y="259" font-size="10" font-weight="400" fill="#526365">pos 1 [A]</text>
+
+        <rect x="237" y="212" width="76" height="34" rx="5" fill="#ffffff" stroke="#a64624" stroke-width="1.6"/>
+        <text x="275" y="233">Potter</text>
+        <text x="275" y="259" font-size="10" font-weight="400" fill="#526365">pos 2 [B]</text>
+
+        <rect x="337" y="212" width="76" height="34" rx="5" fill="#f2f4f1" stroke="#dde1dc"/>
+        <text x="375" y="233" fill="#526365">entered</text>
+        <text x="375" y="259" font-size="10" font-weight="400" fill="#526365">pos 3</text>
+
+        <rect x="437" y="212" width="76" height="34" rx="5" fill="#f2f4f1" stroke="#dde1dc"/>
+        <text x="475" y="233" fill="#526365">...</text>
+        <text x="475" y="259" font-size="10" font-weight="400" fill="#526365">pos 4–5</text>
+
+        <rect x="537" y="212" width="76" height="34" rx="5" fill="#ffffff" stroke="#0f6b61" stroke-width="1.6"/>
+        <text x="575" y="233">Harry</text>
+        <text x="575" y="259" font-size="10" font-weight="400" fill="#526365">pos 6 [A]</text>
+      </g>
+
+      <!-- Layer 1 nodes & arrow -->
+      <circle cx="175" cy="143" r="14" fill="#ffffff" stroke="#0f6b61" stroke-width="1.6"/>
+      <text x="175" y="147" font-size="10" text-anchor="middle" font-weight="700" fill="#0f6b61">h₁</text>
+      <rect x="233" y="125" width="84" height="36" rx="6" fill="#0f6b61"/>
+      <text x="275" y="141" font-size="10.5" text-anchor="middle" font-weight="700" fill="#ffffff">h₂′ = Potter</text>
+      <text x="275" y="155" font-size="9.5" text-anchor="middle" fill="#d9efe7">+ prev:Harry</text>
+      <path d="M 191 143 L 226 143" stroke="#0f6b61" stroke-width="2.4" marker-end="url(#c12-arr-t)"/>
+      <text x="210" y="133" font-size="9.5" text-anchor="middle" font-weight="700" fill="#0a4f47">① 写入前驱</text>
+
+      <!-- K-composition label between Layer 1 and Layer 2 -->
+      <rect x="208" y="85" width="134" height="20" rx="4" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="275" y="99" font-size="9.8" text-anchor="middle" fill="#0a4f47">Key 包含“前驱=Harry”</text>
+
+      <!-- Layer 2 nodes & arrow -->
+      <circle cx="275" cy="47" r="15" fill="#ffffff" stroke="#a64624" stroke-width="1.6"/>
+      <text x="275" y="51" font-size="10" text-anchor="middle" font-weight="700" fill="#a64624">K,V</text>
+
+      <rect x="530" y="29" width="90" height="36" rx="6" fill="#a64624"/>
+      <text x="575" y="45" font-size="10.5" text-anchor="middle" font-weight="700" fill="#ffffff">Q: 找 prev=A</text>
+      <text x="575" y="59" font-size="9.5" text-anchor="middle" fill="#fce8df">复制 V → B</text>
+
+      <!-- Curved copy arrow from pos 2 to pos 6 -->
+      <path d="M 292 47 C 370 22, 455 22, 523 43" fill="none" stroke="#a64624" stroke-width="2.5" marker-end="url(#c12-arr-w)"/>
+      <text x="410" y="23" font-size="10" text-anchor="middle" font-weight="700" fill="#a64624">② 匹配 Key 后复制 Potter</text>
+
+      <!-- Prediction output -->
+      <rect x="633" y="29" width="60" height="36" rx="6" fill="#ffffff" stroke="#a64624" stroke-width="1.8"/>
+      <text x="663" y="44" font-size="9" text-anchor="middle" fill="#526365">预测 next</text>
+      <text x="663" y="58" font-size="11" text-anchor="middle" font-weight="700" fill="#a64624">Potter</text>
+      <line x1="620" y1="47" x2="629" y2="47" stroke="#a64624" stroke-width="2" marker-end="url(#c12-arr-w)"/>
+
+      <!-- Pos 6 Layer 1 pass-through -->
+      <circle cx="575" cy="143" r="14" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="575" y="147" font-size="10" text-anchor="middle" fill="#0f6b61">h₆</text>
+      <text x="498" y="147" font-size="9.8" text-anchor="middle" fill="#526365">（其他位置同理记录各自前驱）</text>
+    </svg>
+    <figcaption><strong>图 12.3　Induction Heads 双层协作机制。</strong>基于 Olsson et al. (2022) 绘制。第 1 层前驱头把位置 1 的 <code>Harry</code> 信息写入位置 2（<code>Potter</code>）的残差流；第 2 层归纳头在位置 6 再次遇到 <code>Harry</code> 时，通过 K-Composition 检索“前驱为 <code>Harry</code>”的 Key，直接复制其对应 Token <code>Potter</code>。</figcaption>
+  </figure>
+
+  <p>Olsson 等人观察到，部分模型在训练中段形成 Induction Heads 的时期，Loss 曲线出现局部变化，ICL 分数也随之提高。分析这类“涌现”时，需要区分指标和模型机制。Exact Match 只给完全匹配的答案计分，可能让连续的概率变化表现为分数突变。跨层注意力结构的形成则需要结合模型内部的观测来判断。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">数据质量与训练预算</div>
+    <p>估算出训练所需的 Token 数后，还要确定语料来源。以 Llama 3 和 Qwen2.5 的 15T–18T Token 为例，怎样从包含广告、重复页面和噪声的网页中筛选出可用数据？下一章介绍预训练数据的处理流程。</p>
+  </div>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>训练计算量。</strong>Dense Transformer 的训练计算量可估为 <code>C ≈ 6ND</code> FLOPs，前向传播约占 <code>2ND</code>，计算输入梯度和权重梯度各占 <code>2ND</code>。DeepSeek LLM 的估算式 <code>C = MD</code> 排除 Embedding 开销，并计入 Attention 的 <code>12 n<sub>layer</sub> d<sub>model</sub> l<sub>seq</sub></code> 项。估算 MoE 的计算量时，使用激活参数量，得到 <code>6 N<sub>active</sub> D</code>。</li>
+      <li><strong>Kaplan 与 Chinchilla</strong>的实验设置不同，给出的参数量和数据量缩放指数分别约为 0.73 / 0.27 和 0.49 / 0.51。Chinchilla 的参考比例约为每个参数 20 个 Token。</li>
+      <li><strong>数据质量与外推。</strong>GPT-4 报告了跨算力规模的损失预测。DeepSeek LLM 在质量不同的语料上得到不同的分配指数，参数一侧的指数 a 从 0.450 增至 0.578。</li>
+      <li><strong>Inference-Optimal</strong>：考虑全生命周期成本 <code>2N(3D<sub>train</sub> + D<sub>infer</sub>)</code> 后，高频部署的模型宁可在训练期重度 Over-training（如 Llama 3 8B 训 15T，<code>~1,875:1</code>），换取推理期近数量级的延迟与显存优势。</li>
+      <li><strong>ICL 与 Induction Heads</strong>：大规模模型无需更新权重即可通过 Few-shot 示例适配新任务，两层 Attention 协同形成的 Induction Heads（前驱头 + 复制头）为此提供了最直观的微观电路解释。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 6ND 中的系数是 6？如果在训练中开启了全量 Activation Checkpointing，实际硬件耗时对应的系数会变成多少？</summary>
+      <div class="q-ans">
+        对每个参数，前向矩阵乘需 2 FLOPs（1 乘 + 1 加）；反向传播需计算对激活输入的梯度（2 FLOPs）和对权重的梯度（2 FLOPs），合计 <code>2 + 2 + 2 = 6</code> FLOPs。开启全量 Activation Checkpointing 后，反向传播前需要重新执行一遍前向传播来恢复中间激活值，多出 2 FLOPs，因此实际硬件执行约 <code>8ND</code> FLOPs（但为便于跨论文对比模型本身计算量，通常仍以 <code>6ND</code> 报告有效算力，再在 MFU 口径中区分）。
+      </div>
+    </details>
+    <details>
+      <summary>2. 假设你有一笔恰好等于 <code>C = 7.2 × 10²³</code> FLOPs 的训练预算。按 Chinchilla 20:1 法则，应选择多少参数和训练 Token？为什么相同预算也可以用于训练 Llama 3 8B（15T）？</summary>
+      <div class="q-ans">
+        由 <code>6 · N · (20N) = 120 N² = 7.2 × 10²³</code>，得 <code>N² = 6 × 10²¹</code>，即 <code>N ≈ 77.5B</code>，<code>D = 20N ≈ 1.55T</code> Token。这个 77.5B 模型在单次训练结束时的 Loss 会低于同算力的 8B@15T；但 Meta 面向的是海量开源部署与高频线上推理：77.5B 无法塞进单张 80GB GPU（BF16 权重即 155GB），而 8B 权重仅 16GB，每 Token 推理算力与带宽节省近 10 倍，全生命周期总成本低得多。
+      </div>
+    </details>
+    <details>
+      <summary>3. 为什么只有 1 层 Self-Attention 的 Transformer 无法形成标准的 Induction Head？</summary>
+      <div class="q-ans">
+        标准 Induction Head 依赖两步串行信息传递：第 1 层必须先把“位置 <var>i</var>−1 是什么 Token”写入位置 <var>i</var> 的隐状态；第 2 层才能用当前位置 <var>t</var> 的 Query 去匹配这些已被“贴上前驱标签”的 Key，并取出对应位置的 Value。在单层 Transformer 中，所有位置的 Key 只取决于各自静态 Embedding，位置 2 的 <code>Potter</code> 在生成 Key 时还不知道自己前面站着 <code>Harry</code>，因此无法完成 K-Composition 检索与复制。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2020-05-28.%20GPT-3/README.md" target="_blank" rel="noopener">GPT-3 (2020)</a>
+      <a href="../LLM/Llama/2023-02-27.%20LLaMA/README.md" target="_blank" rel="noopener">LLaMA (2023)</a>
+      <a href="../LLM/GPT/2023-03-15.%20GPT-4/README.md" target="_blank" rel="noopener">GPT-4 (2023)</a>
+      <a href="../LLM/DeepSeek/2024-01-05.%20DeepSeek%20LLM/README.md" target="_blank" rel="noopener">DeepSeek LLM (2024)</a>
+      <a href="../LLM/Qwen/2024-07-15.%20Qwen2/README.md" target="_blank" rel="noopener">Qwen2 (2024)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Qwen/2024-12-19.%20Qwen2.5/README.md" target="_blank" rel="noopener">Qwen2.5 (2024)</a>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 (2024)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2001.08361" target="_blank" rel="noopener">Scaling Laws for Neural Language Models (Kaplan et al., 2020)</a>
+      <a href="https://arxiv.org/abs/2203.15556" target="_blank" rel="noopener">Training Compute-Optimal LLMs / Chinchilla (Hoffmann et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2209.11895" target="_blank" rel="noopener">In-context Learning and Induction Heads (Olsson et al., 2022)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const N_MIN = 0.1, N_MAX = 500;   // Billion
+  const D_MIN = 0.05, D_MAX = 40;   // Trillion
+  const H100_FLOPS_DAY = 989e12 * 0.40 * 86400; // 40% MFU of 989 TFLOPS BF16
+
+  const REFS = [
+    { name: 'GPT-3 125M', n: 0.125, d: 0.3, short: '125M', dx: 0, dy: 14 },
+    { name: 'GPT-3 1.3B', n: 1.3, d: 0.3, short: '1.3B', dx: 0, dy: 14 },
+    { name: 'GPT-3 13B', n: 13, d: 0.3, short: '13B', dx: 0, dy: 14 },
+    { name: 'GPT-3 175B', n: 175, d: 0.3, short: 'GPT-3 175B', dx: -6, dy: -10 },
+    { name: 'Chinchilla 70B', n: 70, d: 1.4, short: 'Chinchilla 70B', dx: -10, dy: -10 },
+    { name: 'Llama 3 8B', n: 8, d: 15, short: 'Llama 3 8B', dx: -8, dy: -10 },
+    { name: 'Qwen2.5 72B', n: 72, d: 18, short: 'Qwen2.5 72B', dx: -14, dy: -10 },
+  ];
+
+  const nRng = document.getElementById('c12-n-rng');
+  const dRng = document.getElementById('c12-d-rng');
+  const nVal = document.getElementById('c12-n-val');
+  const dVal = document.getElementById('c12-d-val');
+  const cOut = document.getElementById('c12-c-out');
+  const rOut = document.getElementById('c12-r-out');
+  const sOut = document.getElementById('c12-status-out');
+  const sCard = document.getElementById('c12-status-card');
+  const rCard = document.getElementById('c12-ratio-card');
+  const gOut = document.getElementById('c12-gpu-out');
+  const optOut = document.getElementById('c12-opt-out');
+  const svg = document.getElementById('c12-svg');
+  const presetBox = document.getElementById('c12-preset-box');
+  const presetBtns = Array.from(presetBox.querySelectorAll('button[data-n]'));
+
+  let activeLabel = 'GPT-3 175B';
+
+  const toVal = (t, lo, hi) => lo * Math.pow(hi / lo, t / 1000);
+  const toSlider = (v, lo, hi) => Math.round(1000 * Math.log(v / lo) / Math.log(hi / lo));
+
+  function fmtN(nb) {
+    if (nb < 1) return Math.round(nb * 1000) + ' M';
+    if (nb < 10) return nb.toFixed(2) + ' B';
+    return nb.toFixed(1) + ' B';
+  }
+  function fmtD(dt) {
+    if (dt < 1) return Math.round(dt * 1000) + ' B';
+    return dt.toFixed(2) + ' T';
+  }
+  function fmtSci(x) {
+    const e = Math.floor(Math.log10(x));
+    const m = x / Math.pow(10, e);
+    const sup = String(e).replace(/-/g, '−').split('').map(ch =>
+      ({ '0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹','−':'⁻' }[ch] || ch)
+    ).join('');
+    return `${m.toFixed(2)} × 10${sup}`;
+  }
+  function fmtRatio(r) {
+    if (r >= 100) return Math.round(r).toLocaleString('en-US') + ' : 1';
+    if (r >= 10) return r.toFixed(1) + ' : 1';
+    return r.toFixed(2) + ' : 1';
+  }
+  function fmtGpuDays(g) {
+    if (g >= 1e5) return (g / 1e3).toFixed(0) + 'k';
+    if (g >= 100) return Math.round(g).toLocaleString('en-US');
+    if (g >= 1) return g.toFixed(1);
+    return g.toFixed(2);
+  }
+
+  // Plot geometry
+  const W = 680, H = 330, ML = 64, MR = 26, MT = 22, MB = 48;
+  const PW = W - ML - MR, PH = H - MT - MB;
+  const X_LO = 0.08, X_HI = 600;
+  const Y_LO = 0.04, Y_HI = 60;
+  const mapX = nb => ML + PW * Math.log(nb / X_LO) / Math.log(X_HI / X_LO);
+  const mapY = dt => MT + PH * (1 - Math.log(dt / Y_LO) / Math.log(Y_HI / Y_LO));
+
+  function renderSvg(nb, dt) {
+    const parts = [];
+    parts.push(`<defs><clipPath id="c12-clip"><rect x="${ML}" y="${MT}" width="${PW}" height="${PH}"/></clipPath></defs>`);
+    parts.push(`<rect x="${ML}" y="${MT}" width="${PW}" height="${PH}" fill="#fafbf9" stroke="#c2cac4"/>`);
+
+    // Grid lines
+    [0.1, 1, 10, 100, 500].forEach(v => {
+      const x = mapX(v);
+      parts.push(`<line x1="${x.toFixed(1)}" y1="${MT}" x2="${x.toFixed(1)}" y2="${MT+PH}" stroke="#e3e7e3" stroke-width="1"/>`);
+      parts.push(`<text x="${x.toFixed(1)}" y="${MT+PH+18}" font-size="11" text-anchor="middle" fill="#526365" font-family="ui-monospace,monospace">${v < 1 ? (v*1000)+'M' : v+'B'}</text>`);
+    });
+    [0.05, 0.3, 1, 5, 15, 40].forEach(v => {
+      const y = mapY(v);
+      parts.push(`<line x1="${ML}" y1="${y.toFixed(1)}" x2="${ML+PW}" y2="${y.toFixed(1)}" stroke="#e3e7e3" stroke-width="1"/>`);
+      parts.push(`<text x="${ML-8}" y="${(y+4).toFixed(1)}" font-size="11" text-anchor="end" fill="#526365" font-family="ui-monospace,monospace">${v < 1 ? (v*1000)+'B' : v+'T'}</text>`);
+    });
+
+    // Clipped content
+    parts.push('<g clip-path="url(#c12-clip)">');
+
+    // Iso-FLOP diagonals: 6 * (nb*1e9) * (dt*1e12) = C => dt = C / (6e21 * nb)
+    [1e21, 1e22, 1e23, 1e24, 1e25].forEach(C => {
+      const x1 = X_LO, y1 = C / (6e21 * x1);
+      const x2 = X_HI, y2 = C / (6e21 * x2);
+      parts.push(`<line x1="${mapX(x1).toFixed(1)}" y1="${mapY(y1).toFixed(1)}" x2="${mapX(x2).toFixed(1)}" y2="${mapY(y2).toFixed(1)}" stroke="#b8c4bf" stroke-width="1" stroke-dasharray="4,4"/>`);
+      const lx = Math.sqrt(C / 1.2e22); // place near y ~ 0.1 or x*y
+      const pN = Math.pow(C / 6e21 / 0.08, 0.5);
+      const labelN = window.BookUI.clamp(C / (6e21 * 0.09), 0.15, 420);
+      const labelD = C / (6e21 * labelN);
+      if (labelD >= Y_LO * 1.1 && labelD <= Y_HI * 0.9 && labelN >= X_LO * 1.2 && labelN <= X_HI * 0.88) {
+        const exp = Math.round(Math.log10(C));
+        parts.push(`<text x="${(mapX(labelN)+3).toFixed(1)}" y="${(mapY(labelD)-3).toFixed(1)}" font-size="9.5" fill="#7a8c88" font-family="ui-monospace,monospace">10^${exp}</text>`);
+      }
+      void lx; void pN;
+    });
+
+    // Shaded Chinchilla band: D = 10N to 40N (in T, dt = ratio * nb / 1000)
+    const bandPts = [
+      [mapX(X_LO), mapY(10 * X_LO / 1000)],
+      [mapX(X_HI), mapY(10 * X_HI / 1000)],
+      [mapX(X_HI), mapY(40 * X_HI / 1000)],
+      [mapX(X_LO), mapY(40 * X_LO / 1000)],
+    ].map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    parts.push(`<polygon points="${bandPts}" fill="#0f6b61" fill-opacity="0.11"/>`);
+
+    // Chinchilla D = 20N line
+    parts.push(`<line x1="${mapX(X_LO).toFixed(1)}" y1="${mapY(20*X_LO/1000).toFixed(1)}" x2="${mapX(X_HI).toFixed(1)}" y2="${mapY(20*X_HI/1000).toFixed(1)}" stroke="#0f6b61" stroke-width="2.4"/>`);
+
+    // Region watermarks
+    parts.push(`<text x="${ML+14}" y="${MT+22}" font-size="11" font-weight="700" fill="#235789" fill-opacity="0.78">↖ Over-training 区（推理友好）</text>`);
+    parts.push(`<text x="${ML+PW-14}" y="${MT+PH-12}" font-size="11" font-weight="700" text-anchor="end" fill="#a64624" fill-opacity="0.78">欠训练区（参数过大 / 数据不足）↘</text>`);
+
+    // Reference dots
+    REFS.forEach(r => {
+      const rx = mapX(r.n), ry = mapY(r.d);
+      const isNear = Math.abs(Math.log(r.n / nb)) < 0.04 && Math.abs(Math.log(r.d / dt)) < 0.04;
+      if (!isNear) {
+        parts.push(`<circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="4" fill="#526365" stroke="#ffffff" stroke-width="1.2"/>`);
+        parts.push(`<text x="${(rx+r.dx).toFixed(1)}" y="${(ry+r.dy).toFixed(1)}" font-size="9.5" text-anchor="middle" fill="#465759">${window.BookUI.esc(r.short)}</text>`);
+      }
+    });
+
+    // Current dot crosshairs
+    const cx = mapX(nb), cy = mapY(dt);
+    parts.push(`<line x1="${ML}" y1="${cy.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,3" stroke-opacity="0.65"/>`);
+    parts.push(`<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${MT+PH}" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,3" stroke-opacity="0.65"/>`);
+
+    // Same-compute Chinchilla optimum projection
+    const nOptB = Math.sqrt(6 * nb * (dt * 1000) / 120);
+    const dOptT = 20 * nOptB / 1000;
+    if (nOptB >= X_LO && nOptB <= X_HI && dOptT >= Y_LO && dOptT <= Y_HI) {
+      const ox = mapX(nOptB), oy = mapY(dOptT);
+      parts.push(`<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${ox.toFixed(1)}" y2="${oy.toFixed(1)}" stroke="#0f6b61" stroke-width="1.4" stroke-dasharray="2,3" stroke-opacity="0.7"/>`);
+      parts.push(`<circle cx="${ox.toFixed(1)}" cy="${oy.toFixed(1)}" r="4.5" fill="#ffffff" stroke="#0f6b61" stroke-width="2"/>`);
+    }
+
+    // Active dot
+    parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="#a64624" fill-opacity="0.18"/>`);
+    parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5" fill="#a64624" stroke="#ffffff" stroke-width="1.8"/>`);
+
+    // Active label box (smart flip near right/top edge)
+    const tag = activeLabel || `${fmtN(nb)} / ${fmtD(dt)}`;
+    const anchor = cx > ML + PW - 110 ? 'end' : 'start';
+    const tx = anchor === 'end' ? cx - 12 : cx + 12;
+    const ty = cy < MT + 34 ? cy + 16 : cy - 10;
+    parts.push(`<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="11" font-weight="700" text-anchor="${anchor}" fill="#a64624">${window.BookUI.esc(tag)}</text>`);
+
+    parts.push('</g>');
+
+    // Axis titles
+    parts.push(`<text x="${(ML+PW/2).toFixed(1)}" y="${H-10}" font-size="11.5" font-weight="700" text-anchor="middle" fill="#162425">模型参数量 N（对数坐标）</text>`);
+    parts.push(`<text x="16" y="${(MT+PH/2).toFixed(1)}" font-size="11.5" font-weight="700" text-anchor="middle" fill="#162425" transform="rotate(-90 16 ${(MT+PH/2).toFixed(1)})">训练 Token 数 D（对数坐标）</text>`);
+
+    svg.innerHTML = parts.join('');
+  }
+
+  function update(nb, dt) {
+    const N = nb * 1e9;
+    const D = dt * 1e12;
+    const C = 6 * N * D;
+    const ratio = D / N;
+    const gpuDays = C / H100_FLOPS_DAY;
+    const nOptB = Math.sqrt(C / 120) / 1e9;
+    const dOptT = (20 * nOptB) / 1000;
+
+    nVal.textContent = fmtN(nb);
+    dVal.textContent = fmtD(dt);
+    cOut.textContent = fmtSci(C);
+    rOut.textContent = fmtRatio(ratio);
+    gOut.textContent = fmtGpuDays(gpuDays);
+
+    let badgeHtml, isWarn = false;
+    if (ratio < 10) {
+      badgeHtml = '<span class="c12-badge under">低于参考比例</span>';
+      isWarn = true;
+    } else if (ratio <= 40) {
+      badgeHtml = '<span class="c12-badge opt">接近 Compute-Optimal</span>';
+    } else if (ratio <= 500) {
+      badgeHtml = '<span class="c12-badge over">高于参考比例</span>';
+    } else {
+      badgeHtml = '<span class="c12-badge deep">高于参考比例较多</span>';
+    }
+    sOut.innerHTML = badgeHtml;
+    sCard.classList.toggle('warn', isWarn);
+    rCard.classList.toggle('warn', isWarn);
+
+    const lbl = activeLabel || '自定义配置';
+    optOut.innerHTML = `<span>当前配置：<code>${window.BookUI.esc(lbl)}</code>（与 20:1 相比 ×${(ratio/20).toFixed(ratio < 2 ? 2 : 1)}）</span>` +
+      `<span>同等算力 <var>C</var> 下 Chinchilla 最优（空心绿点）：<code>N = ${fmtN(nOptB)}</code>，<code>D = ${fmtD(dOptT)}</code></span>`;
+
+    renderSvg(nb, dt);
+  }
+
+  function clearPresetHighlight() {
+    presetBtns.forEach(b => b.classList.remove('is-active'));
+  }
+
+  presetBox.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-n]');
+    if (!btn) return;
+    const nb = parseFloat(btn.dataset.n);
+    const dt = parseFloat(btn.dataset.d);
+    activeLabel = btn.dataset.name;
+    clearPresetHighlight();
+    btn.classList.add('is-active');
+    nRng.value = toSlider(nb, N_MIN, N_MAX);
+    dRng.value = toSlider(dt, D_MIN, D_MAX);
+    update(nb, dt);
+  });
+
+  function onSlider() {
+    activeLabel = '';
+    clearPresetHighlight();
+    update(toVal(Number(nRng.value), N_MIN, N_MAX), toVal(Number(dRng.value), D_MIN, D_MAX));
+  }
+  nRng.addEventListener('input', onSlider);
+  dRng.addEventListener('input', onSlider);
+
+  // Initial state: GPT-3 175B
+  nRng.value = toSlider(175, N_MIN, N_MAX);
+  dRng.value = toSlider(0.3, D_MIN, D_MAX);
+  update(175, 0.3);
+})();
+</script>
+</body>
+</html>

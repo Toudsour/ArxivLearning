@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从 GPT-2 到前沿 LLM：架构、训练与演进</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+.idx-wrap { max-width: 1020px; margin: 0 auto; padding: 0 clamp(1rem, 4vw, 2.5rem) 5rem; }
+.idx-top {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;
+  padding: 1.15rem 0 0.9rem; border-bottom: 1px solid var(--ink); font-size: 0.84rem; color: var(--muted);
+}
+.idx-hero { padding: 2.8rem 0 2rem; border-bottom: 1px solid var(--line-strong); }
+.idx-hero h1 { font-family: var(--serif); font-size: clamp(2.1rem, 4.4vw, 3.2rem); line-height: 1.2; margin: 0.3rem 0 0.7rem; letter-spacing: -0.025em; }
+.idx-hero h1 em { font-style: normal; color: var(--warm); }
+.idx-sub { font-size: 1.06rem; color: var(--muted); max-width: 46rem; margin: 0; }
+.idx-prog { margin-top: 1.4rem; padding: 0.8rem 1rem; background: var(--tint); border: 1px solid var(--tint-border); border-radius: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.2rem; font-size: 0.86rem; }
+.idx-prog .bar-track { flex: 1 1 200px; height: 10px; }
+.idx-part { margin-top: 2.2rem; }
+.idx-part-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 1rem; margin: 0 0 0.75rem; }
+.idx-part h2 { font-family: var(--serif); font-size: 1.32rem; margin: 0; display: flex; align-items: baseline; gap: 0.55rem; }
+.idx-part h2 span { font: 700 0.76rem/1 var(--mono); color: var(--accent); background: var(--tint); padding: 0.16rem 0.45rem; border-radius: 4px; }
+.idx-intro-link {
+  font-size: 0.82rem; font-weight: 600; color: var(--accent-dark); text-decoration: none;
+  padding: 0.24rem 0.68rem; border-radius: 99px; background: var(--tint); border: 1px solid var(--tint-border);
+  transition: background 0.12s, color 0.12s;
+}
+.idx-intro-link:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.idx-preface {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.7rem 1.4rem;
+  margin-top: 1.8rem; padding: 1.05rem 1.25rem; border-radius: var(--radius);
+  background: var(--warm-bg); border: 1px solid var(--warm-border); text-decoration: none; color: inherit;
+  transition: border-color 0.14s, transform 0.1s;
+}
+.idx-preface:hover { border-color: var(--warm); transform: translateY(-1px); }
+.idx-preface strong { font-family: var(--serif); font-size: 1.08rem; color: var(--ink); display: block; margin-bottom: 0.18rem; }
+.idx-preface span { font-size: 0.88rem; color: var(--muted); }
+.idx-preface .ip-go { font-size: 0.85rem; font-weight: 600; color: var(--warm); white-space: nowrap; }
+.idx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.6rem; }
+.idx-card {
+  display: flex; align-items: baseline; gap: 0.65rem; padding: 0.68rem 0.85rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+  text-decoration: none; color: var(--ink); font-size: 0.9rem; transition: border-color 0.12s, transform 0.1s;
+}
+.idx-card:hover { border-color: var(--accent); transform: translateY(-1px); color: var(--accent-dark); }
+.idx-card .cn { font: 700 0.82rem/1 var(--mono); color: var(--warm); min-width: 1.45rem; }
+.idx-card .ck { margin-left: auto; color: var(--accent); font-weight: 700; font-size: 0.82rem; }
+.idx-card.is-read { background: #f6faf8; border-color: #cfe0d8; }
+.idx-foot { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.83rem; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; }
+</style>
+</head>
+<body>
+<div class="idx-wrap">
+  <div class="idx-top">
+    <a class="tb-brand" href="index.html">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5.5C9.5 3.6 5.5 3.2 2.5 4.2v14.6c3-1 7-.6 9.5 1.3 2.5-1.9 6.5-2.3 9.5-1.3V4.2c-3-1-7-.6-9.5 1.3zm0 0v14.6"/></svg>
+      <span>HTML 动态交互教程 · 离线版</span>
+    </a>
+    <div class="tb-right">
+      <a class="tb-link" href="outline.html">交互式大纲</a>
+      <a class="tb-link" href="outline.md">Markdown 大纲</a>
+      <a class="tb-link" href="references.bib" download>BibTeX ↓</a>
+      <a class="tb-link" href="../LLM/README.md">本地论文库</a>
+    </div>
+  </div>
+
+  <section class="idx-hero">
+    <div class="ch-eyebrow">全书导读 · 10 篇导读 · 46 章正文 · 2019–2026</div>
+    <h1>从 <em>GPT-2</em> 到前沿 LLM</h1>
+    <p class="idx-sub">从一个可以训练和生成文本的小型 GPT-2 出发，学习 Transformer 架构、训练方法和推理系统。结合公式推导、论文图表与交互示例，比较 DeepSeek-V4.1、Kimi K3 和 Qwen3.8-Flash-Next 的设计。</p>
+    <div class="cover-actions">
+      <a class="cta-primary" id="cta-start" href="preface.html">先读全书导读 →</a>
+      <a class="cta-secondary" href="outline.html">查看详细大纲与选读路线</a>
+    </div>
+    <div class="idx-prog">
+      <strong id="prog-label">阅读进度：0 / 46 章</strong>
+      <div class="bar-track"><i id="prog-fill" style="width:0%"></i></div>
+      <span id="prog-last" style="color:var(--muted);font-size:0.8rem">浏览器在本地保存阅读进度</span>
+    </div>
+  </section>
+
+  <a class="idx-preface" href="preface.html">
+    <div>
+      <strong>序 · 从 GPT-2 到前沿 LLM 的技术演进</strong>
+      <span>先了解十篇的学习顺序，以及模型结构、训练方法与部署条件之间的联系。</span>
+    </div>
+    <span class="ip-go">开始阅读 →</span>
+  </a>
+
+  <div id="toc-root"></div>
+
+  <footer class="idx-foot">
+    <span>《从 GPT-2 到前沿 LLM》 · 基于本仓库 2019–2026 论文库编写</span>
+    <span>快捷键：章节内按 <code>←</code> / <code>→</code> 翻页 · 零外部依赖</span>
+  </footer>
+</div>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { PARTS, CHAPTERS, pad, chFile, partFile, getReadSet, getLastStop, esc } = window.BookUI;
+  const read = getReadSet();
+  const lastStop = getLastStop();
+  document.getElementById('prog-label').textContent = `阅读进度：${read.size} / ${CHAPTERS.length} 章`;
+  document.getElementById('prog-fill').style.width = (read.size / CHAPTERS.length * 100).toFixed(1) + '%';
+  if (lastStop) {
+    const cta = document.getElementById('cta-start');
+    if (lastStop.type === 'preface') {
+      cta.href = 'preface.html';
+      cta.textContent = '继续阅读：全书导读 →';
+      document.getElementById('prog-last').textContent = '上次停在全书导读';
+    } else if (lastStop.type === 'part') {
+      const pm = PARTS.find(p => p[0] === lastStop.num);
+      cta.href = partFile(lastStop.num);
+      cta.textContent = `继续阅读：第 ${pad(lastStop.num)} 篇导读 ${pm ? pm[1] : ''} →`;
+      document.getElementById('prog-last').textContent = `上次停在第 ${pad(lastStop.num)} 篇导读`;
+    } else {
+      const meta = CHAPTERS.find(c => c[0] === lastStop.num);
+      cta.href = chFile(lastStop.num);
+      cta.textContent = `继续阅读：第 ${pad(lastStop.num)} 章 ${meta ? meta[2] : ''} →`;
+      document.getElementById('prog-last').textContent = `上次停在第 ${pad(lastStop.num)} 章`;
+    }
+  }
+  document.getElementById('toc-root').innerHTML = PARTS.map(([pn, pt]) => {
+    const cards = CHAPTERS.filter(c => c[1] === pn).map(([cn, , ct]) =>
+      `<a class="idx-card${read.has(cn) ? ' is-read' : ''}" href="${chFile(cn)}">` +
+      `<span class="cn">${pad(cn)}</span><span>${esc(ct)}</span>` +
+      `<span class="ck">${read.has(cn) ? '✓' : ''}</span></a>`
+    ).join('');
+    return `<section class="idx-part"><div class="idx-part-head"><h2><span>第 ${pad(pn)} 篇</span>${esc(pt)}</h2>` +
+      `<a class="idx-intro-link" href="${partFile(pn)}">阅读本篇导读 →</a></div>` +
+      `<div class="idx-grid">${cards}</div></section>`;
+  }).join('');
+})();
+</script>
+</body>
+</html>

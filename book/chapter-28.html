@@ -1,0 +1,866 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 28 章　参数高效微调：LoRA 与 QLoRA 的原理与取舍 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 28 scoped styles */
+  #c28-demo1 .c28-ctrl-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.2rem;
+    align-items: flex-end;
+    margin-bottom: 0.75rem;
+  }
+  #c28-demo1 .c28-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+    align-items: center;
+    padding: 0.45rem 0.65rem;
+    background: var(--surface);
+    border: 1px solid #d1e2da;
+    border-radius: 6px;
+    font-size: 0.81rem;
+  }
+  #c28-demo1 .c28-checks label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    cursor: pointer;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  #c28-demo1 .c28-checks input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+  }
+  #c28-demo1 .c28-arch-meta {
+    font: 0.76rem/1.45 var(--mono);
+    color: var(--muted);
+    margin-bottom: 0.65rem;
+  }
+  #c28-demo1 .c28-chart-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+  }
+  #c28-demo1 .c28-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.9rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  #c28-demo1 .c28-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+  }
+  #c28-demo1 .c28-sw {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  #c28-demo1 .c28-bars {
+    position: relative;
+    padding-top: 1.55rem;
+    padding-bottom: 0.2rem;
+  }
+  #c28-demo1 .c28-row {
+    display: grid;
+    grid-template-columns: 7.4rem minmax(0, 1fr) 5.8rem;
+    gap: 0.6rem;
+    align-items: center;
+    margin: 0.55rem 0;
+  }
+  #c28-demo1 .c28-row-lbl {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+  #c28-demo1 .c28-row-lbl small {
+    display: block;
+    font: 500 0.68rem/1.2 var(--mono);
+    color: var(--muted);
+  }
+  #c28-demo1 .c28-track-wrap {
+    position: relative;
+    height: 26px;
+    background: #eef1ee;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  #c28-demo1 .c28-stack {
+    display: flex;
+    height: 100%;
+    transition: width 0.2s ease;
+  }
+  #c28-demo1 .c28-seg {
+    height: 100%;
+    min-width: 0;
+    transition: width 0.2s ease;
+  }
+  #c28-demo1 .c28-seg-base { background: #2b4c4e; }
+  #c28-demo1 .c28-seg-adp { background: #0f6b61; }
+  #c28-demo1 .c28-seg-grad { background: #235789; }
+  #c28-demo1 .c28-seg-opt { background: #a64624; }
+  #c28-demo1 .c28-overflow-tag {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    font: 700 0.7rem/1 var(--mono);
+    color: #fff;
+    background: rgba(22, 36, 37, 0.78);
+    padding: 0.18rem 0.4rem;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  #c28-demo1 .c28-row-val {
+    text-align: right;
+    font: 700 0.82rem/1.2 var(--mono);
+    color: var(--ink);
+  }
+  #c28-demo1 .c28-row-val small {
+    display: block;
+    font-size: 0.67rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  #c28-demo1 .c28-markers {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(7.4rem + 0.6rem);
+    right: calc(5.8rem + 0.6rem);
+    pointer-events: none;
+  }
+  #c28-demo1 .c28-mk {
+    position: absolute;
+    top: 1.2rem;
+    bottom: 0;
+    border-left: 1.5px dashed var(--warm);
+    opacity: 0.78;
+  }
+  #c28-demo1 .c28-mk span {
+    position: absolute;
+    top: -1.25rem;
+    left: 0;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font: 700 0.67rem/1 var(--mono);
+    color: var(--warm);
+    background: var(--surface);
+    padding: 0.1rem 0.24rem;
+    border-radius: 3px;
+  }
+  #c28-demo1 .c28-break-txt {
+    margin-top: 0.65rem;
+    font: 0.76rem/1.55 var(--mono);
+    color: var(--muted);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.48rem 0.7rem;
+  }
+  @media (max-width: 640px) {
+    #c28-demo1 .c28-row { grid-template-columns: 5.8rem minmax(0, 1fr) 4.6rem; gap: 0.4rem; }
+    #c28-demo1 .c28-markers { left: calc(5.8rem + 0.4rem); right: calc(4.6rem + 0.4rem); }
+  }
+</style>
+</head>
+<body data-chapter="28">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 06 篇 · 第 28 章</div>
+    <h1>参数高效微调：LoRA 与 QLoRA 的原理与取舍</h1>
+    <p class="lead-q"><strong>核心问题：</strong>全量微调 70B 模型需要数百 GB 显存。只训练少量新增参数能节省多少显存？</p>
+    <p class="ch-intro">用 AdamW 全量微调 70B 模型时，静态模型状态就可能超过 1 TiB。参数高效微调（Parameter-Efficient Fine-Tuning，PEFT）只更新部分参数。本章推导低秩适配（LoRA）如何减少梯度和优化器状态，再分析 QLoRA 如何通过 4 位存储降低冻结权重的显存需求。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 5、27 章</b></span>
+      <span>代表方法：<b>LoRA (2021) · QLoRA (2023)</b></span>
+      <span><a href="#c28-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>按第 05 章的混合精度 AdamW 配置，每个可训练参数占 16 字节。BF16 权重和梯度各占 2 字节，FP32 主权重、一阶矩 m 和二阶矩 v 各占 4 字节。70B 参数合计约 1,120 GB，超过 1 TiB。实际训练还需要为激活分配空间。</p>
+
+  <p>上一章的 LIMA 实验表明，部分任务可以通过少量示范调整模型的回答方式。这引出一个问题。能否固定已有权重，只训练表示任务差异的新增参数，从而省去大部分梯度和优化器状态？</p>
+
+  <h2 id="s1"><span class="sec-tag">28.1</span>LoRA 原理：W<sub>0</sub> + (α / r) · BA</h2>
+
+  <p>Hu 等人（2021）提出的<strong>Low-Rank Adaptation（LoRA）</strong>基于一个假设。预训练权重 W₀ 的维度可能很高，但适配某个下游任务所需的更新 ΔW，可能集中在较低维的子空间中，即有效秩较低。</p>
+
+  <p>在这个假设下，可以冻结 W₀，用两个较小的矩阵 A 和 B 表示 ΔW。与直接训练 d<sub>out</sub> × d<sub>in</sub> 个参数相比，训练低秩分支所需的参数量由秩 r 决定。</p>
+
+  <div class="eq">
+    <var>h</var> = <var>W</var><sub>0</sub><var>x</var> + Δ<var>W</var><var>x</var> = <var>W</var><sub>0</sub><var>x</var> +
+    <span class="hl-a"><span class="frac"><span><var>α</var></span><span><var>r</var></span></span></span> · <var>B</var><var>A</var><var>x</var>
+    <span class="eq-note">其中 <var>W</var><sub>0</sub> ∈ ℝ<sup><var>d</var><sub>out</sub>×<var>d</var><sub>in</sub></sup>（冻结），<var>A</var> ∈ ℝ<sup><var>r</var>×<var>d</var><sub>in</sub></sup>（降维），<var>B</var> ∈ ℝ<sup><var>d</var><sub>out</sub>×<var>r</var></sup>（升维），秩 <var>r</var> ≪ min(<var>d</var><sub>in</sub>, <var>d</var><sub>out</sub>)，<var>α</var> 为常数缩放因子。</span>
+  </div>
+
+  <p>初始时希望 ΔW = 0，使模型输出与微调前一致。如果 A、B 都初始化为零，∂L/∂A 中的 B<sup>⊤</sup> 和 ∂L/∂B 中的 (Ax)<sup>⊤</sup> 就同时为零，两个矩阵都无法从梯度更新中获得非零初值。</p>
+
+  <p>因此，LoRA 采用<strong>非对称初始化</strong>：</p>
+  <ul>
+    <li><strong><var>B</var> 初始化为全零</strong>（<code>zeros</code>）：确保第 0 步 <var>BAx</var> = 0，对基座输出零扰动。</li>
+    <li><strong><var>A</var> 采用随机高斯初始化</strong>（原论文写作 𝒩(0, <var>σ</var><sup>2</sup>)；官方 PyTorch <code>loralib</code> 与 HuggingFace PEFT 实际使用 <code>kaiming_uniform_(a=√5)</code>，按输入维度自动缩放方差）：这样第 0 步 <var>Ax</var> ≠ 0，于是 <var>B</var> 可以获得非零梯度 ∂<var>L</var>/∂<var>B</var> = (<var>α</var>/<var>r</var>)(∂<var>L</var>/∂<var>h</var>)(<var>Ax</var>)<sup>⊤</sup> ≠ 0；从第 1 步开始，<var>B</var> 变为非零，<var>A</var> 也可以获得非零梯度。</li>
+  </ul>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 250" width="760" height="250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="LoRA 训练期并联旁路与推理期权重合并对比示意图">
+      <defs>
+        <marker id="c28-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+        </marker>
+        <marker id="c28-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="250" fill="#ffffff" rx="6"/>
+
+      <!-- Left panel: Training -->
+      <rect x="14" y="14" width="414" height="222" rx="8" fill="#faf9f6" stroke="#dde1dc"/>
+      <text x="221" y="37" font-size="13" font-weight="700" fill="#162425" text-anchor="middle">训练阶段：冻结 W₀，仅更新 A 和 B</text>
+
+      <!-- Input x (bottom) -->
+      <rect x="166" y="196" width="110" height="28" rx="5" fill="#edf3f9" stroke="#235789"/>
+      <text x="221" y="214" font-size="11.5" font-weight="700" fill="#162425" text-anchor="middle" font-family="ui-monospace, monospace">x ∈ ℝ^(d_in)</text>
+
+      <!-- Frozen W0 (left branch) -->
+      <rect x="48" y="88" width="136" height="72" rx="6" fill="#e6ecea" stroke="#526365" stroke-width="1.5"/>
+      <text x="116" y="114" font-size="13" font-weight="700" fill="#162425" text-anchor="middle">W₀ (冻结)</text>
+      <text x="116" y="132" font-size="10.5" fill="#526365" text-anchor="middle" font-family="ui-monospace, monospace">d_out × d_in</text>
+      <text x="116" y="148" font-size="9.5" fill="#526365" text-anchor="middle">无梯度 · 无优化器状态</text>
+
+      <!-- LoRA branch: A (bottom) and B (top) -->
+      <!-- Trapezoid A: wide bottom (d_in) -> narrow top (r) -->
+      <polygon points="244,162 394,162 346,136 292,136" fill="#d8eee5" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="319" y="153" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle" font-family="ui-monospace, monospace">A (r × d_in) ~ Kaiming</text>
+
+      <!-- Bottleneck label -->
+      <text x="319" y="128" font-size="10" font-weight="700" fill="#0a4f47" text-anchor="middle" font-family="ui-monospace, monospace">瓶颈维度 r</text>
+
+      <!-- Trapezoid B: narrow bottom (r) -> wide top (d_out) -->
+      <polygon points="292,114 346,114 394,88 244,88" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="319" y="105" font-size="10.5" font-weight="700" fill="#a64624" text-anchor="middle" font-family="ui-monospace, monospace">B (d_out × r) = 0</text>
+
+      <!-- Scale tag -->
+      <rect x="280" y="54" width="78" height="22" rx="4" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="319" y="69" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle" font-family="ui-monospace, monospace">× (α / r)</text>
+
+      <!-- Plus node & output h -->
+      <circle cx="221" cy="65" r="13" fill="#ffffff" stroke="#162425" stroke-width="1.6"/>
+      <text x="221" y="70" font-size="15" font-weight="700" fill="#162425" text-anchor="middle">+</text>
+
+      <!-- Arrows left panel -->
+      <path d="M190,196 L116,163" stroke="#526365" stroke-width="1.4" fill="none" marker-end="url(#c28-arr)"/>
+      <path d="M252,196 L319,165" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c28-arr-a)"/>
+      <path d="M116,88 L206,67" stroke="#526365" stroke-width="1.4" fill="none" marker-end="url(#c28-arr)"/>
+      <path d="M319,88 L319,78" stroke="#0f6b61" stroke-width="1.5" fill="none" marker-end="url(#c28-arr-a)"/>
+      <path d="M280,65 L236,65" stroke="#0f6b61" stroke-width="1.5" fill="none" marker-end="url(#c28-arr-a)"/>
+      <text x="221" y="182" font-size="9.5" fill="#526365" text-anchor="middle">输出 h = W₀x + (α/r)BAx</text>
+
+      <!-- Middle transition arrow -->
+      <path d="M434,125 L478,125" stroke="#0f6b61" stroke-width="2.4" fill="none" marker-end="url(#c28-arr-a)"/>
+      <text x="456" y="108" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">部署前</text>
+      <text x="456" y="120" font-size="10.5" font-weight="700" fill="#0a4f47" text-anchor="middle">merge()</text>
+
+      <!-- Right panel: Inference -->
+      <rect x="486" y="14" width="260" height="222" rx="8" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="616" y="37" font-size="13" font-weight="700" fill="#0a4f47" text-anchor="middle">合并后使用原线性层</text>
+
+      <rect x="561" y="196" width="110" height="28" rx="5" fill="#ffffff" stroke="#235789"/>
+      <text x="616" y="214" font-size="11.5" font-weight="700" fill="#162425" text-anchor="middle" font-family="ui-monospace, monospace">x ∈ ℝ^(d_in)</text>
+
+      <rect x="518" y="96" width="196" height="68" rx="7" fill="#0f6b61" stroke="#0a4f47" stroke-width="1.6"/>
+      <text x="616" y="121" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="ui-monospace, monospace">W_merged</text>
+      <text x="616" y="139" font-size="10.5" fill="#eaf2ee" text-anchor="middle" font-family="ui-monospace, monospace">= W₀ + (α / r) · B @ A</text>
+      <text x="616" y="154" font-size="9.5" fill="#d8eee5" text-anchor="middle">形状仍为 d_out × d_in</text>
+
+      <rect x="556" y="52" width="120" height="26" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="616" y="69" font-size="11" font-weight="700" fill="#0a4f47" text-anchor="middle" font-family="ui-monospace, monospace">h = W_merged · x</text>
+
+      <path d="M616,196 L616,167" stroke="#0a4f47" stroke-width="1.6" fill="none" marker-end="url(#c28-arr-a)"/>
+      <path d="M616,96 L616,81" stroke="#0a4f47" stroke-width="1.6" fill="none" marker-end="url(#c28-arr-a)"/>
+    </svg>
+    <figcaption><strong>图 28-1　LoRA 训练与合并后的推理。</strong>训练时两条分支的输出相加。部署前可计算 <code>W_merged = W_0 + (α/r) · B @ A</code>，合并后的线性层可以直接使用原有的矩阵乘法。</figcaption>
+  </figure>
+
+  <p>下面用 PyTorch 实现 <code>LoRALinear</code>，展示两个矩阵的初始化、前向计算与部署时的权重合并。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+<pre>import math
+import torch
+import torch.nn as nn
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r: int = 16, alpha: float = 32.0):
+        super().__init__()
+        self.base = base
+        self.base.weight.requires_grad_(False)   # 冻结庞大的原权重 W_0
+        if self.base.bias is not None:
+            self.base.bias.requires_grad_(False)
+
+        d_out, d_in = base.weight.shape
+        self.r, self.scale = r, alpha / r
+        self.A = nn.Parameter(torch.empty(r, d_in))
+        self.B = nn.Parameter(torch.zeros(d_out, r))      # B = 0 → 第 0 步 ΔW = 0
+        nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))  # A 随机 → 第 0 步 B 有梯度
+        self.merged = False
+
+    def forward(self, x: torch.Tensor) -&gt; torch.Tensor:
+        out = self.base(x)
+        if not self.merged:
+            # 先 (x @ A.T) 压到低维 r，再 (@ B.T) 升维，避免构造 d_out × d_in 大矩阵
+            out = out + ((x @ self.A.t()) @ self.B.t()) * self.scale
+        return out
+
+    @torch.no_grad()
+    def merge(self) -&gt; None:
+        if not self.merged:
+            self.base.weight.add_(self.B @ self.A, alpha=self.scale)
+            self.merged = True</pre>
+  </div>
+
+  <p>前向计算先执行 <code>x @ A.t()</code>，将输入维度降至 r，计算量约为 O(Nrd<sub>in</sub>)，然后再乘 <code>B.t()</code>。若每步都先算 <code>B @ A</code>，就要额外构造与 W₀ 等大的更新矩阵。对于需要在多个任务间切换的部署，可以共享基座权重，按需加载 Adapter。若已合并适配器，切换前要先撤销原来的增量，再加入新的增量。</p>
+
+  <h2 id="s2"><span class="sec-tag">28.2</span>秩 r、缩放系数 α 与目标层</h2>
+
+  <p>选择 LoRA 配置时，需要一起考虑秩 r、缩放系数 α 和使用低秩分支的线性层（target modules）。</p>
+
+  <h3 id="s2-calc">以 Llama 2 7B 为例计算可训练参数量</h3>
+  <p>以经典的 Llama 2 7B 架构为例：<var>L</var> = 32 层，<var>d</var> = 4,096，SwiGLU FFN 隐藏维 <var>d</var><sub>ff</sub> = 11,008，MHA 32 头（<var>d</var><sub>kv</sub> = 4,096），词表 <var>V</var> = 32,000（Embedding 与 LM Head 不共享权重）。全模型总参数量为 <strong>6,738,415,616（约 6.74B）</strong>。</p>
+  <ul>
+    <li>单个注意力投影矩阵 <var>W</var><sub>q</sub> ∈ ℝ<sup>4096×4096</sup> 有 16,777,216（16.78M）个参数。挂上 <var>r</var> = 16 的 LoRA 后，只需要 <var>A</var>（16 × 4,096 = 65,536）+ <var>B</var>（4,096 × 16 = 65,536）= <strong>131,072</strong> 个参数，仅占原矩阵的 <strong>0.78%</strong>。</li>
+    <li><strong>只适配 Q、V</strong>：32 × 2 × 131,072 = <strong>8.39M</strong>（占总参数 <strong>0.124%</strong>）。（在 2021 年原论文的 GPT-3 175B 上，只适配 Q、V 且 <var>r</var> = 4 时，可训练参数为约 <strong>18.9M</strong>，约为总参数的<strong>万分之一</strong>）</li>
+    <li><strong>适配全部 7 个线性层（Q、K、V、O + SwiGLU 的 gate、up、down）</strong>：
+      <ul>
+        <li>Attention 四矩阵：4 × 131,072 = 524,288；</li>
+        <li>FFN 三矩阵（每个 4,096 × 11,008）：3 × 16 × (4,096 + 11,008) = 724,992；</li>
+        <li>每层合计 1,249,280，32 层总计 <strong>39.98M</strong>，仍只占总参数的 <strong>0.593%</strong>。</li>
+      </ul>
+    </li>
+    <li><strong>静态显存对比。</strong>全量微调需要约 6.74B × 16 B ≈ 100.4 GiB。适配全部 7 个线性层时，冻结基座占 12.55 GiB，39.98M 个 LoRA 参数及其训练状态占约 0.60 GiB，合计约 13.1 GiB。前者约为后者的 7.6 倍。</li>
+  </ul>
+
+  <p>以下三项配置可以通过小规模对照实验确定。</p>
+  <ol>
+    <li><strong>先比较目标层的覆盖范围。</strong>LoRA 原论文重点研究 Q 和 V。QLoRA 的消融实验显示，在复杂的指令遵循任务中，同时适配 Q、K、V、O 和 FFN 的三个投影可以缩小与全量微调的差距。对于使用 GQA 的模型，如 Llama 3 70B（64 个 Query 头、8 个 KV 头），K 和 V 投影较窄，更需要注意 FFN 的参数占比。</li>
+    <li><strong>再选择秩 r。</strong>适配所有线性层时，可以从 r = 8–64 开始比较。格式或风格调整可先试 8 或 16，代码、领域任务和长指令可先试 32 或 64。增加到 128 或 256 会增加适配器及其优化器状态的显存占用，应结合验证集评估收益。</li>
+    <li><strong><var>α</var> / <var>r</var> 缩放与 <code>rsLoRA</code></strong>：除以 <var>r</var> 的目的是在你改变 <var>r</var> 时，让旁路输出的量级大致保持不变，从而<strong>不必每次改 <var>r</var> 都重新搜索学习率</strong>。实践中通常固定 <code>α = r</code>（缩放 1.0）或 <code>α = 2r</code>（缩放 2.0，也是最常见默认值），然后直接调学习率（LoRA 的学习率一般比全量 SFT 高 5–10 倍，常见 <strong>1×10<sup>−4</sup> ~ 2×10<sup>−4</sup></strong>，因为只更新极窄的随机初始化分支）。若确实需要用到很大的秩（如 <var>r</var> ≥ 128），后续工作 <strong>rsLoRA</strong> (Kalajdzievski, 2023) 指出除以 <var>r</var> 会导致大秩下梯度衰减，改用 <code>α / √r</code> 缩放能更稳定地释放高秩容量。</li>
+  </ol>
+
+  <h2 id="s3"><span class="sec-tag">28.3</span>QLoRA 的 4 位基座与低秩更新</h2>
+
+  <p>即使冻结基座，按 BF16 保存 65B 或 70B 权重仍分别需要约 130 GB 或 140 GB。Dettmers 等人（2023）提出<strong>Quantized Low-Rank Adaptation（QLoRA）</strong>。基座权重以 4 位格式存储，计算时按需反量化到 BF16，LoRA 的 A、B 矩阵仍以 BF16 或 FP32 更新。</p>
+
+  <div class="eq">
+    <var>Y</var><sup>BF16</sup> = <var>X</var><sup>BF16</sup> ·
+    <span class="hl-a">doubleDequant(<var>c</var><sub>1</sub><sup>FP32</sup>, <var>c</var><sub>2</sub><sup>FP8</sup>, <var>W</var><sup>NF4</sup>)</span>
+    + <span class="frac"><span><var>α</var></span><span><var>r</var></span></span> · <var>X</var><sup>BF16</sup><var>A</var><sup>BF16⊤</sup><var>B</var><sup>BF16⊤</sup>
+    <span class="eq-note">核心思想：<strong>存储数据类型 = NF4（省显存），计算数据类型 = BF16（保精度）</strong>。反向传播时只对 <var>A</var>、<var>B</var> 求梯度并更新，永远不对量化后的 <var>W</var><sub>0</sub> 写入梯度。</span>
+  </div>
+
+  <p>QLoRA 论文在单张 48 GB 显卡上微调了 65B 模型。理解这一配置需要分别计算基座权重、缩放因子和优化器状态的存储成本。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 226" width="760" height="226" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="QLoRA 三大核心支柱：NF4、Double Quantization 与 Paged Optimizers">
+      <rect x="0" y="0" width="760" height="226" fill="#ffffff" rx="6"/>
+
+      <!-- Pillar 1: NF4 -->
+      <rect x="14" y="16" width="234" height="194" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="131" y="40" font-size="12.5" font-weight="700" fill="#0a4f47" text-anchor="middle">① NF4 (4-bit NormalFloat)</text>
+      <text x="131" y="56" font-size="10" fill="#526365" text-anchor="middle">面向正态分布的信息论最优 16 档</text>
+      <!-- Bell curve schematic -->
+      <rect x="30" y="68" width="202" height="72" rx="5" fill="#ffffff" stroke="#c5dbd1"/>
+      <path d="M40,128 C70,128 84,122 102,98 C115,80 123,76 131,76 C139,76 147,80 160,98 C178,122 192,128 222,128" fill="#d8eee5" stroke="#0f6b61" stroke-width="1.8"/>
+      <!-- Non-uniform quantile ticks (dense near 0, sparse at tails) -->
+      <g stroke="#a64624" stroke-width="1.4">
+        <line x1="48" y1="124" x2="48" y2="133"/>
+        <line x1="74" y1="121" x2="74" y2="133"/>
+        <line x1="94" y1="112" x2="94" y2="133"/>
+        <line x1="108" y1="95" x2="108" y2="133"/>
+        <line x1="118" y1="84" x2="118" y2="133"/>
+        <line x1="125" y1="78" x2="125" y2="133"/>
+        <line x1="131" y1="76" x2="131" y2="135"/>
+        <line x1="137" y1="78" x2="137" y2="133"/>
+        <line x1="144" y1="84" x2="144" y2="133"/>
+        <line x1="154" y1="95" x2="154" y2="133"/>
+        <line x1="168" y1="112" x2="168" y2="133"/>
+        <line x1="188" y1="121" x2="188" y2="133"/>
+        <line x1="214" y1="124" x2="214" y2="133"/>
+      </g>
+      <text x="131" y="138" font-size="0" fill="none">0</text>
+      <text x="131" y="158" font-size="10.2" fill="#162425" text-anchor="middle">中间密、两端疏（等概率分位）</text>
+      <text x="131" y="174" font-size="10.2" fill="#162425" text-anchor="middle">非对称保留精确的 0.0</text>
+      <text x="131" y="192" font-size="9.5" fill="#0a4f47" font-weight="700" text-anchor="middle" font-family="ui-monospace, monospace">block size B₁ = 64</text>
+
+      <!-- Pillar 2: Double Quantization -->
+      <rect x="263" y="16" width="234" height="194" rx="8" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="380" y="40" font-size="12.5" font-weight="700" fill="#a64624" text-anchor="middle">② Double Quantization</text>
+      <text x="380" y="56" font-size="10" fill="#526365" text-anchor="middle">连量化缩放因子 c₁ 也再量化一次</text>
+      <!-- Boxes inside -->
+      <rect x="281" y="70" width="198" height="32" rx="5" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="380" y="84" font-size="9.8" font-weight="700" fill="#162425" text-anchor="middle" font-family="ui-monospace, monospace">无 DQ: FP32 / 64 = 0.500 b/p</text>
+      <text x="380" y="96" font-size="9" fill="#526365" text-anchor="middle">每 64 个权重配 1 个 FP32 常量</text>
+
+      <text x="380" y="116" font-size="12" font-weight="700" fill="#a64624" text-anchor="middle">↓ 压到 FP8 (B₂ = 256)</text>
+
+      <rect x="281" y="124" width="198" height="36" rx="5" fill="#a64624" stroke="#7d3318"/>
+      <text x="380" y="140" font-size="10" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="ui-monospace, monospace">有 DQ: 0.127 bits/param</text>
+      <text x="380" y="153" font-size="8.8" fill="#f8ede6" text-anchor="middle" font-family="ui-monospace, monospace">8/64 + 32/(64×256) ≈ 0.127</text>
+
+      <text x="380" y="179" font-size="10.2" font-weight="700" fill="#a64624" text-anchor="middle">净省 0.373 bits/param</text>
+      <text x="380" y="195" font-size="9.6" fill="#526365" text-anchor="middle">65B 模型立省约 3.0 GB 显存</text>
+
+      <!-- Pillar 3: Paged Optimizers -->
+      <rect x="512" y="16" width="234" height="194" rx="8" fill="#edf3f9" stroke="#235789" stroke-width="1.5"/>
+      <text x="629" y="40" font-size="12.5" font-weight="700" fill="#235789" text-anchor="middle">③ Paged Optimizers</text>
+      <text x="629" y="56" font-size="10" fill="#526365" text-anchor="middle">靠 Unified Memory 防尖峰 OOM</text>
+      <!-- GPU <-> CPU boxes -->
+      <rect x="532" y="72" width="194" height="34" rx="5" fill="#ffffff" stroke="#235789"/>
+      <text x="629" y="93" font-size="10.5" font-weight="700" fill="#162425" text-anchor="middle">GPU HBM（激增激活值）</text>
+
+      <text x="585" y="121" font-size="9.5" font-weight="700" fill="#235789" text-anchor="middle">↓ 临时换出</text>
+      <text x="673" y="121" font-size="9.5" font-weight="700" fill="#0f6b61" text-anchor="middle">↑ 更新取回</text>
+
+      <rect x="532" y="129" width="194" height="34" rx="5" fill="#235789"/>
+      <text x="629" y="150" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">CPU RAM（AdamW 状态页）</text>
+
+      <text x="629" y="180" font-size="10.2" fill="#162425" text-anchor="middle">遇超长样本引发显存尖峰时</text>
+      <text x="629" y="196" font-size="9.6" fill="#526365" text-anchor="middle">按需换页，缓解显存峰值</text>
+    </svg>
+    <figcaption><strong>图 28-2　QLoRA 的存储与计算（Dettmers et al., 2023）。</strong>NF4 表示冻结权重，双重量化将平均存储开销从每参数 4.50 位降至约 4.127 位，分页优化器则在显存紧张时将部分状态移至主机内存。</figcaption>
+  </figure>
+
+  <ul>
+    <li><strong>NF4（4-bit NormalFloat）</strong>根据近似正态分布的权重设计非均匀量化刻度。靠近零的刻度较密，两端较疏。为精确表示零，16 个映射点包括 7 个负值、0 和 8 个正值。以 64 个权重为一块做 absmax 归一化，可以将离群值的影响限制在本块内。</li>
+    <li><strong>双重量化（Double Quantization）</strong>进一步压缩缩放因子。每 64 个权重保存一个 FP32 缩放因子，平均开销为 32/64 = 0.5 位。若先将这些因子量化到 8 位，再为每 256 个因子保存一个 FP32 二级因子，开销降至 8/64 + 32/(64×256) ≈ 0.127 位。每个参数节省约 0.373 位，对 65B 模型约为 3.0 GB。</li>
+    <li><strong>分页优化器（Paged Optimizers）</strong>利用 NVIDIA Unified Memory，在长序列导致激活显存增加时，将部分 AdamW 状态从 HBM 换出至主机内存。这样可以降低显存峰值，但换页也会增加数据传输。</li>
+  </ul>
+
+  <div class="callout detail">
+    <div class="callout-title">QLoRA 的显存收益与反量化开销</div>
+    <p>QLoRA 的矩阵乘法需要把 NF4 权重反量化到 BF16。在一些配置中，训练吞吐量比同条件下的 BF16 LoRA 低约 30%–40%，差异取决于内核和批大小。bitsandbytes 等实现通常保留 BF16 或 FP16 的 Embedding、LM Head 和 RMSNorm。对于 Llama 3 这类词表为 128K 的模型，输入、输出层仍可能占用接近 4 GiB。</p>
+  </div>
+
+  <!-- Interactive Widget: LoRA & QLoRA Parameter + Memory Comparator -->
+  <section class="widget" id="c28-demo1">
+    <div class="widget-kicker">Interactive · 交互演示</div>
+    <h3>LoRA 参数与显存对比器</h3>
+    <p class="widget-desc">选择模型规格、调节秩 <code>r</code>、缩放 <code>α</code> 与挂载模块，实时计算可训练参数占比，并对比<strong>全量 BF16</strong>、<strong>LoRA (BF16 基座)</strong> 与 <strong>QLoRA (NF4 基座)</strong> 的静态显存构成（对照 24 GB / 48 GB / 80 GB 单卡红线）。</p>
+
+    <div class="c28-ctrl-group">
+      <label>
+        <span>基座模型预设</span>
+        <select id="c28-preset">
+          <option value="7b">Llama-style 7B (L2-7B, 6.74B)</option>
+          <option value="13b">Llama-style 13B (L2-13B, 13.02B)</option>
+          <option value="32b">32B (典型 GQA, 32.76B)</option>
+          <option value="65b">Llama-style 65B (L1-65B, 65.29B)</option>
+          <option value="70b" selected>Llama 3 70B (GQA, 70.55B)</option>
+        </select>
+      </label>
+      <label>
+        <span>秩 r = <strong id="c28-r-out">16</strong></span>
+        <input type="range" id="c28-r" min="0" max="5" step="1" value="2">
+      </label>
+      <label>
+        <span>缩放 α = <strong id="c28-a-out">32</strong></span>
+        <input type="range" id="c28-a" min="8" max="256" step="8" value="32">
+      </label>
+    </div>
+
+    <div class="c28-checks" role="group" aria-label="选择 LoRA 挂载模块">
+      <span style="color:var(--muted);font-weight:700;font-size:0.76rem;">挂载层：</span>
+      <label><input type="checkbox" id="c28-m-qv" checked> Q, V</label>
+      <label><input type="checkbox" id="c28-m-ko" checked> K, O</label>
+      <label><input type="checkbox" id="c28-m-ffn" checked> FFN (gate, up, down)</label>
+      <span style="color:var(--line-strong);">|</span>
+      <label><input type="checkbox" id="c28-dq" checked> 启用 Double Quantization (0.5 → 0.127 bits/param)</label>
+    </div>
+
+    <div class="widget-stage" style="margin-top:0.85rem;">
+      <div class="c28-arch-meta" id="c28-arch-meta"></div>
+
+      <div class="c28-chart-head">
+        <div class="c28-legend">
+          <span><i class="c28-sw" style="background:#2b4c4e;"></i>基座/模型权重</span>
+          <span><i class="c28-sw" style="background:#0f6b61;"></i>Adapter 权重</span>
+          <span><i class="c28-sw" style="background:#235789;"></i>梯度 (BF16)</span>
+          <span><i class="c28-sw" style="background:#a64624;"></i>AdamW FP32 状态 (12 B/p)</span>
+        </div>
+        <button type="button" class="btn-w is-active" id="c28-zoom">视图：放大单卡区（切换全景）</button>
+      </div>
+
+      <div class="c28-bars" id="c28-bars">
+        <div class="c28-markers" id="c28-markers"></div>
+        <div id="c28-rows"></div>
+      </div>
+
+      <div class="c28-break-txt" id="c28-break-txt"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><small>可训练参数量 (LoRA)</small><strong id="c28-st-params">—</strong></div>
+      <div class="stat-card"><small>可训练参数占比</small><strong id="c28-st-pct">—</strong></div>
+      <div class="stat-card"><small>有效缩放因子 α / r</small><strong id="c28-st-scale">—</strong></div>
+      <div class="stat-card" id="c28-st-fit-card"><small>QLoRA 静态显存 / 单卡评估</small><strong id="c28-st-fit">—</strong></div>
+    </div>
+    <p class="widget-note">注：此处计算<strong>静态显存</strong>（不含前向激活值、KV Cache 与 CUDA 框架开销；实际训练需按序列长度预留约 5–15 GiB，并配合 Gradient Checkpointing）。QLoRA 按工程惯例仅将 Transformer 线性层量化为 NF4（含/不含 DQ），Embedding、LM Head 与 RMSNorm 保留 BF16。1 GiB = 2<sup>30</sup> bytes。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">28.4</span>LoRA 与全量微调的适用条件</h2>
+
+  <p>增加 LoRA 覆盖的线性层后，部分任务的表现可以接近全量微调。选择时还应比较模型学习新任务和保留原有能力的表现。Biderman 等人（2024）在 <em>LoRA Learns Less and Forgets Less</em> 中分析了这两方面的差异。</p>
+
+  <p>低秩分解 ΔW = BA 限制了更新矩阵的秩。需要学习大量新知识或复杂技能时，这种约束可能限制任务适配。在数据量较少、希望保留通用能力时，同样的约束又可能减轻灾难性遗忘。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>对比维度</th>
+          <th>全量微调 (Full FT)</th>
+          <th>LoRA (BF16 基座)</th>
+          <th>QLoRA (NF4 基座)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>可训练参数</strong></td>
+          <td>100%</td>
+          <td>典型 0.1%–2%</td>
+          <td>典型 0.1%–2%</td>
+        </tr>
+        <tr>
+          <td><strong>70B 静态显存</strong></td>
+          <td class="num">~1,051 GiB</td>
+          <td class="num">~135 GiB (r=16 全挂)</td>
+          <td class="num">~40 GiB (r=16 全挂)</td>
+        </tr>
+        <tr>
+          <td><strong>训练吞吐速度</strong></td>
+          <td>较慢（全量通信与更新）</td>
+          <td>较快（约 Full FT 的 1.2–1.5×）</td>
+          <td>偏慢（实时反量化开销）</td>
+        </tr>
+        <tr>
+          <td><strong>推理延迟开销</strong></td>
+          <td>无</td>
+          <td>合并后无</td>
+          <td>BF16 合并后无；4-bit 态有旁路开销</td>
+        </tr>
+        <tr>
+          <td><strong>Checkpoint 体积</strong></td>
+          <td>约 140 GB</td>
+          <td>几十到几百 MB</td>
+          <td>几十到几百 MB</td>
+        </tr>
+        <tr>
+          <td><strong>抗遗忘能力</strong></td>
+          <td>弱（易覆盖通用能力）</td>
+          <td>强（低秩天然正则化）</td>
+          <td>强（低秩天然正则化）</td>
+        </tr>
+        <tr>
+          <td><strong>最适用场景</strong></td>
+          <td>大规模 SFT、注入海量新知识、继续预训练</td>
+          <td>垂直领域风格/格式、多租户热切换、中小集群</td>
+          <td>单卡/消费级 GPU 跑 32B–70B、快速原型验证</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>可以结合任务类型、数据量和部署方式选择微调方案。</p>
+  <ul>
+    <li><strong>适合优先评估 LoRA 或 QLoRA 的情形</strong>包括 JSON 等输出格式约束、领域用语和风格调整、几千到几万条私有样本的 SFT，以及多个租户共享同一基座的服务。不同租户可以分别保存和加载适配器。</li>
+    <li><strong>值得对照全量微调的情形</strong>包括用大规模新语种或代码语料继续预训练、数百万条样本的多领域 SFT，以及需要改变长链推理或多轮规划行为的后训练。此时 r = 16 的低秩更新可能不足以支持所需变化。</li>
+  </ul>
+
+  <div class="callout warn">
+    <div class="callout-title">为什么仍要单独估算激活显存？</div>
+    <p>冻结基座主要减少了需要保存的参数梯度和优化器状态。计算适配器梯度时，反向传播通常仍要经过多个 Transformer 层并读取相应激活，因此可用的序列长度和批大小未必同比增加。长上下文微调仍可使用 Gradient Checkpointing 和 FlashAttention 降低峰值显存。</p>
+  </div>
+
+  <p>无论使用全量微调还是低秩适配，SFT 都以示范回答为学习目标。如果同一问题有两份回答，怎样利用人类对它们的相对评价来改进模型？下一章介绍 RLHF、Reward Model 与 PPO。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>低秩假设</strong>：LoRA 冻结预训练权重 <var>W</var><sub>0</sub>，将权重更新分解为 <var>h</var> = <var>W</var><sub>0</sub><var>x</var> + (<var>α</var>/<var>r</var>)<var>BAx</var>，把梯度与 AdamW 优化器状态从全部参数缩减到极窄旁路（典型 &lt; 1%）。</li>
+      <li><strong>初始化与合并。</strong>A 随机初始化、B 初始化为零，使初始增量为零，并允许 B 首先获得梯度。部署前可把 (α/r)BA 合并到原权重中，省去独立的适配器计算。</li>
+      <li><strong>配置选择。</strong>先比较只适配 Q、V 和覆盖全部线性层的效果，再试验 r = 8–64、α = 2r 等设置。学习率可从全量微调的 5–10 倍开始搜索。</li>
+      <li><strong>QLoRA 的三根支柱</strong>：用 <strong>NF4</strong>（等概率分位 4-bit 浮点）+ <strong>Double Quantization</strong>（元数据从 0.5 压到 ≈ 0.127 bits/param）+ <strong>Paged Optimizers</strong>（CPU/GPU 自动分页防 OOM），以“NF4 存储 + BF16 计算”在单张 48 GB 显卡上微调 65B 模型。</li>
+      <li><strong>方案取舍。</strong>LoRA 适合格式与风格适配及共享基座部署。若需要学习大量新知识，应与全量微调对照验证。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果把 LoRA 的初始化反过来——让 <code>A = zeros</code> 而 <code>B = kaiming_uniform_</code>——第 0 步 ΔW 同样为 0，训练还能正常进行吗？如果把两者都设成全零呢？</summary>
+      <div class="q-ans"><strong>反过来（A=0, B 随机）在数学上也能打破对称性</strong>：第 0 步 Δ<var>W</var> = <var>BA</var> = 0，此时 ∂<var>L</var>/∂<var>B</var> = 0，但 ∂<var>L</var>/∂<var>A</var> = (<var>α</var>/<var>r</var>)<var>B</var><sup>⊤</sup>(∂<var>L</var>/∂<var>h</var>)<var>x</var><sup>⊤</sup> ≠ 0，所以第 1 步 <var>A</var> 变非零后两者都会更新（但主流实践统一用 <code>A 随机, B=0</code>，与 <code>B</code> 的尺度匹配及原论文/PEFT 惯例一致；也有研究分析两者在最大更新尺度下的细微差异）。而如果<strong>同时设成全零（A=0, B=0）则完全无法训练</strong>：因为 ∂<var>L</var>/∂<var>A</var> ∝ <var>B</var><sup>⊤</sup> = 0 且 ∂<var>L</var>/∂<var>B</var> ∝ (<var>Ax</var>)<sup>⊤</sup> = 0，参数会永远卡在 0。</div>
+    </details>
+    <details>
+      <summary>2. 在 Llama 3 70B 上，如果开启 QLoRA，启用 Double Quantization 相比不启用大约能省下多少 GiB 显存？请写出估算过程。</summary>
+      <div class="q-ans">不启用 DQ 时，每 <var>B</var><sub>1</sub> = 64 个权重存 1 个 FP32 缩放因子，开销为 32 / 64 = <strong>0.5 bits/param</strong>；启用 DQ 后，缩放因子每 <var>B</var><sub>2</sub> = 256 个再量化为 FP8，开销降至 8 / 64 + 32 / (64 × 256) ≈ <strong>0.127 bits/param</strong>，每个被量化的参数节省约 <strong>0.373 bits</strong>。Llama 3 70B 总参数 70.55B，扣除保持 BF16 的 Embedding 与 LM Head（约 2.10B）后，被量化的线性层约 68.45B，节省显存约为 68.45 × 10<sup>9</sup> × 0.373 / 8 / 2<sup>30</sup> ≈ <strong>2.97 GiB</strong>（约 3.19 GB）。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 QLoRA 训练完成后，通常不建议直接把 <code>(α/r) · BA</code> 合并进 4-bit 的 NF4 权重里，而是先反量化到 BF16 再合并？</summary>
+      <div class="q-ans">NF4 每个权重只有 16 个可选值。将较小的 LoRA 更新加到反量化后的权重再量化，更新可能被舍入或使权重跨越量化边界。可以先在 BF16 权重上合并适配器。若推理仍需要 4 位权重，再用 AWQ、GPTQ 等方法重新量化，并验证合并后的任务表现。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener">LoRA: Low-Rank Adaptation of Large Language Models (Hu et al., 2021)</a>
+      <a href="https://arxiv.org/abs/2305.14314" target="_blank" rel="noopener">QLoRA: Efficient Finetuning of Quantized LLMs (Dettmers et al., 2023)</a>
+      <a href="https://arxiv.org/abs/2312.03732" target="_blank" rel="noopener">rsLoRA: A Rank Stabilization Scaling Factor for LoRA (Kalajdzievski, 2023)</a>
+      <a href="https://arxiv.org/abs/2405.09673" target="_blank" rel="noopener">LoRA Learns Less and Forgets Less (Biderman et al., 2024)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Llama/2023-07-18.%20Llama%202/README.md" target="_blank" rel="noopener">Llama 2 (2023)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 &amp; 3.1 (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const GIB = 2 ** 30;
+  const RANKS = [4, 8, 16, 32, 64, 128];
+
+  const PRESETS = {
+    '7b':  { name: 'Llama-style 7B',  L: 32, d: 4096, d_ff: 11008, n_h: 32, n_kv: 32, V: 32000 },
+    '13b': { name: 'Llama-style 13B', L: 40, d: 5120, d_ff: 13824, n_h: 40, n_kv: 40, V: 32000 },
+    '32b': { name: '32B (GQA)',       L: 64, d: 5120, d_ff: 27648, n_h: 40, n_kv: 8,  V: 152064 },
+    '65b': { name: 'Llama-style 65B', L: 80, d: 8192, d_ff: 22016, n_h: 64, n_kv: 64, V: 32000 },
+    '70b': { name: 'Llama 3 70B',     L: 80, d: 8192, d_ff: 28672, n_h: 64, n_kv: 8,  V: 128256 },
+  };
+
+  const GPU_LINES = [
+    { gb: 24, label: '24 GB (4090)' },
+    { gb: 48, label: '48 GB' },
+    { gb: 80, label: '80 GB (H100)' },
+  ];
+
+  const elPreset = document.getElementById('c28-preset');
+  const elR = document.getElementById('c28-r');
+  const elROut = document.getElementById('c28-r-out');
+  const elA = document.getElementById('c28-a');
+  const elAOut = document.getElementById('c28-a-out');
+  const elQV = document.getElementById('c28-m-qv');
+  const elKO = document.getElementById('c28-m-ko');
+  const elFFN = document.getElementById('c28-m-ffn');
+  const elDQ = document.getElementById('c28-dq');
+  const elZoom = document.getElementById('c28-zoom');
+  const elArch = document.getElementById('c28-arch-meta');
+  const elMarkers = document.getElementById('c28-markers');
+  const elRows = document.getElementById('c28-rows');
+  const elBreak = document.getElementById('c28-break-txt');
+  const elStParams = document.getElementById('c28-st-params');
+  const elStPct = document.getElementById('c28-st-pct');
+  const elStScale = document.getElementById('c28-st-scale');
+  const elStFit = document.getElementById('c28-st-fit');
+  const elStFitCard = document.getElementById('c28-st-fit-card');
+
+  let zoomMode = true; // true = focus single-GPU range, false = full scale
+
+  function fmtParams(n) {
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(n);
+  }
+
+  function fmtGiB(g) {
+    return g >= 100 ? g.toFixed(1) + ' GiB' : g.toFixed(2) + ' GiB';
+  }
+
+  function render() {
+    const cfg = PRESETS[elPreset.value];
+    const r = RANKS[Number(elR.value)];
+    const alpha = Number(elA.value);
+    const useQV = elQV.checked;
+    const useKO = elKO.checked;
+    const useFFN = elFFN.checked;
+    const useDQ = elDQ.checked;
+
+    elROut.textContent = String(r);
+    elAOut.textContent = String(alpha);
+
+    const d_kv = (cfg.d * cfg.n_kv) / cfg.n_h;
+    const linPerLayer = (cfg.d * cfg.d) * 2 + (cfg.d * d_kv) * 2 + 3 * cfg.d * cfg.d_ff;
+    const nLinear = cfg.L * linPerLayer;
+    const nEmbHead = 2 * cfg.V * cfg.d;
+    const nNorm = (2 * cfg.L + 1) * cfg.d;
+    const nTotal = nLinear + nEmbHead + nNorm;
+
+    // Trainable LoRA params
+    let loraPerLayer = 0;
+    if (useQV) loraPerLayer += r * (cfg.d + cfg.d) + r * (cfg.d + d_kv);
+    if (useKO) loraPerLayer += r * (cfg.d + d_kv) + r * (cfg.d + cfg.d);
+    if (useFFN) loraPerLayer += 3 * r * (cfg.d + cfg.d_ff);
+    const nLora = cfg.L * loraPerLayer;
+
+    // Memory breakdowns in GiB (AdamW mixed precision: 2B wt + 2B grad + 12B FP32 master/m/v)
+    const full = {
+      label: '全量 BF16',
+      sub: '16 B/param',
+      base: (nTotal * 2) / GIB,
+      adp: 0,
+      grad: (nTotal * 2) / GIB,
+      opt: (nTotal * 12) / GIB,
+    };
+    full.total = full.base + full.grad + full.opt;
+
+    const lora = {
+      label: 'LoRA (BF16)',
+      sub: '基座 16-bit',
+      base: (nTotal * 2) / GIB,
+      adp: (nLora * 2) / GIB,
+      grad: (nLora * 2) / GIB,
+      opt: (nLora * 12) / GIB,
+    };
+    lora.total = lora.base + lora.adp + lora.grad + lora.opt;
+
+    const bitsNoDQ = 4 + 32 / 64;                      // 4.500 bits/param
+    const bitsDQ = 4 + 8 / 64 + 32 / (64 * 256);       // 4.126953 bits/param
+    const qBits = useDQ ? bitsDQ : bitsNoDQ;
+    const dqSavedGiB = (nLinear * (bitsNoDQ - bitsDQ) / 8) / GIB;
+
+    const qBaseLin = (nLinear * qBits / 8) / GIB;
+    const qBaseEmb = ((nEmbHead + nNorm) * 2) / GIB;
+    const qlora = {
+      label: 'QLoRA (NF4)',
+      sub: useDQ ? '4.127 b/p + DQ' : '4.500 b/p 无 DQ',
+      base: qBaseLin + qBaseEmb,
+      adp: (nLora * 2) / GIB,
+      grad: (nLora * 2) / GIB,
+      opt: (nLora * 12) / GIB,
+    };
+    qlora.total = qlora.base + qlora.adp + qlora.grad + qlora.opt;
+
+    // Axis scale
+    const maxScale = zoomMode
+      ? Math.max(100, Math.ceil(Math.max(lora.total, 96) / 20) * 20)
+      : full.total * 1.05;
+
+    elArch.textContent =
+      `架构: L=${cfg.L}, d=${cfg.d}, d_ff=${cfg.d_ff}, heads=${cfg.n_h}/${cfg.n_kv} ` +
+      `(d_kv=${d_kv}), V=${cfg.V.toLocaleString()} · 总参数 ${fmtParams(nTotal)} (线性层 ${fmtParams(nLinear)}, Emb/Head ${fmtParams(nEmbHead)})`;
+
+    // Render markers (hide overlapping ones in wide full-scale view)
+    const mkHtml = [];
+    let lastPct = -20;
+    GPU_LINES.forEach(m => {
+      const pct = (m.gb / maxScale) * 100;
+      if (pct <= 100 && pct - lastPct >= 11) {
+        mkHtml.push(`<div class="c28-mk" style="left:${pct.toFixed(2)}%;"><span>${m.label}</span></div>`);
+        lastPct = pct;
+      } else if (pct <= 100) {
+        mkHtml.push(`<div class="c28-mk" style="left:${pct.toFixed(2)}%;opacity:0.4;"></div>`);
+      }
+    });
+    elMarkers.innerHTML = mkHtml.join('');
+
+    // Render stacked rows
+    const rows = [full, lora, qlora];
+    elRows.innerHTML = rows.map(row => {
+      const clipped = row.total > maxScale;
+      const denom = clipped ? row.total : maxScale;
+      const wBase = (row.base / denom) * 100;
+      const wAdp = (row.adp / denom) * 100;
+      const wGrad = (row.grad / denom) * 100;
+      const wOpt = (row.opt / denom) * 100;
+      const stackW = clipped ? 100 : (row.total / maxScale) * 100;
+      const ratio = row === full ? '1.0× 基准' : `省 ${(full.total / row.total).toFixed(1)}×`;
+      return (
+        `<div class="c28-row">` +
+          `<div class="c28-row-lbl">${row.label}<small>${row.sub}</small></div>` +
+          `<div class="c28-track-wrap">` +
+            `<div class="c28-stack" style="width:${stackW.toFixed(2)}%;">` +
+              `<div class="c28-seg c28-seg-base" style="width:${(wBase / stackW * 100 || 0).toFixed(2)}%;" title="基座权重: ${fmtGiB(row.base)}"></div>` +
+              `<div class="c28-seg c28-seg-adp" style="width:${(wAdp / stackW * 100 || 0).toFixed(2)}%;" title="Adapter 权重: ${fmtGiB(row.adp)}"></div>` +
+              `<div class="c28-seg c28-seg-grad" style="width:${(wGrad / stackW * 100 || 0).toFixed(2)}%;" title="梯度: ${fmtGiB(row.grad)}"></div>` +
+              `<div class="c28-seg c28-seg-opt" style="width:${(wOpt / stackW * 100 || 0).toFixed(2)}%;" title="AdamW FP32 状态: ${fmtGiB(row.opt)}"></div>` +
+            `</div>` +
+            (clipped ? `<span class="c28-overflow-tag">→ 超出视口 (${fmtGiB(row.total)})</span>` : '') +
+          `</div>` +
+          `<div class="c28-row-val">${fmtGiB(row.total)}<small>${ratio}</small></div>` +
+        `</div>`
+      );
+    }).join('');
+
+    const dqNote = useDQ
+      ? `Double Quant 已省 ${dqSavedGiB.toFixed(2)} GiB (0.500 → 0.127 b/p)`
+      : `若开启 Double Quant 可再省 ${dqSavedGiB.toFixed(2)} GiB`;
+    elBreak.textContent =
+      `QLoRA 拆解: NF4 线性层 ${fmtGiB(qBaseLin)} + BF16 Emb/Head/Norm ${fmtGiB(qBaseEmb)} ` +
+      `+ Adapter 权重 ${fmtGiB(qlora.adp)} + 梯度 ${fmtGiB(qlora.grad)} + AdamW 状态 ${fmtGiB(qlora.opt)} | ${dqNote}`;
+
+    // Stats
+    const pct = (nLora / nTotal) * 100;
+    const scale = alpha / r;
+    elStParams.textContent = nLora === 0 ? '0 (请选模块)' : fmtParams(nLora);
+    elStPct.textContent = pct.toFixed(3) + '%';
+    elStScale.textContent = scale.toFixed(scale % 1 === 0 ? 1 : 2) + '×';
+
+    elStFitCard.classList.remove('warn');
+    if (nLora === 0) {
+      elStFit.textContent = '未挂载任何层';
+      elStFitCard.classList.add('warn');
+    } else if (qlora.total <= 20) {
+      elStFit.textContent = `${qlora.total.toFixed(1)} GiB · ✓ 24 GB 单卡`;
+    } else if (qlora.total <= 24) {
+      elStFit.textContent = `${qlora.total.toFixed(1)} GiB · 24 GB 略紧`;
+      elStFitCard.classList.add('warn');
+    } else if (qlora.total <= 44) {
+      elStFit.textContent = `${qlora.total.toFixed(1)} GiB · ✓ 48 GB 单卡`;
+    } else if (qlora.total <= 74) {
+      elStFit.textContent = `${qlora.total.toFixed(1)} GiB · ✓ 80 GB 单卡`;
+    } else {
+      elStFit.textContent = `${qlora.total.toFixed(1)} GiB · 需多卡`;
+      elStFitCard.classList.add('warn');
+    }
+
+    elZoom.textContent = zoomMode
+      ? `视图：单卡放大 (0–${Math.round(maxScale)} GiB) · 点此切全景`
+      : `视图：全景比例 (0–${Math.round(maxScale)} GiB) · 点此放大`;
+    elZoom.classList.toggle('is-active', zoomMode);
+  }
+
+  [elPreset, elR, elA, elQV, elKO, elFFN, elDQ].forEach(el => {
+    el.addEventListener('input', render);
+    el.addEventListener('change', render);
+  });
+  elZoom.addEventListener('click', () => {
+    zoomMode = !zoomMode;
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

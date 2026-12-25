@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 46 章　模型评测与技术报告分析 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  #c46-demo1 .c46-badge {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 0.16rem 0.55rem;
+    border-radius: 999px;
+    background: #f8ede6;
+    color: #a64624;
+    border: 1px solid #e6c6b3;
+    margin-bottom: 0.55rem;
+  }
+  #c46-demo1 .c46-grid {
+    display: grid;
+    grid-template-columns: 1.05fr 1.15fr;
+    gap: 1rem;
+    align-items: start;
+  }
+  @media (max-width: 780px) {
+    #c46-demo1 .c46-grid { grid-template-columns: 1fr; }
+  }
+  #c46-demo1 .c46-checks {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  #c46-demo1 .c46-chk {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    padding: 0.52rem 0.65rem;
+    background: #ffffff;
+    border: 1.5px solid #dde1dc;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    line-height: 1.42;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  #c46-demo1 .c46-chk:hover { border-color: #0f6b61; }
+  #c46-demo1 .c46-chk.is-on {
+    border-color: #a64624;
+    background: #fdf6f2;
+  }
+  #c46-demo1 .c46-chk input {
+    margin-top: 0.2rem;
+    accent-color: #a64624;
+    flex-shrink: 0;
+  }
+  #c46-demo1 .c46-chk-meta {
+    display: block;
+    font-size: 0.75rem;
+    color: #5b6868;
+    margin-top: 0.12rem;
+  }
+  #c46-demo1 .c46-chart {
+    background: #ffffff;
+    border: 1px solid #dde1dc;
+    border-radius: 10px;
+    padding: 0.85rem 0.95rem;
+  }
+  #c46-demo1 .c46-chart-legend {
+    display: flex;
+    gap: 1rem;
+    font-size: 0.78rem;
+    color: #364546;
+    margin-bottom: 0.65rem;
+    font-weight: 600;
+  }
+  #c46-demo1 .c46-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    margin-right: 0.3rem;
+    vertical-align: -1px;
+  }
+  #c46-demo1 .c46-task {
+    margin-bottom: 0.68rem;
+  }
+  #c46-demo1 .c46-task:last-child {
+    margin-bottom: 0;
+    padding-top: 0.55rem;
+    border-top: 1.5px dashed #dde1dc;
+  }
+  #c46-demo1 .c46-task-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #162425;
+    margin-bottom: 0.24rem;
+  }
+  #c46-demo1 .c46-delta.pos { color: #0f6b61; }
+  #c46-demo1 .c46-delta.neg { color: #a64624; }
+  #c46-demo1 .c46-bpair .bar-row { margin: 0.16rem 0; font-size: 0.78rem; }
+  #c46-demo1 .c46-bar-y { background: #162425 !important; opacity: 0.72; }
+  #c46-demo1 .c46-bar-x-win { background: #0f6b61 !important; }
+  #c46-demo1 .c46-bar-x-lose { background: #a64624 !important; }
+  #c46-demo1 .c46-verdict {
+    margin-top: 0.65rem;
+    padding: 0.48rem 0.7rem;
+    border-radius: 8px;
+    font-size: 0.83rem;
+    font-weight: 600;
+    text-align: center;
+  }
+  #c46-demo1 .c46-verdict.win { background: #eaf2ee; color: #0f6b61; border: 1px solid #c5dbd2; }
+  #c46-demo1 .c46-verdict.lose { background: #f8ede6; color: #a64624; border: 1px solid #e6c6b3; }
+  #c46-demo1 .c46-verdict.tie { background: #f2f4f2; color: #162425; border: 1px solid #dde1dc; }
+  #c46-demo1 .c46-sub {
+    margin-top: 1.05rem;
+    padding-top: 0.9rem;
+    border-top: 1.5px solid #dde1dc;
+  }
+  #c46-demo1 .c46-sub-title {
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #162425;
+    margin: 0 0 0.35rem;
+  }
+  #c46-demo1 .c46-formula {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    background: #f6f8f7;
+    border: 1px solid #dde1dc;
+    border-radius: 7px;
+    padding: 0.45rem 0.65rem;
+    margin-top: 0.55rem;
+    color: #162425;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .c46-card-tpl {
+    background: #ffffff;
+    border: 1.5px solid #0f6b61;
+    border-radius: 12px;
+    padding: 1rem 1.15rem;
+    margin: 1.2rem 0;
+  }
+  .c46-card-tpl-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    border-bottom: 1.5px solid #eaf2ee;
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.7rem;
+  }
+  .c46-card-tpl-head strong { font-size: 1rem; color: #0f6b61; }
+  .c46-card-tpl-head span { font-size: 0.8rem; color: #5b6868; }
+  .c46-finale {
+    background: linear-gradient(135deg, #eaf2ee 0%, #f8ede6 100%);
+    border: 1.5px solid #c5dbd2;
+    border-left: 5px solid #0f6b61;
+    border-radius: 12px;
+    padding: 1.15rem 1.35rem;
+    margin: 1.5rem 0;
+    color: #162425;
+    font-size: 0.96rem;
+    line-height: 1.8;
+  }
+  .c46-finale-k {
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #0f6b61;
+    text-transform: uppercase;
+    margin-bottom: 0.35rem;
+  }
+  .c46-pdf-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem;
+    margin-top: 0.35rem;
+  }
+</style>
+</head>
+<body data-chapter="46">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 10 篇 · 第 46 章 · 终章</div>
+    <h1>模型评测与技术报告分析</h1>
+    <p class="lead-q"><strong>核心问题：</strong>如何区分架构变化、训练数据和评测条件对基准分数的影响？</p>
+    <p class="ch-intro">第 45 章比较了不同模型的架构。要判断某个设计是否有效，还需核对它在什么条件下接受评测。本章以代码生成、偏好评估和技术报告为例，说明如何比较采样预算、工具权限与测试集，并区分原文事实、可复算的推论和未披露的信息。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 31、39、45 章</b></span>
+      <span>代表材料：<b>GPT-5 · Muse · Mistral Large 4 · GPT-6.2 · Opus 5.5</b></span>
+      <span><a href="#c46-demo1">查看评测条件对比 ↓</a></span>
+    </div>
+  </div>
+
+  <p>假设两份报告给出的代码测试通过率相差 4 个百分点。一个模型允许搜索文档和重试，另一个只能生成一次答案。这个差值能否归因于模型架构？要回答这一问题，需要知道分数如何计算、哪些条件相同，以及哪些差异尚未排除。</p>
+
+  <h2 id="s1"><span class="sec-tag">46.1</span>采样指标、评审偏差与数据污染</h2>
+
+  <p>同一个评测分数可能受三类因素影响，即如何从有限次采样估计成功率、谁来判断答案质量，以及测试内容是否与训练数据重叠。</p>
+
+  <h3 id="s1-1">1. pass@k 的无偏估计：为什么不能直接套 <code>1 − (1 − p̂)<sup>k</sup></code>？</h3>
+  <p>在代码生成与数学验证任务中，模型对每道题常采样 <code>n ≥ k</code> 条独立回答，其中 <code>c</code> 条通过单元测试。我们想估计“随机抽 <code>k</code> 次至少成功 1 次”的概率 <code>pass@k</code>。一个常见的错误是先算经验通过率 <code>p̂ = c / n</code>，再直接代入 <code>1 − (1 − p̂)<sup>k</sup></code>。由于当 <code>k ≥ 2</code> 时函数 <code>f(p) = (1 − p)<sup>k</sup></code> 是严格凸函数，由 Jensen 不等式可知 <code>𝔼[(1 − p̂)<sup>k</sup>] &gt; (1 − p)<sup>k</sup></code>——因此朴素公式是<strong>系统性低估（向下有偏）</strong>的。HumanEval（Chen et al., 2021）给出了无偏估计量：</p>
+
+  <div class="eq">
+    <span class="hl-a">pass@<var>k</var></span> := 𝔼<sub>problems</sub> [ 1 − <span class="frac"><span>C(<var>n</var> − <var>c</var>, <var>k</var>)</span><span>C(<var>n</var>, <var>k</var>)</span></span> ]
+    = 𝔼<sub>problems</sub> [ 1 − ∏<sub><var>i</var>=0</sub><sup><var>k</var>−1</sup> <span class="frac"><span><var>n</var> − <var>c</var> − <var>i</var></span><span><var>n</var> − <var>i</var></span></span> ]
+    <div class="eq-note">当 <var>n</var> − <var>c</var> &lt; <var>k</var> 时，从 <var>n</var> 条里任抽 <var>k</var> 条必然抽中至少 1 条正确解，因此 pass@<var>k</var> = 1。右端连乘形式在工程中可避免组合数 C(<var>n</var>, <var>k</var>) 溢出。</div>
+  </div>
+
+  <p>设某道题采样 n = 5 次，其中 c = 1 次通过。按无偏估计量计算，pass@3 = 1 − C(4, 3)/C(5, 3) = 0.600。若直接代入样本通过率 0.2，则得到 1 − 0.8³ = 0.488。本例两个估计值相差 11.2 个百分点。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · 防溢出无偏 pass@k</span><button type="button" class="code-copy">复制</button></div>
+<pre>import math
+
+def pass_at_k(n: int, c: int, k: int) -&gt; float:
+    """Chen et al. (2021) unbiased estimator; safe against factorial overflow."""
+    if not (0 &lt;= c &lt;= n and 1 &lt;= k &lt;= n):
+        raise ValueError("Require 0 &lt;= c &lt;= n and 1 &lt;= k &lt;= n")
+    if n - c &lt; k:
+        return 1.0
+    fail_prob = 1.0
+    for i in range(k):
+        fail_prob *= (n - c - i) / (n - i)
+    return 1.0 - fail_prob
+
+print(round(pass_at_k(5, 1, 3), 4))  # 0.6  (naive 1 - 0.8**3 = 0.488)</pre>
+  </div>
+
+  <h3 id="s1-2">2. LLM-as-a-Judge 与众包 Arena 的统计偏差</h3>
+  <p>开放式写作和对话常用模型评审（LLM-as-a-Judge，如 MT-Bench）或匿名众包比较（如 Chatbot Arena）。模型评审可能受展示顺序、回答长度、排版和同系列写作风格的影响。交换两份回答的顺序再汇总结果，可以检查位置偏差。阅读众包榜单时，还要查看置信区间、排名范围（Rank Spread）、投票数和 Preliminary 标记。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GLM/2026-02-17.%20GLM-5/source/figures/text-arena.jpeg" alt="GLM-5 论文中引用的 Text Arena 榜单截图，显示 Rank Spread、置信区间与投票数" loading="lazy">
+    <figcaption><strong>图 46-1　Arena 的名次与不确定性。</strong>截图中 glm-5 排名第 11，得分 1452 ± 11，共 2,875 票，排名范围为第 8–26 名。其分数区间与第 10 名 gpt-5.1-high（1457 ± 4，31,719 票）及第 13–19 名的区间存在重叠。还要区分 Preliminary 标记和 -thinking-32k、-high 等推理预算设置。图源为 GLM-5（2026 年 2 月）报告的 text-arena.jpeg。</figcaption>
+  </figure>
+
+  <h3 id="s1-3">3. 静态题库饱和与数据污染</h3>
+  <p>公开题库、题解和相似的合成样本可能进入训练语料，形成评测污染（Contamination）。即使题目没有直接重复，模型也可能对固定的提问或选项格式过拟合。可以改写选项或使用新题复测。LiveCodeBench（Jain et al., 2024）等动态评测按题目发布日期切分，便于选择晚于模型知识截止日期的子集，降低重叠风险。</p>
+
+  <h2 id="s2"><span class="sec-tag">46.2</span>比较分数前应核对哪些条件？</h2>
+
+  <p>阅读模型对比表时，先记录以下五项设置。若报告没有说明，保留这一信息缺口。</p>
+
+  <ol>
+    <li><strong>模型版本与样本子集：</strong>是正式上线版还是内部 <code>launch candidate</code>？是完整测试集还是排除了环境故障题的子集？</li>
+    <li><strong>推理预算。</strong>记录 Reasoning Effort、最大输出长度和超时限制。64K Token 的 max 或 xhigh 配置与默认的 low 或 medium 设置可能有不同的计算成本。</li>
+    <li><strong>Prompt 模板与采样超参：</strong><code>temperature</code>、<code>top_p</code>、<code>few-shot</code> 数量、是否开启 CoT，以及指标是 <code>pass@1</code>、<code>pass@k</code> 还是多数投票 <code>cons@k</code>。</li>
+    <li><strong>工具与 Agent Harness。</strong>检查是否允许联网搜索、运行 Python 或 Bash，并记录 Harness 的版本。工具接口和执行环境都可能影响软件工程任务的结果。</li>
+    <li><strong>重试次数与数据来源。</strong>区分同一团队在相同条件下复测的成绩、其他团队自行报告的成绩，并核对每个任务允许重试多少次。</li>
+  </ol>
+
+  <p>以下三个案例说明，这些条件如何影响分数的解释。</p>
+
+  <ul>
+    <li><strong>样本子集。</strong>GPT-5 System Card（2025 年 8 月）报告的 SWE-bench Verified 结果基于内部环境验证过的 477 题，完整题库为 500 题。图中还标明 pass@1、no browsing、launch candidate 和误差棒。将 477 题上的 74% 与其他结果比较前，应先确认题目子集与联网权限一致。</li>
+    <li><strong>Harness 与版本。</strong>DeepSeek-V4.1-Flash 的评测固定了模型权重、Max Reasoning Effort、Linux 容器、temperature = 1.0、top_p = 0.95 和 1M 上下文。更换 Harness 后，DeepSWE v1.1（N = 8）的得分从 OpenCode 的 65.5 变为 mini-SWE 的 74.2，相差 8.7 分。Terminal-Bench v2.1 上，Codex 与 DeepSeek Harness Minimal 的结果相差 6.5 分（84.1 与 90.6）。仅将 Claude Code 从 v2.1.105 升到 v2.1.251，DeepSWE v1.1 也从 68.4 变为 69.8。</li>
+    <li><strong>区分自测与自报（Muse Spark Open / Muse Ember，2026）：</strong>Meta 的 8 页 <code>Muse Spark Open</code> 评测方法学文档逐一公开了内部复测超参（如 <code>reasoning effort = xhigh (512)</code>、<code>temperature=1.0</code>、<code>top_p=1.0</code>），并把 <code>Beam</code> 与 <code>Mistral Large 4</code> 等直接采用官方博客数字的条目明确标记为 <em>Self reported from launch post</em>；4 页 <code>Muse Ember</code> 报告同样说明内部受控对比共享同一脚手架，而外部代码成绩保留了原厂脚手架并注明来源。</li>
+  </ul>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GPT/2025-08-07.%20GPT-5/source/GPT-5_SWE-bench_Verified_n%3D477.png" alt="GPT-5 System Card 中 SWE-bench Verified (n=477) 柱状图" loading="lazy">
+    <figcaption><strong>图 46-2　GPT-5 System Card 中的评测设置。</strong>标题标出 n = 477，纵轴为 pass@1，图中区分了联网条件与候选版本，并给出误差棒。正文说明了样本选择方式。来源为 GPT-5 System Card（2025 年 8 月，arXiv:2601.03267v2）。</figcaption>
+  </figure>
+
+  <section class="widget" id="c46-demo1">
+    <div class="widget-kicker">交互演示 · 评测条件与分数差异</div>
+    <h3>评测条件对比（Benchmark Audit Simulator）</h3>
+    <span class="c46-badge">虚构教学示例 · 以下模型 X / Y 分数仅为演示混淆变量效应，不对应任何真实模型</span>
+    <p class="widget-desc">假设模型 X 的初始平均分比基线 Y 高<strong>15.0 分</strong>。逐项选择需要统一的评测条件，观察示例中的分差如何变化。这里使用假设的影响幅度，实际比较需要在相同设置下重新评测。</p>
+
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-warm" id="c46-btn-all">统一全部条件</button>
+      <button type="button" class="btn-w" id="c46-btn-reset">恢复初始设置</button>
+    </div>
+
+    <div class="widget-stats" id="c46-stats"></div>
+
+    <div class="widget-stage">
+      <div class="c46-grid">
+        <div class="c46-checks" id="c46-checks"></div>
+        <div class="c46-chart">
+          <div class="c46-chart-legend">
+            <span><i class="c46-dot" style="background:#0f6b61"></i>新模型 X（领先时青 / 落后时棕红）</span>
+            <span><i class="c46-dot" style="background:#162425;opacity:.72"></i>基线 Y（受控基线）</span>
+          </div>
+          <div id="c46-bars"></div>
+          <div class="c46-verdict win" id="c46-verdict"></div>
+        </div>
+      </div>
+
+      <div class="c46-sub">
+        <div class="c46-sub-title">附 · 无偏 pass@k 迷你计算器（对比朴素公式 1 − (1 − c/n)<sup>k</sup> 的系统性低估）</div>
+        <div class="widget-controls">
+          <label>总采样数 <var>n</var>：<input type="range" id="c46-pk-n" min="2" max="50" value="5"> <strong id="c46-pk-nv">5</strong></label>
+          <label>通过数 <var>c</var>：<input type="range" id="c46-pk-c" min="0" max="5" value="1"> <strong id="c46-pk-cv">1</strong></label>
+          <label>抽样 <var>k</var>：<input type="range" id="c46-pk-k" min="1" max="5" value="3"> <strong id="c46-pk-kv">3</strong></label>
+        </div>
+        <div class="widget-stats" id="c46-pk-stats"></div>
+        <div class="c46-formula" id="c46-pk-formula"></div>
+      </div>
+    </div>
+    <p class="widget-note">五项调整仅用于演示不同因素如何叠加。实际评测中，它们还可能相互影响，应结合误差范围和独立复测判断，不能直接套用这里的分值。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">46.3</span>技术报告、系统卡与发布博客的证据范围</h2>
+
+  <p>不同材料回答的问题不同。架构报告可能详细介绍模型结构，系统卡则可能主要讨论安全测试与风险控制。整理资料时可以分为三栏。<strong>原文事实</strong>记录作者明确披露的内容。<strong>可复算推论</strong>列出假设、公式与输入数据。<strong>未披露信息</strong>记录现有资料无法确定的参数、层数或训练设置。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 218" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="LLM 发布材料透明度光谱图">
+      <rect x="1" y="1" width="858" height="216" rx="12" fill="#ffffff" stroke="#dde1dc" stroke-width="1.5"/>
+      <!-- Gradient bar -->
+      <defs>
+        <linearGradient id="c46-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#0f6b61"/>
+          <stop offset="55%" stop-color="#6c8c84"/>
+          <stop offset="100%" stop-color="#a64624"/>
+        </linearGradient>
+      </defs>
+      <text x="24" y="29" font-size="12" font-weight="700" fill="#0f6b61">← 信息透明度高（可复现架构与消融）</text>
+      <text x="836" y="29" text-anchor="end" font-size="12" font-weight="700" fill="#a64624">信息透明度低（偏产品宣传 / 合规） →</text>
+      <rect x="24" y="38" width="812" height="10" rx="5" fill="url(#c46-grad)"/>
+
+      <!-- 4 tiers -->
+      <rect x="24" y="64" width="190" height="134" rx="9" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="119" y="86" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6b61">1. 完整技术报告</text>
+      <text x="119" y="104" text-anchor="middle" font-size="10.5" fill="#4c5a5a">含 LaTeX / 权重 / 消融</text>
+      <text x="36" y="126" font-size="11" fill="#162425">• 架构公式与超参表</text>
+      <text x="36" y="144" font-size="11" fill="#162425">• 单模块消融与稳定性</text>
+      <text x="36" y="162" font-size="11" fill="#162425">• 开源权重可独立复测</text>
+      <text x="36" y="182" font-size="10" font-weight="700" fill="#0f6b61">例：K3 · DS-V4.1 · Qwen3.8</text>
+
+      <rect x="231" y="64" width="190" height="134" rx="9" fill="#f3f7f5" stroke="#5b8279" stroke-width="1.5"/>
+      <text x="326" y="86" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">2. 精简报告 / 评测文档</text>
+      <text x="326" y="104" text-anchor="middle" font-size="10.5" fill="#4c5a5a">4–30 页 PDF</text>
+      <text x="243" y="126" font-size="11" fill="#162425">• 披露评测协议与超参</text>
+      <text x="243" y="144" font-size="11" fill="#162425">• 区分自测与外部自报</text>
+      <text x="243" y="162" font-size="11" fill="#162425">• 架构/训练细节较简略</text>
+      <text x="243" y="182" font-size="10" font-weight="700" fill="#3a5e56">例：ML4 · Muse Spark/Ember</text>
+
+      <rect x="438" y="64" width="190" height="134" rx="9" fill="#f9f5f2" stroke="#9e6d57" stroke-width="1.5"/>
+      <text x="533" y="86" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">3. 系统卡 / 模型卡</text>
+      <text x="533" y="104" text-anchor="middle" font-size="10.5" fill="#4c5a5a">10–230 页 PDF</text>
+      <text x="450" y="126" font-size="11" fill="#162425">• 聚焦安全、风险与缓解</text>
+      <text x="450" y="144" font-size="11" fill="#162425">• 含红队测试与局限性</text>
+      <text x="450" y="162" font-size="11" fill="#162425">• 通常不披露架构与参数</text>
+      <text x="450" y="182" font-size="10" font-weight="700" fill="#7d4f3a">例：Opus 5.5 · GPT-6.2 · Neon</text>
+
+      <rect x="645" y="64" width="191" height="134" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="740" y="86" text-anchor="middle" font-size="13" font-weight="700" fill="#a64624">4. 发布博客 / 开发文档</text>
+      <text x="740" y="104" text-anchor="middle" font-size="10.5" fill="#4c5a5a">官方 HTML（无论文）</text>
+      <text x="657" y="126" font-size="11" fill="#162425">• 仅给高层卖点与摘要数</text>
+      <text x="657" y="144" font-size="11" fill="#162425">• 缺完整消融与细节表</text>
+      <text x="657" y="162" font-size="11" fill="#162425">• 需等第三方/API 验证</text>
+      <text x="657" y="182" font-size="10" font-weight="700" fill="#a64624">例：Qwen4-Max · GLM-5.4</text>
+    </svg>
+    <figcaption><strong>图 46-3　四类发布材料的侧重点。</strong>例如，Claude Opus 5.5 的系统卡有 230 页，主要内容仍是安全评估和风险缓解。判断一份材料能否支持架构结论，应检查它具体披露了哪些信息。
+      <div class="c46-pdf-row">
+        <a class="fig-src" href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/source/figures/harness_comparison.pdf" target="_blank" rel="noopener">MiMo-V2.6 Harness 对比 PDF ↗</a>
+        <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/dsv4_effort.pdf" target="_blank" rel="noopener">DeepSeek-V4 Effort 曲线 PDF ↗</a>
+        <a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/effort_all_harnesses.pdf" target="_blank" rel="noopener">V4.1-Flash 全脚手架 Effort PDF ↗</a>
+      </div>
+    </figcaption>
+  </figure>
+
+  <p>下表对照本仓库收录的 2026 年官方材料。表内只列原文明确给出的事实，其余项目标为未披露。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>模型（发布日期）</th>
+          <th>材料类型</th>
+          <th>原文已披露事实（节选）</th>
+          <th>材料未披露的信息</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Mistral Large 4</strong> (2026-10)</td>
+          <td>30 页技术报告 PDF（后开源权重）</td>
+          <td>1T 总参 / 52B 激活多模态 MoE；稀疏注意力、CP、PD 分离、Speculative Decoding；校准后 NVFP4 Checkpoint 为 606 GB 且与 FP8 参考持平。</td>
+          <td>摘要级未给出完整预训练 Token 总量与内部数据配比细节。</td>
+        </tr>
+        <tr>
+          <td><strong>Muse Spark Open</strong> (2026-10)</td>
+          <td>8 页评测方法学 PDF</td>
+          <td>披露内部复测超参（<code>xhigh (512)</code>、<code>temp=1.0</code>、<code>top_p=1.0</code>）；明确标注部分竞品成绩为自报。</td>
+          <td>非架构论文，该文档不包含完整模型结构、参数消融与训练配方。</td>
+        </tr>
+        <tr>
+          <td><strong>Muse Ember</strong> (2026-11)</td>
+          <td>4 页评测方法学 PDF</td>
+          <td>定位 Meta 最小、最高效模型；受控内部对比统一脚手架，外部代码成绩保留原厂脚手架并标明出处。</td>
+          <td>该评测 PDF 未展开完整架构图、训练 Token 与消融实验。</td>
+        </tr>
+        <tr>
+          <td><strong>Qwen4-Max</strong> (2026)</td>
+          <td>官方博客 HTML（无 arXiv 论文）</td>
+          <td>2.4T 主干参数、71B 激活 + 328B N-gram Embedding；原生视觉；1M 上下文；称升级了注意力、残差与 Embedding。</td>
+          <td>无公开权重、无具体层数/专家数表、无训练 Token 量与完整消融。</td>
+        </tr>
+        <tr>
+          <td><strong>GLM-5.4</strong> (2026-11)</td>
+          <td>官方开发文档 HTML（无论文）</td>
+          <td>采用 Loop Transformer 架构，复用 GLM-5 基座中的 28 层执行两次迭代；支持优化 KV 缓存、稀疏注意力与 1M 上下文。</td>
+          <td>无公开论文与权重；该概览页未独立列出完整参数表、训练 Token 与消融。</td>
+        </tr>
+        <tr>
+          <td><strong>Gemini 4 Neon</strong> (2026-11)</td>
+          <td>10 页 Model Card PDF</td>
+          <td>定位介于 Carbon（最难长程任务）与 Hydrogen（快速日常）之间，侧重复杂编程与企业级推理；含限制与安全概览。</td>
+          <td>未披露总参数、激活参数、层数、注意力细节与训练语料规模。</td>
+        </tr>
+        <tr>
+          <td><strong>GPT-6.2 Astra / Sol</strong> (2026-11)</td>
+          <td>119 页 System Card PDF</td>
+          <td>聚焦部署安全与 Preparedness（生化、网络、AI 自我改进）与防护措施；指出开发者 Prompt 会影响模型“隐瞒障碍”的倾向。</td>
+          <td>未披露参数量、网络架构、优化器与预训练 Token 总量。</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Opus 5.5</strong> (2026-09)</td>
+          <td>230 页 System Card PDF</td>
+          <td>聚焦 RSP（Responsible Scaling Policy）与部署前安全评估（如生化风险分级、编程/Agent/计算机使用能力升级概述）。</td>
+          <td>未披露参数量、网络架构、层数、训练算力与完整数据配方。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">如何根据 Mistral Large 4 的参数量估算权重体积？</div>
+    <ul>
+      <li><strong>原文事实：</strong>总参数 <code>1T</code>，校准后的 NVFP4 Checkpoint 体积为 <code>606 GB</code>。</li>
+      <li><strong>可复算推论。</strong>若按 1T 个参数全部使用 FP4（0.5 字节/参数）估算，净权重约为 500 GB，与报告的 606 GB 相差约 106 GB。可能的来源包括块级缩放因子、保留 FP8 或 BF16 的部分模块，以及文件元数据。单凭这两个数字无法分解各项占比。</li>
+      <li><strong>未披露信息。</strong>606 GB 这一文件大小无法确定有多少层保留 BF16，也不能用来推断预训练 Token 总量。</li>
+    </ul>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">46.4</span>评审新模型时的五个问题</h2>
+
+  <p>阅读下一份技术报告时，可以先回答五个问题，再把证据填入下方的评审表。如果证据不足，注明需要补充的数据或实验。</p>
+
+  <ol>
+    <li><strong>它要解决的旧瓶颈是什么？</strong>是长序列二次算力、KV Cache 显存/带宽、深层信号稀释、MoE All-to-All，还是 RL Rollout 延迟？</li>
+    <li><strong>具体改动在哪里？</strong>定位对应层、损失函数或调度步骤，写出变更前后的张量形状、公式或执行顺序。</li>
+    <li><strong>消融实验能支持结论吗？</strong>检查计算预算、数据、Harness 和 Reasoning Effort 是否一致，以及两组之间是否只改变了待验证的变量。</li>
+    <li><strong>代价是什么？</strong>减少 FLOPs 后，HBM 读写量如何变化？节省显存是否增加了 PCIe 流量、重计算时间或内核维护成本？</li>
+    <li><strong>哪些信息尚未公开？</strong>列出无法确定的配置，并说明可以通过哪些公开权重、独立测试或后续材料核实。</li>
+  </ol>
+
+  <div class="c46-card-tpl" id="review-card">
+    <div class="c46-card-tpl-head">
+      <strong>本篇产出模板 · 五问法前沿架构评审卡</strong>
+      <span>分栏记录原文事实、可复算推论与未披露信息</span>
+    </div>
+    <div class="tbl-wrap">
+      <table class="book-tbl">
+        <thead>
+          <tr>
+            <th style="width:20%">评审维度</th>
+            <th style="width:28%">原文事实（附页码/表号）</th>
+            <th style="width:28%">可复算推论（写明假设）</th>
+            <th style="width:24%">未披露未知项</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>① 旧瓶颈与目标负载</strong></td>
+            <td>例（DS-V4.1）：重输入 Agent 下 Prefill 算力与 KV 传输成瓶颈。</td>
+            <td>输入输出比 50:1 时 Prefill 占绝大部分总 FLOPs。</td>
+            <td>线上真实请求的 P95 输入/输出分布。</td>
+          </tr>
+          <tr>
+            <td><strong>② 具体改动（层/Loss）</strong></td>
+            <td><em>[填写：Token / Depth / Channel / Loss]</em></td>
+            <td><em>[画出单 Token 张量形状变化]</em></td>
+            <td><em>[未公开的超参/初始化]</em></td>
+          </tr>
+          <tr>
+            <td><strong>③ 单变量消融证据</strong></td>
+            <td><em>[填写：对照基线、指标、误差棒]</em></td>
+            <td><em>[设计 1 项只改该模块的公平消融]</em></td>
+            <td><em>[缺失的对照或随机种子数]</em></td>
+          </tr>
+          <tr>
+            <td><strong>④ 隐藏系统代价</strong></td>
+            <td><em>[填写：KV 字节/延迟/自定义 Kernel]</em></td>
+            <td><em>[核算 1M 上下文显存与带宽]</em></td>
+            <td><em>[硬件集群规模与 MFU]</em></td>
+          </tr>
+          <tr>
+            <td><strong>⑤ 评测条件核查</strong></td>
+            <td><em>[版本 / Effort / 工具 / Harness / n]</em></td>
+            <td><em>[判断是否存在混排自报/预算不对等]</em></td>
+            <td><em>[完整评测 Prompt 与日志]</em></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="c46-finale">
+    <div class="c46-finale-k">全书结语 · From GPT-2 to the Frontier</div>
+    全书从 GPT-2 如何预测下一个 Token 开始。为了处理更长的输入，我们分析了 RoPE、MLA、FlashAttention 和稀疏注意力。为了训练和部署更大的模型，我们计算了专家路由、并行调度和量化各自的成本。到了推理模型和 Agent，评估对象又从单次预测扩展到多步任务的最终结果。<br>回到本章开头的例子。两份报告相差 4 个百分点，只有在题目、预算、工具和重试条件可比时，这个差值才有助于判断模型本身的变化。以后阅读新论文，也可以先还原一次具体任务中的计算与数据流，再核对资源开销，最后检查实验能支持多大范围的结论。
+  </div>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>评测指标</strong>需要结合采样方式与数据来源解读。有限样本的 pass@k 可用 1 − C(n−c, k)/C(n, k) 估计。评审模型存在位置和长度等偏差，众包排名也应结合投票数与置信区间。按日期切分有助于降低数据污染风险。</li>
+      <li><strong>控制变量</strong>包括模型版本与样本子集、推理预算、提示与采样设置、可用工具与 Harness、重试次数及成绩来源。</li>
+      <li><strong>资料范围</strong>因报告类型而异。分别记录原文事实、可复算推论和未披露信息，避免把推测当成已知配置。</li>
+      <li><strong>架构评审</strong>围绕原问题、具体改动、消融证据、资源代价和未披露信息展开。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 一道编程题采样了 <code>n = 4</code> 次，通过 <code>c = 2</code> 次。请分别计算 <code>pass@2</code> 的无偏估计与朴素公式 <code>1 − (1 − c/n)<sup>2</sup></code>，并说明两者为何不同。</summary>
+      <div class="q-ans">无偏估计为 <code>1 − C(4−2, 2)/C(4, 2) = 1 − 1/6 = 5/6 ≈ 83.33%</code>（用连乘验证：<code>1 − (2/4)×(1/3) = 5/6</code>）。朴素公式给出 <code>1 − (1 − 0.5)<sup>2</sup> = 0.75 = 75.0%</code>，低估了 <strong>8.33 个百分点</strong>。原因在于 <code>(1 − p)<sup>2</sup></code> 是严格凸函数，朴素公式相当于做“有放回”抽样；而无偏估计对应“无放回”从有限样本 <code>n = 4</code> 中抽取 <code>k = 2</code> 条，只有当抽中全部 2 条失败样本时才失败。</div>
+    </details>
+    <details>
+      <summary>2. 模型 A 的博客报告 SWE-bench Verified 为 76%，模型 B 去年的论文报告为 72%。还需核对哪些条件才能比较两者的代码能力？</summary>
+      <div class="q-ans">需要核对样本子集（例如 500 题或 477 题）、工具与 Harness 版本、重试次数、推理预算与超时条件，以及成绩是否来自同一套复测。还应检查两次评测之间的数据污染和运行环境变化。前面的 DeepSeek-V4.1-Flash 案例中，同一模型仅改变 Harness 就出现了 8.7 分的差异。</div>
+    </details>
+    <details>
+      <summary>3. 一份 200 页的系统卡公布了 API 价格（每百万输出 Token 15 美元）与安全评测，但没有公布参数量。能否据此判断模型采用 4T 参数的 MoE？</summary>
+      <div class="q-ans">无法确定。API 定价还受商业策略、硬件折旧、量化精度、前缀缓存、投机解码和平均推理长度等因素影响。价格属于原文事实，模型的总参数量与是否采用 MoE 都应记录为未披露信息。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2025-08-07.%20GPT-5/README.md" target="_blank" rel="noopener">GPT-5 (2025)</a>
+      <a href="../LLM/GLM/2026-02-17.%20GLM-5/README.md" target="_blank" rel="noopener">GLM-5 (2026)</a>
+      <a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash (2026)</a>
+      <a href="../LLM/Mistral/2026-10-06.%20Mistral%20Large%204/paper.pdf" target="_blank" rel="noopener">Mistral Large 4 (2026)</a>
+      <a href="../LLM/MiMo/2026-10-08.%20MiMo-V2.6/README.md" target="_blank" rel="noopener">MiMo-V2.6 (2026)</a>
+      <a href="../LLM/Muse/2026-10-15.%20Muse%20Spark%20Open/paper.pdf" target="_blank" rel="noopener">Muse Spark Open (2026)</a>
+      <a href="../LLM/Muse/2026-11-09.%20Muse%20Ember/paper.pdf" target="_blank" rel="noopener">Muse Ember (2026)</a>
+      <a href="../LLM/Claude/2026-09-22.%20Claude%20Opus%205.5/paper.pdf" target="_blank" rel="noopener">Claude Opus 5.5 (2026)</a>
+      <a href="../LLM/Qwen/2026-11-16.%20Qwen4-Max/README.md" target="_blank" rel="noopener">Qwen4-Max (2026)</a>
+      <a href="../LLM/GPT/2026-11-17.%20GPT-6.2/paper.pdf" target="_blank" rel="noopener">GPT-6.2 (2026)</a>
+      <a href="../LLM/Gemini/2026-11-18.%20Gemini%204%20Neon/paper.pdf" target="_blank" rel="noopener">Gemini 4 Neon (2026)</a>
+      <a href="../LLM/GLM/2026-11-23.%20GLM-5.4/README.md" target="_blank" rel="noopener">GLM-5.4 (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2107.03374" target="_blank" rel="noopener">HumanEval / pass@k (2021)</a>
+      <a href="https://arxiv.org/abs/2306.05685" target="_blank" rel="noopener">MT-Bench &amp; Chatbot Arena (2023)</a>
+      <a href="https://arxiv.org/abs/2403.07974" target="_blank" rel="noopener">LiveCodeBench (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const esc = window.BookUI ? window.BookUI.esc : (s => String(s));
+
+  // Synthetic/illustrative audit simulator (NOT any real model)
+  const TASKS = ['Math', 'Coding', 'Agent'];
+  const BASE_Y = [72.0, 66.0, 57.0]; // mean = 65.0
+  const RAW_X  = [88.0, 80.5, 71.5]; // mean = 80.0 (+15.0)
+  const CONFOUNDS = [
+    {
+      id: 'budget',
+      label: '统一思考预算（64K → 4K，均 −6.5 分）',
+      meta: 'X 的推理预算为 64K，Y 使用默认 4K（Math −9.0 / Coding −5.5 / Agent −5.0）',
+      delta: [-9.0, -5.5, -5.0],
+    },
+    {
+      id: 'tools',
+      label: '关闭 Python / 搜索工具（仅使用文本，均 −5.0 分）',
+      meta: 'X 开启代码解释器与检索，Y 为纯文本输入（Math −7.5 / Coding −2.0 / Agent −5.5）',
+      delta: [-7.5, -2.0, -5.5],
+    },
+    {
+      id: 'sampling',
+      label: '统一采样口径（pass@8 → pass@1，均 −5.5 分）',
+      meta: 'X 报告 8 次采样的 pass@8，Y 为单次 pass@1（Math −6.0 / Coding −6.5 / Agent −4.0）',
+      delta: [-6.0, -6.5, -4.0],
+    },
+    {
+      id: 'harness',
+      label: '统一 Agent Harness / 重试次数（均 −2.5 分）',
+      meta: 'X 使用定制脚手架与额外重试，Y 用标准脚本（Math 0.0 / Coding −2.5 / Agent −5.0）',
+      delta: [0.0, -2.5, -5.0],
+    },
+    {
+      id: 'contam',
+      label: '按发布日期筛选新题（均 −2.0 分）',
+      meta: '仅保留晚于 X 知识截止日期的新题子集（Math −2.0 / Coding −2.0 / Agent −2.0）',
+      delta: [-2.0, -2.0, -2.0],
+    },
+  ];
+
+  const active = new Set();
+  const checksEl = document.getElementById('c46-checks');
+  const barsEl = document.getElementById('c46-bars');
+  const statsEl = document.getElementById('c46-stats');
+  const verdictEl = document.getElementById('c46-verdict');
+
+  function mean(arr) { return arr.reduce((a, b) => a + b, 0) / arr.length; }
+  function fmtDelta(d) { return (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(1) + ' 分'; }
+
+  function renderChecks() {
+    checksEl.innerHTML = CONFOUNDS.map(c => {
+      const on = active.has(c.id);
+      return `<label class="c46-chk${on ? ' is-on' : ''}">
+        <input type="checkbox" data-cid="${c.id}"${on ? ' checked' : ''}>
+        <span><strong>${esc(c.label)}</strong><span class="c46-chk-meta">${esc(c.meta)}</span></span>
+      </label>`;
+    }).join('');
+  }
+
+  function renderAudit() {
+    const curX = RAW_X.slice();
+    let stripped = 0;
+    CONFOUNDS.forEach(c => {
+      if (active.has(c.id)) {
+        for (let i = 0; i < 3; i++) curX[i] += c.delta[i];
+        stripped += mean(c.delta);
+      }
+    });
+    const avgX = mean(curX);
+    const avgY = mean(BASE_Y);
+    const diff = avgX - avgY;
+
+    statsEl.innerHTML = [
+      ['模型 X 当前均分', avgX.toFixed(1), diff < 0],
+      ['基线 Y 受控均分', avgY.toFixed(1), false],
+      ['当前分差 (X − Y)', fmtDelta(diff), diff < 0],
+      ['模拟调整总分', stripped === 0 ? '0.0 分' : stripped.toFixed(1) + ' 分', active.size > 0],
+    ].map(([k, v, w]) => `<div class="stat-card${w ? ' warn' : ''}"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('');
+
+    const rows = TASKS.map((t, i) => [t, curX[i], BASE_Y[i]]);
+    rows.push(['综合均值 (Avg)', avgX, avgY]);
+
+    barsEl.innerHTML = rows.map(([name, x, y]) => {
+      const d = x - y;
+      const cls = d >= 0 ? 'pos' : 'neg';
+      const xBarCls = d >= 0 ? 'c46-bar-x-win' : 'c46-bar-x-lose';
+      return `<div class="c46-task">
+        <div class="c46-task-head"><span>${esc(name)}</span><span class="c46-delta ${cls}">${fmtDelta(d)}</span></div>
+        <div class="c46-bpair">
+          <div class="bar-row"><span>模型 X</span><span class="bar-track"><i class="${xBarCls}" style="width:${Math.max(0, Math.min(100, x)).toFixed(1)}%"></i></span><output>${x.toFixed(1)}</output></div>
+          <div class="bar-row"><span>基线 Y</span><span class="bar-track"><i class="c46-bar-y" style="width:${y.toFixed(1)}%"></i></span><output>${y.toFixed(1)}</output></div>
+        </div>
+      </div>`;
+    }).join('');
+
+    verdictEl.className = 'c46-verdict ' + (diff > 0.05 ? 'win' : (diff < -0.05 ? 'lose' : 'tie'));
+    if (active.size === 0) {
+      verdictEl.textContent = '初始设置下模型 X 高出 15.0 分，尚未统一评测条件。';
+    } else if (diff > 0.05) {
+      verdictEl.textContent = `已统一 ${active.size} 项条件，模拟分差从 +15.0 分变为 ${fmtDelta(diff)}。`;
+    } else if (diff < -0.05) {
+      verdictEl.textContent = `模拟统一 ${active.size} 项条件后，模型 X 低于基线 Y ${Math.abs(diff).toFixed(1)} 分。`;
+    } else {
+      verdictEl.textContent = `已统一 ${active.size} 项条件，两个模型的模拟分差为 0.0 分。`;
+    }
+  }
+
+  checksEl.addEventListener('change', e => {
+    const inp = e.target.closest('input[data-cid]');
+    if (!inp) return;
+    if (inp.checked) active.add(inp.dataset.cid);
+    else active.delete(inp.dataset.cid);
+    renderChecks();
+    renderAudit();
+  });
+
+  document.getElementById('c46-btn-all').addEventListener('click', () => {
+    CONFOUNDS.forEach(c => active.add(c.id));
+    renderChecks();
+    renderAudit();
+  });
+  document.getElementById('c46-btn-reset').addEventListener('click', () => {
+    active.clear();
+    renderChecks();
+    renderAudit();
+  });
+
+  // Unbiased pass@k mini-calculator
+  const elN = document.getElementById('c46-pk-n');
+  const elC = document.getElementById('c46-pk-c');
+  const elK = document.getElementById('c46-pk-k');
+  const nv = document.getElementById('c46-pk-nv');
+  const cv = document.getElementById('c46-pk-cv');
+  const kv = document.getElementById('c46-pk-kv');
+  const pkStats = document.getElementById('c46-pk-stats');
+  const pkFormula = document.getElementById('c46-pk-formula');
+
+  function passAtK(n, c, k) {
+    if (n - c < k) return 1.0;
+    let fail = 1.0;
+    for (let i = 0; i < k; i++) fail *= (n - c - i) / (n - i);
+    return 1.0 - fail;
+  }
+
+  function renderPK() {
+    const n = parseInt(elN.value, 10);
+    elC.max = String(n);
+    elK.max = String(n);
+    let c = Math.min(parseInt(elC.value, 10), n);
+    let k = Math.min(parseInt(elK.value, 10), n);
+    elC.value = String(c);
+    elK.value = String(k);
+    nv.textContent = String(n);
+    cv.textContent = String(c);
+    kv.textContent = String(k);
+
+    const pHat = c / n;
+    const unbiased = passAtK(n, c, k);
+    const naive = 1.0 - Math.pow(1.0 - pHat, k);
+    const bias = naive - unbiased;
+
+    pkStats.innerHTML = [
+      ['经验通过率 p̂ = c/n', (pHat * 100).toFixed(2) + '%', false],
+      [`无偏 pass@${k}`, (unbiased * 100).toFixed(2) + '%', false],
+      ['朴素 1−(1−p̂)^k', (naive * 100).toFixed(2) + '%', Math.abs(bias) > 0.005],
+      ['朴素偏差 (朴素−无偏)', (bias >= 0 ? '+' : '−') + (Math.abs(bias) * 100).toFixed(2) + ' pp', bias < -0.005],
+    ].map(([label, val, w]) => `<div class="stat-card${w ? ' warn' : ''}"><span>${esc(label)}</span><strong>${esc(val)}</strong></div>`).join('');
+
+    if (n - c < k) {
+      pkFormula.textContent = `pass@${k}(n=${n}, c=${c}) = 1.0000  （因 n−c = ${n - c} < k = ${k}，任抽 ${k} 条必中正确解）`;
+    } else {
+      const terms = [];
+      for (let i = 0; i < Math.min(k, 6); i++) terms.push(`(${n - c - i}/${n - i})`);
+      if (k > 6) terms.push('…', `(${n - c - k + 1}/${n - k + 1})`);
+      pkFormula.textContent = `无偏: 1 − ${terms.join('·')} = ${unbiased.toFixed(4)}   |   朴素: 1 − (1 − ${pHat.toFixed(3)})^${k} = ${naive.toFixed(4)}`;
+    }
+  }
+
+  [elN, elC, elK].forEach(el => el.addEventListener('input', renderPK));
+
+  renderChecks();
+  renderAudit();
+  renderPK();
+})();
+</script>
+</body>
+</html>

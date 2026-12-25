@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 07 篇导读 · 深度推理、RLVR 与现代蒸馏 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="7">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 07 篇 · 篇导读（第 31–35 章）</div>
+    <h1>深度推理、RLVR 与现代蒸馏</h1>
+    <p class="essay-sub">数学题可以核对答案，程序可以运行测试。利用这些反馈，能否让模型在没有逐步示范的情况下学习检查和修正解答？本篇讨论推理训练、系统效率和知识蒸馏。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-31.html">直接去第 31 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">哪些任务可以直接验证结果？</h2>
+
+  <p><a href="part-06.html">第 06 篇</a>介绍了 PPO 与 DPO 如何利用人类偏好。偏好标注需要人力，学到的评分标准也可能与任务目标存在偏差。例如，奖励模型更偏好长回答时，增加篇幅就可能提高分数，却未必能提高答案的正确率。</p>
+
+  <p>对一部分数学题，可以用参考答案检查结果。对编程题，可以运行单元测试验证程序行为。这些任务提供了可以自动计算的奖励信号。以 2024 年的 OpenAI o1 和 2025 年的 DeepSeek-R1 为背景，本篇先讨论推理时增加计算量的作用，再讨论训练时如何使用可验证反馈。</p>
+
+  <h2 id="think">从中间步骤到可验证奖励</h2>
+
+  <p>以计算 347 × 829 为例。若直接生成结果，模型在输出第一个数字前只能利用已有的前向计算。若先写出几个部分积，后续位置就可以利用这些中间结果。这是 Chain-of-Thought（CoT）增加推理计算量的一种方式。<a href="chapter-31.html">第 31 章</a>讨论 Test-Time Compute 的分配，包括多次采样和多数投票（Self-Consistency）、系统性错误对投票的影响，以及结果奖励模型（ORM）与过程奖励模型（PRM）的区别。</p>
+
+  <p><a href="chapter-32.html">第 32 章</a>介绍基于可验证奖励的强化学习（RLVR）和 GRPO。以 DeepSeek-R1-Zero 为例，数学答案比对和代码测试可以提供结果奖励。GRPO 对同一道题生成一组回答，根据组内相对得分估算优势，无需 PPO 中单独的 Critic。论文记录了模型在训练中重新检查计算、改用其他方法的现象（Aha Moment）。正式版 DeepSeek-R1 又通过四阶段训练改善可读性和语言一致性。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 226" role="img" aria-label="第 31 至 35 章涵盖推理计算、可验证奖励、训练稳定性、异步系统和蒸馏">
+      <rect x="0" y="0" width="760" height="226" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">推理模型的计算、训练与能力迁移</text>
+
+      <!-- Step 31 -->
+      <rect x="28" y="54" width="128" height="128" rx="8" fill="#f5f8f6" stroke="#cfe0d8"/>
+      <text x="92" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">第 31 章</text>
+      <text x="92" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">推理时计算</text>
+      <text x="92" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">CoT · 多数投票</text>
+      <text x="92" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">PRM / ORM</text>
+      <text x="92" y="166" text-anchor="middle" font-size="9.5" fill="#6f7c7d">预算与准确率</text>
+
+      <!-- Step 32 -->
+      <rect x="172" y="54" width="128" height="128" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="236" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">第 32 章</text>
+      <text x="236" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">可验证奖励</text>
+      <text x="236" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">RLVR 与结果验证</text>
+      <text x="236" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">GRPO 组内比较</text>
+      <text x="236" y="166" text-anchor="middle" font-size="9.5" fill="#0f6b61">DeepSeek-R1</text>
+
+      <!-- Step 33 -->
+      <rect x="316" y="54" width="128" height="128" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="380" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">第 33 章</text>
+      <text x="380" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">长序列训练</text>
+      <text x="380" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">DAPO · Dr. GRPO</text>
+      <text x="380" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">CISPO · GSPO</text>
+      <text x="380" y="166" text-anchor="middle" font-size="9.5" fill="#a64624">长度偏差与 MoE 稳定</text>
+
+      <!-- Step 34 -->
+      <rect x="460" y="54" width="128" height="128" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="524" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">第 34 章</text>
+      <text x="524" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">训练与推理调度</text>
+      <text x="524" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">异步 RL 与长尾</text>
+      <text x="524" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">按需分配推理预算</text>
+      <text x="524" y="166" text-anchor="middle" font-size="9.5" fill="#a64624">吞吐与延迟</text>
+
+      <!-- Step 35 -->
+      <rect x="604" y="54" width="128" height="128" rx="8" fill="#f3f4f4" stroke="#cfd5d5"/>
+      <text x="668" y="78" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">第 35 章</text>
+      <text x="668" y="102" text-anchor="middle" font-size="12.5" font-weight="700" fill="#162425">知识蒸馏</text>
+      <text x="668" y="124" text-anchor="middle" font-size="10" fill="#5e6b6c">离线 R1 蒸馏</text>
+      <text x="668" y="139" text-anchor="middle" font-size="10" fill="#5e6b6c">OPD 与 MOPD</text>
+      <text x="668" y="166" text-anchor="middle" font-size="9.5" fill="#5e6b6c">按学生生成的前缀学习</text>
+
+      <text x="164" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="308" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="452" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+      <text x="596" y="122" text-anchor="middle" font-size="13" fill="#8b9694">→</text>
+
+      <text x="380" y="205" text-anchor="middle" font-size="10" fill="#6f7c7d">推理预算 → 奖励设计 → 训练稳定性 → 系统效率 → 能力迁移</text>
+    </svg>
+    <figcaption>增加推理步骤可能提高准确率，也会改变训练样本的长度分布、计算开销和服务延迟。五章分别从算法与系统角度分析这些影响。</figcaption>
+  </figure>
+
+  <h2 id="fix">长推理序列对训练和部署的影响</h2>
+
+  <p>当推理序列达到 32K Token 时，损失归一化方式会影响长回答中每个 Token 的权重。若同组回答全部正确或全部错误，组内奖励也难以提供区分信号。对 MoE 而言，生成与训练引擎间的数值差异还可能改变专家路由。<a href="chapter-33.html">第 33 章</a>比较 Dr. GRPO、DAPO、MiniMax-M1 的 CISPO 和 Qwen 团队的 GSPO，分析它们如何处理这些问题。</p>
+
+  <p>假设一批 100 条轨迹中，有一条需要生成 64K Token。同步训练要等最长的轨迹完成，其他计算资源可能闲置。AReaL、GLM-5 的 slime 和 MiniMax-M2 的 Forge 等系统将生成与训练异步执行，同时需要控制策略滞后（Policy Lag）。部署时，简单问题与复杂问题的计算需求也不同。<a href="chapter-34.html">第 34 章</a>还会比较 Qwen3、Claude 3.7 Sonnet、Hunyuan-TurboS 和 gpt-oss 等模型控制推理预算的方式。</p>
+
+  <p>DeepSeek-R1 论文报告，在 AIME 2024 上，直接进行强化学习的 32B 模型得分为 47.0，从 R1 蒸馏的 32B 模型得分为 72.6。离线蒸馏也存在暴露偏差（Exposure Bias）。训练时学生主要接触教师生成的前缀，推理时却要在自己的输出上继续生成。<a href="chapter-35.html">第 35 章</a>介绍 On-Policy Distillation（OPD）如何让教师针对学生实际生成的前缀提供反馈，以及 MiMo-V2-Flash 和 MiMo-V2.6 如何组合多位教师的反馈（MOPD）。</p>
+
+  <h2 id="end">从文本推理到环境交互</h2>
+
+  <p>处理表格截图、语音输入、实时新闻或代码文件时，模型还需要接收不同类型的输入，访问外部信息，并判断操作是否成功。<a href="part-08.html">第 08 篇</a>将从多模态表示讲到工具调用和 Agent 训练。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">31</span><a href="chapter-31.html">CoT 与 Test-Time Compute</a></li>
+      <li><span class="ei-num">32</span><a href="chapter-32.html">DeepSeek-R1 的训练方法：RLVR 与 GRPO</a></li>
+      <li><span class="ei-num">33</span><a href="chapter-33.html">长链强化学习中的 DAPO、CISPO 与 GSPO</a></li>
+      <li><span class="ei-num">34</span><a href="chapter-34.html">异步强化学习与混合推理</a></li>
+      <li><span class="ei-num">35</span><a href="chapter-35.html">知识蒸馏：从 R1 蒸馏到 On-Policy Distillation</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-31.html">开始阅读第 31 章 →</a>
+    <a class="cta-secondary" href="chapter-30.html">← 回看第 30 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

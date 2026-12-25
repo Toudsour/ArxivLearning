@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 27 章　指令微调 SFT 与对话格式 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 27 scoped styles */
+  #c27-demo1 .c27-tokens {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.36rem 0.3rem;
+    padding: 0.25rem 0 0.45rem;
+    line-height: 1.3;
+  }
+  #c27-demo1 .c27-break {
+    flex-basis: 100%;
+    height: 0.2rem;
+  }
+  #c27-demo1 .c27-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    padding: 0.26rem 0.48rem;
+    border-radius: 5px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface-soft);
+    color: var(--muted);
+    font: 500 0.8rem/1.2 var(--mono);
+    transition: transform 0.08s, border-color 0.12s, background 0.12s, box-shadow 0.12s;
+  }
+  #c27-demo1 .c27-pill:hover {
+    transform: translateY(-1px);
+    border-color: var(--ink);
+  }
+  #c27-demo1 .c27-pill.is-special {
+    font-size: 0.74rem;
+    font-weight: 600;
+  }
+  #c27-demo1 .c27-pill.st-mask {
+    background: #eef0ed;
+    border-color: #cfd5cf;
+    color: #5a6a6c;
+  }
+  #c27-demo1 .c27-pill.st-loss {
+    background: #d8eee5;
+    border-color: var(--accent);
+    color: var(--accent-dark);
+    font-weight: 600;
+  }
+  #c27-demo1 .c27-pill.st-warn {
+    background: var(--warm-bg);
+    border-color: var(--warm);
+    color: var(--warm);
+    font-weight: 600;
+  }
+  #c27-demo1 .c27-pill.st-miss {
+    background: #fff5f0;
+    border: 2px dashed var(--warm);
+    color: var(--warm);
+    font-weight: 700;
+  }
+  #c27-demo1 .c27-pill.is-selected {
+    box-shadow: 0 0 0 2.5px var(--ink);
+    z-index: 1;
+  }
+  #c27-demo1 .c27-pill .c27-idx {
+    font-size: 0.64rem;
+    opacity: 0.62;
+    user-select: none;
+  }
+  #c27-demo1 .c27-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+    margin-bottom: 0.65rem;
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+  #c27-demo1 .c27-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+  #c27-demo1 .c27-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    display: inline-block;
+    border: 1.5px solid transparent;
+  }
+  #c27-demo1 .c27-inspector {
+    margin-top: 0.8rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    font-size: 0.84rem;
+  }
+  #c27-demo1 .c27-insp-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    gap: 0.45rem 0.7rem;
+    margin-bottom: 0.55rem;
+  }
+  #c27-demo1 .c27-kv small {
+    display: block;
+    font-size: 0.7rem;
+    color: var(--muted);
+  }
+  #c27-demo1 .c27-kv code {
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+  #c27-demo1 .c27-insp-why {
+    margin: 0;
+    color: var(--ink-soft);
+    line-height: 1.6;
+  }
+  #c27-demo1 .c27-mini-code {
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: 6px;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    font: 0.78rem/1.55 var(--mono);
+    overflow-x: auto;
+    white-space: pre;
+  }
+</style>
+</head>
+<body data-chapter="27">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 06 篇 · 第 27 章</div>
+    <h1>指令微调 SFT 与对话格式</h1>
+    <p class="lead-q"><strong>核心问题：</strong>预训练模型如何通过指令和回答示例学习何时作答、如何遵循指令？</p>
+    <p class="ch-intro">预训练模型看到“1. 法国的首都是哪里？”时，可能回答“巴黎”，也可能继续生成下一道题。本章介绍监督微调（Supervised Fine-Tuning，SFT）如何用示范回答调整这种行为，重点分析对话格式、损失计算范围和样本选择。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>18 min</b></span>
+      <span>前置：<b>第 1、2、14 章</b></span>
+      <span>代表模型：<b>InstructGPT · FLAN · LIMA · Llama 2/3</b></span>
+      <span><a href="#c27-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <p>预训练通常根据前缀 x<sub>&lt;t</sub> 预测下一个 Token xₜ。网页、试卷和论坛帖子中都可能连续出现多个问题，因此继续出题也是符合部分训练文本分布的续写。</p>
+
+  <p>后训练（Post-Training）中的 SFT 仍使用自回归交叉熵损失。变化主要在于训练样本采用指令与回答或多轮对话的形式，以及哪些 Token 参与损失计算。例如，若忽略回答结束标记，模型可能难以学习何时停止生成。</p>
+
+  <h2 id="s1"><span class="sec-tag">27.1</span>Chat Template 与 Special Tokens</h2>
+
+  <p>模型实际接收的是 Token ID 序列。对话界面的消息气泡和角色信息都要编码到这条序列中。如果仅用普通文本前缀区分 User 和 Assistant，正文中的同名字符串可能与角色标记混淆。</p>
+
+  <p>常见做法是在词表中预留<strong>Special Tokens（特殊标记）</strong>，再用<strong>Chat Template（对话模板）</strong>确定各条消息的拼接方式。将普通正文和控制标记分别编码，可以让模型识别角色和轮次边界。实现时还需确保用户正文中的同形字符串按普通文本处理。</p>
+
+  <p>以 <strong>Llama 3 / 3.1</strong>（2024）的对话协议为例，它在 128K 词表之外保留了专用的结构标记，支持 <code>system</code>、<code>user</code>、<code>assistant</code> 和 <code>ipython</code>（代码执行环境）四种角色，从而在单轮对话内无缝容纳多条消息与 Tool Use：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>Special Token</th>
+          <th>类别</th>
+          <th>核心职责与触发时机</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>&lt;|begin_of_text|&gt;</code></td>
+          <td>序列起点</td>
+          <td>等价于 BOS，标记一段独立对话序列的开始，与预训练文档起点保持一致。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;|start_header_id|&gt;</code> / <code>&lt;|end_header_id|&gt;</code></td>
+          <td>Header 边界</td>
+          <td>成对包裹角色名（如 <code>user</code>、<code>assistant</code>、<code>ipython</code>），将消息元信息与正文区分开。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;|eot_id|&gt;</code></td>
+          <td>回合终止 (EOT)</td>
+          <td>End-of-Turn，表示当前说话者本轮发言结束；推理引擎一旦采样到它就立刻停止 Decode，把控制权交还给用户。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;|eom_id|&gt;</code></td>
+          <td>消息终止 (EOM)</td>
+          <td>End-of-Message，用于 <code>assistant</code> 内部调用工具时：暂停生成并交由 <code>ipython</code> 执行，而非结束整个回合。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;|python_tag|&gt;</code></td>
+          <td>工具调用标记</td>
+          <td>紧跟在 <code>assistant</code> 正文开头，提示运行时将后续内容作为 Python 代码送入沙箱执行。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>不同家族的 Chat Template 语法略有差异——例如 Llama 2 使用 <code>[INST] ... [/INST]</code> 与 <code>&lt;&lt;SYS&gt;&gt;</code>，OpenAI 早期提出并在开源界广为流行的 <strong>ChatML</strong> 使用 <code>&lt;|im_start|&gt;role</code> 与 <code>&lt;|im_end|&gt;</code>——但底层设计哲学高度一致：<strong>头部声明身份，正文承载内容，尾部显式让渡话语权</strong>。随着推理模型与 Agent 的普及，Chat Template 还在继续演化为支持多通道的结构化协议。例如 OpenAI 的 <strong>gpt-oss</strong>（2025）就基于 <code>o200k_harmony</code> 词表（201,088 个 Token）设计了 <strong>harmony</strong> 格式，不仅用 <code>&lt;|start|&gt;</code>、<code>&lt;|message|&gt;</code>、<code>&lt;|end|&gt;</code> 划分 <code>system</code> / <code>developer</code> / <code>user</code> / <code>assistant</code> 四层权限，还允许在单条输出里显式区分 <code>analysis</code>（CoT 思考）、<code>commentary</code>（工具调用）与 <code>final</code>（面向用户的最终回复）三个通道。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/source/harmonyinput.png" alt="gpt-oss harmony 对话格式输入示例，展示 system、developer、user、assistant 角色与 start/message/end 特殊标记" loading="lazy">
+    <figcaption><strong>图 27-1　现代 Chat Template 的演进示例（gpt-oss harmony 格式）。</strong>图中红色标记 <code>&lt;|start|&gt;</code>、<code>&lt;|message|&gt;</code>、<code>&lt;|end|&gt;</code> 将系统指令、开发者指令（含工具函数声明）、用户提问和待生成的 <code>assistant</code> 起点清晰隔开，并约定 <code>analysis</code>、<code>commentary</code>、<code>final</code> 三个输出通道。训练和推理应使用一致的模板，额外的换行符也可能改变分词结果。</figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-title">新增 Special Token 时如何处理 Embedding？</div>
+    <p>调用 <code>tokenizer.add_special_tokens()</code> 后，需要同步调整 Embedding 和 LM Head 的词表维度。如果新增行没有经过训练，而微调配置又冻结了这些参数，模型就很难正确使用新的结束符。可以优先复用已有的保留编号，或用已有 Embedding 的均值初始化新行，并在训练时允许相应参数更新。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">27.2</span>Response-Only Loss Mask</h2>
+
+  <p>将多轮对话按模板拼接为长度 T 的序列 x = (x₀, x₁, …, x<sub>T−1</sub>)，就可以并行计算各位置的 Logits。作为回答示范，哪些位置应当计入损失？</p>
+
+  <p>在 <strong>Response-Only Loss Mask</strong>（只对回答计算损失）机制下，我们构造一个二值掩码 <var>m</var><sub><var>t</var></sub> ∈ {0, 1}：只有当目标 Token <var>x</var><sub><var>t</var></sub> 属于 <code>assistant</code> 的回答正文<strong>或其结尾的终止符</strong>（如 <code>&lt;|eot_id|&gt;</code>）时，才置 <var>m</var><sub><var>t</var></sub> = 1；而 <code>system</code>、<code>user</code>、角色 Header 以及填充的 <code>&lt;|pad|&gt;</code> 全部置 <var>m</var><sub><var>t</var></sub> = 0（在 PyTorch 中写作 <code>labels[t] = -100</code>，因为 <code>F.cross_entropy</code> 默认 <code>ignore_index=-100</code>）。</p>
+
+  <div class="eq">
+    <var>L</var><sub>SFT</sub>(<var>θ</var>) = −
+    <span class="frac">
+      <span>1</span>
+      <span>∑<sub><var>t</var>=1</sub><sup><var>T</var>−1</sup> <var>m</var><sub><var>t</var></sub></span>
+    </span>
+    ∑<sub><var>t</var>=1</sub><sup><var>T</var>−1</sup>
+    <span class="hl-a"><var>m</var><sub><var>t</var></sub></span> · log <var>P</var><sub><var>θ</var></sub>(<var>x</var><sub><var>t</var></sub> | <var>x</var><sub>&lt;<var>t</var></sub>)
+    <span class="eq-note">注意：<code>m_t = 0</code> 屏蔽的是 <strong>Loss 梯度</strong>，而不是 <strong>Attention 可见性</strong>——预测 <var>x</var><sub><var>t</var></sub> 时，模型依然完整地 attend 到前面的 System 与 User 提示词。另外，位置 <var>t</var> = 0（BOS）没有前文，因此从 <var>t</var> = 1 开始求平均。</span>
+  </div>
+
+  <p>对话微调常常只计算回答部分的损失，主要有三个原因。</p>
+  <ol>
+    <li><strong>集中监督回答。</strong>用户输入由外部提供。若一条 RAG 样本包含 3,000 个输入 Token 和 50 个回答 Token，按全序列平均时，输入位置数量是回答位置的 60 倍，回答只占约 1.6% 的计分位置。</li>
+    <li><strong>区分角色。</strong>如果把下一轮 user 的 Header 也作为预测目标，模型会同时学习生成用户消息。这可能使它在完成回答后继续模拟下一轮提问。</li>
+    <li><strong>明确条件分布。</strong>给定指令 x，SFT 关注的是回答的条件概率 P(y | x)。屏蔽指令位置的直接损失，可以减少对训练集中提问方式 P(x) 的拟合。</li>
+  </ol>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 228" width="760" height="228" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="预训练全序列 Loss 与 SFT Response-Only Loss Mask 对比示意图">
+      <rect x="0" y="0" width="760" height="228" fill="#ffffff" rx="6"/>
+      <!-- Row headers -->
+      <text x="16" y="42" font-size="13" font-weight="700" fill="#162425">序列输入 x_t</text>
+      <text x="16" y="58" font-size="10.5" fill="#526365">(全部可见)</text>
+      <text x="16" y="114" font-size="13" font-weight="700" fill="#162425">预训练 Mask</text>
+      <text x="16" y="130" font-size="10.5" fill="#526365">全序列算 Loss</text>
+      <text x="16" y="182" font-size="13" font-weight="700" fill="#0a4f47">SFT Mask m_t</text>
+      <text x="16" y="198" font-size="10.5" fill="#526365">仅回答+EOT</text>
+
+      <!-- 8 token columns starting at x=120, width=74, gap=4 (step=78) -->
+      <!-- Tokens: BOS, <hdr>user</hdr>, 法国, 首都?, <eot>, <hdr>asst</hdr>, 巴黎。, <eot> -->
+      <g font-family="ui-monospace, Menlo, Consolas, monospace" text-anchor="middle">
+        <!-- Input row y=26 h=38 -->
+        <rect x="120" y="26" width="72" height="38" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+        <text x="156" y="44" font-size="10.5" fill="#162425">&lt;|bos|&gt;</text>
+        <text x="156" y="57" font-size="9" fill="#526365">t = 0</text>
+
+        <rect x="198" y="26" width="72" height="38" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+        <text x="234" y="44" font-size="10" fill="#162425">[user hdr]</text>
+        <text x="234" y="57" font-size="9" fill="#526365">t = 1</text>
+
+        <rect x="276" y="26" width="72" height="38" rx="5" fill="#edf3f9" stroke="#9ebbd6"/>
+        <text x="312" y="44" font-size="11" fill="#162425">法国</text>
+        <text x="312" y="57" font-size="9" fill="#526365">t = 2</text>
+
+        <rect x="354" y="26" width="72" height="38" rx="5" fill="#edf3f9" stroke="#9ebbd6"/>
+        <text x="390" y="44" font-size="11" fill="#162425">首都?</text>
+        <text x="390" y="57" font-size="9" fill="#526365">t = 3</text>
+
+        <rect x="432" y="26" width="72" height="38" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+        <text x="468" y="44" font-size="10.5" fill="#162425">&lt;|eot|&gt;</text>
+        <text x="468" y="57" font-size="9" fill="#526365">t = 4</text>
+
+        <rect x="510" y="26" width="72" height="38" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+        <text x="546" y="44" font-size="10" fill="#162425">[asst hdr]</text>
+        <text x="546" y="57" font-size="9" fill="#526365">t = 5</text>
+
+        <rect x="588" y="26" width="72" height="38" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+        <text x="624" y="44" font-size="11" font-weight="700" fill="#0a4f47">巴黎。</text>
+        <text x="624" y="57" font-size="9" fill="#526365">t = 6</text>
+
+        <rect x="666" y="26" width="72" height="38" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+        <text x="702" y="44" font-size="10.5" font-weight="700" fill="#0a4f47">&lt;|eot|&gt;</text>
+        <text x="702" y="57" font-size="9" fill="#526365">t = 7</text>
+
+        <!-- Shift arrows between row 1 and row 2 -->
+        <g stroke="#8a9a98" stroke-width="1.2" fill="none">
+          <path d="M168,66 L220,90"/>
+          <path d="M246,66 L298,90"/>
+          <path d="M324,66 L376,90"/>
+          <path d="M402,66 L454,90"/>
+          <path d="M480,66 L532,90"/>
+          <path d="M558,66 L610,90"/>
+          <path d="M636,66 L688,90"/>
+        </g>
+        <text x="430" y="83" font-size="9.5" fill="#526365">Shift-by-1: logits[t−1] 预测目标 x_t</text>
+
+        <!-- Pretrain mask row y=96 h=36 -->
+        <rect x="120" y="96" width="72" height="36" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="156" y="118" font-size="10.5" fill="#526365">无前文</text>
+
+        <rect x="198" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="234" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="276" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="312" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="354" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="390" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="432" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="468" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="510" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="546" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="588" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="624" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <rect x="666" y="96" width="72" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61"/>
+        <text x="702" y="118" font-size="11" font-weight="700" fill="#0a4f47">1 (Loss)</text>
+
+        <!-- SFT mask row y=162 h=38 -->
+        <rect x="120" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="156" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="198" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="234" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="276" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="312" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="354" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="390" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="432" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="468" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="510" y="162" width="72" height="38" rx="5" fill="#eef0ed" stroke="#cfd5cf"/>
+        <text x="546" y="185" font-size="10.5" fill="#526365">0 (−100)</text>
+
+        <rect x="588" y="162" width="72" height="38" rx="5" fill="#0f6b61" stroke="#0a4f47"/>
+        <text x="624" y="185" font-size="11" font-weight="700" fill="#ffffff">1 (Loss)</text>
+
+        <rect x="666" y="162" width="72" height="38" rx="5" fill="#a64624" stroke="#7d3318"/>
+        <text x="702" y="185" font-size="11" font-weight="700" fill="#ffffff">1（计入）</text>
+      </g>
+      <text x="702" y="216" font-size="10" font-weight="700" fill="#a64624" text-anchor="middle">教模型停嘴</text>
+      <text x="468" y="216" font-size="10" fill="#526365" text-anchor="middle">用户结尾不算</text>
+    </svg>
+    <figcaption><strong>图 27-2　预训练与 SFT 的 Loss Mask 对比。</strong>所有 Token 都参与 Causal Self-Attention 的前向计算；区别仅在于反向传播时通过 <code>labels[t] = -100</code> 屏蔽非助手位置的梯度。尤其要注意最后一位的 <code>assistant</code> <code>&lt;|eot|&gt;</code>（暖色）必须置 1，而 <code>t = 4</code> 处 <code>user</code> 的 <code>&lt;|eot|&gt;</code> 仍置 0。</figcaption>
+  </figure>
+
+  <h3 id="s2-calc">根据错位标签计算平均损失</h3>
+  <p>在图 27-2 的 8 个 Token 中，假设“巴黎。”的预测概率为 0.50，结束符的概率为 0.25，对应的负对数似然分别约为 0.693 和 1.386。若前 5 个有效预测位置的损失平均为 4.00，全序列的平均损失约为 (5 × 4.00 + 0.693 + 1.386) / 7 ≈ 3.154，其中约 90.6% 的损失来自提问和模板。使用 Response-Only 后，只对回答和结束符求平均，结果为 (0.693 + 1.386) / 2 ≈ 1.040。</p>
+
+  <p>实现时还要注意 <strong>Padding 与 Sequence Packing（序列打包）</strong> 两个工程细节。在 Llama 2 的 SFT 配方中，为了把 4,096 的上下文长度填满而不浪费算力，团队把多条问答样本拼接进同一条序列，用特殊分隔符隔开，仅对回答 Token 反向传播。更进一步，现代框架（如 Llama 3 与主流训练引擎）会配合 <strong>Document-level Block-Diagonal Attention Mask</strong>，防止打包在同一行里的两段无关对话在 Self-Attention 中互相“串味”。同时，当使用 Gradient Accumulation（梯度累积）且各 micro-batch 的有效回答长度差异很大时，应当把整个 global batch 的总 Loss 除以<strong>总有效 Token 数</strong>，而不是简单平均每个 micro-batch 的 Loss，否则短回答样本的单个 Token 会获得不成比例的超大权重。</p>
+
+  <!-- Interactive Widget: Multi-turn SFT Loss Mask Highlighter -->
+  <section class="widget" id="c27-demo1">
+    <div class="widget-kicker">Interactive · 交互演示</div>
+    <h3>多轮对话 Loss Mask 标色器</h3>
+    <p class="widget-desc">示例使用 Llama 3 风格的 Special Tokens 表示两轮对话。切换三种 Mask 策略，<strong>点击任意 Token</strong> 查看对应的 PyTorch 数据 <code>(input_id, label_id, mask)</code> 以及它对梯度的影响。可以重点比较两处 <code>assistant</code> 回复末尾的 <code>&lt;|eot_id|&gt;</code>。</p>
+
+    <div class="widget-controls" role="group" aria-label="选择 Loss Mask 模式">
+      <button type="button" class="btn-w is-active" data-mode="standard" id="c27-btn-std">Response-Only（标准）</button>
+      <button type="button" class="btn-w" data-mode="full" id="c27-btn-full">Full Sequence（错误：连提问也算 Loss）</button>
+      <button type="button" class="btn-w" data-mode="no_eot" id="c27-btn-noeot">忘记给 &lt;|eot_id|&gt; 算 Loss（遗漏停止信号）</button>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c27-legend">
+        <span><i class="c27-dot" style="background:#d8eee5;border-color:#0f6b61;"></i>参与算 Loss（<code>mask=1</code>）</span>
+        <span><i class="c27-dot" style="background:#eef0ed;border-color:#cfd5cf;"></i>屏蔽梯度（<code>mask=0, -100</code>）</span>
+        <span><i class="c27-dot" style="background:#f8ede6;border-color:#a64624;"></i>错误纳入 Loss（浪费容量/过拟合）</span>
+        <span><i class="c27-dot" style="background:#fff5f0;border-color:#a64624;border-style:dashed;"></i>漏算的停止符（推理无法停嘴）</span>
+      </div>
+      <div class="c27-tokens" id="c27-tokens"></div>
+
+      <div class="c27-inspector" id="c27-inspector" aria-live="polite">
+        <div class="c27-insp-grid">
+          <div class="c27-kv"><small>位置 (pos t)</small><code id="c27-v-pos">—</code></div>
+          <div class="c27-kv"><small>Token 文本</small><code id="c27-v-tok">—</code></div>
+          <div class="c27-kv"><small>所属段落</small><code id="c27-v-role">—</code></div>
+          <div class="c27-kv"><small>input_id</small><code id="c27-v-in">—</code></div>
+          <div class="c27-kv"><small>label_id</small><code id="c27-v-lbl">—</code></div>
+          <div class="c27-kv"><small>Loss Mask m_t</small><code id="c27-v-mask">—</code></div>
+        </div>
+        <p class="c27-insp-why" id="c27-v-why"></p>
+      </div>
+
+      <div class="c27-mini-code" id="c27-code"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><small>序列总 Token 数</small><strong id="c27-st-total">0</strong></div>
+      <div class="stat-card"><small>参与算 Loss 的 Token</small><strong id="c27-st-active">0</strong></div>
+      <div class="stat-card"><small>有效 Loss 占比（分母 T−1）</small><strong id="c27-st-pct">0%</strong></div>
+      <div class="stat-card" id="c27-st-risk-card"><small>当前配置诊断</small><strong id="c27-st-risk">正常</strong></div>
+    </div>
+    <p class="widget-note">注：Token 切分与普通词 ID 为便于阅读的示意值，Special Token ID（128000 / 128006 / 128007 / 128009）对应 Llama 3 词表约定。<code>t = 0</code> 没有上文，在任何模式下都不作为预测目标。</p>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">27.3</span>FLAN 与 LIMA 的指令泛化实验</h2>
+
+  <p>SFT 沿用了预训练的交叉熵目标。那需要多少条指令示例，才能让模型在未见任务上也遵循要求？下面几项实验分别考察任务覆盖范围、样本规模和示范质量。</p>
+
+  <p><strong>FLAN 与跨任务泛化。</strong>Google 在 2021 年的 FLAN（Finetuned Language Net）研究中，将 60 多个 NLP 数据集转换成自然语言指令，覆盖推理、阅读理解、摘要、翻译等十余个任务簇。研究者用这些数据微调一个 137B 模型，再用未参与训练的任务类型评估。FLAN 的零样本表现优于原始 Base Model，并在多数留出任务上超过 175B 的 GPT-3，说明指令微调可以迁移到新任务。</p>
+
+  <p><strong>InstructGPT 的数据规模。</strong>OpenAI（2022）在 SFT 阶段使用了 12,725 条提示词，其中 11,295 条由标注员编写，1,430 条来自早期 API 用户。后续奖励模型（RM）与 PPO 阶段分别使用了 33,207 条和 31,144 条训练提示词。SFT 阶段的人工示范已经改善了回答风格和指令遵循表现。</p>
+
+  <p><strong>LIMA 与表面对齐假说。</strong>LIMA（Less Is More for Alignment，2023）在 65B LLaMA 上用 1,000 条经过筛选和编辑的问答进行 SFT，没有加入 RLHF。在作者的测试中，模型还能处理部分训练集中未出现的多轮追问与规划任务。作者据此提出 Superficial Alignment Hypothesis。</p>
+
+  这一假说认为，模型的大部分知识与能力来自预训练。对齐阶段主要通过示范和反馈，调整模型在交互时采用的回答格式、风格和内容分布。
+
+  <div class="callout paper">
+    <div class="callout-title">Llama 2 与 InstructGPT 的样本量和训练配置</div>
+    <p>Llama 2（2023）团队比较了数百万条第三方数据和 27,540 条专业标注示范，后者在实验中取得了更好的结果。团队采用余弦学习率调度，初始学习率为 2×10⁻⁵，权重衰减为 0.1，批大小为 64，序列长度为 4,096，共训练 2 个 Epoch。InstructGPT 使用 12,725 条提示词，训练 16 个 Epoch。其 175B 模型的学习率为 5.03×10⁻⁶，残差 Dropout 为 0.2，并根据验证集的奖励模型评分选择 Checkpoint。</p>
+  </div>
+
+  <p>LIMA 的结果不能直接推广到长上下文、严格的函数调用 Schema、领域代码或长链推理任务。Llama 3 为兼顾长短文本表现，在短上下文 SFT 数据中加入约 0.1% 的合成长文样本，并按 16K、32K、64K、128K 分桶。确定样本规模时，需要一起考虑示范质量、主题覆盖和基础模型已经具备的能力。</p>
+
+  <h2 id="s4"><span class="sec-tag">27.4</span>用 Rejection Sampling 筛选 SFT 数据</h2>
+
+  <p>人工撰写大量代码、数学和多语言示范需要较高的标注成本。另一种做法是对每条指令生成多个候选，再用评分模型或验证器筛选。这种拒绝采样（Rejection Sampling，RS）微调用于 Llama 2 和 Llama 3 的后训练流程。</p>
+
+  <p>假设同一道题每次独立采样的成功率为 10%，采样 20 次，至少有一次正确的概率约为 <code>1 − 0.9<sup>20</sup> ≈ 87.8%</code>。要把这个概率转化为可用的训练数据，还需要可靠的选择方式。例如，用 Reward Model 对候选排序，或通过数学答案比对与代码单元测试验证结果，再将选中的回答作为下一轮 SFT 的示范。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 218" width="760" height="218" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Rejection Sampling 与迭代 Post-Training 循环流程图">
+      <defs>
+        <marker id="c27-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#526365"/>
+        </marker>
+        <marker id="c27-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c27-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="218" fill="#ffffff" rx="6"/>
+
+      <!-- Step 1: Prompt -->
+      <rect x="18" y="68" width="98" height="68" rx="7" fill="#edf3f9" stroke="#235789" stroke-width="1.5"/>
+      <text x="67" y="96" font-size="12.5" font-weight="700" fill="#162425" text-anchor="middle">Prompt 池</text>
+      <text x="67" y="114" font-size="10.5" fill="#526365" text-anchor="middle">人工 / 真实提问</text>
+
+      <!-- Step 2: K Rollouts -->
+      <rect x="150" y="28" width="136" height="36" rx="5" fill="#eaf2ee" stroke="#c5dbd1"/>
+      <text x="218" y="50" font-size="11" fill="#162425" text-anchor="middle" font-family="ui-monospace, monospace">y₁  (score 0.41)</text>
+      <rect x="150" y="72" width="136" height="36" rx="5" fill="#d8eee5" stroke="#0f6b61" stroke-width="2"/>
+      <text x="218" y="94" font-size="11" font-weight="700" fill="#0a4f47" text-anchor="middle" font-family="ui-monospace, monospace">y₂ ★ (score 0.93)</text>
+      <rect x="150" y="116" width="136" height="36" rx="5" fill="#f8ede6" stroke="#e1b8a6"/>
+      <text x="218" y="138" font-size="11" fill="#a64624" text-anchor="middle" font-family="ui-monospace, monospace">y_K (score 0.12)</text>
+      <text x="218" y="170" font-size="10.5" fill="#526365" text-anchor="middle">当前策略采样 K 次</text>
+      <text x="218" y="185" font-size="10" fill="#526365" text-anchor="middle">(Llama 3: K = 10–30)</text>
+
+      <!-- Arrows Prompt -> K Rollouts -->
+      <path d="M116,92 L147,48" stroke="#526365" stroke-width="1.3" fill="none" marker-end="url(#c27-arr)"/>
+      <path d="M116,102 L147,90" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c27-arr-a)"/>
+      <path d="M116,112 L147,132" stroke="#526365" stroke-width="1.3" fill="none" marker-end="url(#c27-arr)"/>
+
+      <!-- Step 3: Reward / Verifier -->
+      <rect x="326" y="64" width="128" height="76" rx="7" fill="#fbf4e4" stroke="#8a6116" stroke-width="1.5"/>
+      <text x="390" y="92" font-size="12" font-weight="700" fill="#162425" text-anchor="middle">打分与过滤</text>
+      <text x="390" y="110" font-size="10.5" fill="#526365" text-anchor="middle">Reward Model /</text>
+      <text x="390" y="125" font-size="10.5" fill="#526365" text-anchor="middle">代码·数学 Verifier</text>
+
+      <!-- Arrows K -> Verifier -->
+      <path d="M286,46 L323,82" stroke="#8a9a98" stroke-width="1.2" stroke-dasharray="3,2" fill="none"/>
+      <path d="M286,90 L323,100" stroke="#0f6b61" stroke-width="1.8" fill="none" marker-end="url(#c27-arr-a)"/>
+      <path d="M286,134 L323,120" stroke="#8a9a98" stroke-width="1.2" stroke-dasharray="3,2" fill="none"/>
+
+      <!-- Step 4: Top-1 -->
+      <rect x="492" y="68" width="104" height="68" rx="7" fill="#d8eee5" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="544" y="95" font-size="12.5" font-weight="700" fill="#0a4f47" text-anchor="middle">保留 Top-1</text>
+      <text x="544" y="113" font-size="10.5" fill="#526365" text-anchor="middle">其余全部拒绝</text>
+      <text x="544" y="127" font-size="9.5" fill="#0a4f47" text-anchor="middle">(混入 SFT 语料)</text>
+      <path d="M454,102 L489,102" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c27-arr-a)"/>
+
+      <!-- Step 5: SFT -->
+      <rect x="632" y="68" width="110" height="68" rx="7" fill="#0f6b61" stroke="#0a4f47" stroke-width="1.5"/>
+      <text x="687" y="95" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">新一轮 SFT</text>
+      <text x="687" y="113" font-size="10" fill="#eaf2ee" text-anchor="middle">从 Base Checkpoint</text>
+      <text x="687" y="127" font-size="10" fill="#eaf2ee" text-anchor="middle">重新微调 (+DPO)</text>
+      <path d="M596,102 L629,102" stroke="#0f6b61" stroke-width="1.6" fill="none" marker-end="url(#c27-arr-a)"/>
+
+      <!-- Feedback loop back to Rollout -->
+      <path d="M687,68 L687,14 L218,14 L218,25" stroke="#a64624" stroke-width="1.5" stroke-dasharray="5,3" fill="none" marker-end="url(#c27-arr-w)"/>
+      <text x="454" y="11" font-size="10" font-weight="700" fill="#a64624" text-anchor="middle">迭代升级（Llama 2: 5 个版本 · Llama 3: 6 轮循环）</text>
+    </svg>
+    <figcaption><strong>图 27-3　Rejection Sampling 迭代微调循环。</strong>因为只把高分样本留下做标准 SFT，RS 兼具“偏好优化的收益”与“监督学习的稳定性”。在 Llama 3 中，每一轮都会重新从预训练 Base Checkpoint 出发，在累积的 RS 数据与合成数据上做 SFT（随后接 DPO），防止多轮连续微调导致能力退化。<a class="fig-src" href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/source/assets/posttraining_overview.pdf" target="_blank" rel="noopener">查看 Llama 3 论文原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>Llama 2 与 Llama 3 分别如何在迭代训练中使用拒绝采样？</p>
+  <ul>
+    <li><strong>Llama 2（2023）</strong>的五轮后训练（RLHF-V1 至 RLHF-V5）结合了拒绝采样与 PPO。团队在 70B 模型上生成并筛选候选，再用选出的回答微调 7B 和 13B 等较小模型。这样可以复用大模型的采样结果，同时实现知识蒸馏。</li>
+    <li><strong>Llama 3 / 3.1（2024）</strong>：延续这一范式，共执行了 <strong>6 轮</strong> Post-Training 循环。每轮对人工标注提示词用最新最优策略采样 <strong><var>K</var> = 10 到 30</strong> 条 Rollout，由 Reward Model 选出最佳回复；在后期轮次还引入 System Prompt 来定向引导回复的语气与格式。随后把 RS 数据与其他合成数据混合，<strong>重新从预训练 Checkpoint</strong> 出发做 SFT（405B 模型学习率 10<sup>−5</sup>，训练 8.5K–9K 步），再接 Direct Preference Optimization (DPO)。</li>
+  </ul>
+
+  <div class="callout intuition">
+    <div class="callout-title">拒绝采样与 PPO、DPO 如何互补？</div>
+    <p>拒绝采样先生成并筛选数据，再复用已有的 SFT 流程。只学习选出的回答时，其余候选之间的偏好和错误信息没有直接进入目标函数。Llama 3 报告还指出，405B 模型直接学习自身生成的代码时，收益有限，需要引入执行反馈或其他外部信号。第 29–30 章和第 32 章将分别讨论 RLHF、DPO 和 RLVR 如何利用这些反馈。</p>
+  </div>
+
+  <p>即使示范数量有限，全量微调仍需保存权重、梯度和优化器状态。按每个参数 16 字节估算，7B 模型的静态状态超过 100 GiB，70B 则超过 1 TB。下一章讨论 LoRA 和 QLoRA 如何减少这些开销。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>SFT</strong>使用结构化指令和示范回答，在自回归交叉熵目标下训练模型遵循指令。</li>
+      <li><strong>Chat Template</strong>用角色标记和结束符区分不同消息。训练与推理的模板应保持一致。</li>
+      <li><strong>Response-Only Loss Mask 是核心实现细节</strong>：仅对 <code>assistant</code> 的回答正文<strong>及其结尾的 <code>&lt;|eot_id|&gt;</code></strong> 计算梯度，其余位置设为 <code>ignore_index = -100</code>（但仍保留 Attention 可见性）。</li>
+      <li><strong>数据选择</strong>要同时考虑质量、数量和覆盖范围。FLAN、InstructGPT、LIMA 和 Llama 2 的实验对应不同的任务与基础模型。复杂任务还需补充相应的长文或工具调用样本。</li>
+      <li><strong>Rejection Sampling 放大了探索与筛选</strong>：对同一 Prompt 采样 <var>K</var> 次、用 RM 或 Verifier 筛出 Top-1 再回灌 SFT（Llama 2 的 5 个版本、Llama 3 的 6 轮循环），是连接 SFT 与偏好对齐的关键桥梁。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 Response-Only Loss Mask 中，如果把 <code>user</code> 提示词的 <code>labels</code> 设成了 <code>-100</code>，模型在生成回答时还能“看见”用户的提问吗？为什么？</summary>
+      <div class="q-ans"><strong>能看见。</strong><code>labels = -100</code> 只作用于反向传播阶段的 <code>CrossEntropyLoss</code>，意思是“不计算这些位置上的预测误差与梯度”；而在前向传播中，<code>user</code> 提示词的 Token 依然正常进入 Embedding 与 Transformer 层，并被右侧的 <code>assistant</code> 位置通过 Causal Self-Attention 完整 attend 到（同时梯度也会经由 <code>assistant</code> 位置的注意力权重反传回 <code>user</code> 位置的 K/V 投影计算图里）。真正决定“能不能看见”的是 <code>attention_mask</code>，而不是 <code>labels</code>。</div>
+    </details>
+    <details>
+      <summary>2. SFT 后的模型能正确回答问题，但回答结束后仍重复输出，或继续生成下一轮 <code>user</code> 的提问，直到达到 <code>max_new_tokens</code> 上限。训练时最可能遗漏了哪一步？</summary>
+      <div class="q-ans">先确认 assistant 的 <code>&lt;|eot_id|&gt;</code> 或 <code>&lt;|im_end|&gt;</code> 参与了损失计算。再检查 EOS 和 PAD 是否共用编号。如果共用，按 <code>labels[labels == tokenizer.pad_token_id] = -100</code> 过滤会同时屏蔽真正的结束符，应根据填充位置和角色区间构造掩码。</div>
+    </details>
+    <details>
+      <summary>3. Llama 3 在 6 轮 Rejection Sampling + SFT 循环中，为什么每一轮都是“从最初的预训练 Base Checkpoint 重新微调”，而不是在上一轮 SFT 好的模型上继续累加训练？</summary>
+      <div class="q-ans">如果在上一轮 SFT 权重上继续微调，重复样本和较早轮次的低质量样本可能被反复学习，通用知识或代码能力也可能受影响。从同一个预训练 Checkpoint 开始，可以按本轮筛选后的数据和配比重新训练，减小旧数据分布的影响，也便于比较不同轮次。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2022-03-04.%20InstructGPT/README.md" target="_blank" rel="noopener">InstructGPT (2022)</a>
+      <a href="../LLM/Llama/2023-07-18.%20Llama%202/README.md" target="_blank" rel="noopener">Llama 2 (2023)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 &amp; 3.1 (2024)</a>
+      <a href="../LLM/gpt-oss/2025-08-08.%20gpt-oss-120b%20and%20gpt-oss-20b/README.md" target="_blank" rel="noopener">gpt-oss (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2109.01652" target="_blank" rel="noopener">FLAN: Finetuned Language Models Are Zero-Shot Learners (2021)</a>
+      <a href="https://arxiv.org/abs/2305.11206" target="_blank" rel="noopener">LIMA: Less Is More for Alignment (2023)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { esc } = window.BookUI;
+
+  // kind: bos | sys_hdr | sys_body | sys_eot | usr_hdr | usr_body | usr_eot | asst_hdr | asst_body | asst_eot
+  const TOKENS = [
+    { text: '<|begin_of_text|>', id: 128000, kind: 'bos', special: true, role: '序列起点', br: true },
+
+    { text: '<|start_header_id|>', id: 128006, kind: 'sys_hdr', special: true, role: 'System Header' },
+    { text: 'system', id: 9125, kind: 'sys_hdr', special: false, role: 'System Header' },
+    { text: '<|end_header_id|>', id: 128007, kind: 'sys_hdr', special: true, role: 'System Header' },
+    { text: '请', id: 15225, kind: 'sys_body', special: false, role: 'System 正文' },
+    { text: '简洁', id: 109412, kind: 'sys_body', special: false, role: 'System 正文' },
+    { text: '回答', id: 102918, kind: 'sys_body', special: false, role: 'System 正文' },
+    { text: '。', id: 1811, kind: 'sys_body', special: false, role: 'System 正文' },
+    { text: '<|eot_id|>', id: 128009, kind: 'sys_eot', special: true, role: 'System 结束符', br: true },
+
+    { text: '<|start_header_id|>', id: 128006, kind: 'usr_hdr', special: true, role: 'User Header (第1轮)' },
+    { text: 'user', id: 882, kind: 'usr_hdr', special: false, role: 'User Header (第1轮)' },
+    { text: '<|end_header_id|>', id: 128007, kind: 'usr_hdr', special: true, role: 'User Header (第1轮)' },
+    { text: '法国', id: 108510, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '的', id: 9554, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '首都', id: 114021, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '是', id: 21043, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '哪里', id: 105490, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '？', id: 11571, kind: 'usr_body', special: false, role: 'User 提问 (第1轮)' },
+    { text: '<|eot_id|>', id: 128009, kind: 'usr_eot', special: true, role: 'User 结束符 (第1轮)', br: true },
+
+    { text: '<|start_header_id|>', id: 128006, kind: 'asst_hdr', special: true, role: 'Assistant Header (第1轮)' },
+    { text: 'assistant', id: 78191, kind: 'asst_hdr', special: false, role: 'Assistant Header (第1轮)' },
+    { text: '<|end_header_id|>', id: 128007, kind: 'asst_hdr', special: true, role: 'Assistant Header (第1轮)' },
+    { text: '巴黎', id: 117328, kind: 'asst_body', special: false, role: 'Assistant 回答 (第1轮)' },
+    { text: '。', id: 1811, kind: 'asst_body', special: false, role: 'Assistant 回答 (第1轮)' },
+    { text: '<|eot_id|>', id: 128009, kind: 'asst_eot', special: true, role: 'Assistant 结束符 (第1轮)', br: true },
+
+    { text: '<|start_header_id|>', id: 128006, kind: 'usr_hdr', special: true, role: 'User Header (第2轮)' },
+    { text: 'user', id: 882, kind: 'usr_hdr', special: false, role: 'User Header (第2轮)' },
+    { text: '<|end_header_id|>', id: 128007, kind: 'usr_hdr', special: true, role: 'User Header (第2轮)' },
+    { text: '它', id: 76039, kind: 'usr_body', special: false, role: 'User 提问 (第2轮)' },
+    { text: '有', id: 19361, kind: 'usr_body', special: false, role: 'User 提问 (第2轮)' },
+    { text: '哪些', id: 108914, kind: 'usr_body', special: false, role: 'User 提问 (第2轮)' },
+    { text: '地标', id: 121403, kind: 'usr_body', special: false, role: 'User 提问 (第2轮)' },
+    { text: '？', id: 11571, kind: 'usr_body', special: false, role: 'User 提问 (第2轮)' },
+    { text: '<|eot_id|>', id: 128009, kind: 'usr_eot', special: true, role: 'User 结束符 (第2轮)', br: true },
+
+    { text: '<|start_header_id|>', id: 128006, kind: 'asst_hdr', special: true, role: 'Assistant Header (第2轮)' },
+    { text: 'assistant', id: 78191, kind: 'asst_hdr', special: false, role: 'Assistant Header (第2轮)' },
+    { text: '<|end_header_id|>', id: 128007, kind: 'asst_hdr', special: true, role: 'Assistant Header (第2轮)' },
+    { text: '埃菲尔', id: 124118, kind: 'asst_body', special: false, role: 'Assistant 回答 (第2轮)' },
+    { text: '铁塔', id: 123502, kind: 'asst_body', special: false, role: 'Assistant 回答 (第2轮)' },
+    { text: '和', id: 34208, kind: 'asst_body', special: false, role: 'Assistant 回答 (第2轮)' },
+    { text: '卢浮宫', id: 125884, kind: 'asst_body', special: false, role: 'Assistant 回答 (第2轮)' },
+    { text: '。', id: 1811, kind: 'asst_body', special: false, role: 'Assistant 回答 (第2轮)' },
+    { text: '<|eot_id|>', id: 128009, kind: 'asst_eot', special: true, role: 'Assistant 结束符 (第2轮)' },
+  ];
+
+  const CODE_SNIPPETS = {
+    standard:
+`# 标准 Response-Only Mask：仅保留 assistant 正文与结尾 <|eot_id|>
+labels = input_ids.clone()
+labels[mask == 0] = -100   # PyTorch CrossEntropyLoss 默认 ignore_index=-100
+loss = F.cross_entropy(logits[:, :-1].reshape(-1, V), labels[:, 1:].reshape(-1))`,
+    full:
+`# 常见错误 1：整条序列都算 Loss（连 system/user 提问和 Header 一起优化）
+labels = input_ids.clone()  # 未屏蔽任何非助手 Token
+loss = F.cross_entropy(logits[:, :-1].reshape(-1, V), labels[:, 1:].reshape(-1))`,
+    no_eot:
+`# 常见错误 2：漏算 assistant 结尾的 <|eot_id|>（或 pad_id == eos_id 时误过滤）
+labels = input_ids.clone()
+labels[mask == 0] = -100
+labels[labels == tokenizer.eos_token_id] = -100  # 此处同时屏蔽了结束符`
+  };
+
+  let mode = 'standard';
+  // Default select first assistant <|eot_id|> (index 24)
+  let selected = TOKENS.findIndex(t => t.kind === 'asst_eot');
+
+  const elTokens = document.getElementById('c27-tokens');
+  const elCode = document.getElementById('c27-code');
+  const elPos = document.getElementById('c27-v-pos');
+  const elTok = document.getElementById('c27-v-tok');
+  const elRole = document.getElementById('c27-v-role');
+  const elIn = document.getElementById('c27-v-in');
+  const elLbl = document.getElementById('c27-v-lbl');
+  const elMask = document.getElementById('c27-v-mask');
+  const elWhy = document.getElementById('c27-v-why');
+  const elTotal = document.getElementById('c27-st-total');
+  const elActive = document.getElementById('c27-st-active');
+  const elPct = document.getElementById('c27-st-pct');
+  const elRisk = document.getElementById('c27-st-risk');
+  const elRiskCard = document.getElementById('c27-st-risk-card');
+  const modeBtns = [
+    document.getElementById('c27-btn-std'),
+    document.getElementById('c27-btn-full'),
+    document.getElementById('c27-btn-noeot'),
+  ];
+
+  function evalToken(tok, idx, curMode) {
+    if (idx === 0) return { mask: 0, cls: 'st-mask' };
+    const isAsstBody = tok.kind === 'asst_body';
+    const isAsstEot = tok.kind === 'asst_eot';
+    if (curMode === 'standard') {
+      return (isAsstBody || isAsstEot)
+        ? { mask: 1, cls: 'st-loss' }
+        : { mask: 0, cls: 'st-mask' };
+    }
+    if (curMode === 'full') {
+      return (isAsstBody || isAsstEot)
+        ? { mask: 1, cls: 'st-loss' }
+        : { mask: 1, cls: 'st-warn' };
+    }
+    // no_eot
+    if (isAsstBody) return { mask: 1, cls: 'st-loss' };
+    if (isAsstEot) return { mask: 0, cls: 'st-miss' };
+    return { mask: 0, cls: 'st-mask' };
+  }
+
+  function explain(tok, idx, curMode, m) {
+    if (idx === 0) {
+      return '这是序列起始符（t = 0），前面没有任何上下文，因此在 Shift-by-1（logits[t−1] → labels[t]）时永远不会作为预测目标，自然被忽略。';
+    }
+    const k = tok.kind;
+    if (k === 'asst_eot') {
+      if (m === 1) {
+        return '这是 assistant 回答的结束符。将它计入损失，可以让模型根据上一位置的输出学习在“巴黎。”之后生成 <|eot_id|>。';
+      }
+      return '这里把 assistant 的 <|eot_id|> 设为 -100，模型缺少对结束符的直接监督，可能在回答后继续重复内容或生成下一轮提问。';
+    }
+    if (k === 'asst_body') {
+      return '属于 Assistant 的理想回答正文（m_t = 1）。它由前文所有 Token（包括 System 与 User 提示词）共同预测，并直接反向传播梯度更新模型参数。';
+    }
+    if (k === 'asst_hdr') {
+      if (m === 0) {
+        return '推理引擎通常会在输入末尾加入 <|start_header_id|>assistant<|end_header_id|>，标记回答开始。该 Header 由模板提供，本例中的标签设为 -100。';
+      }
+      return 'Full Sequence 模式也会计算 assistant Header 的损失。因此，回答正文在所有计分位置中的占比降低。';
+    }
+    if (k === 'usr_eot' || k === 'sys_eot') {
+      if (m === 0) {
+        return '同样的 <|eot_id|>（ID 128009）在这里表示 system 或 user 发言结束，由程序添加。本例根据角色区间将它标记为 -100。';
+      }
+      return '这是 system 或 user 段落的结束符。计算它的损失会让模型同时学习输入消息的结束位置。';
+    }
+    if (k === 'usr_hdr' || k === 'sys_hdr') {
+      if (m === 0) {
+        return 'Header 标明接下来的角色。即使不计算这个位置的损失，后续回答仍可通过因果注意力访问它。';
+      }
+      return '让模型在上一轮结束后预测 <|start_header_id|>user，会使它同时学习生成用户提问。';
+    }
+    // sys_body or usr_body
+    if (m === 0) {
+      return '这是提示词正文（m_t = 0）。该位置不直接计入损失，但预测“巴黎。”或“埃菲尔铁塔”时仍可通过注意力使用这里的信息。';
+    }
+    return '当前把用户提问也作为预测目标。若输入有 3,000 个 Token、回答有 50 个，按全序列平均时，回答只占计分位置的约 1.6%。';
+  }
+
+  function renderInspector() {
+    const tok = TOKENS[selected];
+    const { mask } = evalToken(tok, selected, mode);
+    elPos.textContent = `t = ${selected}`;
+    elTok.textContent = tok.text;
+    elRole.textContent = tok.role;
+    elIn.textContent = String(tok.id);
+    elLbl.textContent = selected === 0 ? '— (不参与)' : (mask === 1 ? String(tok.id) : '-100');
+    elMask.textContent = String(mask);
+    elMask.style.color = mask === 1
+      ? (tok.kind === 'asst_body' || tok.kind === 'asst_eot' ? 'var(--accent-dark)' : 'var(--warm)')
+      : (tok.kind === 'asst_eot' && mode === 'no_eot' ? 'var(--warm)' : 'var(--muted)');
+    elWhy.textContent = explain(tok, selected, mode, mask);
+  }
+
+  function render() {
+    let active = 0;
+    const html = [];
+    TOKENS.forEach((tok, idx) => {
+      const { mask, cls } = evalToken(tok, idx, mode);
+      if (mask === 1) active++;
+      const sel = idx === selected ? ' is-selected' : '';
+      const sp = tok.special ? ' is-special' : '';
+      html.push(
+        `<button type="button" class="c27-pill ${cls}${sp}${sel}" data-idx="${idx}" title="点击查看 t=${idx}">` +
+        `<span class="c27-idx">${idx}</span>${esc(tok.text)}</button>`
+      );
+      if (tok.br) html.push('<span class="c27-break" aria-hidden="true"></span>');
+    });
+    elTokens.innerHTML = html.join('');
+
+    const denom = TOKENS.length - 1;
+    elTotal.textContent = String(TOKENS.length);
+    elActive.textContent = `${active} / ${denom}`;
+    elPct.textContent = `${(active / denom * 100).toFixed(1)}%`;
+    elCode.textContent = CODE_SNIPPETS[mode];
+
+    elRiskCard.classList.remove('warn');
+    if (mode === 'standard') {
+      elRisk.textContent = '✓ 仅优化回答+EOT';
+    } else if (mode === 'full') {
+      elRisk.textContent = '⚠ 梯度被提问稀释';
+      elRiskCard.classList.add('warn');
+    } else {
+      elRisk.textContent = '未监督回答结束符';
+      elRiskCard.classList.add('warn');
+    }
+
+    modeBtns.forEach(b => {
+      const on = b.dataset.mode === mode;
+      b.classList.toggle('is-active', on && mode === 'standard');
+      b.classList.toggle('is-warm', on && mode !== 'standard');
+    });
+
+    renderInspector();
+  }
+
+  elTokens.addEventListener('click', e => {
+    const btn = e.target.closest('.c27-pill');
+    if (!btn) return;
+    selected = Number(btn.dataset.idx);
+    render();
+  });
+
+  modeBtns.forEach(b => b.addEventListener('click', () => {
+    mode = b.dataset.mode;
+    if (mode === 'no_eot') selected = TOKENS.findIndex(t => t.kind === 'asst_eot');
+    render();
+  }));
+
+  render();
+})();
+</script>
+</body>
+</html>

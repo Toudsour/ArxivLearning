@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 13 章　预训练数据的筛选、去重与配比 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c13-split-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin: 0.2rem 0 0.55rem; padding-bottom: 0.3rem; border-bottom: 1px solid #d1e2da; }
+  .c13-split-head b { font-size: 0.9rem; color: var(--ink); }
+  .c13-split-head span { font-size: 0.74rem; color: var(--muted); }
+  .c13-funnel-wrap { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 0.95rem; align-items: start; }
+  .c13-stage-btn { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.5rem; width: 100%; border: 1px solid var(--line); background: var(--surface-soft); border-radius: 6px; padding: 0.4rem 0.65rem; margin-bottom: 0.36rem; text-align: left; font-size: 0.8rem; position: relative; overflow: hidden; transition: border-color 0.15s; }
+  .c13-stage-btn:hover { border-color: var(--accent); }
+  .c13-stage-btn.is-active { border-color: var(--warm); background: var(--warm-bg); font-weight: 700; }
+  .c13-stage-fill { position: absolute; left: 0; top: 0; bottom: 0; background: #0f6b61; opacity: 0.13; pointer-events: none; transition: width 0.25s; }
+  .c13-stage-btn.is-active .c13-stage-fill { background: #a64624; opacity: 0.18; }
+  .c13-stage-btn > span { position: relative; z-index: 1; }
+  .c13-stage-pct { font: 700 0.8rem/1 var(--mono); color: var(--accent-dark); }
+  .c13-stage-btn.is-active .c13-stage-pct { color: var(--warm); }
+  .c13-detail { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 7px; padding: 0.7rem 0.85rem; font-size: 0.82rem; }
+  .c13-detail h4 { margin: 0 0 0.3rem; font-size: 0.9rem; color: var(--ink); }
+  .c13-detail-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; font: 600 0.75rem/1.4 var(--mono); color: var(--muted); margin-bottom: 0.45rem; }
+  .c13-sample { border-radius: 5px; padding: 0.42rem 0.58rem; margin-top: 0.4rem; font-size: 0.77rem; line-height: 1.5; border: 1px solid var(--line); background: var(--surface); }
+  .c13-sample.keep { border-left: 3px solid var(--accent); }
+  .c13-sample.drop { border-left: 3px solid var(--warm); background: #fcf7f4; }
+  .c13-sample small { display: block; font-weight: 700; font-size: 0.7rem; margin-bottom: 0.14rem; }
+  .c13-sample.keep small { color: var(--accent-dark); }
+  .c13-sample.drop small { color: var(--warm); }
+  .c13-bpb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.7rem; margin: 0.55rem 0 0.7rem; }
+  .c13-mcard { background: var(--surface-soft); border: 1.5px solid var(--line); border-radius: 7px; padding: 0.6rem 0.78rem; }
+  .c13-mcard.win { border-color: var(--accent); background: var(--tint); }
+  .c13-mcard-title { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 0.83rem; margin-bottom: 0.42rem; color: var(--ink); }
+  .c13-mcard-title em { font-style: normal; font-size: 0.7rem; padding: 0.06rem 0.38rem; border-radius: 4px; background: var(--accent); color: #fff; }
+  .c13-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; }
+  .c13-inputs label { display: grid; gap: 0.15rem; font-size: 0.73rem; color: var(--muted); }
+  .c13-inputs input { width: 100%; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0.22rem 0.42rem; font: 600 0.82rem/1.3 var(--mono); }
+  .c13-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.35rem; margin-top: 0.5rem; font-size: 0.72rem; text-align: center; }
+  .c13-metrics div { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0.24rem 0.2rem; }
+  .c13-metrics b { display: block; font: 700 0.84rem/1.3 var(--mono); color: var(--ink); }
+  .c13-verdict { margin-top: 0.55rem; padding: 0.55rem 0.78rem; border-radius: 6px; font-size: 0.81rem; border: 1px solid var(--tint-border); background: var(--tint); color: var(--accent-dark); }
+  .c13-verdict.flip { background: var(--warm-bg); border-color: var(--warm-border); color: #7e3015; }
+  .c13-preview { font-size: 0.76rem; color: var(--muted); background: var(--surface-soft); border: 1px dashed var(--line-strong); border-radius: 5px; padding: 0.38rem 0.6rem; margin-bottom: 0.55rem; font-family: var(--mono); }
+  @media (max-width: 720px) { .c13-funnel-wrap { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body data-chapter="13">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 03 篇 · 第 13 章</div>
+    <h1>预训练数据的筛选、去重与配比</h1>
+    <p class="lead-q"><strong>核心问题：</strong>同样使用 10 万亿 Token 预训练，语料质量和配比会怎样影响模型表现？</p>
+    <p class="ch-intro">上一章讨论了训练需要多少 Token。本章考察这些 Token 来自哪里。以公开网页为例，我们依次分析正文提取、质量过滤、去重和领域配比，再用 Bits-Per-Byte 比较采用不同词表的模型。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 2 章 · 第 12 章</b></span>
+      <span>代表模型：<b>FineWeb · DCLM · GPT-3 · Llama 3 · Qwen2</b></span>
+      <span><a href="#c13-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">13.1</span>网页抓取、提取与过滤（FineWeb / DCLM）</h2>
+  <p><strong>Common Crawl</strong>是常用的公开网页快照来源。网页中除了正文，还可能包含导航栏、广告、弹窗、乱码和重复模板。GPT-3 团队从 2016–2019 年的 41 份月度快照中取得约 45 TB 压缩文本，经过过滤与去重，最终保留约<strong>570 GB</strong>（约 410B Token）。</p>
+  <p>以 2024 年的 FineWeb（Hugging Face）与 DataComp-LM（DCLM）为例，可以将网页处理分为以下几个环节。</p>
+  <ol>
+    <li><strong>URL 过滤与正文提取。</strong>先排除低质量或不合规的域名，再从包含完整 HTML 的 <code>WARC</code> 文件提取正文。与直接使用预提取文本 <code>WET</code> 相比，使用 <code>trafilatura</code> 或 <code>Resiliparse</code> 等解析器可以更灵活地去除页脚和侧栏，并保留代码缩进与公式结构。GLM-4.5 还对代码相关网页单独解析。</li>
+    <li><strong>语言识别（Language Identification, LID）</strong>：用极轻量的 <code>fastText</code> 语言分类器按置信度阈值分流语种。这样既能剔除混合乱码，也能在后续 Domain Mixing 阶段精确控制多语比例。</li>
+    <li><strong>启发式规则过滤（Heuristic Filtering）</strong>：借鉴 Gopher、C4 与 MassiveWeb 总结的经验规则，快速扫除明显低质文本——例如文档过短或过长、平均词长异常、标点/符号/数字占比过高、省略号或全大写泛滥、以及由爬虫重复抓取导致的“同一句话连刷十行”。</li>
+    <li><strong>模型打分过滤（Model-Based Quality Filtering）</strong>。规则能识别重复和格式异常，但很难仅凭格式判断教学价值。以下项目使用了不同的质量分类器。
+      <ul>
+        <li><strong>GPT-3 路线</strong>：以高质量语料（WebText）为正样本、Common Crawl 为负样本训练逻辑回归分类器，并按 Pareto 分布随机采样以保留部分多样性。</li>
+        <li><strong>FineWeb-Edu 路线</strong>：先用强 LLM 对几十万篇样本按“教育价值 0–5 分”打标，再把标注蒸馏进一个轻量级编码器分类器，扫遍 15T 级网页，筛出高教育密度子集，在 MMLU、ARC 等知识类 Benchmark 上带来大幅跃升。</li>
+        <li><strong>DCLM</strong>用高质量指令和问答数据（如 OpenHermes 2.5 与高赞 ELI5 回答）作为正样本，训练 <code>fastText</code> 二分类器。与逐页调用大模型评分相比，这种方法降低了过滤成本。</li>
+      </ul>
+    </li>
+    <li><strong>隐私与毒性治理（PII &amp; Safety）</strong>：通过正则替换邮箱、电话、IP 地址等敏感信息，并辅以分类器过滤极端有害内容。</li>
+  </ol>
+
+  <div class="callout warn">
+    <div class="callout-title">提高过滤阈值会带来哪些影响？</div>
+    <p>如果只保留接近教材风格的文本，可能损失口语表达和低频领域的知识。另一种做法是<strong>按质量分桶（Quality Bucketing）</strong>。例如，GLM-4.5（2025）借鉴 Nemotron-CC，丢弃最低分桶，保留中间桶以维持覆盖面，再对最高分桶上采样到超过 3.2 个 Epoch。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">13.2</span>多层级去重与数据重复的代价</h2>
+  <p>同一篇新闻可能被多家网站转载，开源协议会出现在不同仓库，同一网站的页面也可能只在商品名称上有差异。重复数据主要从三个方面影响训练和评估。</p>
+  <ul>
+    <li><strong>边际收益递减与过拟合。</strong>假设每篇文档等长，同样的 Token 预算可以读取 1 万篇文档各一次，也可以读取 100 篇文档各 100 次。后者在多次重复后能提供的新信息较少，部分实验在约 4 个 Epoch 后就观察到收益下降。训练集和验证集重叠还可能掩盖过拟合。</li>
+    <li><strong>逐字记忆（Memorization）。</strong>文本的重复频率越高，模型在生成时逐字复现这段内容的风险通常也越高。涉及个人信息或受版权保护的内容时，尤其需要注意。</li>
+    <li><strong>评测污染（Benchmark Contamination）。</strong>如果预训练数据包含测试题或参考答案，分数就可能高估模型在未见样本上的泛化能力。</li>
+  </ul>
+
+  <figure class="paper-fig">
+    <img src="../LLM/GPT/2020-05-28.%20GPT-3/source/figures/contamination_graph.png" alt="GPT-3 基准测试数据污染分析图" loading="lazy">
+    <figcaption><strong>图 13.1　数据污染如何扭曲评测结果。</strong>引自 GPT-3 (2020) 原论文污染分析。横轴为各 Benchmark 确认干净样本的保守下界占比，纵轴为“仅在干净子集评测”相对“全量评测”的性能变化。大多数任务变化接近 0%，但个别任务（如 Reversed Words、DROP 等）出现超过 20% 的显著波动，说明去污（Decontamination）与跨数据集去重是科学评测的前提。</figcaption>
+  </figure>
+
+  <p>对 N 篇文档逐对比较需要 O(N²) 次操作。处理数十亿篇文档时，可以根据重复程度分层筛选。</p>
+  <p><strong>第一层为精确去重（Exact Dedup）。</strong>规范化 URL 后，可以在文档、段落或行级别计算哈希值，用哈希表或布隆过滤器识别重复内容，例如每一页都出现的版权说明。在固定文档长度下，处理开销近似随文档数线性增长。</p>
+  <p><strong>第二层：MinHash + Locality-Sensitive Hashing (LSH) 模糊去重</strong>。当两篇文章只差一个标题日期或几行广告时，Exact Dedup 可能无法识别重复。我们需要用 <strong>Jaccard 相似度</strong>衡量两篇文档 <var>k</var>-shingle（例如连续 5 个词的滑动窗口）集合的重叠度：<code>J(A, B) = |A ∩ B| / |A ∪ B|</code>。</p>
+  <p>MinHash 利用以下性质。对集合元素做一次随机哈希排列并取最小值 <code>h<sub>min</sub>(A)</code>，两篇文档取到相同最小值的概率<strong>严格等于</strong>它们的 Jaccard 相似度 <code>Pr[h<sub>min</sub>(A) = h<sub>min</sub>(B)] = J(A, B)</code>。重复 <var>m</var> 次（如 <code>m = 100</code>）就得到长度为 <var>m</var> 的紧凑“指纹向量”。接着 LSH 把指纹切成 <var>b</var> 个条带（Band），每带包含 <var>r</var> 行（<code>m = b × r</code>）。只要两篇文档在<strong>任意一个条带</strong>的 <var>r</var> 个数字完全一致，它们就会落入同一个哈希桶，成为候选重复对。下式给出碰撞概率随相似度变化的 S 形曲线。</p>
+
+  <div class="eq">
+    <var>P</var>(<var>s</var>) = 1 − (1 − <var>s</var><sup><var>r</var></sup>)<sup><var>b</var></sup>, &nbsp;&nbsp;&nbsp; 拐点阈值 &nbsp; <var>t</var> ≈ <span class="frac"><span>1</span><span><var>b</var></span></span><sup>1/<var>r</var></sup>
+    <span class="eq-note">其中 <var>s</var> = <var>J</var>(<var>A</var>, <var>B</var>) 为真实 Jaccard 相似度。实际应用中往往用 <code>(1/b)<sup>1/r</sup></code> 快速选定 <var>b</var> 与 <var>r</var> 的组合。</span>
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">MinHash LSH 对文档相似度有多敏感？</div>
+    <p>取 <var>m</var> = 100 个哈希，拆成 <strong><var>b</var> = 20 个条带、每带 <var>r</var> = 5 行</strong>，拐点阈值 <code>t ≈ (1/20)<sup>1/5</sup> ≈ 0.549</code>。</p>
+    <ul>
+      <li>若两篇文章高度相似（<code>s = 0.80</code>）：单带全中概率 <code>0.80<sup>5</sup> = 0.3277</code>，20 带全不中概率 <code>(1 − 0.3277)<sup>20</sup> ≈ 0.00035</code>，因此被精准捕获的概率高达 <strong>99.97%</strong>。</li>
+      <li>若两篇文章基本无关（<code>s = 0.20</code>）：单带全中概率仅 <code>0.20<sup>5</sup> = 0.00032</code>，至少撞中 1 带的概率只有 <strong>0.64%</strong>——超过 99% 的无关文档对压根不会被拿去比对。</li>
+    </ul>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 720 250" role="img" aria-label="MinHash LSH 分带分桶机制与 S 形碰撞概率曲线">
+      <!-- Left: Banding diagram -->
+      <text x="175" y="20" font-size="12" font-weight="700" text-anchor="middle" fill="#162425">① MinHash 指纹分带 (m = b × r)</text>
+      <!-- Signature columns -->
+      <text x="68" y="42" font-size="10.5" font-weight="700" text-anchor="middle" fill="#0f6b61">Doc A</text>
+      <text x="118" y="42" font-size="10.5" font-weight="700" text-anchor="middle" fill="#0f6b61">Doc B</text>
+      <text x="168" y="42" font-size="10.5" font-weight="700" text-anchor="middle" fill="#526365">Doc C</text>
+
+      <!-- Band 1 (match A&B) -->
+      <rect x="42" y="50" width="152" height="44" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="36" y="76" font-size="9.5" text-anchor="end" fill="#0a4f47" font-weight="700">Band 1</text>
+      <text x="68" y="68" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#0a4f47" font-weight="700">[7,2,9]</text>
+      <text x="68" y="84" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#0a4f47" font-weight="700">[4,1]</text>
+      <text x="118" y="68" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#0a4f47" font-weight="700">[7,2,9]</text>
+      <text x="118" y="84" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#0a4f47" font-weight="700">[4,1]</text>
+      <text x="168" y="68" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[3,8,5]</text>
+      <text x="168" y="84" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[6,0]</text>
+
+      <!-- Band 2 (no match) -->
+      <rect x="42" y="102" width="152" height="44" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="36" y="128" font-size="9.5" text-anchor="end" fill="#526365">Band 2</text>
+      <text x="68" y="120" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[5,1,8]</text>
+      <text x="68" y="136" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[2,6]</text>
+      <text x="118" y="120" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[5,1,3]</text>
+      <text x="118" y="136" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[2,6]</text>
+      <text x="168" y="120" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[9,4,2]</text>
+      <text x="168" y="136" font-size="9.5" text-anchor="middle" font-family="ui-monospace,monospace" fill="#526365">[7,3]</text>
+
+      <!-- Band b -->
+      <text x="118" y="162" font-size="12" text-anchor="middle" fill="#526365">⋮</text>
+      <rect x="42" y="170" width="152" height="36" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="36" y="192" font-size="9.5" text-anchor="end" fill="#526365">Band b</text>
+      <text x="118" y="192" font-size="9.5" text-anchor="middle" fill="#526365">每带 r 行打包做 Hash</text>
+
+      <!-- Hash buckets on right of left panel -->
+      <defs>
+        <marker id="c13-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+      </defs>
+      <line x1="196" y1="72" x2="232" y2="72" stroke="#0f6b61" stroke-width="2" marker-end="url(#c13-arr)"/>
+      <rect x="238" y="50" width="98" height="44" rx="6" fill="#0f6b61"/>
+      <text x="287" y="68" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">落入同一桶</text>
+      <text x="287" y="84" font-size="9.5" text-anchor="middle" fill="#d9efe7">候选对 (A, B)</text>
+
+      <rect x="238" y="106" width="98" height="36" rx="6" fill="#ffffff" stroke="#c2cac4"/>
+      <text x="287" y="128" font-size="9.5" text-anchor="middle" fill="#526365">桶 #k: {C}</text>
+
+      <text x="178" y="230" font-size="9.3" text-anchor="middle" fill="#526365">只需在任意 1 个 Band 全等（OR），Band 内需 r 行全等（AND）</text>
+
+      <!-- Divider -->
+      <line x1="358" y1="18" x2="358" y2="232" stroke="#dde1dc" stroke-dasharray="4,4"/>
+
+      <!-- Right: Exact S-curve plot (x: 410..685 -> s in [0,1], y: 195..45 -> P in [0,1]) -->
+      <text x="548" y="20" font-size="12" font-weight="700" text-anchor="middle" fill="#162425">② 候选碰撞概率 S 曲线 P(s) = 1−(1−sʳ)ᵇ</text>
+      <rect x="410" y="45" width="275" height="150" fill="#fafbf9" stroke="#c2cac4"/>
+      <!-- Grid -->
+      <g stroke="#e3e7e3" stroke-width="1">
+        <line x1="465" y1="45" x2="465" y2="195"/>
+        <line x1="520" y1="45" x2="520" y2="195"/>
+        <line x1="575" y1="45" x2="575" y2="195"/>
+        <line x1="630" y1="45" x2="630" y2="195"/>
+        <line x1="410" y1="120" x2="685" y2="120"/>
+        <line x1="410" y1="82.5" x2="685" y2="82.5"/>
+        <line x1="410" y1="157.5" x2="685" y2="157.5"/>
+      </g>
+      <!-- Threshold dashed lines -->
+      <line x1="561" y1="45" x2="561" y2="195" stroke="#0f6b61" stroke-width="1.2" stroke-dasharray="3,3"/>
+      <text x="561" y="40" font-size="9" text-anchor="middle" fill="#0f6b61" font-family="ui-monospace,monospace">t≈0.55</text>
+      <line x1="628.4" y1="45" x2="628.4" y2="195" stroke="#a64624" stroke-width="1.2" stroke-dasharray="3,3"/>
+      <text x="628.4" y="40" font-size="9" text-anchor="middle" fill="#a64624" font-family="ui-monospace,monospace">t≈0.79</text>
+
+      <!-- Curve 1: b=20, r=5 -->
+      <path d="M 410,195 L 437.5,195 L 465,194.0 L 492.5,187.9 L 520,167.1 L 547.5,124.5 L 561.3,98.7 L 575,75.2 L 602.5,49.4 L 630,45.1 L 685,45" fill="none" stroke="#0f6b61" stroke-width="2.5"/>
+      <!-- Curve 2: b=10, r=10 -->
+      <path d="M 410,195 L 520,194.8 L 547.5,193.5 L 575,186.2 L 602.5,157.6 L 616.3,129.2 L 630,93.3 L 643.8,61.7 L 657.5,47.1 L 685,45" fill="none" stroke="#a64624" stroke-width="2.5"/>
+
+      <!-- Legend inside plot -->
+      <rect x="420" y="54" width="110" height="38" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#dde1dc"/>
+      <line x1="428" y1="67" x2="444" y2="67" stroke="#0f6b61" stroke-width="2.5"/>
+      <text x="450" y="70" font-size="9.5" fill="#162425" font-family="ui-monospace,monospace">b=20, r=5</text>
+      <line x1="428" y1="82" x2="444" y2="82" stroke="#a64624" stroke-width="2.5"/>
+      <text x="450" y="85" font-size="9.5" fill="#162425" font-family="ui-monospace,monospace">b=10, r=10</text>
+
+      <!-- Axis labels -->
+      <g font-size="9.5" fill="#526365" font-family="ui-monospace,monospace" text-anchor="middle">
+        <text x="410" y="210">0.0</text>
+        <text x="465" y="210">0.2</text>
+        <text x="520" y="210">0.4</text>
+        <text x="575" y="210">0.6</text>
+        <text x="630" y="210">0.8</text>
+        <text x="685" y="210">1.0</text>
+      </g>
+      <g font-size="9.5" fill="#526365" font-family="ui-monospace,monospace" text-anchor="end">
+        <text x="404" y="198">0.0</text>
+        <text x="404" y="123">0.5</text>
+        <text x="404" y="48">1.0</text>
+      </g>
+      <text x="548" y="229" font-size="10" font-weight="700" text-anchor="middle" fill="#162425">真实 Jaccard 相似度 s</text>
+      <text x="377" y="120" font-size="10" font-weight="700" text-anchor="middle" fill="#162425" transform="rotate(-90 377 120)">捕获概率 P(s)</text>
+    </svg>
+    <figcaption><strong>图 13.2　MinHash LSH 筛选近重复文档。</strong>签名总长度固定时，增大 r 并减小 b 会使阈值向右移动。这样通常能减少误报，也可能漏掉相似度稍低的文档。</figcaption>
+  </figure>
+
+  <p><strong>第三层：Semantic Dedup（语义去重，如 SemDedup）</strong>。MinHash 依赖表面词汇重叠，遇到“自动模板生成、换了同义词和数字”的网页仍会漏网。<strong>GLM-4.5 (2025)</strong> 便在报告中明确提到：许多机器模板生成的高分网页躲过了 MinHash，团队额外引入 SemDedup，在文档 Embedding 空间聚类并删除余弦相似度过高的语义重复项。</p>
+
+  <h2 id="s3"><span class="sec-tag">13.3</span>Domain Mixing 与领域采样权重</h2>
+  <p>各来源的原始数据量与训练时的采样比例可以不同。网页的体量远大于维基百科，若完全按原始体量采样，规模较小的专业语料在训练中出现的机会就会很少。</p>
+  <p>GPT-3 的 300B 个训练 Token 以自然语言文本为主。维基百科（3B）、WebText2（19B）和 Books1（12B）分别采样了约 3.4、2.9 和 1.9 个 Epoch。体量较大的 Books2（55B）和 Common Crawl（410B）则分别约为 0.43 和 0.44 个 Epoch。Llama 3 约 15T Token 的多语训练数据中，数学与推理占 25%，代码占 17%，合计<strong>42%</strong>。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 720 170" role="img" aria-label="GPT-3 2020 与 Llama 3 2024 预训练领域配比对比">
+      <!-- GPT-3 bar (300B, weights: CC 60%, WebText2 22%, Books 16%, Wiki 3%) -->
+      <text x="16" y="34" font-size="11.5" font-weight="700" fill="#162425">GPT-3 (2020, 300B)</text>
+      <text x="704" y="34" font-size="10" text-anchor="end" fill="#526365">注：原表四舍五入合计 101%</text>
+      <g>
+        <rect x="16" y="42" width="408" height="32" rx="4" fill="#9fb2ac"/>
+        <text x="220" y="62" font-size="10.5" font-weight="700" text-anchor="middle" fill="#162425">Common Crawl 60% (0.44 ep)</text>
+        <rect x="426" y="42" width="149" height="32" fill="#0f6b61"/>
+        <text x="500.5" y="62" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">WebText2 22%</text>
+        <rect x="577" y="42" width="106" height="32" fill="#235789"/>
+        <text x="630" y="62" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">Books 16%</text>
+        <rect x="685" y="42" width="19" height="32" rx="3" fill="#8a6116"/>
+        <text x="690" y="86" font-size="8.8" text-anchor="middle" fill="#8a6116" font-weight="700">Wiki 3%</text>
+      </g>
+
+      <!-- Llama 3 bar (15T: General 50%, Math&Reasoning 25%, Code 17%, Multilingual 8%) -->
+      <text x="16" y="108" font-size="11.5" font-weight="700" fill="#162425">Llama 3 (2024, ~15T)</text>
+      <text x="704" y="108" font-size="10" text-anchor="end" fill="#a64624" font-weight="700">数学推理 + 代码合计 42% ↑</text>
+      <g>
+        <rect x="16" y="116" width="342" height="32" rx="4" fill="#9fb2ac"/>
+        <text x="187" y="136" font-size="10.5" font-weight="700" text-anchor="middle" fill="#162425">通用知识 (General) ~50%</text>
+        <rect x="360" y="116" width="171" height="32" fill="#a64624"/>
+        <text x="445.5" y="136" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">数学与推理 ~25%</text>
+        <rect x="533" y="116" width="116" height="32" fill="#0f6b61"/>
+        <text x="591" y="136" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">代码 ~17%</text>
+        <rect x="651" y="116" width="53" height="32" rx="3" fill="#235789"/>
+        <text x="677.5" y="136" font-size="9.5" font-weight="700" text-anchor="middle" fill="#ffffff">多语 8%</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 13.3　GPT-3 和 Llama 3 的预训练数据配比。</strong>数据来自 GPT-3（2020）表 2.2 和 Llama 3（2024）的预训练数据说明。两份报告对领域的分类有所不同，比较时应注意统计口径。</figcaption>
+  </figure>
+
+  <p>即使目标任务不包含编程，加入高质量代码也可能对通用推理有帮助。代码中的变量定义与引用提供了长距离依赖，分支和循环提供了明确的逻辑结构。注释与文档字符串还把自然语言意图和程序行为联系起来。具体收益需要通过控制数据配比的实验评估。</p>
+  <p>当语料来源达到数十个领域时，可以用小模型估算采样权重。<strong>DoReMi（Xie et al., 2023）</strong>先训练参考模型，再用 Group Distributionally Robust Optimization（Group DRO）训练同规模的代理模型。若某个领域的超额损失 <code>L<sub>proxy</sub>(d) − L<sub>ref</sub>(d)</code> 较高，就增加该领域的权重。这样可以区分仍有学习空间的数据和两个模型都难以预测的随机噪声。最后将学到的配比用于大模型训练。</p>
+
+  <h2 id="s4"><span class="sec-tag">13.4</span>Tokenizer 压缩率与多语公平性</h2>
+  <p>第 02 章介绍了 BPE。GPT-3 的词表约为 50K，LLaMA 1/2 的词表为 32K，早期词表对英文的覆盖更充分。一个汉字有时要拆成 2–3 个 Token。表达相同内容时，Token 数量越多，占用的上下文窗口和训练、推理开销也越大。</p>
+  <p>为提高多语言文本的编码效率，一些模型将词表扩展到 128K–152K。</p>
+  <ul>
+    <li><strong>Qwen (2023) 与 Qwen2 / 2.5 (2024)</strong>：从 <code>tiktoken</code> 的 <code>cl100k_base</code> 出发，补充大量常用汉字与词组及多语子词（并将数字拆为单数字以利算术），最终词表扩展至 <strong>~152K</strong>；Qwen2 沿用该词表，包含 <strong>151,643 个常规 Token + 3 个控制 Token（共 151,646）</strong>，训练语料也从 Qwen 的 3T 扩容至 Qwen2 的 7T（0.5B 为 12T，MoE 为 4.5T），再到 Qwen2.5 的 18T。</li>
+    <li><strong>Llama 3 (2024)</strong>：将词表从 32K 扩展到 <strong>128K</strong>（100K <code>tiktoken</code> + 28K 非英语补充 Token），显著改善了多语压缩效率。</li>
+    <li><strong>Mistral NeMo (2024)</strong>：推出基于 <code>tiktoken</code>、在超过 100 种语言上训练的新一代分词器 <strong>Tekken</strong>，相比早期 SentencePiece 分词器，在中文、源代码及多门欧洲语言上压缩效率提升约 <strong>30%</strong>，韩语提升约 <strong>2×</strong>，阿拉伯语提升约 <strong>3×</strong>，且在约 85% 的语言上压缩率优于 Llama 3 分词器。</li>
+  </ul>
+  <p>当然，词表不是越大越好：假设不做 Weight Tying，Embedding 矩阵与 <code>lm_head</code> 共占 <code>2 V d<sub>model</sub></code> 参数（对小模型而言，152K 词表会吃掉相当大比例的参数与输出层 Softmax 算力；同时过多低频词还会陷入欠训练）。工程上还会把 Embedding 矩阵行数补齐为 64 或 128 的整数倍，以契合张量并行切分与 GPU 内存对齐。</p>
+
+  <h3 id="s4-bpb">跨 Tokenizer 比较时为什么要使用 BPB？</h3>
+  <p>不同的 Tokenizer 可能把同一段文本切成不同数量的 Token。一个 Token 覆盖的字节越多，预测它所需的信息量也可能越大。因此，单个 Token 的平均交叉熵或 Perplexity 较高，并不一定意味着模型给整段文本分配的概率较低。</p>
+  <p>将整段文本的负对数似然从 nats 换算为 bits，再除以原文的 UTF-8 字节数，就得到<strong>Bits-Per-Byte（BPB）</strong>。</p>
+
+  <div class="eq">
+    <span class="hl-a">BPB</span> = <span class="frac"><span><var>T</var> × <var>L</var><sub>nats</sub></span><span><var>B</var><sub>bytes</sub> × ln 2</span></span>
+    <span class="eq-note">其中 <var>T</var> 为该段文本在对应词表下的 Token 数，<var>L</var><sub>nats</sub> 为平均每 Token 的自然对数 Cross-Entropy Loss，<var>B</var><sub>bytes</sub> 为原始文本的 UTF-8 字节长度。在同一测试集上，BPB 越低，平均每字节所需的编码位数越少。</span>
+  </div>
+
+  <div class="callout intuition">
+    <div class="callout-title">示例：PPL 和 BPB 为什么可能给出不同的排序？</div>
+    <p>取一段 50 个汉字的中文文本（UTF-8 编码，<code>B<sub>bytes</sub> = 50 × 3 = 150</code> 字节，<code>ln 2 ≈ 0.6931</code>）：</p>
+    <ul>
+      <li><strong>模型 A（32K 词表）</strong>：切得较碎，<code>T<sub>A</sub> = 75</code> Token，平均 Loss <code>L<sub>A</sub> = 1.60 nats</code> → <code>PPL<sub>A</sub> = e<sup>1.60</sup> ≈ 4.95</code>。折算 <code>BPB<sub>A</sub> = (75 × 1.60) / (150 × 0.6931) ≈ 1.154 bits/byte</code>。</li>
+      <li><strong>模型 B（150K 词表）</strong>：压缩率翻倍，<code>T<sub>B</sub> = 38</code> Token，平均 Loss <code>L<sub>B</sub> = 2.80 nats</code> → <code>PPL<sub>B</sub> = e<sup>2.80</sup> ≈ 16.44</code>。折算 <code>BPB<sub>B</sub> = (38 × 2.80) / (150 × 0.6931) ≈ 1.023 bits/byte</code>。</li>
+    </ul>
+    <p>模型 B 的 PPL 为 16.44，约为模型 A（4.95）的 3.3 倍。按同一段原文的字节数计算，模型 B 的 BPB 比模型 A 低 0.131 bit/byte，降幅约为 11.3%。</p>
+  </div>
+
+  <section class="widget" id="c13-demo1">
+    <span class="widget-kicker">交互演示 13.1</span>
+    <h3>语料筛选与 BPB 换算</h3>
+    <p class="widget-desc">选择筛选流程中的任一阶段，查看保留和剔除样本的原因。再切换测试文本，调整两个模型的 Token 数与平均损失，观察 PPL 和 BPB 的排序如何变化。</p>
+    <div class="widget-stage">
+      <div class="c13-split-head">
+        <b>Part A · 万亿级语料清洗漏斗（从 100% 原始网页到 ~10%）</b>
+        <span>*示意比例：代表性工业流水线典型留存，非单一论文固定值</span>
+      </div>
+      <div class="c13-funnel-wrap">
+        <div id="c13-funnel-list"></div>
+        <div class="c13-detail" id="c13-funnel-detail"></div>
+      </div>
+
+      <div class="c13-split-head" style="margin-top:1.15rem;">
+        <b>Part B · 跨词表 BPB 换算器</b>
+        <span>公式：BPB = (T × L<sub>nats</sub>) / (B<sub>bytes</sub> × ln 2)</span>
+      </div>
+      <div class="widget-controls" style="margin-bottom:0.5rem;">
+        <label>示例语料预设
+          <select id="c13-sample-sel">
+            <option value="zh">中文技术段落（150 字节）</option>
+            <option value="en">英文论文摘要（180 字节）</option>
+            <option value="py">Python 代码片段（140 字节）</option>
+            <option value="custom">自定义文本（下方字节数）</option>
+          </select>
+        </label>
+        <label>原始 UTF-8 字节数 B<sub>bytes</sub>
+          <input type="number" id="c13-bytes" min="1" max="100000" step="1" value="150" style="width:110px;">
+        </label>
+      </div>
+      <div class="c13-preview" id="c13-preview">“在双对数坐标下，大语言模型的交叉熵损失随参数量与数据量呈平滑的幂律下降……”（50 汉字 × 3 = 150 B）</div>
+
+      <div class="c13-bpb-grid">
+        <div class="c13-mcard" id="c13-card-a">
+          <div class="c13-mcard-title"><span>模型 A（如 32K 词表）</span><em id="c13-win-a" hidden>BPB 更低</em></div>
+          <div class="c13-inputs">
+            <label>Token 数 T<sub>A</sub><input type="number" id="c13-ta" min="1" max="100000" step="1" value="75"></label>
+            <label>Loss L<sub>A</sub> (nats)<input type="number" id="c13-la" min="0.01" max="20" step="0.05" value="1.60"></label>
+          </div>
+          <div class="c13-metrics">
+            <div>压缩率<b id="c13-ca">2.00 B/tok</b></div>
+            <div>PPL<b id="c13-pa">4.95</b></div>
+            <div>BPB<b id="c13-ba">1.154</b></div>
+          </div>
+        </div>
+        <div class="c13-mcard" id="c13-card-b">
+          <div class="c13-mcard-title"><span>模型 B（如 150K 词表）</span><em id="c13-win-b" hidden>BPB 更低</em></div>
+          <div class="c13-inputs">
+            <label>Token 数 T<sub>B</sub><input type="number" id="c13-tb" min="1" max="100000" step="1" value="38"></label>
+            <label>Loss L<sub>B</sub> (nats)<input type="number" id="c13-lb" min="0.01" max="20" step="0.05" value="2.80"></label>
+          </div>
+          <div class="c13-metrics">
+            <div>压缩率<b id="c13-cb">3.95 B/tok</b></div>
+            <div>PPL<b id="c13-pb">16.44</b></div>
+            <div>BPB<b id="c13-bb">1.023</b></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bar-row"><span>模型 A BPB</span><span class="bar-track"><i id="c13-bara" style="width:80%"></i></span><output id="c13-outa">1.154 b/B</output></div>
+      <div class="bar-row"><span>模型 B BPB</span><span class="bar-track"><i id="c13-barb" style="width:70%"></i></span><output id="c13-outb">1.023 b/B</output></div>
+      <div class="c13-verdict" id="c13-verdict"></div>
+    </div>
+    <p class="widget-note">提示：尝试修改 <code>L<sub>B</sub></code> 或切换英文/Python 预设。由于英文在 32K 与 150K 词表下的 Token 数差异较小，PPL 错觉通常没有中文明显；而在多语与代码场景中，忽略 BPB 极易得出相反结论。</p>
+  </section>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · MinHash LSH 碰撞概率与 BPB 换算</span><button type="button" class="code-copy">复制</button></div>
+    <pre>import math
+
+def lsh_hit_prob(jaccard_s, bands_b, rows_r):
+    """两篇文档在至少 1 个 Band 内 r 行全等的概率"""
+    return 1.0 - (1.0 - jaccard_s ** rows_r) ** bands_b
+
+def calc_bpb(num_tokens, loss_nats, utf8_bytes):
+    """将每 Token 自然对数 Cross-Entropy Loss 换算为公平的 Bits-Per-Byte"""
+    return (num_tokens * loss_nats) / (utf8_bytes * math.log(2.0))
+
+print("LSH s=0.80:", f"{lsh_hit_prob(0.80, 20, 5):.4%}")   # 99.9651%
+print("LSH s=0.20:", f"{lsh_hit_prob(0.20, 20, 5):.4%}")   # 0.6381%
+print("BPB A vs B:", round(calc_bpb(75, 1.60, 150), 3), round(calc_bpb(38, 2.80, 150), 3))</pre>
+  </div>
+
+  <p>筛选、去重和配比确定后，还需要安排数据的使用顺序。训练后期是否要提高代码、数学语料的比例？何时延长序列、降低学习率？下一章讨论分阶段预训练。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>质量过滤</strong>结合正文提取、启发式规则与模型评分。GPT-3 从约 45 TB 压缩文本中筛选出 570 GB 语料。按质量分桶可以在提高优质样本占比的同时保留低频领域。</li>
+      <li><strong>三层去重</strong>：Exact Dedup（哈希）→ MinHash LSH（利用 <code>P(s) = 1−(1−s<sup>r</sup>)<sup>b</sup></code> 近似线性抓出近重复）→ SemDedup（Embedding 空间清理模板与语义重复）。去重能避免算力浪费、抑制背诵，并防止 Benchmark Contamination。</li>
+      <li><strong>领域配比</strong>决定各来源被采样的频率。Llama 3 的数学推理和代码语料合计为 42%。DoReMi 通过小模型实验估计采样权重。</li>
+      <li><strong>Tokenizer 与 BPB</strong>较大的多语言词表可以缩短部分语种的序列。跨词表比较时，按原始字节数计算 <code>BPB = (T × L<sub>nats</sub>) / (B<sub>bytes</sub> × ln 2)</code>。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 MinHash LSH 中，假设总哈希数固定为 m = 100。把 (b=20, r=5) 改成 (b=10, r=10) 会如何影响去重的查全率（Recall）和查准率（Precision）？</summary>
+      <div class="q-ans">
+        阈值从 <code>(1/20)<sup>1/5</sup> ≈ 0.549</code> 右移到 <code>(1/10)<sup>1/10</sup> ≈ 0.794</code>。每个条带需要 10 行同时匹配，进入候选集合的条件更严格。查准率通常提高，但相似度在 0.6–0.75 的文档也更容易被漏掉，查全率可能下降。
+      </div>
+    </details>
+    <details>
+      <summary>2. 为什么说“模型 A 的中文 Perplexity 是 5，模型 B 是 15”不能推出模型 A 更好？还缺少什么信息？</summary>
+      <div class="q-ans">
+        缺少两个模型各自使用的 Tokenizer <strong>压缩率</strong>（即同一批原始 UTF-8 字节分别被切成了多少个 Token）。Perplexity 是按“每个 Token”计算的分支因子；如果模型 B 词表更大、每个 Token 涵盖的字节数是模型 A 的两倍，哪怕两者真实预测同一段字节的概率完全相同，模型 B 的单 Token Loss 也会是模型 A 的两倍（即 <code>PPL<sub>B</sub> = PPL<sub>A</sub>² = 25</code>。）。必须用 BPB 归一化到相同字节数后才能公平比较。
+      </div>
+    </details>
+    <details>
+      <summary>3. 在 DoReMi 等自动配比算法中，为什么要最大化“代理模型相对参考模型的超额损失”，而不是直接把权重全给 Loss 最高的领域？</summary>
+      <div class="q-ans">
+        高损失有时来自随机字符串等难以预测的内容。若参考模型在同一领域的损失也很高，两者的差值可能很小。超额损失更关注代理模型相对参考模型仍有改进空间的领域。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2020-05-28.%20GPT-3/README.md" target="_blank" rel="noopener">GPT-3 (2020)</a>
+      <a href="../LLM/Qwen/2023-09-28.%20Qwen/README.md" target="_blank" rel="noopener">Qwen (2023)</a>
+      <a href="../LLM/Qwen/2024-07-15.%20Qwen2/README.md" target="_blank" rel="noopener">Qwen2 (2024)</a>
+      <a href="../LLM/Mistral/2024-07-18.%20Mistral%20NeMo/README.md" target="_blank" rel="noopener">Mistral NeMo (2024)</a>
+      <a href="../LLM/Llama/2024-07-31.%20Llama%203%20and%203.1/README.md" target="_blank" rel="noopener">Llama 3 / 3.1 (2024)</a>
+      <a href="../LLM/Qwen/2024-12-19.%20Qwen2.5/README.md" target="_blank" rel="noopener">Qwen2.5 (2024)</a>
+      <a href="../LLM/GLM/2025-08-08.%20GLM-4.5/README.md" target="_blank" rel="noopener">GLM-4.5 (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2406.17557" target="_blank" rel="noopener">The FineWeb Datasets (Penedo et al., 2024)</a>
+      <a href="https://arxiv.org/abs/2406.11794" target="_blank" rel="noopener">DataComp-LM / DCLM (Li et al., 2024)</a>
+      <a href="https://arxiv.org/abs/2305.10429" target="_blank" rel="noopener">DoReMi (Xie et al., 2023)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  // ---- Part A: Data Cleaning Funnel ----
+  const STAGES = [
+    {
+      name: '1. 原始 Common Crawl',
+      remain: 100,
+      drop: '基准（0%）',
+      method: 'WARC 原始网页快照抓取与 HTML 正文提取（trafilatura / Resiliparse）',
+      keep: '提取出完整正文与代码块：“Transformer 的缩放点积注意力将 QKᵀ 除以 √d_k，防止 Softmax 进入饱和区。”',
+      dropEx: '无（此阶段为原始输入池，内含大量广告、导航栏、脚本标签、重复转载与机器垃圾站）。',
+    },
+    {
+      name: '2. URL 过滤与精确去重',
+      remain: 68,
+      drop: '本阶段剔除 ~32%',
+      method: '域名黑名单（色情/赌博/SEO 农场）+ URL 归一化 + 文档/段落 SHA-256 哈希去重',
+      keep: 'https://docs.example.org/math/linear-algebra — 首次出现的干净技术文档哈希。',
+      dropEx: 'https://spam-casino99.xyz/...（黑名单域名），以及 1,420 次完全一致的“Copyright © 2024 All Rights Reserved”。',
+    },
+    {
+      name: '3. 语言识别 (LID)',
+      remain: 48,
+      drop: '本阶段剔除 ~29%（占总 20pp）',
+      method: 'fastText 语言分类器按置信度阈值筛选目标语种并隔离乱码',
+      keep: '[zh, p=0.98] “在分布式训练中，All-Reduce 用于同步各卡计算出的参数梯度……”',
+      dropEx: '[unknown, p=0.14] “Ã©Ã¨ 8842 xjk! @@@ 亂碼混排 0xFF 0xFE 无法识别编码片段”。',
+    },
+    {
+      name: '4. 启发式规则清洗',
+      remain: 31,
+      drop: '本阶段剔除 ~35%（占总 17pp）',
+      method: 'Gopher / C4 风格规则：文档长度、平均词长、标点比例、省略号、重复 n-gram 比例',
+      keep: '段落连贯、句末标点规范、无异常符号堆砌的科普文章与完整编程教程。',
+      dropEx: '“点击领取!!! 点击领取!!! 点击领取!!! 免费... 促销... 立即抢购>>> 100% 返现!!!”',
+    },
+    {
+      name: '5. MinHash LSH 模糊去重',
+      remain: 19,
+      drop: '本阶段剔除 ~39%（占总 12pp）',
+      method: '5-gram shingles → m=100 MinHash 签名 → b×r LSH 分桶聚类，消除轻微改写与转载',
+      keep: '某新闻首发的原始完整报道（仅保留聚类簇内 1 篇代表文档）。',
+      dropEx: '其余 86 家网站转载的同一篇新闻（仅开头多了“【转发自某某网 09:15】”，Jaccard ≈ 0.92）。',
+    },
+    {
+      name: '6. 质量分类器打分',
+      remain: 10,
+      drop: '本阶段剔除 ~47%（占总 9pp）',
+      method: 'FineWeb-Edu 风格教育价值分类器或 DCLM fastText 分类器（常配合质量分桶上采样）',
+      keep: '[score=4.2/5] 清晰推导贝叶斯定理并附带医疗检测假阳性数值算例的课程讲义。',
+      dropEx: '[score=0.8/5] “今天午饭吃了面条，顺便刷了半小时手机，大家觉得明天会下雨吗？”',
+    },
+  ];
+
+  const listEl = document.getElementById('c13-funnel-list');
+  const detailEl = document.getElementById('c13-funnel-detail');
+  let activeIdx = 0;
+
+  function renderFunnel() {
+    listEl.innerHTML = STAGES.map((st, i) => `
+      <button type="button" class="c13-stage-btn${i === activeIdx ? ' is-active' : ''}" data-idx="${i}">
+        <i class="c13-stage-fill" style="width:${st.remain}%"></i>
+        <span>${window.BookUI.esc(st.name)}</span>
+        <span class="c13-stage-pct">${st.remain}%</span>
+      </button>
+    `).join('');
+
+    const s = STAGES[activeIdx];
+    detailEl.innerHTML = `
+      <h4>${window.BookUI.esc(s.name)}</h4>
+      <div class="c13-detail-meta">
+        <span>累计留存：${s.remain}%</span>
+        <span>${window.BookUI.esc(s.drop)}</span>
+      </div>
+      <p style="margin:0 0 0.35rem;color:var(--ink-soft);"><strong>核心方法：</strong>${window.BookUI.esc(s.method)}</p>
+      <div class="c13-sample keep"><small>✓ 保留样本示例</small>${window.BookUI.esc(s.keep)}</div>
+      <div class="c13-sample drop"><small>✕ 剔除样本示例</small>${window.BookUI.esc(s.dropEx)}</div>
+    `;
+  }
+
+  listEl.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-idx]');
+    if (!btn) return;
+    activeIdx = Number(btn.dataset.idx);
+    renderFunnel();
+  });
+  renderFunnel();
+
+  // ---- Part B: BPB Converter ----
+  const SAMPLES = {
+    zh: {
+      bytes: 150, ta: 75, la: 1.60, tb: 38, lb: 2.80,
+      text: '“在双对数坐标下，大语言模型的交叉熵损失随参数量与数据量呈平滑的幂律下降……”（50 汉字 × 3 = 150 B）',
+    },
+    en: {
+      bytes: 180, ta: 46, la: 2.20, tb: 40, lb: 2.45,
+      text: '"Language model performance improves smoothly as a power law with model size and dataset size..." (180 B)',
+    },
+    py: {
+      bytes: 140, ta: 56, la: 1.15, tb: 34, lb: 1.75,
+      text: 'def softmax(x): e = np.exp(x - np.max(x)); return e / np.sum(e)  # stable (140 B)',
+    },
+  };
+
+  const sel = document.getElementById('c13-sample-sel');
+  const bytesEl = document.getElementById('c13-bytes');
+  const previewEl = document.getElementById('c13-preview');
+  const taEl = document.getElementById('c13-ta');
+  const laEl = document.getElementById('c13-la');
+  const tbEl = document.getElementById('c13-tb');
+  const lbEl = document.getElementById('c13-lb');
+  const cardA = document.getElementById('c13-card-a');
+  const cardB = document.getElementById('c13-card-b');
+  const winA = document.getElementById('c13-win-a');
+  const winB = document.getElementById('c13-win-b');
+  const caEl = document.getElementById('c13-ca');
+  const paEl = document.getElementById('c13-pa');
+  const baEl = document.getElementById('c13-ba');
+  const cbEl = document.getElementById('c13-cb');
+  const pbEl = document.getElementById('c13-pb');
+  const bbEl = document.getElementById('c13-bb');
+  const barA = document.getElementById('c13-bara');
+  const barB = document.getElementById('c13-barb');
+  const outA = document.getElementById('c13-outa');
+  const outB = document.getElementById('c13-outb');
+  const verdictEl = document.getElementById('c13-verdict');
+
+  function updateBpb() {
+    const B = Math.max(1, parseFloat(bytesEl.value) || 1);
+    const ta = Math.max(1, parseFloat(taEl.value) || 1);
+    const la = Math.max(0.001, parseFloat(laEl.value) || 0.001);
+    const tb = Math.max(1, parseFloat(tbEl.value) || 1);
+    const lb = Math.max(0.001, parseFloat(lbEl.value) || 0.001);
+
+    const pplA = Math.exp(Math.min(la, 20));
+    const pplB = Math.exp(Math.min(lb, 20));
+    const bpbA = (ta * la) / (B * Math.LN2);
+    const bpbB = (tb * lb) / (B * Math.LN2);
+
+    caEl.textContent = (B / ta).toFixed(2) + ' B/tok';
+    cbEl.textContent = (B / tb).toFixed(2) + ' B/tok';
+    paEl.textContent = pplA >= 1000 ? pplA.toFixed(0) : pplA.toFixed(2);
+    pbEl.textContent = pplB >= 1000 ? pplB.toFixed(0) : pplB.toFixed(2);
+    baEl.textContent = bpbA.toFixed(3);
+    bbEl.textContent = bpbB.toFixed(3);
+
+    const maxBpb = Math.max(bpbA, bpbB, 0.01) * 1.12;
+    barA.style.width = Math.min(100, (bpbA / maxBpb) * 100).toFixed(1) + '%';
+    barB.style.width = Math.min(100, (bpbB / maxBpb) * 100).toFixed(1) + '%';
+    outA.textContent = bpbA.toFixed(3) + ' b/B';
+    outB.textContent = bpbB.toFixed(3) + ' b/B';
+
+    const aWinsBpb = bpbA < bpbB - 1e-4;
+    const bWinsBpb = bpbB < bpbA - 1e-4;
+    const aWinsPpl = pplA < pplB - 1e-4;
+    const bWinsPpl = pplB < pplA - 1e-4;
+
+    cardA.classList.toggle('win', aWinsBpb);
+    cardB.classList.toggle('win', bWinsBpb);
+    winA.hidden = !aWinsBpb;
+    winB.hidden = !bWinsBpb;
+    barA.classList.toggle('warm', bWinsBpb);
+    barB.classList.toggle('warm', aWinsBpb);
+
+    const flipped = (aWinsBpb && bWinsPpl) || (bWinsBpb && aWinsPpl);
+    verdictEl.classList.toggle('flip', flipped);
+
+    if (!aWinsBpb && !bWinsBpb) {
+      verdictEl.innerHTML = '<strong>打成平手：</strong>两个模型的 BPB 几乎完全相同，说明它们对这段字节序列赋予了相同的总联合概率。';
+    } else if (flipped) {
+      const winner = bWinsBpb ? '模型 B' : '模型 A';
+      const loser = bWinsBpb ? '模型 A' : '模型 B';
+      const pplRatio = (Math.max(pplA, pplB) / Math.min(pplA, pplB)).toFixed(2);
+      const gainPct = ((Math.abs(bpbA - bpbB) / Math.max(bpbA, bpbB)) * 100).toFixed(1);
+      verdictEl.innerHTML = `<strong>两项指标的排序不同。</strong>${winner} 的 PPL 是 ${loser} 的 <strong>${pplRatio} 倍</strong>，但每个 Token 覆盖更多字节，按原文字节数计算，${winner} 的 BPB 低 <strong>${gainPct}%</strong>。`;
+    } else {
+      const winner = bWinsBpb ? '模型 B' : '模型 A';
+      const gainPct = ((Math.abs(bpbA - bpbB) / Math.max(bpbA, bpbB)) * 100).toFixed(1);
+      verdictEl.innerHTML = `<strong>两项指标排序一致。</strong>${winner} 的 Perplexity 和 BPB 都更低，BPB 低 <strong>${gainPct}%</strong>。`;
+    }
+  }
+
+  sel.addEventListener('change', () => {
+    const p = SAMPLES[sel.value];
+    if (p) {
+      bytesEl.value = p.bytes;
+      taEl.value = p.ta;
+      laEl.value = p.la;
+      tbEl.value = p.tb;
+      lbEl.value = p.lb;
+      previewEl.textContent = p.text;
+      updateBpb();
+    } else {
+      previewEl.textContent = '自定义模式：请直接修改下方字节数、Token 数与 Loss 进行换算。';
+    }
+  });
+
+  [bytesEl, taEl, laEl, tbEl, lbEl].forEach(el => {
+    el.addEventListener('input', () => {
+      if (el === bytesEl && sel.value !== 'custom') sel.value = 'custom';
+      updateBpb();
+    });
+  });
+
+  updateBpb();
+})();
+</script>
+</body>
+</html>

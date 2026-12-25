@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 06 篇导读 · Post-Training 与偏好对齐 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="6">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 06 篇 · 篇导读（第 27–30 章）</div>
+    <h1>Post-Training 与偏好对齐</h1>
+    <p class="essay-sub">基础模型学会了根据上文续写文本。要让它在对话中遵循指令、回答问题并适时结束，还需要哪些训练信号？</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>5 min</b></span>
+      <span>本篇共 4 章</span>
+      <span><a href="chapter-27.html">直接去第 27 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">为什么基础模型会继续出题？</h2>
+
+  <p>前五篇讨论了模型结构和预训练。回到第 01 章的目标，给定一段文本，模型要预测接下来可能出现的 Token。这个目标允许多种合理的续写。</p>
+
+  <p>例如，输入“1. 法国的首都是哪里？”后，模型可能回答“巴黎”，也可能延续试卷的格式，生成“2. 德国的首都是哪里？”后一种情况并不能说明模型缺少相关知识。它还需要判断当前应该扮演哪个角色、何时开始回答、何时结束。这些行为是后训练（Post-Training）的重要目标。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 198" role="img" aria-label="从基础模型到对话助手的训练方法与资源需求">
+      <defs>
+        <marker id="p6-arr" viewBox="0 0 8 7" refX="7" refY="3.5" markerWidth="6.5" markerHeight="5.5" orient="auto">
+          <path d="M0,0 L8,3.5 L0,7 Z" fill="#8b9694"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="198" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">以“法国的首都是哪里？”为例，比较不同的训练信号</text>
+
+      <rect x="26" y="54" width="154" height="106" rx="8" fill="#f7f7f5" stroke="#d9ddd8"/>
+      <text x="103" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#5e6b6c">Base Model</text>
+      <text x="103" y="102" text-anchor="middle" font-size="10.5" fill="#162425">“2. 德国首都是</text>
+      <text x="103" y="118" text-anchor="middle" font-size="10.5" fill="#162425">哪里？……”</text>
+      <text x="103" y="145" text-anchor="middle" font-size="9.5" fill="#6f7c7d">可能继续出题</text>
+
+      <line x1="184" y1="107" x2="205" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
+
+      <rect x="210" y="54" width="158" height="106" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="289" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#0f6b61">SFT（第 27 章）</text>
+      <text x="289" y="102" text-anchor="middle" font-size="10.5" fill="#162425">学习问答示例</text>
+      <text x="289" y="118" text-anchor="middle" font-size="10.5" fill="#162425">识别角色和结束符</text>
+      <text x="289" y="145" text-anchor="middle" font-size="9.5" fill="#0f6b61">第 28 章 · LoRA 微调</text>
+
+      <line x1="372" y1="107" x2="393" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
+
+      <rect x="398" y="54" width="158" height="106" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="477" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">RLHF/PPO（第 29 章）</text>
+      <text x="477" y="102" text-anchor="middle" font-size="10.5" fill="#162425">训练奖励模型</text>
+      <text x="477" y="118" text-anchor="middle" font-size="10.5" fill="#162425">用偏好奖励更新策略</text>
+      <text x="477" y="145" text-anchor="middle" font-size="9.5" fill="#a64624">资源开销与奖励偏差</text>
+
+      <line x1="560" y1="107" x2="581" y2="107" stroke="#8b9694" stroke-width="1.4" marker-end="url(#p6-arr)"/>
+
+      <rect x="586" y="54" width="148" height="106" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="660" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624">DPO（第 30 章）</text>
+      <text x="660" y="102" text-anchor="middle" font-size="10.5" fill="#162425">直接使用偏好对</text>
+      <text x="660" y="118" text-anchor="middle" font-size="10.5" fill="#162425">比较两份回答的概率</text>
+      <text x="660" y="145" text-anchor="middle" font-size="9.5" fill="#a64624">迭代采样与在线学习</text>
+    </svg>
+    <figcaption>SFT 提供理想回答的示范。RLHF 和 DPO 则利用候选回答之间的偏好关系，训练方式和资源需求有所不同。</figcaption>
+  </figure>
+
+  <h2 id="sft">对话示例与参数高效微调</h2>
+
+  <p><a href="chapter-27.html">第 27 章</a>介绍监督微调（Supervised Fine-Tuning，SFT）。损失函数仍然是第 01 章的 Cross-Entropy Loss，训练数据则换成用户指令与示范回答。Chat Template 用特殊标记区分角色和轮次。常见做法是只计算助手回答部分的损失，并将结束符纳入训练目标。由于预训练已让模型具备一定的语言和知识基础，几千到几万条高质量示例有时就能明显改善对话表现。</p>
+
+  <p>全量微调 70B 模型需要为大量参数保存梯度和优化器状态。<a href="chapter-28.html">第 28 章</a>介绍 LoRA（Low-Rank Adaptation）与 QLoRA。LoRA 冻结原有矩阵，用两个较小的矩阵表示低秩更新。部署时可将更新合并到原权重，避免额外的推理步骤。QLoRA 进一步将冻结的权重量化到 4 位，论文在单张 48 GB 显卡上完成了 65B 模型的微调。是否适合采用低秩更新，还取决于任务和资源条件。</p>
+
+  <h2 id="align">两份回答都通顺，如何比较质量？</h2>
+
+  <p>示范回答可以告诉模型应该怎样写。若两份回答语法都正确，一份有事实依据，另一份包含未经证实的细节，比较它们往往比从头撰写一份理想答案更容易。怎样利用这种比较来训练模型？</p>
+
+  <p><a href="chapter-29.html">第 29 章</a>以 InstructGPT 为例，介绍基于人类反馈的强化学习（Reinforcement Learning from Human Feedback，RLHF）。在 SFT 之后，先用人类比较数据训练奖励模型（Reward Model），再用 PPO 提高策略的预期奖励，并通过 KL 惩罚控制它与参考模型的偏离程度。典型实现涉及 Actor、Critic、Reference 和 Reward 四个模型。除了显存开销，还要注意 Reward Hacking。例如，模型可能仅通过增加回答长度就获得更高分，内容质量却没有改善。</p>
+
+  <p><a href="chapter-30.html">第 30 章</a>推导直接偏好优化（Direct Preference Optimization，DPO）如何把偏好关系写入损失函数，从而省去单独训练的奖励模型。相对偏好的改善也有局限。如果不受偏好回答的概率下降得更快，受偏好回答的概率即使也在下降，DPO Loss 仍可能降低。随着策略更新，离线数据还可能偏离当前模型的输出分布。本章结合 Llama 3 的六轮迭代与 Qwen2.5 的离线 DPO、在线 GRPO 两阶段方案，讨论如何更新训练样本。</p>
+
+  <h2 id="end">当回答可以直接验证时</h2>
+
+  <p>第 30 章末尾比较了几种偏好优化方法。对于数学、编程等任务，除了人类偏好，还可以用答案比对或单元测试检查结果。<a href="part-07.html">第 07 篇</a>将讨论如何将这类可验证的反馈用于推理训练，以及如何把训练成果迁移到较小的模型。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">27</span><a href="chapter-27.html">指令微调 SFT 与对话格式</a></li>
+      <li><span class="ei-num">28</span><a href="chapter-28.html">参数高效微调：LoRA 与 QLoRA 的原理与取舍</a></li>
+      <li><span class="ei-num">29</span><a href="chapter-29.html">人类偏好对齐：RLHF、Reward Model 与 PPO</a></li>
+      <li><span class="ei-num">30</span><a href="chapter-30.html">DPO、在线偏好优化与分布偏移</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-27.html">开始阅读第 27 章 →</a>
+    <a class="cta-secondary" href="chapter-26.html">← 回看第 26 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

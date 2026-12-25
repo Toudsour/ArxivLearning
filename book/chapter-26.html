@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 26 章　KV Cache 压缩与跨层复用：CSA 和 HCA · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c26-chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; margin-bottom: 0.85rem; }
+  .c26-node {
+    flex: 1 1 88px; min-width: 78px; border-radius: 7px; border: 1.8px solid var(--line-strong);
+    background: var(--surface); padding: 0.48rem 0.4rem; text-align: center; cursor: pointer;
+    transition: transform .12s ease, box-shadow .12s ease; font-family: var(--sans);
+  }
+  .c26-node:hover { transform: translateY(-1px); }
+  .c26-node.is-selected { outline: 2.5px solid var(--ink); outline-offset: 1px; }
+  .c26-node.m-swa { background: var(--surface-soft); border-color: #aeb8b9; }
+  .c26-node.m-full { background: var(--warm-bg); border-color: var(--warm); }
+  .c26-node.m-reindex { background: var(--tint); border-color: var(--accent); }
+  .c26-node.m-reuse { background: #dcf2ea; border-color: #2b8a72; }
+  .c26-node.is-src { box-shadow: 0 0 0 2.5px rgba(15,107,97,0.45); }
+  .c26-node.is-compact { flex: 1 0 38px; min-width: 34px; padding: 0.28rem 0.12rem; border-width: 1.4px; }
+  .c26-n-id { display: block; font: 700 0.72rem/1.15 var(--mono); color: var(--ink); }
+  .c26-n-mode { display: block; font: 700 0.72rem/1.2 var(--sans); margin-top: 2px; }
+  .c26-n-sub { display: block; font: 500 0.62rem/1.15 var(--mono); color: var(--muted); margin-top: 2px; }
+  .c26-node.m-full .c26-n-mode { color: var(--warm); }
+  .c26-node.m-reindex .c26-n-mode { color: var(--accent-dark); }
+  .c26-node.m-reuse .c26-n-mode { color: #196b57; }
+  .c26-node.m-swa .c26-n-mode { color: var(--muted); }
+  .c26-split-lbl { width: 100%; font: 700 0.72rem/1.2 var(--sans); color: var(--muted); margin: 0.35rem 0 0.1rem; }
+
+  .c26-tensors { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 0.5rem; margin-bottom: 0.75rem; }
+  .c26-tcard {
+    border-radius: 6px; padding: 0.52rem 0.6rem; border: 1.5px solid var(--line);
+    background: var(--surface-soft); font-size: 0.75rem; line-height: 1.35;
+  }
+  .c26-tcard strong { display: block; font: 700 0.78rem/1.25 var(--mono); color: var(--ink); }
+  .c26-tcard span { display: inline-block; margin-top: 3px; font-weight: 700; font-size: 0.7rem; padding: 1px 5px; border-radius: 3px; }
+  .c26-tcard small { display: block; margin-top: 3px; font-size: 0.67rem; color: var(--muted); }
+  .c26-tcard.st-new { background: var(--warm-bg); border-color: var(--warm); }
+  .c26-tcard.st-new span { background: var(--warm); color: #fff; }
+  .c26-tcard.st-kv { background: var(--tint); border-color: var(--accent); }
+  .c26-tcard.st-kv span { background: var(--accent); color: #fff; }
+  .c26-tcard.st-idx { background: #dcf2ea; border-color: #2b8a72; }
+  .c26-tcard.st-idx span { background: #2b8a72; color: #fff; }
+  .c26-tcard.st-skip { background: var(--surface-soft); border-color: var(--line); opacity: 0.72; }
+  .c26-tcard.st-skip span { background: #cdd5d4; color: var(--ink-soft); }
+
+  .c26-divider { height: 1px; background: var(--line); margin: 0.9rem 0; }
+  .c26-mem-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.55rem; }
+  .c26-mem-head strong { font-size: 0.84rem; color: var(--ink); }
+  .c26-mem-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  #c26-demo1 .bar-row { grid-template-columns: 9.8rem minmax(0, 1fr) 6.6rem; font-size: 0.74rem; }
+  @media (max-width: 640px) { #c26-demo1 .bar-row { grid-template-columns: 7.2rem minmax(0, 1fr) 5.2rem; font-size: 0.7rem; } }
+  #c26-demo1 .bar-row .bar-track { height: 10px; background: #e3e8e4; border-radius: 99px; overflow: hidden; display: block; }
+  #c26-demo1 .bar-row .bar-track i { display: block; height: 100%; border-radius: 99px; background: #9aa9ab; transition: width .2s ease, background .2s ease; }
+  #c26-demo1 .bar-row.is-hi .bar-track i { background: var(--accent); }
+  #c26-demo1 .bar-row.is-hi { color: var(--accent-dark); }
+  #c26-demo1 .bar-row.is-hi-warm .bar-track i { background: var(--warm); }
+  #c26-demo1 .bar-row.is-hi-warm { color: var(--warm); }
+  .c26-legend { display: flex; flex-wrap: wrap; gap: 0.55rem 1rem; font-size: 0.74rem; color: var(--muted); margin-bottom: 0.65rem; }
+  .c26-sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; border: 1.5px solid; }
+</style>
+</head>
+<body data-chapter="26">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 05 篇 · 第 26 章</div>
+    <h1>KV Cache 压缩与跨层复用：CSA 和 HCA</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Top-k 检索减少了参与计算的位置。面对百万 Token 的上下文，如何进一步减少缓存占用？</p>
+    <p class="ch-intro">稀疏注意力减少了每个 Query 访问的位置，但索引器仍可能需要保留全部历史 KV。本章从单条记录的字节数、序列中的记录数和独立缓存的层数三个方面，分析 DeepSeek-V4 与 V4.1-Flash 如何组合序列压缩、跨层复用和 FP4 量化。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 12 章、第 22 章、第 25 章</b></span>
+      <span>代表模型：<b>DeepSeek-V4、DeepSeek-V4.1-Flash</b></span>
+      <span><a href="#c26-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">26.1</span>DeepSeek-V4：CSA 与 HCA 的混合压缩</h2>
+  <p>对于各层配置相同的模型，常驻显存（HBM）的全局 KV Cache 大小等于<strong>单条 KV 的字节数 × 序列条目数 × 独立保存的层数</strong>。GQA 和 MLA 主要减少第一项。以 DeepSeek-V3.2 为例，每个 Token 仍需 61 × 788 = 48,068 字节，一条含 100 万 Token 的请求约需 48 GB。并发请求较多时，还需考虑另外两项。</p>
+  <p>2026 年 4 月发布的 <strong>DeepSeek-V4</strong> 通过压缩<strong>序列维度</strong>减少 KV 条目数。<strong>V4-Flash</strong> 有 43 层，总参数量为 284B，每个 Token 激活 13B。<strong>V4-Pro</strong> 有 61 层，总参数量为 1.6T，每个 Token 激活 49B。两种模型都交替使用 <strong>Compressed Sparse Attention（CSA）</strong>和 <strong>Heavily Compressed Attention（HCA）</strong>。</p>
+
+  <h3 id="s1-csa">CSA：重叠门控压缩 + 稀疏检索</h3>
+  <p>设输入隐藏状态为 <var>H</var> ∈ ℝ<sup><var>n</var>×<var>d</var></sup>，单头压缩维度为 <var>c</var> = 512。CSA 先用两组独立投影算出两条 KV 序列 <var>C<sup>a</sup></var>, <var>C<sup>b</sup></var> ∈ ℝ<sup><var>n</var>×<var>c</var></sup> 及对应的压缩权重打分 <var>Z<sup>a</sup></var>, <var>Z<sup>b</sup></var> ∈ ℝ<sup><var>n</var>×<var>c</var></sup>。生成第 <var>i</var> 条压缩条目 <var>C<sub>i</sub></var><sup>Comp</sup> ∈ ℝ<sup><var>c</var></sup> 时，它会同时观察当前块 <var>m</var> 个 Token（来自 <var>C<sup>a</sup></var>）与前一块 <var>m</var> 个 Token（来自 <var>C<sup>b</sup></var>），加上可学习位置偏置 <var>B<sup>a</sup></var>, <var>B<sup>b</sup></var> ∈ ℝ<sup><var>m</var>×<var>c</var></sup> 后沿这 2<var>m</var> 个位置做逐通道 Softmax 加权求和：</p>
+  <div class="eq">
+    [<var>S</var><sup><var>a</var></sup>; <var>S</var><sup><var>b</var></sup>] = Softmax<sub>row</sub>([<var>Z</var><sup><var>a</var></sup><sub><var>mi</var>:<var>m</var>(<var>i</var>+1)−1</sub> + <var>B<sup>a</sup></var>; &nbsp;<var>Z</var><sup><var>b</var></sup><sub><var>m</var>(<var>i</var>−1):<var>mi</var>−1</sub> + <var>B<sup>b</sup></var>]),
+    &emsp;&emsp;
+    <var>C<sub>i</sub></var><sup>Comp</sup> = ∑ <var>S<sub>j</sub><sup>a</sup></var> ⊙ <var>C<sub>j</sub><sup>a</sup></var> + ∑ <var>S<sub>j</sub><sup>b</sup></var> ⊙ <var>C<sub>j</sub><sup>b</sup></var>
+    <span class="eq-note">每条压缩记录融合相邻两块共 2m 个 Token 的信息，减少块边界处的信息损失。滑动步长仍为 m，因此 n 个 Token 可形成约 n / m 条 KV 记录。</span>
+  </div>
+  <p>随后，CSA 对压缩后的索引 Key <var>K</var><sup>IComp</sup> ∈ ℝ<sup>(<var>n</var>/<var>m</var>)×<var>c<sup>I</sup></var></sup>（<var>c<sup>I</sup></var>=128，<var>n<sub>h</sub><sup>I</sup></var>=64，且索引器注意力的 QK 乘法直接在 <strong>FP4</strong> 精度下执行）运行第 25 章的 Lightning Indexer，挑出 Top-<var>k</var> 条压缩条目。在 V4 中，CSA 压缩率统一取 <strong><var>m</var> = 4</strong>，V4-Flash 选 <strong><var>k</var> = 512</strong>（覆盖约 2,048 个原始 Token），V4-Pro 选 <strong><var>k</var> = 1,024</strong>。</p>
+  <p>主注意力采用 <strong>Multi-Query Attention（MQA）</strong>，各 Query 头共享 KV。同一条压缩记录 <var>C<sub>s</sub></var><sup>Comp</sup> <strong>同时充当 Key 和 Value</strong>。与分别保存同维度的 K 和 V 相比，所需空间减半。前向计算的最后一步采用分组输出投影（Grouped Output Projection，V4-Flash 取 <var>g</var>=8、V4-Pro 取 <var>g</var>=16，<var>d<sub>g</sub></var>=1,024），以控制多头拼接后的矩阵乘法开销。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">共享 K 和 V 后，如何处理旋转相位？</div>
+    CSA 和 HCA 在 Query 与压缩 KV 的最后 64 维应用 Partial RoPE。由于 KV 也用作 Value，输出会带有历史位置 j 的旋转相位。DeepSeek-V4 对位置 i 的输出在这 64 维上再做一次 −i 的旋转，将相位改为与 j − i 对应的相对相位。主注意力还对 Q 和 KV 分别做 RMSNorm，并向各头的 Softmax 分母加入可学习的 Sink 项 exp(z′ₕ)，使真实位置的权重之和可以小于 1。
+  </div>
+
+  <h3 id="s1-hca">HCA 的全局压缩与滑动窗口的局部信息</h3>
+  <p><strong>HCA（Heavily Compressed Attention）</strong>把每 128 个连续 Token 合成一条 KV，各块之间不重叠。对于 100 万 Token，完整块约有 7,812 个。HCA 直接访问全部已完成的压缩块，省去稀疏筛选，但每个块保留的细节也更少。</p>
+  <p>为了满足因果约束，当前位置只能访问已经完成的压缩块。同一块中刚出现的几个 Token 还没有写入全局缓存。因此，DeepSeek-V4 的 CSA 和 HCA 层都保留一个宽度为 128 的滑动窗口，把局部原始 KV 和压缩后的全局 KV 合并计算 Softmax。V4-Flash 前两层为纯 SWA，后 41 层交替使用 CSA 与 HCA。V4-Pro 前两层为 HCA，后 59 层交替安排。</p>
+  <p>再叠上混合精度存储——压缩 KV 的 64 维 RoPE 部分留 BF16（防相位误差），其余 448 维压到 FP8——在 1M 上下文下，DeepSeek-V4 系列的全局 KV Cache 相对同等深度的 <strong>BF16 GQA-8（<var>d<sub>h</sub></var>=128）</strong>基线被压到了<strong>约 2%</strong>（以 43 层 V4-Flash 为例：3,514 ÷ (43 × 4,096) ≈ <strong>1.995%</strong>）。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 860 250" width="860" height="250" role="img" aria-label="DeepSeek-V4 CSA 与 HCA 压缩注意力对比">
+      <rect x="0" y="0" width="860" height="250" rx="8" fill="#ffffff"/>
+      <text x="430" y="25" text-anchor="middle" font-size="14" font-weight="700" fill="#162425">DeepSeek-V4：CSA（轻压缩 + 稀疏）与 HCA（重压缩 + 稠密）双层配合</text>
+
+      <!-- CSA Panel -->
+      <rect x="18" y="42" width="404" height="192" rx="8" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="220" y="65" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6b61">CSA：Compressed Sparse Attention（m = 4）</text>
+      <!-- Raw tokens -->
+      <rect x="34" y="79" width="248" height="32" rx="5" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="158" y="99" text-anchor="middle" font-size="10.5" fill="#162425">原始序列 n 个 Token（每 2m 重叠加权，步长 m=4）</text>
+      <rect x="292" y="79" width="114" height="32" rx="5" fill="#edf3f9" stroke="#bfd3e6"/>
+      <text x="349" y="99" text-anchor="middle" font-size="10" font-weight="600" fill="#235789">最近 n_win=128</text>
+      <!-- Arrow -->
+      <line x1="158" y1="111" x2="158" y2="128" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="153,126 163,126 158,133" fill="#0f6b61"/>
+      <!-- Compressed + Indexer -->
+      <rect x="34" y="135" width="248" height="34" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="158" y="150" text-anchor="middle" font-size="10.5" font-weight="600" fill="#162425">n / 4 条压缩 KV → FP4 Indexer 选 Top-k</text>
+      <text x="158" y="163" text-anchor="middle" font-size="9.5" fill="#526365">Flash: k=512（≈2K 原始）｜ Pro: k=1,024</text>
+      <!-- SWA arrow down -->
+      <line x1="349" y1="111" x2="349" y2="184" stroke="#235789" stroke-width="1.6" stroke-dasharray="3 2"/>
+      <polygon points="344,182 354,182 349,189" fill="#235789"/>
+      <line x1="158" y1="169" x2="158" y2="184" stroke="#0f6b61" stroke-width="1.8"/>
+      <polygon points="153,182 163,182 158,189" fill="#0f6b61"/>
+      <!-- Core attn -->
+      <rect x="34" y="191" width="372" height="30" rx="5" fill="#0f6b61"/>
+      <text x="220" y="210" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Shared-KV MQA（Top-k 压缩全局 ∪ SWA 局部 128）+ Sink</text>
+
+      <!-- HCA Panel -->
+      <rect x="438" y="42" width="404" height="192" rx="8" fill="#f8ede6" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="640" y="65" text-anchor="middle" font-size="13" font-weight="700" fill="#a64624">HCA：Heavily Compressed Attention（m′ = 128）</text>
+      <rect x="454" y="79" width="248" height="32" rx="5" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="578" y="99" text-anchor="middle" font-size="10.5" fill="#162425">原始序列 n 个 Token（不重叠，每 128 压 1）</text>
+      <rect x="712" y="79" width="114" height="32" rx="5" fill="#edf3f9" stroke="#bfd3e6"/>
+      <text x="769" y="99" text-anchor="middle" font-size="10" font-weight="600" fill="#235789">最近 n_win=128</text>
+      <line x1="578" y1="111" x2="578" y2="128" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="573,126 583,126 578,133" fill="#a64624"/>
+      <rect x="454" y="135" width="248" height="34" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="578" y="150" text-anchor="middle" font-size="10.5" font-weight="600" fill="#162425">n / 128 条重压缩 KV → 无需 Indexer</text>
+      <text x="578" y="163" text-anchor="middle" font-size="9.5" fill="#526365">1M 上下文仅约 7,812 条，直接稠密全读</text>
+      <line x1="769" y1="111" x2="769" y2="184" stroke="#235789" stroke-width="1.6" stroke-dasharray="3 2"/>
+      <polygon points="764,182 774,182 769,189" fill="#235789"/>
+      <line x1="578" y1="169" x2="578" y2="184" stroke="#a64624" stroke-width="1.8"/>
+      <polygon points="573,182 583,182 578,189" fill="#a64624"/>
+      <rect x="454" y="191" width="372" height="30" rx="5" fill="#a64624"/>
+      <text x="640" y="210" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Shared-KV MQA（全部 n/128 重压缩 ∪ SWA 局部 128）+ Sink</text>
+    </svg>
+    <figcaption>CSA 在较细的压缩粒度上检索候选，HCA 读取压缩程度更高的全部历史块。两者都通过宽度为 128 的 SWA 分支保留近期细节。<a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/CSA.pdf" target="_blank" rel="noopener">CSA.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/HCA.pdf" target="_blank" rel="noopener">HCA.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/source/figures/kv_cache.pdf" target="_blank" rel="noopener">kv_cache.pdf ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">26.2</span>跨层复用 KV 与索引</h2>
+  <p>即使每层保存的条目已经很少，40–80 层各自保留一份缓存仍有相当的开销。相邻层有时会关注重叠的历史位置，KV 表示也可能相近。这给跨层复用提供了两个选择。</p>
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>策略（代表工作）</th>
+          <th>复用全局 KV？</th>
+          <th>复用 Top-k 索引？</th>
+          <th>主要节省什么？</th>
+          <th>单独使用的局限</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Cross-Layer Attention / CLA</strong> (2024)</td>
+          <td>是（共享前层 KV）</td>
+          <td>—（稠密）</td>
+          <td>HBM 显存与 KV 带宽</td>
+          <td>未结合稀疏，长文注意力算力仍高</td>
+        </tr>
+        <tr>
+          <td><strong>IndexCache</strong> (2026)</td>
+          <td>否（各层独立存 KV）</td>
+          <td>是（复用前层 Top-k）</td>
+          <td>索引器算力（减少 <var>O</var>(<var>L</var><sup>2</sup>) 扫描）</td>
+          <td><strong>不省任何主 KV 显存</strong></td>
+        </tr>
+        <tr>
+          <td><strong>CSA2</strong> (DeepSeek-V4.1-Flash, 2026)</td>
+          <td>按模式静态复用</td>
+          <td>按模式解耦复用</td>
+          <td>降低缓存需求与索引计算量</td>
+          <td>需静态排布模式并做跨层状态管理</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>CLA 复用 KV，主要减少存储。IndexCache 复用候选索引，主要减少打分开销。CSA2 允许分别决定哪些层复用 KV、哪些层重新选择候选。DeepSeek-V4.1-Flash 还借鉴 YOCO 的设计，使用<strong>因果编解码结构（CED）</strong>。40 层分成 20 层 Encoder 和 20 层 Decoder，Decoder 的全局 KV 来自第 20 层的输出 H₂₀。Prefill 时大部分 Prompt Token 只需经过前 20 层，激活参数约为 8B，Decode 时约为 16B。</p>
+
+  <h2 id="s3"><span class="sec-tag">26.3</span>DeepSeek-V4.1-Flash 的 CSA2：Full / Reindex / Reuse</h2>
+  <p>DeepSeek-V4.1-Flash（2026 年 9 月）包含 552B 主干参数和 196B Engram 条件记忆，隐藏维度为 5,120，支持 1M 多模态上下文。它采用 Compressed Sparse Attention 2（CSA2）替代原来的 CSA/HCA 交替方案。压缩时去掉 2m 重叠和位置偏置，索引 Key 由主 KV 直接线性投影得到。</p>
+  <p>CSA2 把每一层静态分配为三种工作模式（注意：<strong>无论哪种模式，每一层都始终计算自己独立的 Main Q 与 <var>n</var><sub>win</sub>=128 的本地 SWA KV</strong>）：</p>
+  <ul>
+    <li><strong>Full 层</strong>计算新的 Main KV，投影出 Indexer K，再运行索引器选出 Top-k。后续层可以复用这份缓存。</li>
+    <li><strong>Reindex 层</strong>复用最近一个 Full 层的 Main KV 和 Indexer K，用本层的 Indexer Q 重新选择候选。它可以改变访问的位置，无需新增全局 KV。</li>
+    <li><strong>Reuse 层</strong>同时沿用 Main KV 与最近一次生成的 Top-k 索引，跳过索引器。在报告的融合实现中，这类层的 Prefill 使用 15 个 CUDA 算子，Decode 使用 11 个。</li>
+  </ul>
+  <p>DeepSeek-V4.1-Flash 的网络共 40 层（<var>n<sub>h</sub></var>=64，<var>c</var>=512，<var>n<sub>h</sub><sup>I</sup></var>=32，<var>c<sup>I</sup></var>=128，<var>k</var>=512）。三种模式在各层的分布如下。</p>
+  <ul>
+    <li><strong>Encoder（L1–L20）</strong>：L1–L2 为纯 SWA；L3–L20 采用压缩率 <strong><var>m</var> = 2</strong>，分为 3 组，每组 6 层 <code>[Full, Reuse×5]</code> → 整个 Encoder 只有 <strong>3 个 Full 层</strong>。</li>
+    <li><strong>Decoder（L21–L40）</strong>：采用压缩率 <strong><var>m</var> = 1</strong>（保留原始序列粒度），分为 5 组，每组 4 层：第 1 组 <code>[Full, Reuse×3]</code>（由 <var>H</var><sub>20</sub> 投影生成全局 KV），其余 4 组均为 <code>[Reindex, Reuse×3]</code> → 整个 Decoder 只有 <strong>1 个 Full 层</strong> + <strong>4 个 Reindex 层</strong>。</li>
+  </ul>
+  <p>40 层中有 2 个纯 SWA 层，4 个 Full 层写入全局 KV，其余 34 层复用已有全局 KV。Decoder 在后训练阶段还引入了<strong>分层稀疏索引器（Hierarchical Sparse Indexer）</strong>。L21 扫描完整历史后，按块最大分数保留最多 2,048 块，每块 8 个位置，共 16,384 个候选。L25、L29、L33、L37 只在候选集中重新选择 Top-512。候选上限固定后，这四层的单步打分开销相对序列长度可视为 O(1)。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/decode_flops_curves.png" alt="DeepSeek 四代模型单 Token Decode FLOPs 随上下文长度从 4K 到 1024K 的变化曲线" loading="lazy">
+    <figcaption><strong>DeepSeek 各代模型单个 Token 的 Decode FLOPs。</strong>纵轴为对数刻度，精度权重分别取 BF16 = 1、FP8 = 0.5、FP4 = 0.25。当上下文从 4K 增至 1M（1024K）时，DeepSeek-V4.1-Flash 的加权计算量增加约四分之一。<a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_csa2.pdf" target="_blank" rel="noopener">arch_csa2.pdf ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_hsi.pdf" target="_blank" rel="noopener">arch_hsi.pdf ↗</a></figcaption>
+  </figure>
+
+  <section class="widget" id="c26-demo1">
+    <div class="widget-kicker">交互演示 · 26.3</div>
+    <h3>CSA2 层级复用图与 1M 上下文 KV 显存对比</h3>
+    <p class="widget-desc">点击任意一层，高亮显示该层哪些张量是<strong>新建计算</strong>（陶土红）、<strong>KV 指针复用</strong>（深青）还是<strong>KV + Top-k 索引双复用</strong>（薄荷绿），并自动标出被复用的上游源头层。下方可切换四代架构，实时对比 1M 上下文下的常驻 HBM 全局 KV 与 80 GB 显卡并发容量。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" id="c26-view-6">精选 6 层链路（含三种模式）</button>
+      <button type="button" class="btn-w" id="c26-view-40">V4.1-Flash 全部 40 层真实排布</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c26-legend">
+        <span><i class="c26-sw" style="background:#f8ede6;border-color:#a64624"></i>Full（新建 KV + 新建索引）</span>
+        <span><i class="c26-sw" style="background:#eaf2ee;border-color:#0f6b61"></i>Reindex（复用 KV + 重算索引）</span>
+        <span><i class="c26-sw" style="background:#dcf2ea;border-color:#2b8a72"></i>Reuse（KV 与索引双复用）</span>
+        <span><i class="c26-sw" style="background:#f2f4f1;border-color:#aeb8b9"></i>纯 SWA（无全局 KV）</span>
+      </div>
+      <div class="c26-chain" id="c26-chain"></div>
+      <div class="c26-tensors" id="c26-tensors"></div>
+      <p class="widget-note" id="c26-layer-note" style="margin:0 0 0.2rem"></p>
+
+      <div class="c26-divider"></div>
+      <div class="c26-mem-head">
+        <strong>1M 上下文（10<sup>6</sup> Token）单请求全局 KV 占用对比（论文实测 B/tok）</strong>
+        <div class="c26-mem-btns">
+          <button type="button" class="btn-w" data-arch="v1" id="c26-a-v1">BF16 GQA-8 (V1)</button>
+          <button type="button" class="btn-w" data-arch="v32" id="c26-a-v32">MLA+DSA (V3.2)</button>
+          <button type="button" class="btn-w" data-arch="v4f" id="c26-a-v4f">CSA+HCA (V4-Flash)</button>
+          <button type="button" class="btn-w is-active" data-arch="v41" id="c26-a-v41">CSA2+FP4 (V4.1-Flash)</button>
+        </div>
+      </div>
+      <div class="bar-row" id="c26-mb-v1"><span>V1 · GQA-8 (95L)</span><span class="bar-track"><i style="width:100%"></i></span><output>389,120 B</output></div>
+      <div class="bar-row" id="c26-mb-v32"><span>V3.2 · MLA (61L)</span><span class="bar-track"><i style="width:12.4%"></i></span><output>48,068 B</output></div>
+      <div class="bar-row" id="c26-mb-v4f"><span>V4-Flash (43L)</span><span class="bar-track"><i style="width:1.4%"></i></span><output>3,514 B</output></div>
+      <div class="bar-row is-hi" id="c26-mb-v41"><span>V4.1-Flash (40L)</span><span class="bar-track"><i style="width:0.6%"></i></span><output>890 B</output></div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>每 Token 常驻全局 KV</small><strong id="c26-s-bpt">890 B/tok</strong></div>
+      <div class="stat-card" id="c26-sc-1m"><small>1M 请求常驻 HBM 全局 KV</small><strong id="c26-s-1m">890 MB（≈ 849 MiB）</strong></div>
+      <div class="stat-card"><small>局部 SWA 缓冲（常数级）</small><strong id="c26-s-swa">不随 L 增长（~几 MB）</strong></div>
+      <div class="stat-card"><small>相对 V1 / V4-Flash 压缩比</small><strong id="c26-s-ratio">437× / 3.9×</strong></div>
+    </div>
+    <p class="widget-note" id="c26-mem-note"></p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">26.4</span>FP4 KV Cache 与 SWA Bounded Replay</h2>
+  <p>DeepSeek-V4.1-Flash 只在 4 个 Full 层独立保存全局 KV，并在后训练阶段通过量化感知训练（QAT）将主 KV 和索引 Key 压缩为 FP4。执行主注意力前会先反量化，因此这种做法主要节省缓存空间和读取带宽，也能用于不支持原生 FP4 矩阵乘法的硬件。</p>
+  <p>主 KV 使用 E2M1，每 16 个通道配一个 E4M3 缩放因子。两者组合的最大幅值为 448 × 6 = 2,688。对 512 维 KV，若 RMSNorm 的权重幅度约为 1，归一化后的 L2 范数约为 √512 ≈ 22.6。RoPE 保持范数，训练中观察到的最大绝对值约为 10，因此该设计省去了第二级全局缩放因子。主 KV 在 RoPE 后统一量化。索引 Key 采用 MXFP4，每 32 个通道使用一个 8 位缩放因子，SWA 局部 KV 则保留 FP8。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">每个 Token 的 890 字节如何计算？</div>
+    <strong>① 计算每 Token 需要存储的独立全局 KV 条目数：</strong>
+    <br>• Encoder 有 3 个 Full 层，压缩率 <code>m = 2</code> → <code>3 / 2 = 1.5</code> 条/Token。
+    <br>• Decoder 有 1 个 Full 层，压缩率 <code>m = 1</code> → <code>1 / 1 = 1.0</code> 条/Token。
+    <br>• 全网 40 层合计仅需 <code>1.5 + 1.0 = <strong>2.5 条/Token</strong></code>。
+    <br><strong>② 计算单条全局 KV 条目的精确字节数：</strong>
+    <br>• 主 KV（512 维，E2M1 + 每 16 维 1B E4M3 scale）：<code>512 × 0.5 + (512 / 16) × 1 = 256 + 32 = <strong>288 B</strong></code>。
+    <br>• 索引 K（128 维，MXFP4：E2M1 + 每 32 维 1B E8M0 scale）：<code>128 × 0.5 + (128 / 32) × 1 = 64 + 4 = <strong>68 B</strong></code>。
+    <br>• 单条合计：<code>288 + 68 = <strong>356 B/条</strong></code>。
+    <br><strong>③ 相乘：</strong><code>2.5 × 356 = <strong>890 B/tok</strong></code>。
+    100 万个 Token 的全局 KV 约占 890 MB（848.8 MiB）。若按 2²⁰ 个 Token 计算，则为 890 MiB（约 933.2 MB）。假设单卡有 40 GB 可分配给全局 KV，按前一种口径可容纳约 44 份缓存。实际并发还受局部状态、工作空间和调度策略限制。
+  </div>
+
+  <figure class="paper-fig">
+    <img src="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/teaser_b.png" alt="DeepSeek-V1、V3.2、V4-Flash 与 V4.1-Flash 每 Token 全局 KV Cache 字节数演进柱状图" loading="lazy">
+    <figcaption>DeepSeek 四代模型每 Token 常驻 HBM 的全局 KV Cache 字节数演进：从 2023 年底 DeepSeek-V1（95 层 BF16 GQA-8）的 389,120 B，经 V3.2（48,068 B，缩小 8.1×）与 V4-Flash（3,514 B，再缩 13.7×），一路压到 2026 年 9 月 V4.1-Flash 的 890 B（再缩 3.9×，累计缩小约 437×）。</figcaption>
+  </figure>
+
+  <h3 id="s4-replay">HBM 运行时缓存与 SSD 持久化缓存</h3>
+  <p>890 B/Token 描述的是常驻 HBM 的全局 KV。设计前缀缓存（Prefix Caching）时，还要考虑请求结束后需要持久化哪些数据。</p>
+  <ol>
+    <li><strong>运行时缓存。</strong>全局 KV 随序列长度 L 线性增长。每条活跃请求的局部状态包括最近 128 个 Token 的 SWA 缓存和未完成的压缩块，大小有固定上限。</li>
+    <li><strong>持久化缓存。</strong>若要求任意前缀均可直接恢复，就需要在 SSD 或主机内存中保存每个位置的局部 KV。DeepSeek-V4 的估算中，这部分约为压缩全局 KV 的 8 倍。若不保存局部 KV，又要求精确恢复 L 层 SWA 的状态，可能需要重放末尾 L × n<sub>win</sub> 个 Token。40 层、窗口为 128 时对应 5,120 个 Token。</li>
+  </ol>
+  <p>DeepSeek-V4.1-Flash 采用 <strong>SWA Bounded Replay（有界重放）</strong>。由于实测有效感受野小于理论上限，命中前缀但缺少局部 KV 时，只重放末尾 128 个 Token，近似恢复各层 SWA 状态。这也限制了 Decoder 在 Prefill 末尾需要执行的计算。报告中，省去 SWA 的持久化后，V4.1-Flash 的持久化 KV 约为 V4-Flash 的 1/8。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">估算缓存容量时如何区分三类开销？</div>
+    分别列出随序列长度增长的全局 KV、每条活跃请求的局部窗口和未完成块，以及 SSD 上的持久化前缀缓存。长请求需要重点核算全局 KV，短请求并发较高时还要累计每条请求的固定开销。持久化容量则取决于系统是否允许重放部分计算。
+  </div>
+
+  <h2 id="s5"><span class="sec-tag">第 05 篇收官</span>第 05 篇长上下文方案对比</h2>
+  <p>第 22–26 章依次讨论了滑动窗口、线性状态与 SSM、Delta Rule、稀疏检索和跨层缓存复用。下表从计算复杂度、状态大小、检索需求和实现条件等方面比较六种方案。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>方案族（代表）</th>
+          <th>Prefill / Decode<br>单步复杂度</th>
+          <th>单请求状态 / KV 大小</th>
+          <th>精确联想回忆<br>(Exact Recall)</th>
+          <th>训练并行度</th>
+          <th>硬件友好度与典型落地场景</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>纯 SWA</strong><br><small>Mistral-7B (局部)</small></td>
+          <td><var>O</var>(<var>Lw</var>) / <var>O</var>(<var>w</var>)</td>
+          <td>常数 <var>O</var>(<var>w</var>)</td>
+          <td>弱（超出窗口即遗忘）</td>
+          <td>较高</td>
+          <td>较高，适合局部特征提取，也可用于混合架构</td>
+        </tr>
+        <tr>
+          <td><strong>Hybrid SWA + Full</strong><br><small>Gemma / 交错全注意力</small></td>
+          <td><var>O</var>(<var>αL</var><sup>2</sup>) / <var>O</var>(<var>αL</var>)</td>
+          <td>线性，缩减为 <var>α</var> 倍</td>
+          <td>强（由全注意力层支持）</td>
+          <td>较高</td>
+          <td>较高，可复用 FlashAttention，适合 32K–256K 上下文</td>
+        </tr>
+        <tr>
+          <td><strong>SSM / Linear Attn</strong><br><small>Mamba-2 / GLA</small></td>
+          <td><var>O</var>(<var>L</var>) / <var>O</var>(1)</td>
+          <td>固定大小的矩阵状态</td>
+          <td>较弱（固定状态易串扰）</td>
+          <td>高（Chunkwise）</td>
+          <td>高（需定制 SSD/分块内核）；适合极长流式建模与高吞吐解码</td>
+        </tr>
+        <tr>
+          <td><strong>Delta Rule 混合</strong><br><small>GDN / KDA / Qwen3-Next (3:1)</small></td>
+          <td>主层 <var>O</var>(<var>L</var>)；<br>全局层 <var>O</var>(<var>L</var><sup>2</sup>)</td>
+          <td>3/4 常数 + 1/4 线性 KV</td>
+          <td>强（擦旧写新 + 25% 全局层）</td>
+          <td>高（Chunkwise）</td>
+          <td>中高；短/长文与 RL 均衡的 2025–2026 主流高性价比混合方案</td>
+        </tr>
+        <tr>
+          <td><strong>Sparse Attention</strong><br><small>DSA / MSA / QSA</small></td>
+          <td>主 <var>O</var>(<var>Lk</var>) + 索引 <var>O</var>(<var>L</var><sup>2</sup>/<var>r</var>)</td>
+          <td>仍存全量原始 KV（<var>O</var>(<var>L</var>)）</td>
+          <td>取决于索引器召回率</td>
+          <td>高（需 KL 对齐）</td>
+          <td>中（需定制稀疏与排序内核）；适合 128K–1M 从稠密平滑升级</td>
+        </tr>
+        <tr>
+          <td><strong>CSA2 + FP4 (+ CED)</strong><br><small>DeepSeek-V4.1-Flash</small></td>
+          <td>近常数 Decode；<br>Prefill 减半</td>
+          <td>线性（890 B/tok）及固定窗口</td>
+          <td>强（Decoder 留 <var>m</var>=1）</td>
+          <td>高（原生稀疏训练）</td>
+          <td>中（需跨层共享与反量化内核）；百万上下文高并发 Agent 利器</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>前五篇介绍了基础模型的架构、预训练和长序列计算。模型能根据长文预测后续文本，还需要学习如何遵循用户指令。第 06 篇从第 27 章开始，介绍 SFT、LoRA、RLHF、PPO 和 DPO 如何用于任务适配与偏好对齐。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li>KV Cache 压缩可沿<strong>条目大小 × 序列长度 × 层数</strong>三个相乘维度同步推进：GQA/MLA 与 FP4 压第一维，CSA/HCA 压第二维，CSA2 跨层复用压第三维。</li>
+      <li>DeepSeek-V4 将轻压缩检索的 <strong>CSA</strong>（<var>m</var>=4，Top-k）与重压缩全读的 <strong>HCA</strong>（<var>m′</var>=128，稠密）交替排布，每层补一条 <var>n</var><sub>win</sub>=128 的未压缩 SWA 支路，并借助反向 RoPE 解决 Shared-KV MQA 的绝对位置泄漏，1M 下将 KV 相对 BF16 GQA-8 压至约 2%。</li>
+      <li>DeepSeek-V4.1-Flash 的 <strong>CSA2</strong> 解耦了 KV 复用与索引复用，将层静态分为 <strong>Full / Reindex / Reuse</strong> 三种模式（全网 40 层仅 4 个 Full 层，共 2.5 条/Token），再在 Decoder 叠加分层稀疏索引器，使 4K→1M 跨度下 Decode FLOPs 仅增约 1/4。</li>
+      <li>经量化感知训练（QAT）后，<strong>FP4 主 KV</strong> 占 288 B（E2M1，每 16 个通道共享一个 E4M3 scale），MXFP4 索引 K 占 68 B。全局 KV 在 HBM 中占用 <code>2.5 × 356 = 890 B/tok</code>，约为 V4-Flash 的 1/4。<strong>SWA Bounded Replay</strong> 通过重放 128 个 Token 免去 SWA 的磁盘存储，使 SSD 上的持久化 KV 降至 V4-Flash 的约 1/8。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在 DeepSeek-V4 的 CSA/HCA 中，既然已经有了全局压缩 KV，为什么每一层还必须额外挂一条 n_win = 128 的未压缩 SWA 分支？</summary>
+      <div class="q-ans">有两个原因：第一是<strong>严格因果性</strong>——CSA/HCA 只能压缩已经完整结束的历史块，当前 Token 无法通过压缩分支看到同一块内尚未凑满 <var>m</var> 或 <var>m′</var> 个的前序 Token；第二是<strong>局部精细依赖</strong>——语言建模中紧邻上文（如语法搭配、刚写的变量名）最为关键，未压缩的 SWA 窗口能以极小的常数级显存代价保住近处的无损精度。</div>
+    </details>
+    <details>
+      <summary>2. 如果把 DeepSeek-V4.1-Flash Decoder 中的 4 个 Reindex 层全部改成 Reuse 层，会省多少 HBM 全局 KV 显存？又会带来什么代价？</summary>
+      <div class="q-ans">全局 KV 的显存占用不变。Reindex 已经复用了 L21 的 Main KV 和 Indexer K，额外计算的是本层 Query 对候选集的评分。改为 Reuse 可以减少这 4 次重新索引，但 20 个 Decoder 层将沿用同一组 512 个位置，无法按层调整候选。</div>
+    </details>
+    <details>
+      <summary>3. 为什么 DeepSeek-V4 的局部 SWA KV 在 HBM 中占用较小，在 SSD 持久化前缀缓存中却需要约为全局 KV 8 倍的空间？</summary>
+      <div class="q-ans">在 HBM 中，每条活跃请求的 SWA 只需保留<strong>最近 128 个 Token</strong> 的 KV，窗口外的旧数据可以覆盖。SSD 上的前缀缓存需要考虑不同的命中位置。若要求从任意位置直接恢复，就要为<strong>每个 Token</strong> 保存各层的 SWA KV，存储量随序列长度 <var>L</var> 线性增长。这里的 SWA KV 保留 FP8 精度，既未沿序列压缩，也未跨层复用，所需空间约为压缩后全局 KV 的 8 倍。SWA Bounded Replay 只重放命中位置之前的 128 个 Token，近似恢复局部状态。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 / CSA &amp; HCA (2026-04)</a>
+      <a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash / CSA2 (2026-09)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2405.12981" target="_blank" rel="noopener">Reducing Transformer KV Cache Size with Cross-Layer Attention / CLA (2024)</a>
+      <a href="https://arxiv.org/abs/2603.12201" target="_blank" rel="noopener">IndexCache (2026)</a>
+      <a href="https://arxiv.org/abs/2606.19348v1" target="_blank" rel="noopener">DeepSeek-V4 (arXiv:2606.19348)</a>
+      <a href="https://arxiv.org/abs/2609.19969v1" target="_blank" rel="noopener">DeepSeek-V4.1-Flash (arXiv:2609.19969)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  // Build 6-layer illustrative chain (Decoder slice showing all 3 modes)
+  const CHAIN_6 = [
+    { id: 'L1', mode: 'full', label: 'Full', m: 1, kvSrc: null, idxSrc: null, part: 'Decoder' },
+    { id: 'L2', mode: 'reuse', label: 'Reuse', m: 1, kvSrc: 'L1', idxSrc: 'L1', part: 'Decoder' },
+    { id: 'L3', mode: 'reuse', label: 'Reuse', m: 1, kvSrc: 'L1', idxSrc: 'L1', part: 'Decoder' },
+    { id: 'L4', mode: 'reindex', label: 'Reindex', m: 1, kvSrc: 'L1', idxSrc: null, part: 'Decoder' },
+    { id: 'L5', mode: 'reuse', label: 'Reuse', m: 1, kvSrc: 'L1', idxSrc: 'L4', part: 'Decoder' },
+    { id: 'L6', mode: 'reuse', label: 'Reuse', m: 1, kvSrc: 'L1', idxSrc: 'L4', part: 'Decoder' },
+  ];
+
+  // Build exact 40-layer DeepSeek-V4.1-Flash topology
+  const CHAIN_40 = [];
+  for (let i = 1; i <= 2; i++) {
+    CHAIN_40.push({ id: `L${i}`, mode: 'swa', label: 'SWA', m: 0, kvSrc: null, idxSrc: null, part: 'Encoder' });
+  }
+  for (let g = 0; g < 3; g++) {
+    const base = 3 + g * 6;
+    for (let j = 0; j < 6; j++) {
+      const id = `L${base + j}`;
+      CHAIN_40.push({
+        id, mode: j === 0 ? 'full' : 'reuse', label: j === 0 ? 'Full' : 'Reuse',
+        m: 2, kvSrc: j === 0 ? null : `L${base}`, idxSrc: j === 0 ? null : `L${base}`, part: 'Encoder'
+      });
+    }
+  }
+  for (let g = 0; g < 5; g++) {
+    const base = 21 + g * 4;
+    for (let j = 0; j < 4; j++) {
+      const id = `L${base + j}`;
+      let mode = 'reuse', label = 'Reuse', kvSrc = 'L21', idxSrc = `L${base}`;
+      if (g === 0 && j === 0) { mode = 'full'; label = 'Full'; kvSrc = null; idxSrc = null; }
+      else if (g > 0 && j === 0) { mode = 'reindex'; label = 'Reindex'; kvSrc = 'L21'; idxSrc = null; }
+      CHAIN_40.push({ id, mode, label, m: 1, kvSrc, idxSrc, part: 'Decoder' });
+    }
+  }
+
+  const ARCHS = {
+    v1: {
+      name: 'DeepSeek-V1 (BF16 GQA-8)',
+      bpt: 389120,
+      layers: 95,
+      swa: '无（全层稠密）',
+      note: '95 层 × 2 (K+V) × 8 头 × 128 维 × 2B (BF16) = 389,120 B/tok（若换算为 40 层同规格亦需 163,840 B/tok）。单条 1M 请求需要约 389 GB，接近 5 张 80 GB 显卡的总容量，尚未计入权重。',
+      warn: true
+    },
+    v32: {
+      name: 'DeepSeek-V3.2 (MLA + DSA)',
+      bpt: 48068,
+      layers: 61,
+      swa: '无（全层 MLA+DSA）',
+      note: '61 层 × 788 B/tok/层（含 MLA 潜向量 + 索引 K）= 48,068 B/tok。DSA 减少了主注意力计算量，但 1M 请求仍占约 48 GB，单张 80 GB 卡扣除权重后几乎无法容纳。',
+      warn: true
+    },
+    v4f: {
+      name: 'DeepSeek-V4-Flash (CSA + HCA)',
+      bpt: 3514,
+      layers: 43,
+      swa: '常数 n_win=128（43层）',
+      note: '43 层（2 纯 SWA + 41 层 CSA/HCA 交替，m=4 / m′=128，FP8+BF16 混合精度），相对 43 层 BF16 GQA-8（176,128 B/tok）压到约 2.0%。注意：若在 SSD 逐 Token 持久化 SWA，磁盘开销约为全局 KV 的 8 倍。',
+      warn: false
+    },
+    v41: {
+      name: 'DeepSeek-V4.1-Flash (CSA2 + FP4)',
+      bpt: 890,
+      layers: 40,
+      swa: '常数 n_win=128（FP8）',
+      note: '40 层仅 4 个 Full 层（3×1/2 + 1×1 = 2.5 条/tok）× 356 B/条（288 B 主 KV + 68 B 索引 K）= 890 B/tok。按 2²⁰=1,048,576 计为 890 MiB（≈ 933 MB）；若只计算全局 KV，40 GB 可容纳约 44 份百万 Token 的缓存。',
+      warn: false
+    }
+  };
+
+  let view = '6';
+  let selIdx = 3; // default L4 Reindex
+  let archKey = 'v41';
+
+  const elV6 = document.getElementById('c26-view-6');
+  const elV40 = document.getElementById('c26-view-40');
+  const elChain = document.getElementById('c26-chain');
+  const elTensors = document.getElementById('c26-tensors');
+  const elLNote = document.getElementById('c26-layer-note');
+  const elBpt = document.getElementById('c26-s-bpt');
+  const el1m = document.getElementById('c26-s-1m');
+  const elSc1m = document.getElementById('c26-sc-1m');
+  const elSwa = document.getElementById('c26-s-swa');
+  const elRatio = document.getElementById('c26-s-ratio');
+  const elMNote = document.getElementById('c26-mem-note');
+
+  const archBtns = {
+    v1: document.getElementById('c26-a-v1'),
+    v32: document.getElementById('c26-a-v32'),
+    v4f: document.getElementById('c26-a-v4f'),
+    v41: document.getElementById('c26-a-v41'),
+  };
+  const archRows = {
+    v1: document.getElementById('c26-mb-v1'),
+    v32: document.getElementById('c26-mb-v32'),
+    v4f: document.getElementById('c26-mb-v4f'),
+    v41: document.getElementById('c26-mb-v41'),
+  };
+
+  function renderChain() {
+    const data = view === '6' ? CHAIN_6 : CHAIN_40;
+    const cur = data[selIdx];
+    const compact = view === '40';
+    const frag = document.createDocumentFragment();
+
+    let lastPart = '';
+    data.forEach((node, idx) => {
+      if (compact && node.part !== lastPart) {
+        const lbl = document.createElement('div');
+        lbl.className = 'c26-split-lbl';
+        lbl.textContent = node.part === 'Encoder'
+          ? 'Causal Encoder（L1–L20：2 层纯 SWA + 3 组 [Full, Reuse×5]，m = 2）'
+          : 'Decoder（L21–L40：1 组 [Full, Reuse×3] + 4 组 [Reindex, Reuse×3]，m = 1）';
+        frag.appendChild(lbl);
+        lastPart = node.part;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `c26-node m-${node.mode}${compact ? ' is-compact' : ''}`;
+      if (idx === selIdx) btn.classList.add('is-selected');
+      if (node.id === cur.kvSrc || node.id === cur.idxSrc) btn.classList.add('is-src');
+      const shortLbl = compact
+        ? (node.mode === 'full' ? 'F' : node.mode === 'reindex' ? 'Ri' : node.mode === 'reuse' ? 'Re' : 'S')
+        : node.label;
+      btn.innerHTML = `<span class="c26-n-id">${node.id}</span><span class="c26-n-mode">${shortLbl}</span>`
+        + (compact ? '' : `<span class="c26-n-sub">${node.mode === 'full' ? '+KV +Idx' : node.mode === 'reindex' ? '←KV +Idx' : '←KV ←Idx'}</span>`);
+      btn.addEventListener('click', () => { selIdx = idx; renderChain(); });
+      frag.appendChild(btn);
+    });
+    elChain.innerHTML = '';
+    elChain.appendChild(frag);
+
+    // Build 5 tensor cards
+    let cards = [];
+    if (cur.mode === 'swa') {
+      cards = [
+        { name: 'Main Q', st: 'st-skip', tag: '无全局支路', desc: '仅用于本地 SWA 窗口' },
+        { name: 'SWA KV (128)', st: 'st-new', tag: '新建计算', desc: 'FP8，窗口固定 128 tok' },
+        { name: 'Main KV (512d)', st: 'st-skip', tag: '不生成', desc: '0 B/tok 全局存储' },
+        { name: 'Indexer K (128d)', st: 'st-skip', tag: '不生成', desc: '0 B/tok 索引存储' },
+        { name: 'Top-k Indices', st: 'st-skip', tag: '不执行', desc: '无需稀疏检索' },
+      ];
+      elLNote.textContent = `${cur.id}（Encoder 纯 SWA 层）：仅处理最近 128 个 Token 的局部依赖，不向全局 HBM KV Cache 写入任何条目。`;
+    } else if (cur.mode === 'full') {
+      const srcHint = cur.part === 'Decoder' && view === '40' ? 'CED：由 H₂₀ 投影，m=1' : `m=${cur.m}，FP4 (288 B/条)`;
+      cards = [
+        { name: 'Main Q (64头)', st: 'st-new', tag: '新建计算', desc: '每层始终独立生成' },
+        { name: 'SWA KV (128)', st: 'st-new', tag: '新建计算', desc: 'FP8 局部滑窗，各层独立' },
+        { name: 'Main KV (512d)', st: 'st-new', tag: '新建并缓存', desc: srcHint },
+        { name: 'Indexer K (128d)', st: 'st-new', tag: '新建并缓存', desc: '由 Main KV 投影，MXFP4' },
+        { name: 'Top-k Indices', st: 'st-new', tag: '新建索引', desc: '运行索引器选 Top-512' },
+      ];
+      elLNote.textContent = `${cur.id}（Full Mode · m=${cur.m}）：全链路执行并向 HBM 写入 ${(356 / cur.m).toFixed(0)} B/tok 的全局 KV（主 KV 288 B + 索引 K 68 B，除以压缩率 ${cur.m}），供下游 Reindex/Reuse 层指针复用。`;
+    } else if (cur.mode === 'reindex') {
+      cards = [
+        { name: 'Main Q (64头)', st: 'st-new', tag: '新建计算', desc: '每层始终独立生成' },
+        { name: 'SWA KV (128)', st: 'st-new', tag: '新建计算', desc: 'FP8 局部滑窗，各层独立' },
+        { name: 'Main KV (512d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外 HBM 存储' },
+        { name: 'Indexer K (128d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外索引存储' },
+        { name: 'Top-k Indices', st: 'st-new', tag: '重新打分', desc: '自算 Indexer Q（候选 ≤16K）' },
+      ];
+      elLNote.textContent = `${cur.id}（Reindex Mode）：指针复用 ${cur.kvSrc} 的 Main KV 与 Indexer K（新增全局 KV = 0 B/tok），但用本层 Indexer Q 重新挑出新的 Top-512 索引；配合分层稀疏索引器，只需扫描最多 16,384 个候选位置。`;
+    } else {
+      cards = [
+        { name: 'Main Q (64头)', st: 'st-new', tag: '新建计算', desc: '每层始终独立生成' },
+        { name: 'SWA KV (128)', st: 'st-new', tag: '新建计算', desc: 'FP8 局部滑窗，各层独立' },
+        { name: 'Main KV (512d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外 HBM 存储' },
+        { name: 'Indexer K (128d)', st: 'st-kv', tag: `复用 ← ${cur.kvSrc}`, desc: '零额外索引存储' },
+        { name: 'Top-k Indices', st: 'st-idx', tag: `沿用 ← ${cur.idxSrc}`, desc: '沿用已有索引，无需重新打分。' },
+      ];
+      elLNote.textContent = `${cur.id}（Reuse Mode）：Main KV 指针复用自 ${cur.kvSrc}，Top-512 索引直接沿用自 ${cur.idxSrc}，跳过 Indexer 计算（新增全局 KV = 0 B/tok；Decode 仅需 11 个融合算子）。`;
+    }
+    elTensors.innerHTML = cards.map(c =>
+      `<div class="c26-tcard ${c.st}"><strong>${c.name}</strong><span>${c.tag}</span><small>${c.desc}</small></div>`
+    ).join('');
+  }
+
+  function renderMem() {
+    const a = ARCHS[archKey];
+    Object.keys(archBtns).forEach(k => {
+      archBtns[k].classList.remove('is-active', 'is-warm');
+      archRows[k].classList.remove('is-hi', 'is-hi-warm');
+      if (k === archKey) {
+        archBtns[k].classList.add(ARCHS[k].warn ? 'is-warm' : 'is-active');
+        archRows[k].classList.add(ARCHS[k].warn ? 'is-hi-warm' : 'is-hi');
+      }
+    });
+    const bytes1M = a.bpt * 1e6;
+    const mb = bytes1M / 1e6;
+    const mib = bytes1M / (1024 * 1024);
+    const fmt1M = mb >= 1000
+      ? `${(mb / 1000).toFixed(2)} GB（≈ ${(mib / 1024).toFixed(1)} GiB）`
+      : `${mb.toFixed(0)} MB（≈ ${Math.round(mib)} MiB）`;
+    const rV1 = 389120 / a.bpt;
+    const rV4 = 3514 / a.bpt;
+    elBpt.textContent = `${a.bpt.toLocaleString()} B/tok`;
+    el1m.textContent = fmt1M;
+    elSc1m.classList.toggle('warn', a.warn);
+    elSwa.textContent = a.swa;
+    elRatio.textContent = `${rV1 >= 10 ? Math.round(rV1) : rV1.toFixed(1)}× / ${rV4 >= 1 ? rV4.toFixed(1) + '×' : (1 / rV4).toFixed(1) + '× 大'}`;
+    elMNote.textContent = a.note;
+  }
+
+  elV6.addEventListener('click', () => {
+    view = '6'; selIdx = 3;
+    elV6.classList.add('is-active'); elV40.classList.remove('is-active');
+    renderChain();
+  });
+  elV40.addEventListener('click', () => {
+    view = '40'; selIdx = 24; // L25 Reindex
+    elV40.classList.add('is-active'); elV6.classList.remove('is-active');
+    renderChain();
+  });
+  Object.keys(archBtns).forEach(k => {
+    archBtns[k].addEventListener('click', () => { archKey = k; renderMem(); });
+  });
+
+  renderChain();
+  renderMem();
+})();
+</script>
+</body>
+</html>

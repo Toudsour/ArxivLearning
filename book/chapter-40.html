@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 40 章　推理引擎与缓存调度：PagedAttention、Prefix Caching 与 PD 分离 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c40-tabs { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.8rem; border-bottom: 1px solid var(--line); padding-bottom: 0.6rem; }
+  .c40-pane[hidden] { display: none; }
+  .c40-legend { display: flex; flex-wrap: wrap; gap: 0.85rem; font-size: 0.78rem; color: var(--muted); margin: 0.5rem 0 0.25rem; }
+  .c40-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .c40-dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; border: 1px solid rgba(22,36,37,0.18); }
+  .c40-pt-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 1rem; align-items: start; }
+  .c40-pt-box { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; padding: 0.65rem 0.75rem; font-size: 0.82rem; }
+  .c40-pt-box h4 { margin: 0 0 0.45rem; font-size: 0.82rem; color: var(--ink); font-family: var(--mono); }
+  .c40-pt-row { display: flex; justify-content: space-between; align-items: center; padding: 0.26rem 0.4rem; border-radius: 4px; margin-bottom: 0.25rem; font-family: var(--mono); font-size: 0.76rem; background: var(--surface); border: 1px solid var(--line); }
+  .c40-pt-row.is-hi-a { border-color: var(--accent); background: var(--tint); }
+  .c40-pt-row.is-hi-b { border-color: var(--warm); background: var(--warm-bg); }
+  .c40-pt-row.is-hi-s { border-color: var(--blue); background: var(--blue-bg); }
+  .c40-pgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.45rem; }
+  .c40-blk { border: 1.5px solid var(--line-strong); border-radius: 6px; padding: 0.42rem 0.45rem; background: var(--surface); font-family: var(--mono); font-size: 0.72rem; transition: opacity 0.15s, transform 0.15s; }
+  .c40-blk.is-dim { opacity: 0.28; }
+  .c40-blk.is-a { border-color: var(--accent); background: var(--tint); }
+  .c40-blk.is-b { border-color: var(--warm); background: var(--warm-bg); }
+  .c40-blk.is-s { border-color: var(--blue); background: var(--blue-bg); }
+  .c40-blk.is-free { border-style: dashed; color: var(--muted); background: var(--surface-soft); }
+  .c40-blk-top { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 0.22rem; }
+  .c40-blk-bar { height: 6px; background: rgba(22,36,37,0.1); border-radius: 3px; overflow: hidden; margin: 0.22rem 0; }
+  .c40-blk-bar i { display: block; height: 100%; background: var(--accent); }
+  .c40-blk.is-b .c40-blk-bar i { background: var(--warm); }
+  .c40-blk.is-s .c40-blk-bar i { background: var(--blue); }
+  @media (max-width: 720px) {
+    .c40-pt-wrap { grid-template-columns: 1fr; }
+    .c40-pgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body data-chapter="40">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 09 篇 · 第 40 章</div>
+    <h1>推理引擎与缓存调度：PagedAttention、Prefix Caching 与 PD 分离</h1>
+    <p class="lead-q"><strong>核心问题：</strong>面对同一个模型和一组并发请求，vLLM、SGLang 等引擎如何通过调度和缓存管理提高吞吐量？</p>
+    <p class="ch-intro">同一张 GPU 处理一条短请求和一批长短不一的请求时，如何分配显存和计算时间？本章以首个 Token 的等待时间、后续生成速度和总吞吐量为指标，分析推理引擎如何管理 KV Cache、调度请求并恢复中断的任务。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 6、10、22、26 章</b></span>
+      <span>代表系统：<b>vLLM · SGLang · Mooncake · DeepSeek-V4.1-Flash</b></span>
+      <span><a href="#c40-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">40.1</span>核心指标：TTFT、TPOT 与 Throughput</h2>
+  <p>两个推理系统即使平均生成速度相近，用户等待首个 Token 的时间和后续输出的间隔也可能不同。评估在线服务时，通常需要分别记录三个指标。</p>
+  <ul>
+    <li><strong>Time to First Token（TTFT）</strong>衡量从请求到达服务端到产生首个输出 Token 的时间，包含排队与处理输入（Prefill）等开销。对话服务的目标常在数百毫秒到 2 秒之间。</li>
+    <li><strong>Time Per Output Token（TPOT）</strong>衡量首个 Token 之后的平均生成间隔。50–100 ms 对应约 10–20 Token/s。代码补全和长推理等场景可能要求更短的间隔，例如 10–30 ms。</li>
+    <li><strong>Throughput</strong>表示集群每秒处理的 Token 数。比较系统时需说明统计的是输入、输出还是两者之和。给定输出长度，可以用 TTFT 和 TPOT 估算端到端延迟。</li>
+  </ul>
+  <div class="eq">
+    <var>Latency</var> = <var>TTFT</var> + <var>TPOT</var> × (<var>N</var><sub>out</sub> − 1)
+  </div>
+
+  <p>提高并发可以增加<strong>吞吐量</strong>，但也可能延长单条请求的等待时间。用 <strong>Roofline</strong> 模型可以分别估算 Prefill 与 Decode 的性能上限。以一颗 NVIDIA H100 SXM（80 GB High Bandwidth Memory, HBM）为例，其 HBM 带宽约为 <code>3.35 TB/s</code>，BF16 Tensor Core 峰值算力约为 <code>989 TFLOPS</code>，两者之比给出硬件的脊点（Ridge Point）：</p>
+  <div class="eq">
+    <var>I</var><sub>ridge</sub> =
+    <span class="frac"><span>989 × 10<sup>12</sup> FLOP/s</span><span>3.35 × 10<sup>12</sup> B/s</span></span>
+    ≈ <span class="hl-a">295 FLOPs/Byte</span>
+    <span class="eq-note">当算子的 Arithmetic Intensity 低于此值时受显存带宽限制（Memory-Bound）；高于此值时受算力限制（Compute-Bound）。</span>
+  </div>
+
+  <p>来看一组具体数字。对一个 70B 参数的 Dense 模型（以 Llama-3 70B 为例，<code>L = 80</code> 层，Grouped-Query Attention (GQA) 中 <code>n<sub>kv</sub> = 8</code>，<code>d<sub>head</sub> = 128</code>），使用 BF16（每参数 2 Byte）部署在 4× H100 SXM（总带宽 <code>13.4 TB/s</code>，总算力 <code>3,956 TFLOPS</code>）上，仅权重就占 <code>140 GB</code>（每卡 35 GB）。此外，每个 Token 的 KV Cache 占用为：</p>
+  <div class="eq">
+    <var>M</var><sub>KV/tok</sub> = 2 (K, V) × 80 × 8 × 128 × 2 B = 327,680 B = <span class="hl-w">320 KiB/tok</span>
+    <span class="eq-note">本例中，16K 上下文的单条请求占 5.0 GiB，128K 时增至 40.0 GiB，约为一张 80 GB H100 容量的一半。</span>
+  </div>
+
+  <p><strong>Decode</strong>每步为每条请求生成一个 Token。70B 模型的 BF16 权重约占 140 GB。只计权重读取，批大小 B 对应的线性层算术强度约为 B FLOPs/byte。B = 1 时约为 1，远低于脊点 295。按 4 张卡的总带宽 13.4 TB/s、有效带宽比例 65% 估算，忽略 KV Cache 和通信时，TPOT ≈ 140 / (13.4 × 0.65) ≈ 16.1 ms，带宽上限对应约 10.4 ms。<br><strong>Prefill</strong>可以同时处理 8,192 个输入位置，线性层更容易受到算力限制。此时主要计算量约为 2 × 70B × 8,192 ≈ 1.15 PFLOPs，按 50% 的模型算力利用率（MFU）估算，首个 Token 对应的计算时间约为 580 ms。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">为什么批处理能提高吞吐量？</div>
+    <p>假设一轮 Decode 只需读取一次 140 GB 的权重。B = 1 时，这次读取消耗只分摊到一个输出 Token。B = 64 时，同一次读取可以服务 64 条请求。批量增大后，计算量和各请求的 KV Cache 读取量也随之增加。当它们成为主要开销时，TPOT 就可能变长。</p>
+  </div>
+
+  <p>因此，在线推理引擎需要解决两项调度问题。怎样让有限的显存容纳更多活跃请求？请求长短不一时，怎样让新请求及时使用已经释放的资源？</p>
+
+  <h2 id="s2"><span class="sec-tag">40.2</span>PagedAttention 与 Continuous Batching</h2>
+  <p>生成开始时，最终长度通常未知。早期的一些实现为每条请求预留形状为 <code>[L, 2, max_seq_len, n_kv, d_head]</code> 的连续张量，例如按 4,096 或 32,768 个 Token 预分配。vLLM 论文测得，部分系统中有效 KV 数据占分配空间的比例不到 40%。其余开销来自预留空位、超出实际长度的内部碎片和请求释放后留下的外部碎片。</p>
+
+  <p><strong>PagedAttention</strong> 的灵感直接来自操作系统的虚拟内存分页机制。它把一条序列的 KV Cache 在逻辑上切成固定大小的 <strong>KV Block</strong>（典型块大小 <var>B</var><sub>blk</sub> = 16 或 32 个 Token），而在物理 HBM 中按需分配任意不连续的空闲块，并用一张极小的 <strong>Block Table（页表）</strong> <code>block_tables[req_id][logical_idx] → physical_id</code> 记录映射关系。Attention Kernel 在计算点积与加权和时，不再要求 <var>K</var>、<var>V</var> 在显存中首尾相连，而是按页表索引逐块从 HBM 拉取。</p>
+
+  <p>固定大小的物理块可以独立分配和回收，减少对连续空间的需求。每条序列的内部碎片主要集中在最后一个未满的块，最多空出 B<sub>blk</sub>−1 个位置。对于 Beam Search、并行采样或具有相同系统前缀的请求，还能用引用计数共享物理块。当某个分支要修改共享的末尾块时，才复制该块并减少原块的引用计数。这就是<strong>写时复制（Copy-on-Write，CoW）</strong>。</p>
+
+  <p>缓存管理决定显存能容纳多少请求，批处理调度决定何时替换这些请求。静态批处理（Static Batching）会等整批请求结束后再接收下一批。假设一批有四条请求，第一条生成 2 个 Token 就结束，第四条需要生成 6 个。第一条释放的计算位置可能要等到第四条完成才能复用。</p>
+  <p><strong>Continuous Batching</strong>将调度粒度细化到每次 Decode 迭代（Iteration-Level Scheduling，见 Orca 与 vLLM）。某条请求生成 EOS 或达到长度上限后，引擎可以在下一步之前回收其缓存并加入新请求。若新请求带有 16K Prompt，一次性完成 Prefill 又可能推迟同批其他请求的下一次 Decode，导致 TPOT 增大。</p>
+  <p><strong>Chunked Prefill</strong>把长 Prompt 按预算切成多个块，例如每块 512 或 2,048 个 Token。Sarathi-Serve 的 Stall-Free Batching 将一个 Prefill 块与当前 Decode 请求放在同一轮前向计算中，减少长输入造成的等待和峰值激活，同时利用小批量 Decode 剩余的计算能力。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/source/figures/chunkprefill.png" alt="Qwen2.5-1M 将 Chunked Prefill 与 MInference 稀疏模式结合的因果注意力示意图" loading="lazy">
+    <figcaption><strong>图 40.1　Chunked Prefill 的注意力切块示意（来自 Qwen2.5-1M）。</strong>面对百万级超长 Prompt，Qwen2.5-1M 将 Query 维度划分为多个 Chunk（图中 Chunk 1、Chunk 2）依次完成前向并写入 KV Cache，每个 Chunk 仅利用末尾一小段 <code>last_q</code> 查询向量估计稀疏垂直-斜线注意力模式（与 MInference 结合），从而在不爆激活显存的前提下完成超长 Prefill。</figcaption>
+  </figure>
+
+  <p>下面这段精简的 Python 伪代码展示了带有 CoW 分配与 Chunked Prefill 预算的迭代级调度主循环：</p>
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON</span><button type="button" class="code-copy">复制</button></div>
+    <pre>def schedule_one_step(running, waiting, block_mgr, token_budget=2048, block_size=16):
+    batch_tokens, batch_tables, used = [], [], 0
+
+    # 1. 优先调度正在 Decode 的请求，保证低 TPOT 抖动
+    for req in list(running):
+        if len(req.tokens) % block_size == 0:
+            if not block_mgr.can_allocate(1):
+                evict_lowest_priority(running, block_mgr)  # 显存紧张时抢占换出
+                continue
+            req.block_table.append(block_mgr.allocate())
+        elif block_mgr.ref_count(req.block_table[-1]) &gt; 1:
+            # Copy-on-Write: 写入共享末尾块前先独立复制一份
+            req.block_table[-1] = block_mgr.copy_on_write(req.block_table[-1])
+        batch_tokens.append((req.id, req.tokens[-1:]))
+        batch_tables.append(req.block_table)
+        used += 1
+
+    # 2. 用剩余 token_budget 捎带执行新请求的 Chunked Prefill
+    while waiting and used &lt; token_budget:
+        req = waiting[0]
+        take = min(req.remaining_prompt_len, token_budget - used)
+        need_blocks = req.new_blocks_needed(take, block_size)
+        if not block_mgr.can_allocate(need_blocks):
+            break
+        req.block_table.extend(block_mgr.allocate_n(need_blocks))
+        batch_tokens.append((req.id, req.consume_prompt_chunk(take)))
+        batch_tables.append(req.block_table)
+        used += take
+        if req.remaining_prompt_len == 0:
+            running.append(waiting.pop(0))
+    return batch_tokens, batch_tables</pre>
+  </div>
+
+  <section class="widget" id="c40-demo1">
+    <div class="widget-kicker">交互演示 · 40.1</div>
+    <h3>静态 vs 连续批处理 &amp; PagedAttention 分页映射</h3>
+    <p class="widget-desc">切换下方两个标签页：在<strong>批处理调度</strong>中对比 6 条不同长度请求在 Static / Continuous Batching 及 Chunked Prefill 下的气泡浪费；在<strong>分页映射</strong>中点击请求查看逻辑页如何指向不连续物理块，以及 Copy-on-Write 共享。</p>
+
+    <div class="c40-tabs">
+      <button type="button" class="btn-w is-active" id="c40-tab-sched">1. 批处理调度对比</button>
+      <button type="button" class="btn-w" id="c40-tab-page">2. PagedAttention 页表映射</button>
+    </div>
+
+    <div class="c40-pane" id="c40-pane-sched">
+      <div class="widget-controls">
+        <button type="button" class="btn-w is-active" id="c40-mode-static">Static Batching（整批完成后调度）</button>
+        <button type="button" class="btn-w" id="c40-mode-cont">Continuous Batching（每轮迭代调度）</button>
+        <button type="button" class="btn-w" id="c40-chk-btn">Chunked Prefill：关</button>
+      </div>
+      <div class="c40-legend">
+        <span><i class="c40-dot" style="background:#0f6b61"></i>Decode 生成</span>
+        <span><i class="c40-dot" style="background:#a64624"></i>Prefill / 块处理</span>
+        <span><i class="c40-dot" style="background:#edf3f9;border-color:#235789"></i>被长 Prefill 阻塞</span>
+        <span><i class="c40-dot" style="background:#f2f4f1;border-style:dashed"></i>空等气泡（浪费）</span>
+      </div>
+      <div class="widget-stage" id="c40-sched-stage"></div>
+      <div class="widget-stats" id="c40-sched-stats"></div>
+      <p class="widget-note" id="c40-sched-note"></p>
+    </div>
+
+    <div class="c40-pane" id="c40-pane-page" hidden>
+      <div class="widget-controls">
+        <button type="button" class="btn-w is-active" id="c40-sel-all">全部对照</button>
+        <button type="button" class="btn-w" id="c40-sel-a">高亮 Req A</button>
+        <button type="button" class="btn-w" id="c40-sel-b">高亮 Req B</button>
+        <button type="button" class="btn-w is-warm" id="c40-cow-btn">触发 Req B 写入（CoW 分叉）</button>
+        <label>连续预分配 <code>max_seq_len</code>
+          <select id="c40-maxseq">
+            <option value="64" selected>64 Tokens</option>
+            <option value="128">128 Tokens</option>
+            <option value="256">256 Tokens</option>
+          </select>
+        </label>
+      </div>
+      <div class="widget-stage">
+        <div class="c40-pt-wrap">
+          <div id="c40-pt-tables"></div>
+          <div>
+            <div style="font:600 0.78rem/1.4 var(--mono);color:var(--muted);margin-bottom:0.4rem;">物理 HBM KV 块池（共 12 块 × 16 Token/块 = 192 槽）</div>
+            <div class="c40-pgrid" id="c40-pgrid"></div>
+          </div>
+        </div>
+      </div>
+      <div class="widget-stats" id="c40-page-stats"></div>
+      <p class="widget-note" id="c40-page-note"></p>
+    </div>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">40.3</span>Prefix Caching 与 PD 分离</h2>
+  <p>许多请求共享相同的前缀。例如，同一客服应用的系统提示可能有数千个 Token，多轮对话的下一轮通常保留已有历史，Agent 也会反复使用工具定义和仓库快照。如果每次都丢弃这些位置的 KV Cache，下一轮就要重新计算相同的前缀。</p>
+
+  <p><strong>Automatic Prefix Caching</strong>（典型代表为 SGLang 的 <strong>RadixAttention</strong>，2023）把所有存活及近期释放的 KV Block 组织成一棵<strong>基数树（Radix Tree，即压缩前缀树）</strong>。树中每条边代表一段连续的 Token 序列及其对应的 KV Block 物理指针。当新请求抵达时，引擎从根节点做最长前缀匹配：命中部分的 KV Block 直接引用复用（免去 Prefill 算力），仅对末尾未命中的后缀做计算并挂载为新分支。当 HBM 空间不足时，系统按 <strong>Least Recently Used (LRU)</strong> 策略只淘汰引用计数为 0 的叶子节点，同时完好保留越靠近根节点、复用率越高的公共前缀。</p>
+
+  <p>即使启用 Prefix Caching 和 Chunked Prefill，在同一组 GPU 上处理长输入与低延迟生成请求时，仍需权衡并行方式和服务级别协议（SLA）对延迟的要求。</p>
+  <ul>
+    <li><strong>并行方式。</strong>长输入的 Prefill 更容易受算力限制，可以使用适当的 TP 或序列切分。带宽受限的 Decode 则可能从更大的 TP、EP 或批处理规模中受益。</li>
+    <li><strong>延迟波动。</strong>较小的 Prefill 分块可能延长 TTFT，较大的分块则可能增加同批请求的 TPOT。大量长请求集中到达还会影响尾延迟。</li>
+  </ul>
+
+  <p>DistServe 和 Mooncake（2024）等系统采用<strong>Prefill-Decode 分离（PD Disaggregation）</strong>。P-Node 处理输入并生成首个 Token，再通过 RDMA 或 NVLink 等方式异步传输 KV Cache，由 D-Node 继续生成。两个资源池可以独立调整并行度和批大小。Mooncake 的全局调度器 Conductor 会优先选择已缓存对应前缀的 P-Node。若预测当前负载无法满足 TTFT 目标，还可以提前拒绝过载请求。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">PD 分离需要多少 KV 传输带宽？</div>
+    <p>把 KV Cache 从 P-Node 搬到 D-Node 需要消耗跨机网络带宽。回顾 40.1 节的例子：Llama-3 70B 一条 16K 上下文请求的 KV Cache 为 <code>5.0 GiB</code>。在 400 Gbps（约 <code>50 GB/s</code> 理论带宽）InfiniBand 上单路传输就要耗时约 <code>100 ms</code>；如果是 128K 上下文（<code>40 GiB</code>），传输耗时甚至逼近 1 秒。因此 PD 分离通常需要<strong>逐层流水线重叠（Layer-wise KV Transfer）</strong>——算完第 <var>l</var> 层立刻异步发送第 <var>l</var> 层 KV，同时依赖 GQA / MLA / CSA 等紧凑 KV 架构把传输体量压到最小。</p>
+  </div>
+
+  <h2 id="s4"><span class="sec-tag">40.4</span>Agent 时代的分层缓存与断点恢复</h2>
+  <p>多轮 Agent 可能在一次任务中调用数十次工具，积累十万到百万 Token。等待外部工具或用户回复时，继续占用 HBM 会减少可服务的请求数。若释放全部缓存，工具返回时又需要重新执行完整的 Prefill。</p>
+  <p>Mooncake Store 和 DeepSeek 的缓存方案使用 HBM、主机内存和 NVMe SSD 等不同层级。活跃请求的 KV 留在 HBM，暂时闲置的会话可以异步迁移到主机内存或 SSD。对采用混合注意力的模型，保存全局压缩 KV 和保存局部滑动窗口的成本差异很大。</p>
+
+  <p>DeepSeek-V4 的 CSA 和 HCA 分别以 m 与 m′ 为压缩粒度，持久化时只保存完整块。若命中的前缀在块中间结束，可以回到 lcm(m, m′) 对齐的边界，重算末尾的一段 Token。各层未压缩的 SWA 状态则不同。若按所有历史位置保存，所需空间约为压缩全局 KV 的 8 倍。论文比较了三种保存策略。</p>
+  <ul>
+    <li><strong>Full Caching</strong>将所有位置的 SWA KV 写入 SSD。这样可以直接恢复任意命中位置的局部状态，但实际读取的常常只有末尾一段，写入量远大于读取量。</li>
+    <li><strong>Periodic Checkpointing（周期快照）</strong>：每隔 <var>p</var> 个 Token 只保存末尾 <var>n</var><sub>win</sub> 个 Token 的 SWA KV，命中时加载最近快照并重算剩余尾巴，通过调节 <var>p</var> 权衡磁盘与算力。</li>
+    <li><strong>Zero SWA Caching（零落盘）</strong>：完全不存 SWA KV。由于每层 SWA 仅依赖上一层最近 <var>n</var><sub>win</sub> 个 Token，在复用已有 CSA/HCA 全局 KV 的前提下，要<strong>数学精确</strong>恢复 <var>L</var> 层模型的末尾 SWA 状态，必须回放（Replay）最近 <code>L × n<sub>win</sub></code> 个 Token——深度越深，重算代价越可观。</li>
+  </ul>
+
+  <p>DeepSeek-V4.1-Flash 的全局 KV 为每 Token 890 字节，约为 V4-Flash 的四分之一，低于 Llama 3 70B（327,680 B/Token）的 1/360。它使用宽度为 128 的 SWA，并通过<strong>SWA Bounded Replay</strong>近似恢复局部缓存。命中前缀后只重放末尾 128 个 Token。若从位置 s 开始重放，查询 i 只访问 [max(s, i − W + 1), i] 范围内的局部 Key。报告中，这种近似对评测结果影响较小，省去 SWA 的持久化后，存储量约为 V4-Flash 的 1/8。在 CED 架构中，Decoder 端的 Prefill 也只需覆盖末尾窗口，总 Prefill 计算量接近原来的一半。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 920 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="RadixAttention 前缀树、Mooncake PD 分离与分层缓存 SWA Bounded Replay 架构图">
+      <rect x="0" y="0" width="920" height="300" rx="8" fill="#ffffff" stroke="#dde1dc"/>
+      <!-- Panel A -->
+      <rect x="14" y="16" width="276" height="268" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="28" y="38" font-size="12.5" font-weight="700" fill="#162425">(a) RadixAttention 前缀树</text>
+      <text x="28" y="54" font-size="10.5" fill="#526365">复用公共前缀，LRU 仅淘汰空闲叶节点</text>
+      <rect x="108" y="72" width="88" height="32" rx="5" fill="#0f6b61"/>
+      <text x="152" y="92" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">Root (空)</text>
+      <line x1="152" y1="104" x2="152" y2="128" stroke="#0f6b61" stroke-width="2"/>
+      <rect x="74" y="128" width="156" height="36" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="152" y="144" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">SysPrompt [P2, P7]</text>
+      <text x="152" y="158" text-anchor="middle" font-size="9.5" fill="#2b3c3e">ref = 2 (高热常驻)</text>
+      <line x1="118" y1="164" x2="82" y2="202" stroke="#0f6b61" stroke-width="1.8"/>
+      <line x1="186" y1="164" x2="222" y2="202" stroke="#a64624" stroke-width="1.8"/>
+      <rect x="28" y="202" width="108" height="44" rx="5" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="82" y="220" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">Req A 后缀</text>
+      <text x="82" y="236" text-anchor="middle" font-size="9.5" fill="#0f6b61">ref=1 · 运行中</text>
+      <rect x="168" y="202" width="108" height="44" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.4" stroke-dasharray="4 2"/>
+      <text x="222" y="220" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">旧会话 B</text>
+      <text x="222" y="236" text-anchor="middle" font-size="9.5" fill="#526365">ref=0 · LRU 候选</text>
+      <text x="152" y="268" text-anchor="middle" font-size="10" fill="#526365">新请求仅计算未命中后缀</text>
+
+      <!-- Panel B -->
+      <rect x="306" y="16" width="292" height="268" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="320" y="38" font-size="12.5" font-weight="700" fill="#162425">(b) Prefill-Decode 分离 (Mooncake)</text>
+      <text x="320" y="54" font-size="10.5" fill="#526365">消除 P/D 算力-带宽干扰，独立扩缩容</text>
+      <rect x="378" y="72" width="148" height="30" rx="5" fill="#162425"/>
+      <text x="452" y="91" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Conductor 全局调度器</text>
+      <line x1="414" y1="102" x2="376" y2="128" stroke="#162425" stroke-width="1.5"/>
+      <line x1="490" y1="102" x2="528" y2="128" stroke="#162425" stroke-width="1.5"/>
+      <rect x="322" y="128" width="110" height="82" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+      <text x="377" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a64624">P-Node 池</text>
+      <text x="377" y="167" text-anchor="middle" font-size="9.5" fill="#2b3c3e">Compute-Bound</text>
+      <text x="377" y="182" text-anchor="middle" font-size="9.5" fill="#2b3c3e">专注优化 TTFT</text>
+      <text x="377" y="198" text-anchor="middle" font-size="9.5" fill="#526365">输出第 1 Token</text>
+      <rect x="472" y="128" width="110" height="82" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="527" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f6b61">D-Node 池</text>
+      <text x="527" y="167" text-anchor="middle" font-size="9.5" fill="#2b3c3e">Memory-Bound</text>
+      <text x="527" y="182" text-anchor="middle" font-size="9.5" fill="#2b3c3e">专注优化 TPOT</text>
+      <text x="527" y="198" text-anchor="middle" font-size="9.5" fill="#526365">大 Batch 连续 Decode</text>
+      <line x1="432" y1="169" x2="466" y2="169" stroke="#162425" stroke-width="2.2"/>
+      <polygon points="464,164 472,169 464,174" fill="#162425"/>
+      <text x="452" y="158" text-anchor="middle" font-size="9" font-weight="700" fill="#162425">RDMA</text>
+      <text x="452" y="186" text-anchor="middle" font-size="8.8" fill="#526365">KV 传输</text>
+      <rect x="338" y="226" width="228" height="36" rx="5" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="452" y="242" text-anchor="middle" font-size="9.8" fill="#2b3c3e">逐层异步传输 · 过载时限制接入</text>
+      <text x="452" y="256" text-anchor="middle" font-size="9.2" fill="#526365">减少超时请求对其他请求的影响</text>
+
+      <!-- Panel C -->
+      <rect x="614" y="16" width="292" height="268" rx="7" fill="#f2f4f1" stroke="#dde1dc"/>
+      <text x="628" y="38" font-size="12.5" font-weight="700" fill="#162425">(c) 分层缓存与 Bounded Replay</text>
+      <text x="628" y="54" font-size="10.5" fill="#526365">DeepSeek-V4.1-Flash 持久化体量 ≈ 1/8</text>
+      <rect x="632" y="72" width="162" height="44" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="713" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">HBM（80 GB/卡 · TB/s）</text>
+      <text x="713" y="106" text-anchor="middle" font-size="9.2" fill="#2b3c3e">全局 KV (890 B/tok) + SWA</text>
+
+      <rect x="632" y="136" width="162" height="44" rx="5" fill="#ffffff" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="713" y="154" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">Host RAM（TB 级）</text>
+      <text x="713" y="170" text-anchor="middle" font-size="9.2" fill="#526365">温热全局 KV · 短寿命 SWA</text>
+
+      <rect x="632" y="200" width="162" height="44" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="713" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">NVMe SSD（PB 级）</text>
+      <text x="713" y="234" text-anchor="middle" font-size="9.2" fill="#2b3c3e">仅存压缩全局 KV（不存 SWA）</text>
+
+      <line x1="713" y1="116" x2="713" y2="136" stroke="#526365" stroke-width="1.6"/>
+      <line x1="713" y1="180" x2="713" y2="200" stroke="#526365" stroke-width="1.6"/>
+
+      <rect x="806" y="104" width="88" height="114" rx="5" fill="#ffffff" stroke="#a64624" stroke-width="1.4"/>
+      <text x="850" y="124" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624">SWA 缺失?</text>
+      <text x="850" y="144" text-anchor="middle" font-size="9.2" fill="#2b3c3e">仅重算末尾</text>
+      <text x="850" y="160" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">n_win = 128</text>
+      <text x="850" y="176" text-anchor="middle" font-size="9" fill="#526365">而非精确回放</text>
+      <text x="850" y="191" text-anchor="middle" font-size="9" fill="#526365">L × n_win</text>
+      <text x="850" y="208" text-anchor="middle" font-size="8.8" fill="#a64624">误差可忽略</text>
+      <path d="M 794 220 Q 825 220 825 218" fill="none" stroke="#a64624" stroke-width="1.4"/>
+      <path d="M 850 104 L 850 92 L 800 92" fill="none" stroke="#0f6b61" stroke-width="1.5"/>
+      <polygon points="802,88 794,92 802,96" fill="#0f6b61"/>
+      <text x="760" y="268" text-anchor="middle" font-size="9.8" fill="#526365">复用全局 KV，重放末尾窗口恢复局部状态</text>
+    </svg>
+    <figcaption><strong>图 40.2　推理缓存与调度的三种机制。</strong>(a) SGLang 的 RadixAttention 用前缀树组织跨请求复用；(b) Mooncake 将计算密集的 Prefill 与带宽密集的 Decode 解耦；(c) Agent 长上下文下通过 HBM→RAM→SSD 分层存储，并结合 DeepSeek-V4.1-Flash 的 SWA Bounded Replay 以微小的 128-Token 重算换取约 8× 持久化缓存缩减。</figcaption>
+  </figure>
+
+  <div class="callout paper">
+    <div class="callout-title">为什么中断后需要保留已生成的前缀？</div>
+    <p>DeepSeek-V4 在异步 RL Rollout 与在线请求被抢占时保存预写日志（Write-Ahead Log，WAL）和 KV Cache。如果设备故障导致缓存不可用，可以按日志中已生成的 Token 重做 Prefill，再从中断位置续写。若每次都从头重新采样，短回答更容易在中断前完成，长回答更容易被反复重试。最终采集的数据就可能偏向较短的回复，影响训练分布。</p>
+  </div>
+
+  <p>分页、连续批处理和前缀复用可以减少缓存浪费与重复计算，但读取权重仍是一项主要成本。以 70B 模型为例，BF16 权重约占 140 GB。下一章介绍量化如何减少权重和 KV Cache 的存储与读取量，以及怎样评估精度变化。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li>Prefill 是 Compute-Bound（决定 TTFT），Decode 在低并发下是典型的 Memory-Bound（决定 TPOT）；以 H100 SXM 为例，BF16 脊点约 <code>295 FLOPs/Byte</code>，提升并发 <var>B</var> 可摊薄权重搬运，却与单人延迟形成天然权衡。</li>
+      <li><strong>PagedAttention</strong> 将 KV Cache 切成固定大小的非连续物理块并用页表索引，减少外部碎片、把内部碎片压在单块以内，同时通过引用计数支持 Copy-on-Write 块共享。</li>
+      <li><strong>Continuous Batching</strong>按迭代回收已结束请求的资源。Chunked Prefill 将长输入分块，与 Decode 共同调度，减小单次 Prefill 导致的等待。</li>
+      <li><strong>RadixAttention</strong> 用压缩前缀树自动复用多轮对话与公共 System Prompt；<strong>PD 分离（Mooncake）</strong> 将 Prefill 与 Decode 拆到独立 GPU 池，通过 RDMA 逐层传输 KV 避免互相干扰。</li>
+      <li>面对超长 Agent 上下文，<strong>HBM → Host RAM → SSD</strong> 分层缓存必不可少。DeepSeek-V4 只持久化完整的压缩块并重算尾部半块；DeepSeek-V4.1-Flash 在 <code>890 B/tok</code> 全局 KV 基础上提出 <strong>SWA Bounded Replay</strong>，仅重算末尾 <code>n<sub>win</sub> = 128</code> Token 即可跳过 SWA 落盘，将持久化缓存降至约 <code>1/8</code>。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. Llama-3 70B（L=80, n_kv=8, d_head=128, BF16）用 4× H100 SXM（80 GB/卡）部署，忽略激活与框架开销，最多能同时容纳多少条 16K 上下文的请求？</summary>
+      <div class="q-ans">4 张卡总显存约 <code>320 GB</code>（约 298 GiB），BF16 权重占 <code>140 GB</code>，剩余约 <code>180 GB</code>（约 167 GiB）留给 KV Cache。由 40.1 节算得 16K 上下文单请求 KV 为 <code>5.0 GiB</code>，因此理想上限约 <code>⌊167 / 5.0⌋ = 33</code> 条请求。实际生产中还需扣除 CUDA Graph、临时激活缓冲与框架开销（通常预留 10%–15%），并借助 Prefix Caching 与 KV 量化才能进一步抬高并发。</div>
+    </details>
+    <details>
+      <summary>2. 在 PagedAttention 中，块大小 B_blk 是不是越小越好（比如设成 1）？为什么工业界通常选 16 或 32？</summary>
+      <div class="q-ans">块更小时，最后一个块的空位更少，但页表更长，内核也可能需要处理更多零散读取。16 或 32 个 Token 是常见折中值，应结合请求长度和实际内核吞吐量选择。</div>
+    </details>
+    <details>
+      <summary>3. 为什么在 DeepSeek-V4.1-Flash 的 SWA Bounded Replay 中，只回放末尾 128 个 Token 就能近似恢复，而不需要回放完整的 L × 128 个 Token？</summary>
+      <div class="q-ans">精确恢复之所以需要 <code>L × n<sub>win</sub></code>，是因为第 1 层位置 <var>t</var> 依赖输入 <code>[t−127, t]</code>，第 2 层依赖第 1 层 <code>[t−127, t]</code>，以此类推形成宽度随层数线性扩张的因果感受野。但 V4.1-Flash 每一层同时保有<strong>常驻并已命中的全局压缩 KV</strong> 来承载长程语义，SWA 分支主要负责极近邻的局部语法与细节衔接；经验上截断较远层的 SWA 间接传递对最终输出质量影响微乎其微，因此可用常数级的 128 Token 重算换取约 8× 的持久化存储缩减。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 (2026)</a>
+      <a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash (2026)</a>
+      <a href="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md" target="_blank" rel="noopener">Qwen2.5-1M (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">vLLM / PagedAttention (2023)</a>
+      <a href="https://arxiv.org/abs/2312.07104" target="_blank" rel="noopener">SGLang / RadixAttention (2023)</a>
+      <a href="https://arxiv.org/abs/2407.00079" target="_blank" rel="noopener">Mooncake (2024)</a>
+      <a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">Sarathi-Serve / Chunked Prefill (2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { esc } = window.BookUI;
+
+  // ---- Tabs ----
+  const tabSched = document.getElementById('c40-tab-sched');
+  const tabPage = document.getElementById('c40-tab-page');
+  const paneSched = document.getElementById('c40-pane-sched');
+  const panePage = document.getElementById('c40-pane-page');
+
+  function setTab(which) {
+    const isS = which === 'sched';
+    tabSched.classList.toggle('is-active', isS);
+    tabPage.classList.toggle('is-active', !isS);
+    paneSched.hidden = !isS;
+    panePage.hidden = isS;
+  }
+  tabSched.addEventListener('click', () => setTab('sched'));
+  tabPage.addEventListener('click', () => setTab('page'));
+
+  // ---- Tab 1: Batching Scheduler ----
+  // 4 GPU slots. R1..R4 arrive at t=0 (short prefills already done at t=0 -> 1 step, dec 2,5,3,6).
+  // R5 arrives at t=2 with long prefill (3 chunks) & dec 3. R6 arrives at t=3 with prefill 1 & dec 2.
+  const btnStatic = document.getElementById('c40-mode-static');
+  const btnCont = document.getElementById('c40-mode-cont');
+  const btnChk = document.getElementById('c40-chk-btn');
+  const schedStage = document.getElementById('c40-sched-stage');
+  const schedStats = document.getElementById('c40-sched-stats');
+  const schedNote = document.getElementById('c40-sched-note');
+
+  let schedMode = 'static';
+  let chunked = false;
+
+  const REQS_DEF = [
+    { id: 'R1', arrive: 0, pf: 1, dec: 2 },
+    { id: 'R2', arrive: 0, pf: 1, dec: 5 },
+    { id: 'R3', arrive: 0, pf: 1, dec: 3 },
+    { id: 'R4', arrive: 0, pf: 1, dec: 6 },
+    { id: 'R5', arrive: 2, pf: 3, dec: 3 },
+    { id: 'R6', arrive: 3, pf: 1, dec: 2 },
+  ];
+
+  function buildSchedule(mode, useChunk) {
+    const SLOTS = 4;
+    // timeline[slot][t] = { type: 'P'|'D'|'S'|'B', label: string }
+    const timeline = Array.from({ length: SLOTS }, () => []);
+    if (mode === 'static') {
+      // Batch 1: R1..R4, max pf=1, max dec=6 -> steps 0..6 (7 steps)
+      const b1 = REQS_DEF.slice(0, 4);
+      const b1Len = 7;
+      for (let t = 0; t < b1Len; t++) {
+        for (let s = 0; s < SLOTS; s++) {
+          const r = b1[s];
+          if (t < r.pf) timeline[s].push({ type: 'P', label: r.id + '·P' });
+          else if (t < r.pf + r.dec) timeline[s].push({ type: 'D', label: r.id + '·D' + (t - r.pf + 1) });
+          else timeline[s].push({ type: 'B', label: '空等' });
+        }
+      }
+      // Batch 2: R5, R6 (2 slots completely idle!). R5 pf=3, R6 pf=1 -> align at 3; dec max=3 -> 6 steps
+      const b2 = [REQS_DEF[4], REQS_DEF[5], null, null];
+      const b2Pf = 3;
+      const b2Dec = 3;
+      for (let t = 0; t < b2Pf + b2Dec; t++) {
+        for (let s = 0; s < SLOTS; s++) {
+          const r = b2[s];
+          if (!r) { timeline[s].push({ type: 'B', label: '空槽' }); continue; }
+          if (t < r.pf) timeline[s].push({ type: 'P', label: r.id + '·P' + (r.pf > 1 ? t + 1 : '') });
+          else if (t < b2Pf) timeline[s].push({ type: 'B', label: '空等' });
+          else if (t - b2Pf < r.dec) timeline[s].push({ type: 'D', label: r.id + '·D' + (t - b2Pf + 1) });
+          else timeline[s].push({ type: 'B', label: '空等' });
+        }
+      }
+      return { timeline, maxStall: 0, totalTokens: 21 };
+    }
+
+    // Continuous Batching
+    const reqs = REQS_DEF.map(r => ({ ...r, pfDone: 0, decDone: 0, state: 'wait' }));
+    const slots = [null, null, null, null];
+    let t = 0;
+    let maxStall = 0;
+    const stallStreak = [0, 0, 0, 0];
+
+    while (reqs.some(r => r.state !== 'done') && t < 30) {
+      // Admitted arriving reqs into free slots
+      for (let s = 0; s < SLOTS; s++) {
+        if (!slots[s]) {
+          const next = reqs.find(r => r.state === 'wait' && r.arrive <= t);
+          if (next) { next.state = 'run'; slots[s] = next; }
+        }
+      }
+      // Without chunked prefill, if any slot has remaining pf > 1 (heavy prefill like R5),
+      // it stalls all currently decoding slots while finishing its prefill step.
+      const heavyPf = !useChunk && slots.some(r => r && r.pfDone < r.pf && r.pf > 1);
+      for (let s = 0; s < SLOTS; s++) {
+        const r = slots[s];
+        if (!r) {
+          timeline[s].push({ type: 'B', label: '空槽' });
+          stallStreak[s] = 0;
+          continue;
+        }
+        if (r.pfDone < r.pf) {
+          r.pfDone++;
+          timeline[s].push({
+            type: 'P',
+            label: r.pf > 1 ? `${r.id}·${useChunk ? 'C' : 'P'}${r.pfDone}` : `${r.id}·P`
+          });
+          stallStreak[s] = 0;
+        } else if (heavyPf) {
+          timeline[s].push({ type: 'S', label: '阻塞' });
+          stallStreak[s]++;
+          if (stallStreak[s] > maxStall) maxStall = stallStreak[s];
+        } else {
+          r.decDone++;
+          timeline[s].push({ type: 'D', label: `${r.id}·D${r.decDone}` });
+          stallStreak[s] = 0;
+          if (r.decDone >= r.dec) {
+            r.state = 'done';
+            slots[s] = null;
+          }
+        }
+      }
+      t++;
+    }
+    return { timeline, maxStall, totalTokens: 21 };
+  }
+
+  const staticBaseSteps = buildSchedule('static', false).timeline[0].length;
+
+  function renderSched() {
+    btnStatic.classList.toggle('is-active', schedMode === 'static');
+    btnCont.classList.toggle('is-active', schedMode === 'cont');
+    btnChk.disabled = schedMode === 'static';
+    btnChk.classList.toggle('is-warm', schedMode === 'cont' && chunked);
+    btnChk.textContent = 'Chunked Prefill：' + (schedMode === 'cont' && chunked ? '开' : '关');
+
+    const { timeline, maxStall, totalTokens } = buildSchedule(schedMode, chunked);
+    const steps = timeline[0].length;
+    const SLOTS = 4;
+    const padL = 62, padT = 28, padR = 16, padB = 22;
+    const cellW = Math.min(54, Math.floor((760 - padL - padR) / steps));
+    const cellH = 38;
+    const W = padL + steps * cellW + padR;
+    const H = padT + SLOTS * (cellH + 6) + padB;
+
+    let useful = 0, bubble = 0, stall = 0;
+    let cells = '';
+    for (let t = 0; t < steps; t++) {
+      const x = padL + t * cellW;
+      cells += `<text x="${x + cellW / 2}" y="18" text-anchor="middle" font-size="10.5" fill="#526365">t${t + 1}</text>`;
+      if (schedMode === 'static' && t === 7) {
+        cells += `<line x1="${x - 2}" y1="${padT - 6}" x2="${x - 2}" y2="${H - 12}" stroke="#a64624" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+      }
+      for (let s = 0; s < SLOTS; s++) {
+        const y = padT + s * (cellH + 6);
+        const c = timeline[s][t];
+        let fill = '#f2f4f1', stroke = '#c2cac4', tc = '#8a999a', dash = ' stroke-dasharray="3 2"';
+        if (c.type === 'D') { fill = '#0f6b61'; stroke = '#0a4f47'; tc = '#ffffff'; dash = ''; useful++; }
+        else if (c.type === 'P') { fill = '#a64624'; stroke = '#823418'; tc = '#ffffff'; dash = ''; useful++; }
+        else if (c.type === 'S') { fill = '#edf3f9'; stroke = '#235789'; tc = '#235789'; dash = ''; stall++; bubble++; }
+        else { bubble++; }
+        cells += `<rect x="${x + 1.5}" y="${y}" width="${cellW - 3}" height="${cellH}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1"${dash}/>`;
+        cells += `<text x="${x + cellW / 2}" y="${y + cellH / 2 + 3.8}" text-anchor="middle" font-size="${cellW < 42 ? 8.8 : 9.8}" font-weight="${c.type === 'D' || c.type === 'P' ? 700 : 500}" fill="${tc}">${esc(c.label)}</text>`;
+      }
+    }
+    let labels = '';
+    for (let s = 0; s < SLOTS; s++) {
+      const y = padT + s * (cellH + 6) + cellH / 2 + 4;
+      labels += `<text x="10" y="${y}" font-size="11" font-weight="700" fill="#162425">Slot ${s + 1}</text>`;
+    }
+    if (schedMode === 'static') {
+      const bx = padL + 7 * cellW;
+      labels += `<text x="${bx + 4}" y="${H - 4}" font-size="9.5" fill="#a64624">← Batch 2 启动（R5/R6 在 t2/t3 就已到达）</text>`;
+    } else {
+      labels += `<text x="${padL}" y="${H - 4}" font-size="9.5" fill="#526365">R5 在 t3 到达（3 块长 Prefill），R6 在 t4 到达（1 块 Prefill）</text>`;
+    }
+
+    schedStage.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${labels}${cells}</svg>`;
+
+    const totalSlots = steps * SLOTS;
+    const bubblePct = (bubble / totalSlots * 100).toFixed(1);
+    const gain = (staticBaseSteps / steps).toFixed(2);
+    schedStats.innerHTML = `
+      <div class="stat-card"><small>总完成步数</small><strong>${steps} 步</strong></div>
+      <div class="stat-card ${Number(bubblePct) > 35 ? 'warn' : ''}"><small>空等/阻塞气泡率</small><strong>${bubblePct}% (${bubble}/${totalSlots})</strong></div>
+      <div class="stat-card"><small>相对静态吞吐提升</small><strong>${gain}×</strong></div>
+      <div class="stat-card ${maxStall > 0 ? 'warn' : ''}"><small>最大 Decode 阻塞</small><strong>${maxStall} 步</strong></div>
+    `;
+    if (schedMode === 'static') {
+      schedNote.textContent = `Static Batching 在 R4 完成全部 6 步后才启动 Batch 2。R5 和 R6 在此期间排队等待，累计空闲 ${bubble} 个槽位步，共生成 ${totalTokens} 个 Decode Token。`;
+    } else if (!chunked) {
+      schedNote.textContent = `Continuous Batching 让 R5 复用 R1 释放的 Slot 1。未启用 Chunked Prefill 时，R5 的 Prefill 需连续执行 3 步，导致 R2、R3 和 R4 的 Decode 暂停 ${maxStall} 步。`;
+    } else {
+      schedNote.textContent = `启用 Chunked Prefill 后，R5 的 Prefill 分为 C1、C2、C3 三段，分别加入 Decode 迭代。本例中，Decode 不再阻塞，总步数从 ${staticBaseSteps} 降至 ${steps}，吞吐量为静态批处理的 ${gain} 倍。`;
+    }
+  }
+
+  btnStatic.addEventListener('click', () => { schedMode = 'static'; renderSched(); });
+  btnCont.addEventListener('click', () => { schedMode = 'cont'; renderSched(); });
+  btnChk.addEventListener('click', () => { if (schedMode === 'cont') { chunked = !chunked; renderSched(); } });
+  renderSched();
+
+  // ---- Tab 2: PagedAttention Explorer ----
+  const BLK_SIZE = 16;
+  const selAll = document.getElementById('c40-sel-all');
+  const selA = document.getElementById('c40-sel-a');
+  const selB = document.getElementById('c40-sel-b');
+  const cowBtn = document.getElementById('c40-cow-btn');
+  const maxSeqSel = document.getElementById('c40-maxseq');
+  const ptTables = document.getElementById('c40-pt-tables');
+  const pgrid = document.getElementById('c40-pgrid');
+  const pageStats = document.getElementById('c40-page-stats');
+  const pageNote = document.getElementById('c40-page-note');
+
+  let hiReq = 'all'; // 'all' | 'A' | 'B'
+  let cowSplit = false;
+
+  function renderPaging() {
+    selAll.classList.toggle('is-active', hiReq === 'all');
+    selA.classList.toggle('is-active', hiReq === 'A');
+    selB.classList.toggle('is-active', hiReq === 'B');
+    cowBtn.textContent = cowSplit ? '撤销 CoW 分叉（恢复共享）' : '触发 Req B 写入（CoW 分叉）';
+
+    // Req A: System 32 tok (2 full blocks) + partial shared tail 8 tok (before CoW) + own Gen 10 tok
+    // To show exact CoW on a partial block:
+    // Before CoW: Req A and Req B both have 24-tok shared prefix -> L0:P2 (16/16), L1:P7 (8/16, ref=2).
+    // Req A has already forked? Better: Before CoW, both share L0:P2 (16/16) and L1:P7 (10/16), and A has extra L2:P0 (6/16) -> wait logically L1 must be full before L2!
+    // So clean layout:
+    // Shared System Prompt = 24 tokens -> P2 (16/16) + P7 (8/16).
+    // Before CoW: Req A = 24 tok [P2, P7], Req B = 24 tok [P2, P7] — plus Req A appends 6 tok? No, show 24 tok shared, and after CoW B writes 6 new tok into its own copy P4 (14/16), while A also wrote 12 new tok into P7 (16/16) + P0 (4/16)!
+    // Even clearer:
+    // Before CoW: Req A = 24 tok [P2(16), P7(8)], Req B = 24 tok [P2(16), P7(8)]. Both share P2 & P7 (ref=2).
+    // After CoW: Req A continues generating +10 tok (total 34) -> P2(16, ref=2), P7(16, ref=1, own A), P0(2, ref=1); Req B generates +6 tok (total 30) -> P2(16, ref=2), P4(14, ref=1, CoW copy of P7!).
+    const mapA = cowSplit
+      ? [{ l: 0, p: 2, tag: 'Sys 0–15', used: 16, shared: true },
+         { l: 1, p: 7, tag: 'Sys+Gen A', used: 16, shared: false },
+         { l: 2, p: 0, tag: 'Gen A', used: 2, shared: false }]
+      : [{ l: 0, p: 2, tag: 'Sys 0–15', used: 16, shared: true },
+         { l: 1, p: 7, tag: 'Sys 16–23', used: 8, shared: true }];
+    const mapB = cowSplit
+      ? [{ l: 0, p: 2, tag: 'Sys 0–15', used: 16, shared: true },
+         { l: 1, p: 4, tag: 'CoW+Gen B', used: 14, shared: false }]
+      : [{ l: 0, p: 2, tag: 'Sys 0–15', used: 16, shared: true },
+         { l: 1, p: 7, tag: 'Sys 16–23', used: 8, shared: true }];
+
+    const tokA = mapA.reduce((s, x) => s + x.used, 0);
+    const tokB = mapB.reduce((s, x) => s + x.used, 0);
+
+    function ptHtml(name, cls, rows, total) {
+      const dim = (hiReq !== 'all' && hiReq !== name) ? 'style="opacity:0.42"' : '';
+      return `<div class="c40-pt-box" ${dim}>
+        <h4>Req ${name} 页表（共 ${total} Token）</h4>
+        ${rows.map(r => `<div class="c40-pt-row ${r.shared ? 'is-hi-s' : cls}">
+          <span>L${r.l} (${r.tag})</span>
+          <span>→ P${r.p} [${r.used}/16]</span>
+        </div>`).join('')}
+      </div>`;
+    }
+    ptTables.innerHTML = ptHtml('A', 'is-hi-a', mapA, tokA) + '<div style="height:0.55rem"></div>' + ptHtml('B', 'is-hi-b', mapB, tokB);
+
+    const blocks = Array.from({ length: 12 }, (_, i) => ({ id: i, used: 0, owners: [] }));
+    mapA.forEach(r => { blocks[r.p].used = r.used; blocks[r.p].owners.push('A'); });
+    mapB.forEach(r => { blocks[r.p].used = r.used; blocks[r.p].owners.push('B'); });
+
+    pgrid.innerHTML = blocks.map(b => {
+      const ref = b.owners.length;
+      const isShared = ref === 2;
+      const hasA = b.owners.includes('A');
+      const hasB = b.owners.includes('B');
+      let cls = 'is-free';
+      if (isShared) cls = 'is-s';
+      else if (hasA) cls = 'is-a';
+      else if (hasB) cls = 'is-b';
+      const dim = (hiReq === 'A' && !hasA) || (hiReq === 'B' && !hasB);
+      const label = ref === 0 ? '空闲' : (isShared ? '共享 ref=2' : (b.id === 4 && cowSplit ? 'CoW · ref=1' : `Req ${b.owners[0]} · ref=1`));
+      return `<div class="c40-blk ${cls} ${dim ? 'is-dim' : ''}">
+        <div class="c40-blk-top"><span>P${b.id}</span><span>${b.used}/${BLK_SIZE}</span></div>
+        <div class="c40-blk-bar"><i style="width:${(b.used / BLK_SIZE * 100).toFixed(0)}%"></i></div>
+        <div style="font-size:0.66rem">${label}</div>
+      </div>`;
+    }).join('');
+
+    const allocBlocks = blocks.filter(b => b.owners.length > 0).length;
+    const allocSlots = allocBlocks * BLK_SIZE;
+    const uniqueUsed = blocks.reduce((s, b) => s + b.used, 0);
+    const fragPct = ((allocSlots - uniqueUsed) / allocSlots * 100).toFixed(1);
+    const maxSeq = Number(maxSeqSel.value);
+    const contigSlots = 2 * maxSeq; // no sharing, contiguous pre-alloc
+    const contigWastePct = ((contigSlots - (tokA + tokB)) / contigSlots * 100).toFixed(1);
+    const savedPct = ((contigSlots - allocSlots) / contigSlots * 100).toFixed(1);
+
+    pageStats.innerHTML = `
+      <div class="stat-card"><small>Paged 占用物理块</small><strong>${allocBlocks} 块 (${allocSlots} 槽)</strong></div>
+      <div class="stat-card"><small>Paged 内部碎片率</small><strong>${fragPct}%</strong></div>
+      <div class="stat-card warn"><small>连续预分配浪费率</small><strong>${contigWastePct}% (${contigSlots} 槽)</strong></div>
+      <div class="stat-card"><small>相对连续分配节省显存</small><strong>${savedPct}%</strong></div>
+    `;
+    pageNote.textContent = cowSplit
+      ? `Req B 写入新 Token 时检测到 P7 的 ref_count = 2，立即触发 Copy-on-Write：复制 P7 内容到空闲物理块 P4 并把 P7 计数降回 1；完全填满的 P2 仍保持共享（ref=2）。`
+      : `两条请求共享 24 个 System Prompt Token，仅占用 P2 和 P7 两块物理显存（ref=2），逻辑上连续的 L0→L1 映射到物理上不相邻的块，外部碎片为 0。`;
+  }
+
+  selAll.addEventListener('click', () => { hiReq = 'all'; renderPaging(); });
+  selA.addEventListener('click', () => { hiReq = 'A'; renderPaging(); });
+  selB.addEventListener('click', () => { hiReq = 'B'; renderPaging(); });
+  cowBtn.addEventListener('click', () => { cowSplit = !cowSplit; renderPaging(); });
+  maxSeqSel.addEventListener('change', renderPaging);
+  renderPaging();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 04 章　Transformer Block 的组成与计算顺序 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c04-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  .c04-node { cursor: pointer; transition: opacity 0.15s; }
+  .c04-node:hover .c04-box { stroke: var(--warm); stroke-width: 2.2; }
+  .c04-node.is-selected .c04-box { stroke: var(--warm); stroke-width: 2.6; fill: #f8ede6; }
+  .c04-node.is-selected .c04-lbl { fill: #7c3015; font-weight: 700; }
+  .c04-inspect {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-left: 3.5px solid var(--accent);
+    border-radius: 6px;
+    padding: 0.78rem 0.92rem;
+    font-size: 0.85rem;
+    margin-bottom: 0.85rem;
+  }
+  .c04-inspect-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.4rem;
+    margin-bottom: 0.35rem;
+  }
+  .c04-inspect-head strong { font-size: 0.95rem; color: var(--ink); }
+  .c04-shape-pill {
+    font: 600 0.75rem/1.3 var(--mono);
+    background: var(--tint);
+    color: var(--accent-dark);
+    border: 1px solid var(--tint-border);
+    padding: 0.08rem 0.42rem;
+    border-radius: 4px;
+  }
+  .c04-inspect-eq {
+    font: 0.82rem/1.55 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0.35rem 0.55rem;
+    margin: 0.4rem 0;
+    color: var(--ink);
+    overflow-x: auto;
+  }
+  .c04-inspect p { margin: 0.25rem 0 0; color: var(--ink-soft); font-size: 0.83rem; line-height: 1.6; }
+  .c04-calc-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--accent-dark);
+    margin: 0.15rem 0 0.5rem;
+    text-transform: uppercase;
+  }
+  .c04-bar-row { grid-template-columns: 7.4rem minmax(0, 1fr) 8.2rem; }
+  .c04-bar-row output { font-size: 0.76rem; }
+  .c04-bar-muted { background: #526365 !important; }
+  .c04-bar-blue { background: #235789 !important; }
+  .c04-subctrl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem 0.95rem;
+    align-items: center;
+    margin-bottom: 0.65rem;
+  }
+  .c04-subctrl label { display: grid; gap: 0.18rem; font-size: 0.78rem; color: var(--muted); }
+  .c04-subctrl input[type="range"] { accent-color: var(--accent); width: 150px; }
+  @media (max-width: 780px) {
+    .c04-split { grid-template-columns: 1fr; }
+    .c04-bar-row { grid-template-columns: 5.8rem minmax(0, 1fr) 6.8rem; }
+  }
+</style>
+</head>
+<body data-chapter="4">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 01 篇 · 第 04 章</div>
+    <h1>Transformer Block 的组成与计算顺序</h1>
+    <p class="lead-q"><strong>核心问题：</strong>Attention、FFN、残差连接与归一化如何配合，使信息和梯度能在多层网络中传递？</p>
+    <p class="ch-intro">第 03 章的 Multi-Head Attention（MHA）让每个位置都能汇总上文信息。接下来，模型还需要逐位置变换这些特征，并在多层网络中稳定传递信号和梯度。本章把 MHA、前馈网络（FFN）、残差连接和 LayerNorm 组合成 Decoder Block，最后接上输出头，计算 GPT-2 的参数量。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 02–03 章</b></span>
+      <span>代表模型：<b>GPT-2 (124M–1.5B)</b></span>
+      <span><a href="#c04-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">04.1</span>Residual Connection 与梯度传递</h2>
+  <p>假设将 12 个甚至 48 个神经网络层直接首尾相连，写成 <code>x<sub>l+1</sub> = F<sub>l</sub>(x<sub>l</sub>)</code>。正向传播时，输入信号每经过一层就被矩阵乘法和非线性扭曲一次；反向传播时，根据链式法则，损失函数 <var>ℒ</var> 对第一层输入的梯度等于所有层局部雅可比矩阵的连乘：</p>
+  <div class="eq">
+    <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub>0</sub></span></span>
+    = <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub><var>L</var></sub></span></span>
+    · ∏<sub><var>l</var>=0</sub><sup><var>L</var>−1</sup>
+    <span class="frac"><span>∂<var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)</span><span>∂<var>x</var><sub><var>l</var></sub></span></span>
+    <span class="eq-note">以标量为例，若每层的缩放因子都为 0.8，连乘 48 层后只剩 0.8<sup>48</sup> ≈ 2.2 × 10<sup>−5</sup>；若是 1.2，则增至约 6,319。</span>
+  </div>
+  <p>ResNet（2015）让每层学习相对输入的变化量，即残差（Residual），再将变化量与输入相加。将这个递推式展开，可以看到输入在前向传播和反向传播中都保留了一条直接路径。</p>
+  <div class="eq">
+    <var>x</var><sub><var>l</var>+1</sub> = <var>x</var><sub><var>l</var></sub> + <var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)
+    &nbsp;&nbsp;⇒&nbsp;&nbsp;
+    <var>x</var><sub><var>L</var></sub> = <var>x</var><sub>0</sub> + ∑<sub><var>l</var>=0</sub><sup><var>L</var>−1</sup> <var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)
+  </div>
+  <div class="eq">
+    <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub>0</sub></span></span>
+    = <span class="frac"><span>∂<var>ℒ</var></span><span>∂<var>x</var><sub><var>L</var></sub></span></span>
+    · <span class="hl-a">( <var>I</var></span> + ∑<sub><var>l</var>=0</sub><sup><var>L</var>−1</sup> <span class="frac"><span>∂<var>F</var><sub><var>l</var></sub>(<var>x</var><sub><var>l</var></sub>)</span><span>∂<var>x</var><sub><var>l</var></sub></span></span> <span class="hl-a">)</span>
+    <span class="eq-note">多出来的单位矩阵 <var>I</var> 就是一条无损直通车道：哪怕所有子层的梯度暂时都很小，误差信号依然能原封不动地直达最底层 Embedding。</span>
+  </div>
+  <p>在 Transformer 中，跨层传递并持续累加子层输出的表示称为<strong>残差流（Residual Stream）</strong>。每个 Token 在位置 <var>t</var> 对应一个 <var>C</var> 维向量。MHA 和 FFN 分别读取当前表示，计算需要补充的特征，再将结果加回残差流。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">为什么要控制残差分支的增量？</div>
+    <p>残差连接有助于传递梯度，但也要考虑前向传播中方差的变化。在一些简化假设下，<strong>前向方差会随深度线性累加</strong>。假设初始 Embedding 和每个子层输出彼此近似独立、方差都是 1，那么经过 <var>L</var> 个 Block（共 2<var>L</var> 个子层：Attention 和 FFN 各一个）后，残差流的方差增至 1 + 2<var>L</var>，标准差变成 √(1 + 2<var>L</var>)。对于 48 层的 GPT-2 XL，在这个例子中，标准差约为初始值的 10 倍。第 04.4 节会介绍 GPT-2 如何用 <code>1/√(2L)</code> 缩放输出投影的初始化标准差。</p>
+  </div>
+
+  <p>实现时要注意，加法 <code>x + F(x)</code> 要求输入和输出拥有<strong>完全相同的张量形状</strong> <code>[B, T, C]</code>。所以整个 Transformer 主干里，无论内部把维度拆成多少个头、还是把 FFN 扩宽多少倍，跨出子层边界时都会严格投影回宽度 <var>C</var>（即 <code>d_model</code> 或 <code>n_embd</code>）。</p>
+
+  <h2 id="s2"><span class="sec-tag">04.2</span>Pre-LN 与 Post-LN 的归一化位置</h2>
+  <p>即使使用残差连接，不同子层的激活值仍可能有不同的尺度，影响后续的注意力分数与梯度。Transformer 使用 Layer Normalization（LayerNorm）调整每个 Token 的特征分布。</p>
+  <p>给定批次中单个位置的一个 Token 向量 <code>x ∈ ℝ<sup>C</sup></code>，LayerNorm <strong>只沿着特征维 <var>C</var></strong> 计算均值与方差，将其标准化为均值 0、方差 1，再乘上可学习的缩放向量 <code>γ ∈ ℝ<sup>C</sup></code>（初始化为 1）并加上偏移向量 <code>β ∈ ℝ<sup>C</sup></code>（初始化为 0）：</p>
+  <div class="eq">
+    <var>μ</var> = <span class="frac"><span>1</span><span><var>C</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>C</var></sup> <var>x</var><sub><var>i</var></sub>, &nbsp;&nbsp;
+    <var>σ</var><sup>2</sup> = <span class="frac"><span>1</span><span><var>C</var></span></span> ∑<sub><var>i</var>=1</sub><sup><var>C</var></sup> (<var>x</var><sub><var>i</var></sub> − <var>μ</var>)<sup>2</sup>, &nbsp;&nbsp;
+    LayerNorm(<var>x</var>) = <var>γ</var> ⊙ <span class="frac"><span><var>x</var> − <var>μ</var></span><span>√(<var>σ</var><sup>2</sup> + <var>ε</var>)</span></span> + <var>β</var>
+    <span class="eq-note">其中 <var>ε</var> 通常取 10<sup>−5</sup>，防止方差为 0 时出现除零。单个 LayerNorm 仅含 2<var>C</var> 个可学习参数（<var>γ</var> 与 <var>β</var>）。</span>
+  </div>
+  <p>BatchNorm 需要跨样本估计均值和方差。语言模型的输入长度常常不同，单卡 Micro-batch 也可能较小，统计量容易受批次组成影响。LayerNorm 只沿单个 Token 的特征维度计算，不依赖其他样本或未来位置。</p>
+  <p><strong>手算一次 LayerNorm：</strong>假设 <code>C = 4</code>，某个 Token 向量是 <code>x = [2.0, 4.0, 4.0, 6.0]</code>，初始 <code>γ = [1, 1, 1, 1]</code>、<code>β = [0, 0, 0, 0]</code>（忽略极小的 <code>ε = 10<sup>−5</sup></code>）。先算均值 <code>μ = (2+4+4+6)/4 = 4.0</code>；再算方差 <code>σ² = ((−2)² + 0² + 0² + 2²)/4 = 2.0</code>，标准差 <code>σ = √2 ≈ 1.414</code>；归一化后得到 <code>y ≈ [−1.414, 0.000, 0.000, +1.414]</code>。无论原向量整体平移还是放大 100 倍，输出都被拉回同一尺度，而 <code>γ</code> 和 <code>β</code> 允许网络在需要时再恢复表达自由度。</p>
+
+  <h3 id="s2-1">归一化放在残差相加之前还是之后？</h3>
+  <p>原始 Transformer（2017）在残差相加后进行归一化，称为<strong>Post-LN</strong>。GPT-2（2019）借鉴 Pre-Activation ResNet 的思路，把归一化移到每个子层的输入端，称为<strong>Pre-LN</strong>。</p>
+  <div class="eq">
+    Post-LN（2017）：<var>x</var>′ = LN(<var>x</var> + Sublayer(<var>x</var>))
+    &nbsp;&nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;&nbsp;
+    Pre-LN（GPT-2）：<var>x</var>′ = <var>x</var> + Sublayer(LN(<var>x</var>))
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 740 310" width="740" height="310" role="img" aria-label="Post-LN 与 Pre-LN 残差通路对比">
+      <defs>
+        <marker id="c04-arr-t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c04-arr-k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+        </marker>
+        <marker id="c04-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+      </defs>
+      <!-- Left panel: Post-LN -->
+      <rect x="12" y="12" width="346" height="286" rx="8" fill="#f8ede6" fill-opacity="0.38" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="185" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#a64624" font-family="-apple-system, 'PingFang SC', 'Noto Sans CJK SC', sans-serif">Post-LN（2017 原始 Transformer）</text>
+      <text x="185" y="54" text-anchor="middle" font-size="11" fill="#526365" font-family="ui-monospace, Menlo, monospace">x' = LN(x + Sublayer(x))</text>
+
+      <!-- Input x -->
+      <rect x="135" y="252" width="100" height="28" rx="5" fill="#ffffff" stroke="#162425" stroke-width="1.3"/>
+      <text x="185" y="270" text-anchor="middle" font-size="12" fill="#162425" font-family="ui-monospace, Menlo, monospace">输入 x</text>
+
+      <!-- Main branch through Sublayer -->
+      <line x1="185" y1="252" x2="185" y2="215" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+      <rect x="120" y="177" width="130" height="34" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="185" y="198" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">MHA / FFN</text>
+      <line x1="185" y1="177" x2="185" y2="152" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+
+      <!-- Skip connection around sublayer -->
+      <path d="M 185 236 L 78 236 L 78 136 L 165 136" fill="none" stroke="#a64624" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#c04-arr-w)"/>
+      <text x="68" y="190" text-anchor="middle" font-size="10.5" fill="#a64624" font-family="-apple-system, sans-serif" transform="rotate(-90 68 190)">跳连</text>
+
+      <!-- Add circle -->
+      <circle cx="185" cy="136" r="14" fill="#ffffff" stroke="#162425" stroke-width="1.6"/>
+      <text x="185" y="141" text-anchor="middle" font-size="16" font-weight="700" fill="#162425">+</text>
+
+      <!-- LN blocking main trunk -->
+      <line x1="185" y1="122" x2="185" y2="106" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+      <rect x="120" y="72" width="130" height="30" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="2"/>
+      <text x="185" y="91" text-anchor="middle" font-size="12" font-weight="700" fill="#a64624" font-family="ui-monospace, Menlo, monospace">LayerNorm</text>
+
+      <!-- Output arrow -->
+      <line x1="185" y1="72" x2="185" y2="60" stroke="#a64624" stroke-width="1.8"/>
+      <!-- Annotation -->
+      <rect x="260" y="70" width="88" height="36" rx="4" fill="#ffffff" stroke="#e1b8a6"/>
+      <text x="304" y="85" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624" font-family="-apple-system, sans-serif">经过归一化</text>
+      <text x="304" y="99" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">每层缩放梯度</text>
+      <text x="185" y="291" text-anchor="middle" font-size="10.5" fill="#7c3015" font-family="-apple-system, sans-serif">强依赖 Warmup，深层极易梯度失衡</text>
+
+      <!-- Right panel: Pre-LN -->
+      <rect x="382" y="12" width="346" height="286" rx="8" fill="#eaf2ee" fill-opacity="0.52" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="555" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#0a4f47" font-family="-apple-system, 'PingFang SC', 'Noto Sans CJK SC', sans-serif">Pre-LN（GPT-2 及现代主流）</text>
+      <text x="555" y="54" text-anchor="middle" font-size="11" fill="#526365" font-family="ui-monospace, Menlo, monospace">x' = x + Sublayer(LN(x))</text>
+
+      <!-- Clean highway on the left of right panel -->
+      <line x1="452" y1="266" x2="452" y2="70" stroke="#0f6b61" stroke-width="3.2" marker-end="url(#c04-arr-t)"/>
+      <text x="436" y="176" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0a4f47" font-family="-apple-system, sans-serif" transform="rotate(-90 436 176)">无遮挡 Residual Stream</text>
+
+      <!-- Input x -->
+      <rect x="505" y="252" width="100" height="28" rx="5" fill="#ffffff" stroke="#162425" stroke-width="1.3"/>
+      <text x="555" y="270" text-anchor="middle" font-size="12" fill="#162425" font-family="ui-monospace, Menlo, monospace">输入 x</text>
+      <line x1="505" y1="266" x2="452" y2="266" stroke="#0f6b61" stroke-width="2.6"/>
+
+      <!-- Side branch: LN -> Sublayer -->
+      <line x1="555" y1="252" x2="555" y2="226" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+      <rect x="495" y="192" width="120" height="30" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.8"/>
+      <text x="555" y="211" text-anchor="middle" font-size="12" font-weight="700" fill="#0a4f47" font-family="ui-monospace, Menlo, monospace">LayerNorm</text>
+      <line x1="555" y1="192" x2="555" y2="170" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+      <rect x="495" y="132" width="120" height="34" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.4"/>
+      <text x="555" y="153" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">MHA / FFN</text>
+
+      <!-- Merge into Add on highway -->
+      <path d="M 555 132 L 555 104 L 470 104" fill="none" stroke="#162425" stroke-width="1.6" marker-end="url(#c04-arr-k)"/>
+      <circle cx="452" cy="104" r="14" fill="#ffffff" stroke="#0f6b61" stroke-width="2.2"/>
+      <text x="452" y="109" text-anchor="middle" font-size="16" font-weight="700" fill="#0a4f47">+</text>
+
+      <!-- Annotation -->
+      <rect x="625" y="130" width="94" height="44" rx="4" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="672" y="147" text-anchor="middle" font-size="10" font-weight="700" fill="#0a4f47" font-family="-apple-system, sans-serif">LN 在支路上</text>
+      <text x="672" y="162" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">主干梯度 = I</text>
+
+      <rect x="505" y="64" width="146" height="24" rx="4" fill="#ffffff" stroke="#0f6b61" stroke-dasharray="3,2"/>
+      <text x="578" y="80" text-anchor="middle" font-size="10" fill="#0a4f47" font-family="-apple-system, sans-serif">末尾需额外加 Final LN</text>
+      <text x="555" y="291" text-anchor="middle" font-size="10.5" fill="#0a4f47" font-family="-apple-system, sans-serif">梯度跨层平稳，百层模型也能稳定收敛</text>
+    </svg>
+    <figcaption><strong>图 4-1　Post-LN 与 Pre-LN 的残差路径。</strong>Post-LN 的梯度依次经过各层归一化操作。Pre-LN 在分支入口进行归一化，图中的绿色路径只经过加法节点。<a class="fig-src" href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">查看 GPT-2 原文 PDF ↗</a></figcaption>
+  </figure>
+
+  <p>Xiong 等人（2020）的分析表明，初始化时 Post-LN 靠近输出端的梯度可能较大，因此对初始学习率和 Warmup 较敏感。Pre-LN 的层间梯度尺度通常更接近，便于稳定训练。由于最后一个 Block 输出的是累加后的残差流，GPT-2 在输出头之前还会应用一次<strong>Final LayerNorm（<code>ln_f</code>）</strong>。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">深层 Pre-LN 中的残差增量</div>
+    <p>在 Pre-LN 网络中，随着层数增加，残差流本身的范数 ‖<var>x</var><sub><var>l</var></sub>‖ 越来越大，导致深层新写入的子层增量占比变小，偶尔出现“深层表示退化”。第 07 章讨论 RMSNorm、QK-Norm 等归一化方法，第 43 章进一步分析如何调整层间的残差连接。</p>
+  </div>
+
+  <h2 id="s3"><span class="sec-tag">04.3</span>FFN 与 GELU 激活函数</h2>
+  <p>MHA 汇总不同位置的信息后，Feed-Forward Network（FFN，在 GPT-2 源码中称为 MLP）对各位置分别做非线性变换。所有位置共享同一组全连接层参数，这一步不混合不同位置的特征。</p>
+  <div class="eq">
+    FFN(<var>x</var>) = GELU(<var>x</var><var>W</var><sub>1</sub> + <var>b</var><sub>1</sub>)<var>W</var><sub>2</sub> + <var>b</var><sub>2</sub>
+    <span class="eq-note">形状变化：[B, T, C] → 升维到 [B, T, 4C] → 逐元素 GELU → 降维回 [B, T, C]。其中 W<sub>1</sub> ∈ ℝ<sup>C×4C</sup>，W<sub>2</sub> ∈ ℝ<sup>4C×C</sup>。</span>
+  </div>
+  <p>GPT-2 的每个 Block 中，MHA 的权重与偏置共计 <code>4C² + 4C</code> 个参数，FFN 共计 <code>8C² + 5C</code> 个参数。因此 FFN 约占单个 Block 参数量的<strong>三分之二</strong>。</p>
+  <p>如何理解这些参数的作用？Geva 等人（2021）提出，可以把 FFN 看作<strong>键值记忆库（Key-Value Memory）</strong>。把 <code>W<sub>1</sub></code> 的每一列看作一个“模式键（Key）”<code>k<sub>j</sub></code>，把 <code>W<sub>2</sub></code> 的每一行看作对应的“知识值（Value）”<code>v<sub>j</sub></code>：</p>
+  <div class="eq">
+    FFN(<var>x</var>) = ∑<sub><var>j</var>=1</sub><sup>4<var>C</var></sup> GELU(<var>x</var> · <var>k</var><sub><var>j</var></sub> + <var>b</var><sub>1,<var>j</var></sub>) · <var>v</var><sub><var>j</var></sub> + <var>b</var><sub>2</sub>
+  </div>
+  <p>以“The Eiffel Tower is located in”为例。在这种解释下，输入与某些模式键的匹配分数 <code>x · k<sub>j</sub></code> 较高，对应的值向量 <code>v<sub>j</sub></code> 就可能增加后续预测“Paris”的概率。这个例子说明了<strong>上下文汇总与逐位置特征变换</strong>如何配合。</p>
+
+  <h3 id="s3-1">为什么用 GELU 而不是 ReLU？</h3>
+  <p>2017 年原始 Transformer 使用的是 <code>ReLU(x) = max(0, x)</code>，GPT-2（沿用 GPT-1）则换成了 Hendrycks 与 Gimpel（2016）提出的 <strong>Gaussian Error Linear Unit (GELU)</strong>：</p>
+  <div class="eq">
+    GELU(<var>x</var>) = <var>x</var> · Φ(<var>x</var>) ≈ 0.5<var>x</var> · (1 + tanh[√(<span class="frac"><span>2</span><span><var>π</var></span></span>)(<var>x</var> + 0.044715<var>x</var><sup>3</sup>)])
+    <span class="eq-note">Φ(<var>x</var>) 是标准正态分布的累积分布函数。右式是 GPT-2 / 早期 PyTorch 为加速计算采用的 <code>tanh</code> 近似，与精确值误差小于 10<sup>−4</sup>。</span>
+  </div>
+  <p>ReLU 在 <code>x &lt; 0</code> 时的输出和导数都为 0。若一个神经元的输入长期为负，参数就难以通过这条路径更新（Dead ReLU）。ReLU 在零点也不可导。GELU 用标准正态分布的累积分布函数对输入进行平滑缩放。例如 <code>GELU(2) ≈ 1.955</code>，<code>GELU(−2) ≈ −0.046</code>。它在 <code>x ≈ −0.75</code> 附近取得约 <code>−0.170</code> 的最小值，在 <code>x = 0</code> 处的导数为 <code>0.5</code>。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 724 268" width="724" height="268" role="img" aria-label="GELU 与 ReLU 函数值及导数曲线对比">
+      <!-- Left panel: f(x) -->
+      <text x="196" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#162425" font-family="-apple-system, 'PingFang SC', sans-serif">激活函数值 f(x)</text>
+      <rect x="52" y="35" width="288" height="190" fill="#faf9f6" stroke="#dde1dc"/>
+      <!-- Grid lines L -->
+      <line x1="52" y1="193.3" x2="340" y2="193.3" stroke="#9aa7a5" stroke-width="1"/>
+      <line x1="196" y1="35" x2="196" y2="225" stroke="#9aa7a5" stroke-width="1"/>
+      <line x1="52" y1="140.6" x2="340" y2="140.6" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="52" y1="87.8" x2="340" y2="87.8" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="100" y1="35" x2="100" y2="225" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="148" y1="35" x2="148" y2="225" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="244" y1="35" x2="244" y2="225" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="292" y1="35" x2="292" y2="225" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <!-- Axis ticks L -->
+      <text x="46" y="197" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="46" y="144" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">1</text>
+      <text x="46" y="91" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">2</text>
+      <text x="46" y="39" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">3</text>
+      <text x="52" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−3</text>
+      <text x="100" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−2</text>
+      <text x="148" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−1</text>
+      <text x="196" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="244" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">1</text>
+      <text x="292" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">2</text>
+      <text x="340" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">3</text>
+      <!-- Curves L -->
+      <polyline points="52.0,193.3 196.0,193.3 340.0,35.0" fill="none" stroke="#a64624" stroke-width="2" stroke-dasharray="6,4"/>
+      <polyline points="52.0,193.5 56.8,193.6 61.6,193.7 66.4,193.8 71.2,194.0 76.0,194.2 80.8,194.4 85.6,194.6 90.4,194.9 95.2,195.3 100.0,195.7 104.8,196.2 109.6,196.7 114.4,197.3 119.2,198.0 124.0,198.6 128.8,199.3 133.6,200.0 138.4,200.6 143.2,201.2 148.0,201.7 152.8,202.1 157.6,202.3 162.4,202.3 167.2,202.0 172.0,201.5 176.8,200.6 181.6,199.4 186.4,197.8 191.2,195.8 196.0,193.3 200.8,190.5 205.6,187.2 210.4,183.5 215.2,179.5 220.0,175.1 224.8,170.4 229.6,165.3 234.4,160.1 239.2,154.6 244.0,148.9 248.8,143.2 253.6,137.3 258.4,131.4 263.2,125.4 268.0,119.5 272.8,113.5 277.6,107.6 282.4,101.7 287.2,95.9 292.0,90.2 296.8,84.5 301.6,78.8 306.4,73.2 311.2,67.7 316.0,62.2 320.8,56.8 325.6,51.3 330.4,45.9 335.2,40.6 340.0,35.2" fill="none" stroke="#0f6b61" stroke-width="2.5"/>
+      <!-- Highlight minimum -->
+      <circle cx="160.0" cy="202.3" r="3.6" fill="#0f6b61"/>
+      <text x="150" y="218" text-anchor="middle" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">min (−0.75, −0.17)</text>
+      <!-- Legend L -->
+      <rect x="64" y="45" width="104" height="40" rx="4" fill="#ffffff" stroke="#dde1dc"/>
+      <line x1="72" y1="59" x2="96" y2="59" stroke="#0f6b61" stroke-width="2.5"/>
+      <text x="102" y="63" font-size="10.5" font-weight="600" fill="#162425" font-family="ui-monospace, monospace">GELU(x)</text>
+      <line x1="72" y1="75" x2="96" y2="75" stroke="#a64624" stroke-width="2" stroke-dasharray="5,3"/>
+      <text x="102" y="79" font-size="10.5" font-weight="600" fill="#162425" font-family="ui-monospace, monospace">ReLU(x)</text>
+
+      <!-- Right panel: f'(x) -->
+      <text x="556" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#162425" font-family="-apple-system, 'PingFang SC', sans-serif">导数（局部梯度）f'(x)</text>
+      <rect x="412" y="35" width="288" height="190" fill="#faf9f6" stroke="#dde1dc"/>
+      <line x1="412" y1="192.2" x2="700" y2="192.2" stroke="#9aa7a5" stroke-width="1"/>
+      <line x1="556" y1="35" x2="556" y2="225" stroke="#9aa7a5" stroke-width="1"/>
+      <line x1="412" y1="126.7" x2="700" y2="126.7" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <line x1="412" y1="61.2" x2="700" y2="61.2" stroke="#e6eae6" stroke-dasharray="3,3"/>
+      <!-- Axis ticks R -->
+      <text x="406" y="196" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="406" y="130" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">0.5</text>
+      <text x="406" y="65" text-anchor="end" font-size="10" fill="#526365" font-family="ui-monospace, monospace">1.0</text>
+      <text x="412" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−3</text>
+      <text x="460" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−2</text>
+      <text x="508" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">−1</text>
+      <text x="556" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">0</text>
+      <text x="604" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">1</text>
+      <text x="652" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">2</text>
+      <text x="700" y="240" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">3</text>
+      <!-- ReLU derivative (step) -->
+      <line x1="412" y1="192.2" x2="556" y2="192.2" stroke="#a64624" stroke-width="2" stroke-dasharray="6,4"/>
+      <line x1="556" y1="192.2" x2="556" y2="61.2" stroke="#a64624" stroke-width="1.4" stroke-dasharray="2,3"/>
+      <line x1="556" y1="61.2" x2="700" y2="61.2" stroke="#a64624" stroke-width="2" stroke-dasharray="6,4"/>
+      <!-- GELU derivative -->
+      <polyline points="412.0,193.8 416.8,194.3 421.6,194.8 426.4,195.5 431.2,196.3 436.0,197.2 440.8,198.2 445.6,199.4 450.4,200.6 455.2,202.0 460.0,203.4 464.8,204.8 469.6,206.2 474.4,207.4 479.2,208.3 484.0,208.9 488.8,209.1 493.6,208.7 498.4,207.7 503.2,205.9 508.0,203.2 512.8,199.5 517.6,194.8 522.4,189.2 527.2,182.5 532.0,174.9 536.8,166.4 541.6,157.2 546.4,147.4 551.2,137.1 556.0,126.7 560.8,116.3 565.6,106.1 570.4,96.3 575.2,87.1 580.0,78.6 584.8,70.9 589.6,64.3 594.4,58.6 599.2,53.9 604.0,50.3 608.8,47.6 613.6,45.8 618.4,44.7 623.2,44.3 628.0,44.5 632.8,45.1 637.6,46.1 642.4,47.3 647.2,48.6 652.0,50.0 656.8,51.4 661.6,52.8 666.4,54.1 671.2,55.2 676.0,56.3 680.8,57.2 685.6,58.0 690.4,58.6 695.2,59.2 700.0,59.6" fill="none" stroke="#0f6b61" stroke-width="2.5"/>
+      <circle cx="556" cy="126.7" r="3.6" fill="#0f6b61"/>
+      <text x="565" y="130" font-size="9.5" fill="#0a4f47" font-family="ui-monospace, monospace">f'(0) = 0.5</text>
+      <text x="488" y="220" text-anchor="middle" font-size="9.5" fill="#526365" font-family="-apple-system, sans-serif">小负区仍有微弱梯度</text>
+      <text x="362" y="260" text-anchor="middle" font-size="10.5" fill="#526365" font-family="-apple-system, sans-serif">横轴为输入 x ∈ [−3, 3]；ReLU 导数在 x = 0 处发生 0 → 1 阶跃，GELU 处处光滑可导</text>
+    </svg>
+    <figcaption><strong>图 4-2　GELU、ReLU 及其导数。</strong>ReLU 在负半轴的输出为零。GELU 在零点附近保留较小的负激活，导数随输入连续变化。</figcaption>
+  </figure>
+
+  <h2 id="s4"><span class="sec-tag">04.4</span>输出头、Weight Tying 与 GPT-2 参数手算</h2>
+  <p>堆叠 <var>L</var> 个 Pre-LN Decoder Block 后，还需要两步计算才能得到词表中每个 Token 的预测分数。</p>
+  <ol>
+    <li><strong>Final LayerNorm（<code>ln_f</code>）：</strong>把经过 2<var>L</var> 次残差累加的向量 <code>[B, T, C]</code> 重新拉回零均值、单位方差尺度。</li>
+    <li><strong>Language Model Head（<code>lm_head</code>）：</strong>一个<strong>不带 bias</strong> 的线性层，权重形状 <code>[V, C]</code>，把 <code>[B, T, C]</code> 投影为 <code>[B, T, V]</code> 的原始 Logits（<code>V = 50,257</code>）。第 <var>t</var> 个位置的 Logits 向量 <code>z<sub>t</sub> ∈ ℝ<sup>V</sup></code> 就是在“预测第 <var>t</var>+1 个 Token”时给词表里每个词打出的分数。</li>
+  </ol>
+
+  <h3 id="s4-1">Weight Tying：输入与输出共享一张词表</h3>
+  <p>输入端的 <code>wte.weight</code> 和输出端的 <code>lm_head.weight</code> 形状同为 <code>[V, C]</code>。前者为每个 Token 提供向量，后者用每行向量与隐藏状态计算匹配分数。Press 与 Wolf（2017）讨论了让这两个用途共享同一组参数的做法。</p>
+  <p>GPT-2 采用<strong>Weight Tying（权重绑定）</strong>，让 <code>lm_head.weight</code> 和 <code>wte.weight</code> 指向同一块内存。以 124M 版本为例，与使用独立权重时的 163.0M 相比，共享权重节省了<strong>38.6M 个参数（约 23.7%）</strong>。训练时，来自输入端和输出端的梯度会累加到共享矩阵。GPT-2 的输出层不设偏置。Llama 3、DeepSeek-V3 等模型则使用独立的输入和输出权重，使两者可以分别学习。</p>
+
+  <h3 id="s4-2">残差分支的 <code>1/√(2L)</code> 初始化</h3>
+  <p>回到第 04.1 节的方差问题。GPT-2 默认用均值为 0、标准差为 <code>0.02</code> 的高斯分布初始化线性层权重与 Embedding（LayerNorm 的 <code>γ=1, β=0</code>，所有 bias 初始化为 <code>0</code>）。但对于每个 Block 中<strong>直接把结果加回残差流的两个投影层</strong>——<code>attn.c_proj</code> 和 <code>mlp.c_proj</code>——GPT-2 论文将其初始化标准差额外乘以 <code>1/√N</code>，其中 <code>N = 2L</code> 是全网残差支路的总数：</p>
+  <div class="eq">
+    <var>σ</var><sub>res</sub> = <span class="frac"><span>0.02</span><span>√(2<var>L</var>)</span></span>
+    <span class="eq-note">GPT-2 124M（<var>L</var>=12）：0.02 / √24 ≈ 0.00408；GPT-2 XL（<var>L</var>=48）：0.02 / √96 ≈ 0.00204。</span>
+  </div>
+  <p>在各分支输出近似独立的假设下，缩放后每个分支的方差约为原来的 1/(2L)。累加 2L 个分支后，总方差增量约为 2L × 1/(2L) = O(1)，有助于控制信号尺度。</p>
+
+  <h3 id="s4-3">逐项计算 GPT-2 Small 的参数量</h3>
+  <p>以 GPT-2 Small（<code>V = 50,257, T = 1,024, L = 12, C = 768, H = 12, d<sub>k</sub> = 64</code>）为例，开启 Weight Tying 并计入所有 Linear 与 LayerNorm 的 bias：</p>
+  <ul>
+    <li><strong>Token Embedding (<code>wte</code>)：</strong><code>50,257 × 768 = 38,597,376</code></li>
+    <li><strong>Position Embedding (<code>wpe</code>)：</strong><code>1,024 × 768 = 786,432</code>（Embedding 合计 <code>39,383,808</code>）</li>
+    <li><strong>单个 Block 内部（含 <code>ln_1</code>、MHA、<code>ln_2</code>、FFN）：</strong>
+      <ul>
+        <li><code>ln_1</code>：<code>2 × 768 = 1,536</code></li>
+        <li><code>attn.c_attn</code>（合并 Q/K/V 投影）：<code>768 × 2,304 + 2,304 = 1,771,776</code></li>
+        <li><code>attn.c_proj</code>：<code>768 × 768 + 768 = 590,592</code>（MHA 小计 <code>2,362,368 = 4C² + 4C</code>）</li>
+        <li><code>ln_2</code>：<code>2 × 768 = 1,536</code></li>
+        <li><code>mlp.c_fc</code>：<code>768 × 3,072 + 3,072 = 2,362,368</code></li>
+        <li><code>mlp.c_proj</code>：<code>3,072 × 768 + 768 = 2,360,064</code>（FFN 小计 <code>4,722,432 = 8C² + 5C</code>）</li>
+        <li>单层总计：<code>1,536 + 2,362,368 + 1,536 + 4,722,432 = 7,087,872 = 12C² + 13C</code></li>
+      </ul>
+    </li>
+    <li><strong>12 层堆叠：</strong><code>12 × 7,087,872 = 85,054,464</code></li>
+    <li><strong>Final LayerNorm (<code>ln_f</code>)：</strong><code>2 × 768 = 1,536</code>；<strong><code>lm_head</code>：</strong>与 <code>wte</code> 共享，计 <code>0</code></li>
+  </ul>
+  <div class="eq">
+    <var>P</var><sub>tied</sub> = (<var>V</var> + <var>T</var>)<var>C</var> + <var>L</var>(12<var>C</var><sup>2</sup> + 13<var>C</var>) + 2<var>C</var>
+    = 39,383,808 + 85,054,464 + 1,536 = <span class="hl-a">124,439,808</span>
+    <span class="eq-note">若关闭 Weight Tying，需额外加上 V × C = 38,597,376，变为 163,037,184。</span>
+  </div>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>规格</th>
+          <th class="num">层数 L</th>
+          <th class="num">宽度 C</th>
+          <th class="num">头数 H</th>
+          <th class="num">Embedding</th>
+          <th class="num">Attention + FFN</th>
+          <th class="num">总参数（Tied）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>124M (Small)</strong></td>
+          <td class="num">12</td>
+          <td class="num">768</td>
+          <td class="num">12</td>
+          <td class="num">39.38M (31.6%)</td>
+          <td class="num">85.02M (68.3%)</td>
+          <td class="num">124,439,808</td>
+        </tr>
+        <tr>
+          <td><strong>355M (Medium)</strong></td>
+          <td class="num">24</td>
+          <td class="num">1024</td>
+          <td class="num">16</td>
+          <td class="num">52.51M (14.8%)</td>
+          <td class="num">302.21M (85.2%)</td>
+          <td class="num">354,823,168</td>
+        </tr>
+        <tr>
+          <td><strong>774M (Large)</strong></td>
+          <td class="num">36</td>
+          <td class="num">1280</td>
+          <td class="num">20</td>
+          <td class="num">65.64M (8.5%)</td>
+          <td class="num">708.20M (91.5%)</td>
+          <td class="num">774,030,080</td>
+        </tr>
+        <tr>
+          <td><strong>1.5B (XL)</strong></td>
+          <td class="num">48</td>
+          <td class="num">1600</td>
+          <td class="num">25</td>
+          <td class="num">82.05M (5.3%)</td>
+          <td class="num">1,475.25M (94.7%)</td>
+          <td class="num">1,557,611,200</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>四档模型共同保持着 <code>d<sub>k</sub> = C / H = 64</code>。随着模型变大，Embedding 只按 <code>O(C)</code> 线性增长，而 Block 参数按 <code>O(LC²)</code> 增长，所以 124M 里 Embedding 占了近三分之一，到 1.5B 时就萎缩到 5.3%。</p>
+
+  <div class="callout detail">
+    <div class="callout-title">工程细节 · 为什么 GPT-2 论文 Table 2 写的是 117M / 345M / 762M / 1542M？</div>
+    <p>打开 GPT-2 原论文 Table 2，你会看到四档参数写着 117M、345M、762M、1542M，和公开发布 Checkpoint 的真实参数（124M、355M、774M、1.5B）各自少了约 8M–16M。原因很朴素：OpenAI 后来把词表从 GPT-1 的约 40,000 扩充到了 50,257（多出约 <code>10,000 × C</code> 个 Embedding 参数），却忘了同步更新论文表格里的参数估算；社区后来按真实权重统一改称为 124M / 355M / 774M / 1.5B。</p>
+  </div>
+
+  <!-- Interactive Widget #c04-demo1 -->
+  <section class="widget" id="c04-demo1">
+    <span class="widget-kicker">交互演示 · 04</span>
+    <h3>Decoder Block 数据流图 &amp; GPT-2 参数计算器</h3>
+    <p class="widget-desc">点击左侧 Pre-LN Decoder Block 的任意节点，查看实时张量形状 <code>[B, T, C]</code>、计算公式与职责；在右侧切换 GPT-2 规格、拖动层数 <code>L</code> 与宽度 <code>C</code>，或开关 Weight Tying，动态核算精确参数占比（固定 <code>V = 50,257</code>，<code>T = 1,024</code>，<code>d<sub>k</sub> = 64</code>）。</p>
+    <div class="widget-controls">
+      <button type="button" class="btn-w is-active" data-c04-preset="124M">124M (Small)</button>
+      <button type="button" class="btn-w" data-c04-preset="355M">355M (Medium)</button>
+      <button type="button" class="btn-w" data-c04-preset="774M">774M (Large)</button>
+      <button type="button" class="btn-w" data-c04-preset="1.5B">1.5B (XL)</button>
+      <button type="button" class="btn-w is-warm" id="c04-tie-btn">Weight Tying：开启（共享）</button>
+    </div>
+    <div class="widget-stage">
+      <div class="c04-split">
+        <div>
+          <svg id="c04-svg" viewBox="0 0 340 430" width="340" height="430" role="img" aria-label="可点击的 Pre-LN Transformer Block 数据流图">
+            <defs>
+              <marker id="c04-da" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+              </marker>
+              <marker id="c04-dat" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f6b61"/>
+              </marker>
+            </defs>
+            <!-- Outer repeat block frame -->
+            <rect x="26" y="76" width="288" height="278" rx="10" fill="#eaf2ee" fill-opacity="0.45" stroke="#c5dbd1" stroke-width="1.4" stroke-dasharray="5,3"/>
+            <text id="c04-svg-repeat" x="304" y="94" text-anchor="end" font-size="11" font-weight="700" fill="#0a4f47" font-family="ui-monospace, monospace">× 12 Layers</text>
+
+            <!-- Residual stream spine -->
+            <line x1="66" y1="392" x2="66" y2="54" stroke="#0f6b61" stroke-width="3" marker-end="url(#c04-dat)"/>
+            <text x="50" y="218" text-anchor="middle" font-size="10" font-weight="700" fill="#0a4f47" font-family="-apple-system, sans-serif" transform="rotate(-90 50 218)">Residual Stream</text>
+
+            <!-- Node: Input Embedding -->
+            <g class="c04-node is-selected" data-c04-node="emb">
+              <rect class="c04-box" x="108" y="372" width="184" height="40" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="390" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">输入 wte + wpe (+ Dropout)</text>
+              <text id="c04-sh-emb" x="200" y="404" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">[B, T, 768]</text>
+            </g>
+            <line x1="108" y1="392" x2="66" y2="392" stroke="#0f6b61" stroke-width="2.4"/>
+
+            <!-- Branch 1: LN1 -> MHA -> Add1 -->
+            <path d="M 66 336 L 200 336 L 200 326" fill="none" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="ln1">
+              <rect class="c04-box" x="120" y="294" width="160" height="28" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="312" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0a4f47" font-family="ui-monospace, monospace">LayerNorm 1 (ln_1)</text>
+            </g>
+            <line x1="200" y1="294" x2="200" y2="278" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="mha">
+              <rect class="c04-box" x="112" y="236" width="176" height="38" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="253" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">Causal MHA</text>
+              <text id="c04-sh-mha" x="200" y="267" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">12 heads × d_k=64</text>
+            </g>
+            <path d="M 200 236 L 200 218 L 83 218" fill="none" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="add1">
+              <circle class="c04-box" cx="66" cy="218" r="13" fill="#ffffff" stroke="#0f6b61" stroke-width="2"/>
+              <text class="c04-lbl" x="66" y="223" text-anchor="middle" font-size="16" font-weight="700" fill="#0a4f47">+</text>
+            </g>
+
+            <!-- Branch 2: LN2 -> FFN -> Add2 -->
+            <path d="M 66 198 L 200 198 L 200 188" fill="none" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="ln2">
+              <rect class="c04-box" x="120" y="156" width="160" height="28" rx="6" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="174" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0a4f47" font-family="ui-monospace, monospace">LayerNorm 2 (ln_2)</text>
+            </g>
+            <line x1="200" y1="156" x2="200" y2="140" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="ffn">
+              <rect class="c04-box" x="112" y="98" width="176" height="38" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="115" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">FFN (4× 升维 + GELU)</text>
+              <text id="c04-sh-ffn" x="200" y="129" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">[B, T, 3072] → [B, T, 768]</text>
+            </g>
+            <path d="M 112 117 L 83 117" fill="none" stroke="#162425" stroke-width="1.5" marker-end="url(#c04-da)"/>
+            <g class="c04-node" data-c04-node="add2">
+              <circle class="c04-box" cx="66" cy="117" r="13" fill="#ffffff" stroke="#0f6b61" stroke-width="2"/>
+              <text class="c04-lbl" x="66" y="122" text-anchor="middle" font-size="16" font-weight="700" fill="#0a4f47">+</text>
+            </g>
+
+            <!-- Output: Final LN + LM Head -->
+            <path d="M 66 48 L 66 36 L 104 36" fill="none" stroke="#0f6b61" stroke-width="2.4" marker-end="url(#c04-dat)"/>
+            <g class="c04-node" data-c04-node="head">
+              <rect class="c04-box" x="108" y="16" width="184" height="40" rx="6" fill="#ffffff" stroke="#162425" stroke-width="1.5"/>
+              <text class="c04-lbl" x="200" y="34" text-anchor="middle" font-size="12" font-weight="600" fill="#162425" font-family="-apple-system, sans-serif">Final LN + LM Head</text>
+              <text x="200" y="48" text-anchor="middle" font-size="10" fill="#526365" font-family="ui-monospace, monospace">[B, T, 50257] Logits</text>
+            </g>
+          </svg>
+        </div>
+
+        <div>
+          <div class="c04-inspect" aria-live="polite">
+            <div class="c04-inspect-head">
+              <strong id="c04-ins-name">输入 Embedding（wte + wpe）</strong>
+              <span class="c04-shape-pill" id="c04-ins-shape">[B, T] → [B, T, 768]</span>
+            </div>
+            <div class="c04-inspect-eq" id="c04-ins-eq">x = Dropout(wte[idx] + wpe[0:T])</div>
+            <p id="c04-ins-desc"></p>
+            <p style="font-family:var(--mono);font-size:0.78rem;color:var(--accent-dark);margin-top:0.35rem" id="c04-ins-params"></p>
+          </div>
+
+          <div class="c04-calc-title">自定义规模 &amp; 参数分布</div>
+          <div class="c04-subctrl">
+            <label>层数 L：<strong id="c04-l-val" class="mono">12</strong>
+              <input type="range" id="c04-l" min="2" max="64" step="2" value="12">
+            </label>
+            <label>宽度 C：<strong id="c04-c-val" class="mono">768</strong>
+              <input type="range" id="c04-c" min="128" max="2048" step="64" value="768">
+            </label>
+          </div>
+
+          <div id="c04-bars">
+            <div class="bar-row c04-bar-row">
+              <span>Embedding</span>
+              <span class="bar-track"><i id="c04-b-emb" style="width:31.6%"></i></span>
+              <output id="c04-o-emb">39.38M (31.6%)</output>
+            </div>
+            <div class="bar-row c04-bar-row">
+              <span>Attention ×L</span>
+              <span class="bar-track"><i id="c04-b-attn" class="c04-bar-blue" style="width:22.8%"></i></span>
+              <output id="c04-o-attn">28.35M (22.8%)</output>
+            </div>
+            <div class="bar-row c04-bar-row">
+              <span>FFN ×L</span>
+              <span class="bar-track"><i id="c04-b-ffn" style="width:45.5%"></i></span>
+              <output id="c04-o-ffn">56.67M (45.5%)</output>
+            </div>
+            <div class="bar-row c04-bar-row">
+              <span>LayerNorm</span>
+              <span class="bar-track"><i id="c04-b-ln" class="c04-bar-muted" style="width:0.5%"></i></span>
+              <output id="c04-o-ln">0.04M (0.03%)</output>
+            </div>
+            <div class="bar-row c04-bar-row" id="c04-row-head">
+              <span>LM Head 独立</span>
+              <span class="bar-track"><i id="c04-b-head" class="warm" style="width:0%"></i></span>
+              <output id="c04-o-head">已共享 (0)</output>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>总参数量（精确）</small><strong id="c04-st-total">124,439,808</strong></div>
+      <div class="stat-card"><small>单层 Block 参数</small><strong id="c04-st-blk">7,087,872</strong></div>
+      <div class="stat-card"><small>残差投影 init std</small><strong id="c04-st-init">0.00408</strong></div>
+      <div class="stat-card warn" id="c04-st-tie-card"><small id="c04-st-tie-lbl">Weight Tying 节省</small><strong id="c04-st-tie">38.60M (23.7%)</strong></div>
+    </div>
+    <p class="widget-note">提示：点击左侧图中的 <code>LayerNorm</code>、<code>Causal MHA</code>、<code>+</code>、<code>FFN</code> 等节点可逐一追踪形状与公式；关闭 Weight Tying 后，独立 <code>LM Head</code> 会立即增加 <code>V × C</code> 个参数。</p>
+  </section>
+
+  <h3 id="s4-4">用 PyTorch 实现 Decoder Block 和 GPT-2</h3>
+  <p>下面沿用第 03 章的 <code>CausalSelfAttention</code> 实现，并将其 <code>c_proj</code> 标记为 <code>is_residual_proj = True</code>，以应用残差分支的初始化规则。</p>
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+<pre>import math
+import torch
+import torch.nn as nn
+
+class MLP(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.c_fc   = nn.Linear(cfg.n_embd, 4 * cfg.n_embd)
+        self.gelu   = nn.GELU(approximate="tanh")  # GPT-2 使用 tanh 近似
+        self.c_proj = nn.Linear(4 * cfg.n_embd, cfg.n_embd)
+        self.c_proj.is_residual_proj = True
+        self.drop   = nn.Dropout(cfg.dropout)
+
+    def forward(self, x):
+        return self.drop(self.c_proj(self.gelu(self.c_fc(x))))
+
+class Block(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.ln_1 = nn.LayerNorm(cfg.n_embd)
+        self.attn = CausalSelfAttention(cfg)       # 见第 03 章，含 c_proj.is_residual_proj=True
+        self.ln_2 = nn.LayerNorm(cfg.n_embd)
+        self.mlp  = MLP(cfg)
+
+    def forward(self, x):
+        x = x + self.attn(self.ln_1(x))            # Pre-LN 残差支路 1：跨 Token 交流
+        x = x + self.mlp(self.ln_2(x))             # Pre-LN 残差支路 2：逐 Token 变换
+        return x
+
+class GPT(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.wte  = nn.Embedding(cfg.vocab_size, cfg.n_embd)
+        self.wpe  = nn.Embedding(cfg.block_size, cfg.n_embd)
+        self.drop = nn.Dropout(cfg.dropout)
+        self.h    = nn.ModuleList([Block(cfg) for _ in range(cfg.n_layer)])
+        self.ln_f = nn.LayerNorm(cfg.n_embd)       # Pre-LN 必须补的 Final LayerNorm
+        self.lm_head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
+        self.wte.weight = self.lm_head.weight      # Weight Tying：共享 [V, C] 内存
+        self.apply(self._init_weights)
+
+    def _init_weights(self, m):
+        if isinstance(m, nn.Linear):
+            std = 0.02
+            if getattr(m, "is_residual_proj", False):
+                std *= (2 * self.cfg.n_layer) ** -0.5
+            nn.init.normal_(m.weight, mean=0.0, std=std)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+        elif isinstance(m, nn.Embedding):
+            nn.init.normal_(m.weight, mean=0.0, std=0.02)
+
+    def forward(self, idx):                        # idx: [B, T]
+        B, T = idx.shape
+        pos = torch.arange(0, T, device=idx.device)
+        x = self.drop(self.wte(idx) + self.wpe(pos))
+        for block in self.h:
+            x = block(x)
+        return self.lm_head(self.ln_f(x))          # logits: [B, T, V]</pre>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">易错点 · Weight Tying 与初始化顺序</div>
+    <p>如果先 <code>self.apply(self._init_weights)</code> 再做 Weight Tying，<code>wte</code> 和 <code>lm_head</code> 的初始化标准差本来都是 <code>0.02</code>，结果一致；但若未来你给 Embedding 设了不同的初始化分布，<strong>一定要先绑定再初始化</strong>（并注意别把绑定后的共享张量重复初始化或重复放进 AdamW 两个参数组里）。另外，<code>Dropout</code> 在 GPT-2 时代通常设为 <code>0.1</code>；而在今天数万亿 Token 的单轮（1-epoch）预训练中，样本几乎不重复，现代 LLM 普遍把 Dropout 设回 <code>0.0</code>。</p>
+  </div>
+
+  <p>还需要留意一个容易忽略的工程细节：在 GPT-2 的 <code>Block</code> 里，<strong>Dropout</strong> 实际出现在三个位置——Embedding 相加之后（<code>drop</code>）、Attention 权重 <code>Softmax</code> 之后（第 03 章的 <code>attn_dropout</code>），以及每个子层写回残差流之前（<code>resid_dropout</code>）。而在硬件实现上，将原本分开的 <code>W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub></code> 合并成单个 <code>c_attn: Linear(C, 3C)</code> 矩阵，并不会减少任何一次乘加运算，却能把三次独立的 GPU 核函数启动与三次读取输入 <code>x</code> 的显存开销压缩成一次，是兼顾可读性与吞吐的标准做法。此外，注意 <code>LayerNorm</code> 的可学习参数虽然总共只占 <code>0.02%–0.03%</code>（GPT-2 124M 仅 38,400 个），却因为需要沿 <var>C</var> 维两次归约（求均值与方差）并反复读写整块激活张量，在 GPU 实际运行时间里往往占去可观比例——这正是下一篇引入 <strong>RMSNorm</strong> 的直接动机。</p>
+
+  <p>至此，GPT-2 的前向计算和参数初始化已经完成。模型仍需要通过训练学习文本中的规律。下一章从 Cross-Entropy Loss 出发，说明如何用反向传播计算梯度，再用 AdamW 和学习率调度更新参数。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>残差连接</strong>在反向传播中引入单位矩阵 I，为梯度提供直接路径。参与残差相加的张量形状均为 <code>[B, T, C]</code>。</li>
+      <li><strong>Pre-LN</strong>在子层输入端使用 LayerNorm，使残差流沿加法路径传递。GPT-2 在全部 Block 之后还使用一层 Final LayerNorm（<code>ln_f</code>）。</li>
+      <li><strong>FFN 占 Block 约 2/3 参数：</strong>通过 <code>C → 4C → C</code> 升维与 GELU 平滑激活，以逐 Token 的键值记忆库方式完成非线性推理与知识存储。</li>
+      <li><strong>两个关键小细节：</strong>Weight Tying 让 <code>wte</code> 与无偏置 <code>lm_head</code> 共享权重，为 GPT-2 124M 省下 38.6M 参数；残差输出投影 <code>c_proj</code> 的 <code>1/√(2L)</code> 缩放防止残差流方差随深度膨胀。</li>
+      <li><strong>精确参数公式：</strong><code>P = (V + T)C + L(12C² + 13C) + 2C</code>（Tied）；模型越大，Embedding 占比越小，FFN 与 Attention 占比越逼近 95%+。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果把 GPT-2 124M 里的所有 LayerNorm 都删掉，只保留 Residual Connection，训练还会稳定吗？</summary>
+      <div class="q-ans">仅靠残差连接难以保证训练稳定。随着参数更新，不同层和不同 Token 的向量范数可能相差很大，导致 Attention 的 Softmax 饱和或 FFN 激活值过大。LayerNorm 可以减小子层输入尺度的波动。</div>
+    </details>
+    <details>
+      <summary>2. 为什么 GPT-2 的 FFN 升维倍数是 4×，而不是 1×？如果改成 1×，参数量和能力会怎样？</summary>
+      <div class="q-ans">4× 是原始 Transformer 采用的经验设置。在键值记忆库视角下，中间维度 <code>4C</code> 决定了每层可存储的“键值对槽位”数量（GPT-2 124M 每层 3,072 个，XL 每层 6,400 个）。若改成 1×，FFN 单层参数会从 <code>8C² + 5C</code> 降至 <code>2C² + 2C</code>（缩小 4 倍），模型的非线性和事实记忆容量可能受限。在第 07 章你会看到，现代 SwiGLU 因为多了一个门控矩阵，会把倍数调成 <code>8/3 ≈ 2.67×</code> 以维持与 4× GELU 相同的总参数量。</div>
+    </details>
+    <details>
+      <summary>3. 用上面公式快速心算：如果把 GPT-2 124M 的层数翻倍（L: 12 → 24，C=768 不变），总参数会正好翻倍吗？</summary>
+      <div class="q-ans">不会。只有 12 个 Block 的参数（<code>85.05M</code>）会翻倍，而 Embedding（<code>39.38M</code>）和 <code>ln_f</code>（<code>1,536</code>）保持不变。所以新总参数是 <code>39.38M + 2 × 85.05M ≈ 209.49M</code>，比翻倍后的 <code>248.88M</code> 少了正好一份 Embedding。同理，残差投影初始化标准差要从 <code>0.02/√24 ≈ 0.00408</code> 调整为 <code>0.02/√48 ≈ 0.00289</code>。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/paper.pdf" target="_blank" rel="noopener">Radford et al. — Language Models are Unsupervised Multitask Learners (GPT-2, 2019)</a>
+      <a href="../LLM/GPT/2019-02-14.%20GPT-2/README.md" target="_blank" rel="noopener">本地说明 README</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1512.03385" target="_blank" rel="noopener">ResNet (He et al., 2015)</a>
+      <a href="https://arxiv.org/abs/1607.06450" target="_blank" rel="noopener">Layer Normalization (Ba et al., 2016)</a>
+      <a href="https://arxiv.org/abs/1606.08415" target="_blank" rel="noopener">GELU (Hendrycks &amp; Gimpel, 2016)</a>
+      <a href="https://arxiv.org/abs/1608.05859" target="_blank" rel="noopener">Weight Tying (Press &amp; Wolf, 2016)</a>
+      <a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">On Layer Normalization in the Transformer Architecture (Xiong et al., 2020)</a>
+      <a href="https://arxiv.org/abs/2012.14913" target="_blank" rel="noopener">Transformer Feed-Forward Layers Are Key-Value Memories (Geva et al., 2021)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const V = 50257;
+  const T = 1024;
+  const DK = 64;
+  const PRESETS = {
+    '124M': { L: 12, C: 768 },
+    '355M': { L: 24, C: 1024 },
+    '774M': { L: 36, C: 1280 },
+    '1.5B': { L: 48, C: 1600 },
+  };
+
+  let state = { L: 12, C: 768, tied: true, node: 'emb' };
+
+  const elL = document.getElementById('c04-l');
+  const elC = document.getElementById('c04-c');
+  const elLVal = document.getElementById('c04-l-val');
+  const elCVal = document.getElementById('c04-c-val');
+  const elTieBtn = document.getElementById('c04-tie-btn');
+  const presetBtns = [...document.querySelectorAll('[data-c04-preset]')];
+  const nodeEls = [...document.querySelectorAll('[data-c04-node]')];
+
+  const fmtInt = n => Math.round(n).toLocaleString('en-US');
+  const fmtM = n => (n / 1e6).toFixed(2) + 'M';
+
+  function nodeInfo(key, L, C, tied) {
+    const H = C / DK;
+    const wte = V * C;
+    const wpe = T * C;
+    const attn1 = 4 * C * C + 4 * C;
+    const ffn1 = 8 * C * C + 5 * C;
+    const map = {
+      emb: {
+        name: '输入 Embedding（wte + wpe）',
+        shape: `[B, T] → [B, T, ${C}]`,
+        eq: 'x = Dropout(wte[idx] + wpe[0:T])',
+        desc: '把离散 Token ID 查表映射为连续向量，并加上绝对位置编码，开启整条 Residual Stream。',
+        params: `参数：wte ${fmtInt(wte)} + wpe ${fmtInt(wpe)} = ${fmtInt(wte + wpe)}`,
+      },
+      ln1: {
+        name: 'LayerNorm 1（ln_1）',
+        shape: `[B, T, ${C}] → [B, T, ${C}]`,
+        eq: 'y = γ ⊙ (x − μ) / √(σ² + ε) + β',
+        desc: '位于 Attention 支路入口（Pre-LN），沿最后一个维度 C 独立把每个 Token 标准化，不触碰残差主干。',
+        params: `单层参数：2 × ${C} = ${fmtInt(2 * C)}（γ 与 β）；全网 ×${L} = ${fmtInt(2 * C * L)}`,
+      },
+      mha: {
+        name: `Causal MHA（${H} 头）`,
+        shape: `[B, T, ${C}] → [B, ${H}, T, ${DK}] → [B, T, ${C}]`,
+        eq: 'Attn(y) = Concat(head₁…head_H) · W_O + b_O',
+        desc: `用 c_attn 一次算出 [B, T, ${3 * C}] 的 Q/K/V，拆成 ${H} 个头并行做带 Causal Mask 的缩放点积注意力，最后由 c_proj 投影回 ${C} 维。`,
+        params: `单层参数：4C² + 4C = ${fmtInt(attn1)}；c_proj init std = ${(0.02 / Math.sqrt(2 * L)).toFixed(5)}`,
+      },
+      add1: {
+        name: '残差相加 1（Residual Add）',
+        shape: `[B, T, ${C}] + [B, T, ${C}] → [B, T, ${C}]`,
+        eq: 'x ← x + Dropout(Attn(ln_1(x)))',
+        desc: '把 Attention 收集到的跨词上下文增量写回残差流，反向传播时梯度沿两条路无损分流。',
+        params: '参数：0（纯逐元素加法）',
+      },
+      ln2: {
+        name: 'LayerNorm 2（ln_2）',
+        shape: `[B, T, ${C}] → [B, T, ${C}]`,
+        eq: 'y = γ ⊙ (x − μ) / √(σ² + ε) + β',
+        desc: '位于 FFN 支路入口，确保进入 4× 升维线性层之前的特征尺度稳定。',
+        params: `单层参数：2 × ${C} = ${fmtInt(2 * C)}；全网 ×${L} = ${fmtInt(2 * C * L)}`,
+      },
+      ffn: {
+        name: 'FFN / MLP（4× 升维 + GELU）',
+        shape: `[B, T, ${C}] → [B, T, ${4 * C}] → [B, T, ${C}]`,
+        eq: 'MLP(y) = GELU(y · W₁ + b₁) · W₂ + b₂',
+        desc: `逐位置独立的两层全连接网络，拥有 ${fmtInt(4 * C)} 个隐藏神经元（键值记忆槽位），独占单层 Block 约 2/3 参数。`,
+        params: `单层参数：8C² + 5C = ${fmtInt(ffn1)}；c_proj init std = ${(0.02 / Math.sqrt(2 * L)).toFixed(5)}`,
+      },
+      add2: {
+        name: '残差相加 2（Residual Add）',
+        shape: `[B, T, ${C}] + [B, T, ${C}] → [B, T, ${C}]`,
+        eq: 'x ← x + Dropout(MLP(ln_2(x)))',
+        desc: `完成 1 个 Decoder Block 的计算，将更新后的残差流送入下一层（共堆叠 ${L} 层）。`,
+        params: '参数：0（纯逐元素加法）',
+      },
+      head: {
+        name: 'Final LayerNorm + LM Head',
+        shape: `[B, T, ${C}] → [B, T, ${V}]`,
+        eq: 'logits = ln_f(x) · W_head⊤   (bias = None)',
+        desc: 'Pre-LN 末尾必须先过一次 ln_f 整理累加尺度，再经无偏置线性层投影到整个词表得到 Logits。',
+        params: tied
+          ? `ln_f：${fmtInt(2 * C)}；LM Head 与 wte 共享权重，新增参数 0（省下 ${fmtInt(wte)}）`
+          : `ln_f：${fmtInt(2 * C)}；LM Head 独立权重：V × C = ${fmtInt(wte)}`,
+      },
+    };
+    return map[key] || map.emb;
+  }
+
+  function render() {
+    const { L, C, tied, node } = state;
+    const H = C / DK;
+    elL.value = String(L);
+    elC.value = String(C);
+    elLVal.textContent = String(L);
+    elCVal.textContent = String(C);
+
+    presetBtns.forEach(b => {
+      const p = PRESETS[b.dataset.c04Preset];
+      b.classList.toggle('is-active', p && p.L === L && p.C === C);
+    });
+
+    elTieBtn.textContent = tied ? 'Weight Tying：开启（共享）' : 'Weight Tying：关闭（独立）';
+    elTieBtn.classList.toggle('is-warm', tied);
+    elTieBtn.classList.toggle('is-active', false);
+
+    // SVG live labels
+    document.getElementById('c04-svg-repeat').textContent = `× ${L} Layers`;
+    document.getElementById('c04-sh-emb').textContent = `[B, T, ${C}]`;
+    document.getElementById('c04-sh-mha').textContent = `${H} heads × d_k=${DK}`;
+    document.getElementById('c04-sh-ffn').textContent = `[B, T, ${4 * C}] → [B, T, ${C}]`;
+
+    // Inspector
+    nodeEls.forEach(el => el.classList.toggle('is-selected', el.dataset.c04Node === node));
+    const info = nodeInfo(node, L, C, tied);
+    document.getElementById('c04-ins-name').textContent = info.name;
+    document.getElementById('c04-ins-shape').textContent = info.shape;
+    document.getElementById('c04-ins-eq').textContent = info.eq;
+    document.getElementById('c04-ins-desc').textContent = info.desc;
+    document.getElementById('c04-ins-params').textContent = info.params;
+
+    // Exact parameter math
+    const wte = V * C;
+    const emb = wte + T * C;
+    const attn1 = 4 * C * C + 4 * C;
+    const ffn1 = 8 * C * C + 5 * C;
+    const ln1 = 4 * C;
+    const blk1 = attn1 + ffn1 + ln1;
+    const attn = L * attn1;
+    const ffn = L * ffn1;
+    const ln = L * ln1 + 2 * C;
+    const head = tied ? 0 : wte;
+    const total = emb + attn + ffn + ln + head;
+    const untiedTotal = emb + attn + ffn + ln + wte;
+
+    const setBar = (bid, oid, val, minVis) => {
+      const pct = (val / total) * 100;
+      const w = val > 0 ? Math.max(minVis || 0, pct) : 0;
+      document.getElementById(bid).style.width = w.toFixed(2) + '%';
+      document.getElementById(oid).textContent = `${fmtM(val)} (${pct < 0.1 && val > 0 ? pct.toFixed(2) : pct.toFixed(1)}%)`;
+    };
+    setBar('c04-b-emb', 'c04-o-emb', emb, 0.8);
+    setBar('c04-b-attn', 'c04-o-attn', attn, 0.8);
+    setBar('c04-b-ffn', 'c04-o-ffn', ffn, 0.8);
+    setBar('c04-b-ln', 'c04-o-ln', ln, 0.6);
+
+    if (tied) {
+      document.getElementById('c04-b-head').style.width = '0%';
+      document.getElementById('c04-o-head').textContent = '已共享 (0)';
+    } else {
+      setBar('c04-b-head', 'c04-o-head', head, 0.8);
+    }
+
+    document.getElementById('c04-st-total').textContent = fmtInt(total);
+    document.getElementById('c04-st-blk').textContent = fmtInt(blk1);
+    document.getElementById('c04-st-init').textContent = (0.02 / Math.sqrt(2 * L)).toFixed(5);
+
+    const tieCard = document.getElementById('c04-st-tie-card');
+    const tiePct = (wte / untiedTotal) * 100;
+    if (tied) {
+      tieCard.classList.remove('warn');
+      document.getElementById('c04-st-tie-lbl').textContent = 'Weight Tying 节省';
+      document.getElementById('c04-st-tie').textContent = `${fmtM(wte)} (${tiePct.toFixed(1)}%)`;
+    } else {
+      tieCard.classList.add('warn');
+      document.getElementById('c04-st-tie-lbl').textContent = '解绑多出 LM Head';
+      document.getElementById('c04-st-tie').textContent = `+${fmtM(wte)} (${tiePct.toFixed(1)}%)`;
+    }
+  }
+
+  presetBtns.forEach(b => b.addEventListener('click', () => {
+    const p = PRESETS[b.dataset.c04Preset];
+    if (p) { state.L = p.L; state.C = p.C; render(); }
+  }));
+  elL.addEventListener('input', () => { state.L = Number(elL.value); render(); });
+  elC.addEventListener('input', () => { state.C = Number(elC.value); render(); });
+  elTieBtn.addEventListener('click', () => { state.tied = !state.tied; render(); });
+  nodeEls.forEach(el => el.addEventListener('click', () => { state.node = el.dataset.c04Node; render(); }));
+
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 20 章　DualPipe 与计算、通信重叠 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c20-modes { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.8rem; }
+  .c20-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.95rem;
+    font-size: 0.78rem;
+    color: var(--ink-soft);
+    margin: 0 0 0.65rem;
+  }
+  .c20-legend span { display: inline-flex; align-items: center; gap: 0.32rem; }
+  .c20-sw {
+    width: 14px;
+    height: 11px;
+    border-radius: 2px;
+    display: inline-block;
+    border: 1px solid rgba(22, 36, 37, 0.25);
+  }
+  .c20-sw-fb {
+    background: linear-gradient(90deg, #0f6b61 0 38%, #a64624 38% 100%);
+    border-color: #162425;
+  }
+  .c20-sw-bub {
+    background: repeating-linear-gradient(45deg, #f2f4f1, #f2f4f1 3px, #dde1dc 3px, #dde1dc 6px);
+  }
+  .c20-sw-comm {
+    background: repeating-linear-gradient(-45deg, #d87a56, #d87a56 3px, #f8ede6 3px, #f8ede6 6px);
+  }
+  .c20-chk { display: inline-flex !important; align-items: center; gap: 0.4rem; padding-top: 0.85rem; color: var(--ink-soft) !important; cursor: pointer; }
+  .c20-chk input { accent-color: var(--warm); width: 15px; height: 15px; }
+  .c20-gantt-wrap { overflow-x: auto; padding-bottom: 0.2rem; }
+</style>
+</head>
+<body data-chapter="20">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 04 篇 · 第 20 章</div>
+    <h1>DualPipe 与计算、通信重叠</h1>
+    <p class="lead-q"><strong>核心问题：</strong>MoE 的专家并行需要跨节点通信。如何安排计算和数据传输，减少 GPU 的等待时间？</p>
+    <p class="ch-intro">第 19 章介绍了 DeepSeek-V3 的 64 路专家并行。它减少了层内张量并行的同步需求，却增加了跨节点 All-to-All 通信。本章分别讨论如何通过节点受限路由减少传输量、拆分反向计算减少流水线空闲，以及用 DualPipe 使计算与通信重叠。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 18、19 章</b></span>
+      <span>代表模型：<b>Zero Bubble / DeepSeek-V3 / DeepSeek-V4</b></span>
+      <span><a href="#c20-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">20.1</span>MoE 的 All-to-All 通信瓶颈与 Node-Limited Routing</h2>
+  <p>在专家分布于不同设备的 MoE 层中，Dispatch 将 Token 发往目标专家，Combine 把结果送回原设备。两次 All-to-All 的耗时与节点内、节点间的带宽及专家分布有关。</p>
+
+  <p>DeepSeek-V3 的集群有 256 个节点，每个节点 8 张 H800，共 2,048 张。论文给出的单卡有效带宽为机内 NVLink 160 GB/s、跨机 InfiniBand（IB）50 GB/s，前者约为后者的 3.2 倍。64 路 EP 跨越 8 个节点，每卡放置 4 个路由专家。若计算与通信串行执行，两部分的耗时之比约为 1∶1。</p>
+
+  <p><strong>节点受限路由（Node-Limited Routing）</strong>限定每个 Token 最多访问 4 个节点。DeepSeek-V3 先根据各节点内得分最高的两个专家的亲和度之和选择 4 个节点，再从中选择 8 个专家。数据传输可以分两步完成。</p>
+
+  <ol>
+    <li><strong>第一步通过 IB 跨节点发送。</strong>同一 Token 只向每个目标节点发送一份。例如，节点 0 的 GPU 3 将数据发到节点 2 的 GPU 3，即使节点 2 上有多个专家需要这份数据。</li>
+    <li><strong>第二步在节点内通过 NVLink 分发。</strong>目标节点的 GPU 3 收到数据后即可转发给持有对应专家的 GPU，转发可以和后续 IB 接收重叠。</li>
+  </ol>
+
+  <div class="eq">
+    单节点可重叠转发的专家数 ≈ <span class="frac"><span>NVLink 160 GB/s</span><span>IB 50 GB/s</span></span> = <strong>3.2 个专家/节点</strong>
+    &nbsp;⇒&nbsp; <var>M</var> = 4 节点最多 4 × 3.2 ≈ <strong>12.8（至多 13 个）专家</strong>
+    <span class="eq-note">在理想流水条件下，若每个目标节点平均接收不超过 3.2 个专家的工作量，NVLink 转发时间可以由 IB 传输时间覆盖。</span>
+  </div>
+
+  <p>DeepSeek-V3 每个 Token 选择 8 个路由专家。若分布在 4 个节点，平均每节点 2 个。按 3.2 倍的带宽比估算，4 个节点可支持约 13 次专家分发，再增加时机内转发更可能成为瓶颈。与最多访问 8 个节点的方案相比，最坏情况下跨机发送的数据量减半。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">同一节点有多个目标专家时，怎样避免重复发送？</div>
+    <p>如果节点 2 的 GPU 1、4、7 都需要同一个 Token，按目标 GPU 分别发送时，这个向量会经过 IB 三次。按节点合并后，向量只经过 IB 一次，再由 NVLink 分发给三张 GPU。</p>
+  </div>
+
+  <h2 id="s2"><span class="sec-tag">20.2</span>把反向传播拆成 B<sub>x</sub> 和 B<sub>w</sub>（Zero Bubble）</h2>
+  <p>减少 IB 流量后，流水线仍会出现空闲时段（Bubble）。GPipe 先完成全部 M 个微批次的前向计算，再执行反向传播，首段最多要保存 M 份激活。1F1B 在预热后交替执行前向和反向，峰值激活降至 P 份，但在相同的时间模型下，两者的气泡时长都是 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span>。</p>
+
+  <p>Zero Bubble Pipeline Parallelism（Qi et al., 2024）将反向传播拆成输入梯度和权重梯度两部分。以线性层 Y = XW 为例，两项计算都依赖输出梯度，但彼此可以独立调度。</p>
+
+  <div class="eq">
+    <span class="hl-w">B<sub>x</sub></span>：∇<var>X</var> = ∇<var>Y</var> · <var>W</var><sup>⊤</sup>（输入梯度，<strong>必须立刻传给上一层</strong>）
+    &emsp;|&emsp;
+    <span style="color:#235789;font-weight:700">B<sub>w</sub> (W)</span>：∇<var>W</var> = <var>X</var><sup>⊤</sup> · ∇<var>Y</var>（权重梯度，<strong>可延后计算</strong>）
+  </div>
+
+  <p>上一层的反向传播需要先得到 ∇X，因此 B<sub>x</sub> 位于关键路径上。B<sub>w</sub> 负责将权重梯度累加到 <code>W.grad</code>，只需在当前步的参数更新前完成。ZB-H1（ZB1P）将部分 B<sub>w</sub> 调整到原本空闲的时间段。在峰值激活保持 P 份的条件下，气泡时长从 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</span> 减少至 <span class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var> − 2<var>W</var>)</span>。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="B_x 与 B_w 依赖解耦及 DualPipe 前反向成对重叠示意图">
+      <defs>
+        <marker id="c20-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#162425"/>
+        </marker>
+        <marker id="c20-arrw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a64624"/>
+        </marker>
+        <marker id="c20-arrb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#235789"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="820" height="300" rx="8" fill="#faf9f6"/>
+
+      <!-- Top panel (a): Bx / Bw decoupling -->
+      <g transform="translate(14,12)">
+        <rect x="0" y="0" width="792" height="122" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+        <text x="14" y="21" font-size="12.5" font-weight="700" fill="#162425">(a) 反向传播依赖解耦：B = Bₓ（关键路径）+ B_w（可自由延后填气泡）</text>
+
+        <rect x="26" y="42" width="110" height="38" rx="5" fill="#0f6b61"/>
+        <text x="81" y="59" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">前向 F (第 l 层)</text>
+        <text x="81" y="73" font-size="9.5" fill="#eaf2ee" text-anchor="middle">Y = X · W</text>
+
+        <line x1="138" y1="61" x2="188" y2="61" stroke="#162425" stroke-width="1.6" marker-end="url(#c20-arr)"/>
+        <text x="163" y="54" font-size="9" fill="#526365" text-anchor="middle">缓存 X</text>
+
+        <rect x="192" y="42" width="126" height="38" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>
+        <text x="255" y="59" font-size="11" font-weight="700" fill="#a64624" text-anchor="middle">上游梯度 ∇Y</text>
+        <text x="255" y="73" font-size="9.5" fill="#526365" text-anchor="middle">来自第 l+1 层</text>
+
+        <!-- split arrows -->
+        <path d="M 320 53 L 368 44" stroke="#a64624" stroke-width="1.8" fill="none" marker-end="url(#c20-arrw)"/>
+        <path d="M 320 69 L 368 88" stroke="#235789" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#c20-arrb)"/>
+
+        <!-- Bx -->
+        <rect x="372" y="28" width="190" height="36" rx="5" fill="#a64624"/>
+        <text x="467" y="44" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">Bₓ : ∇X = ∇Y · Wᵀ</text>
+        <text x="467" y="57" font-size="9.2" fill="#f8ede6" text-anchor="middle">上一层依赖输入梯度</text>
+        <line x1="564" y1="46" x2="622" y2="46" stroke="#a64624" stroke-width="1.8" marker-end="url(#c20-arrw)"/>
+        <rect x="626" y="31" width="144" height="30" rx="4" fill="#f8ede6" stroke="#e1b8a6"/>
+        <text x="698" y="50" font-size="10.5" font-weight="600" fill="#a64624" text-anchor="middle">送往第 l−1 层 Bₓ</text>
+
+        <!-- Bw -->
+        <rect x="372" y="74" width="190" height="36" rx="5" fill="#235789"/>
+        <text x="467" y="90" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">B_w : ∇W = Xᵀ · ∇Y</text>
+        <text x="467" y="103" font-size="9.2" fill="#edf3f9" text-anchor="middle">叶节点：可推迟到任意空闲槽位</text>
+        <line x1="564" y1="92" x2="622" y2="92" stroke="#235789" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#c20-arrb)"/>
+        <rect x="626" y="77" width="144" height="30" rx="4" fill="#edf3f9" stroke="#c8daeb"/>
+        <text x="698" y="96" font-size="10.5" font-weight="600" fill="#235789" text-anchor="middle">步末 optimizer.step()</text>
+      </g>
+
+      <!-- Bottom panel (b): DualPipe F&B overlap (modeled on overlap.pdf) -->
+      <g transform="translate(14,148)">
+        <rect x="0" y="0" width="792" height="138" rx="6" fill="#ffffff" stroke="#dde1dc"/>
+        <text x="14" y="21" font-size="12.5" font-weight="700" fill="#162425">(b) DualPipe 单个 F&amp;B 重叠块内部排布（△ 前向 chunk 与 ▲ 反向 chunk 成对交错）</text>
+
+        <text x="16" y="61" font-size="11" font-weight="700" fill="#162425">计算流</text>
+        <text x="16" y="74" font-size="9" fill="#526365">112 SMs</text>
+        <text x="16" y="101" font-size="11" font-weight="700" fill="#162425">通信流</text>
+        <text x="16" y="114" font-size="9" fill="#526365">20 SMs</text>
+
+        <!-- Left half (before barrier) -->
+        <rect x="78" y="42" width="122" height="34" rx="3" fill="#a64624" stroke="#fff"/>
+        <text x="139" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">MLP (Bₓ) ▲</text>
+        <rect x="200" y="42" width="74" height="34" rx="3" fill="#235789" stroke="#fff"/>
+        <text x="237" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">MLP (W) ▲</text>
+        <rect x="274" y="42" width="126" height="34" rx="3" fill="#0f6b61" stroke="#fff"/>
+        <text x="337" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">MLP (F) △</text>
+
+        <rect x="78" y="80" width="142" height="34" rx="3" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+        <text x="149" y="101" font-size="10" font-weight="700" fill="#0a4f47" text-anchor="middle">DISPATCH (F) △</text>
+        <rect x="220" y="80" width="180" height="34" rx="3" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+        <text x="310" y="101" font-size="10" font-weight="700" fill="#a64624" text-anchor="middle">DISPATCH (B) ▲</text>
+
+        <!-- Barrier 1 -->
+        <rect x="401" y="40" width="7" height="76" rx="2" fill="#b42318"/>
+
+        <!-- Right half (after barrier) -->
+        <rect x="409" y="42" width="176" height="34" rx="3" fill="#a64624" stroke="#fff"/>
+        <text x="497" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">ATTN (Bₓ) ▲</text>
+        <rect x="585" y="42" width="70" height="34" rx="3" fill="#235789" stroke="#fff"/>
+        <text x="620" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">ATTN (W) ▲</text>
+        <rect x="655" y="42" width="114" height="34" rx="3" fill="#0f6b61" stroke="#fff"/>
+        <text x="712" y="63" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">ATTN (F) △</text>
+
+        <rect x="409" y="80" width="150" height="34" rx="3" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.3"/>
+        <text x="484" y="101" font-size="10" font-weight="700" fill="#0a4f47" text-anchor="middle">COMBINE (F) △</text>
+        <rect x="559" y="80" width="52" height="34" rx="3" fill="#fbf4e4" stroke="#8a6116" stroke-width="1.3"/>
+        <text x="585" y="101" font-size="10" font-weight="700" fill="#8a6116" text-anchor="middle">PP</text>
+        <rect x="611" y="80" width="158" height="34" rx="3" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+        <text x="690" y="101" font-size="10" font-weight="700" fill="#a64624" text-anchor="middle">COMBINE (B) ▲</text>
+
+        <!-- Barrier 2 -->
+        <rect x="770" y="40" width="7" height="76" rx="2" fill="#b42318"/>
+
+        <text x="78" y="130" font-size="9.5" fill="#526365">注：红色竖条为轻量同步 Barrier；当计算流在算 ▲ 的 MLP 反向时，通信流正好把 △ 的前向 Token 分发完毕，All-to-All 与 PP 通信均被完全隐藏。</text>
+      </g>
+    </svg>
+    <figcaption><strong>图 20-1　反向传播解耦与 DualPipe 块内重叠原理。</strong> 上图展示 Zero Bubble 的依赖拆解；下图复绘自 DeepSeek-V3 论文，将无关的 △ 前向 chunk 与 ▲ 反向 chunk 配对（Transformer Block 边界刻意错开），实现双流并行。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/overlap.pdf" target="_blank" rel="noopener">查看 overlap.pdf ↗</a><a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/dualpipe.pdf" target="_blank" rel="noopener">查看 dualpipe.pdf ↗</a></figcaption>
+  </figure>
+
+  <p>流水线空闲也可能源自微批次或分块之间的负载差异。图 20-2 展示了 Qwen2.5-1M 的 Chunked Prefill。虽然每个块都包含 2,048 个 Token，后面的块需要访问更多历史 KV，处理时间更长。BladeLLM 的 Dynamic Chunked PP 通过动态调整块长来平衡各阶段耗时。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/source/figures/pp_bubble.png" alt="Qwen2.5-1M 中 Chunked Prefill 因各块耗时递增导致的流水线气泡" loading="lazy">
+    <figcaption><strong>图 20-2　分块负载差异产生的流水线空闲（Qwen2.5-1M 原图）。</strong>图中仅包含推理前向阶段。随着前缀变长，三个等长块的计算时间依次增加，斜线区域表示下游阶段等待数据的时间。</figcaption>
+  </figure>
+
+  <h2 id="s3"><span class="sec-tag">20.3</span>DualPipe 双向流水线</h2>
+  <p>图 20-1(b) 中，要让前向块的 Dispatch 与反向块的 MLP 计算重叠，同一张 GPU 需要同时有可独立执行的前向和反向任务。单向 1F1B 在预热和收尾阶段较难持续满足这一条件。</p>
+
+  <p>DeepSeek-V3 的<strong>DualPipe</strong>从流水线两端同时送入微批次。设流水线级数 P 和微批次数 M 都为偶数，且 M ≥ 2P。</p>
+  <ul>
+    <li>一半微批次从 Rank 0 到 Rank P−1 执行前向计算，再沿相反方向反向传播。</li>
+    <li>另一半微批次从 Rank P−1 到 Rank 0 执行前向计算，再反向传播。</li>
+  </ul>
+  <p>每张 GPU 保存位于互补位置的两组模型层。例如，Rank 0 同时持有靠近 Embedding 和 Output Head 的层。两股数据流使稳态阶段更容易配对出可并行调度的 F&amp;B 块。Chimera 要求 M 是 P 的整数倍，DualPipe 在满足上述条件后可以更灵活地选择 M。首尾层位于同一 Rank 时，MTP 模块还可以与主模型共享 Embedding 和 Output Head 的权重及梯度。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>调度策略</th>
+          <th>气泡时间（<var>P</var> 级）</th>
+          <th class="num">权重副本</th>
+          <th class="num">峰值激活</th>
+          <th>跨机 All-to-All 隐藏</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>GPipe</strong></td>
+          <td class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</td>
+          <td class="num">1×</td>
+          <td class="num"><var>M</var></td>
+          <td>无（前反向分离）</td>
+        </tr>
+        <tr>
+          <td><strong>1F1B</strong></td>
+          <td class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var>)</td>
+          <td class="num">1×</td>
+          <td class="num"><var>P</var></td>
+          <td>弱（难以跨 Micro-batch 满重叠）</td>
+        </tr>
+        <tr>
+          <td><strong>ZB-H1 (ZB1P)</strong></td>
+          <td class="mono">(<var>P</var> − 1)(<var>F</var> + <var>B</var> − 2<var>W</var>)</td>
+          <td class="num">1×</td>
+          <td class="num"><var>P</var></td>
+          <td>弱（仅消气泡，未配对通信）</td>
+        </tr>
+        <tr>
+          <td><strong>DualPipe (V3)</strong></td>
+          <td class="mono">(<var>P</var>/2 − 1)(<var>F&amp;B</var> + <var>B</var> − 3<var>W</var>)</td>
+          <td class="num">2×</td>
+          <td class="num"><var>P</var> + 1</td>
+          <td>稳态通信可与计算重叠</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>取 DeepSeek-V3 的 P = 16。设前向 F、输入梯度 B<sub>x</sub> 和权重梯度 W 的计算时间各为 1 个单位，则反向 B = 2，重叠块 F&amp;B = 3。</p>
+  <ul>
+    <li><strong>1F1B</strong> 气泡 = 15 × (1 + 2) = <strong>45</strong> 单位；</li>
+    <li><strong>ZB-H1</strong> 气泡 = 15 × (1 + 2 − 2) = <strong>15</strong> 单位（减少 2/3）；</li>
+    <li><strong>DualPipe</strong> 气泡 = (8 − 1) × (3 + 2 − 3) = <strong>14</strong> 单位，且峰值激活仅比 1F1B 多 1 份（16 → 17，即 +1/<var>P</var>）。</li>
+  </ul>
+  <p>再计入跨机通信。假设独立执行的 F 和 B<sub>x</sub> 各增加 0.5 个时间单位，则 1F1B 和 ZB-H1 中每个微批次的耗时为 1.5 + 2.5 = 4.0。若 DualPipe 的稳态重叠块能覆盖这些传输，耗时仍为 3.0。代价是两份权重副本。第 19 章的例子中，64 路 EP 分担了约 97.5% 的路由专家参数，因此额外副本每卡只占数 GB。实际能覆盖多少通信，取决于每层的计算量、网络带宽和负载分布。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">DeepSeek-V3 如何控制额外显存占用？</div>
+    <p>DeepSeek-V3 在 2,048 张 80 GB H800 上使用 DualPipe，并采取两项措施减少显存占用。一是在反向传播时重算 RMSNorm 和 MLA 上投影，缩短中间激活的保留时间。二是把监测收敛趋势的 EMA（指数移动平均）权重放在 CPU 主存中，在每个训练步结束后异步更新。</p>
+  </div>
+
+  <section class="widget" id="c20-demo1">
+    <span class="widget-kicker">交互实验 · 20.1</span>
+    <h3>流水线甘特图对比（PP = 4）</h3>
+    <p class="widget-desc">切换四种调度算法，将微批次数 M 设为 8–16 之间的偶数。先在纯计算模式下比较空闲时段与 B<sub>w</sub> 的位置，再计入跨机 MoE 通信，观察 F&amp;B 重叠块对总时间的影响。</p>
+
+    <div class="c20-modes" role="group" aria-label="调度模式">
+      <button type="button" class="btn-w is-active" data-mode="gpipe">GPipe</button>
+      <button type="button" class="btn-w" data-mode="1f1b">1F1B</button>
+      <button type="button" class="btn-w" data-mode="zbh1">Zero-Bubble (ZB-H1)</button>
+      <button type="button" class="btn-w" data-mode="dualpipe">DualPipe (双向)</button>
+    </div>
+
+    <div class="widget-controls">
+      <label>Micro-batch 数 <var>M</var>: <strong id="c20-m-val" class="mono">8</strong>
+        <input type="range" id="c20-m" min="8" max="16" step="2" value="8">
+      </label>
+      <label class="c20-chk">
+        <input type="checkbox" id="c20-comm">
+        <span>含跨机 MoE 通信（独立 F / B<sub>x</sub> +0.5，F&amp;B 内隐藏）</span>
+      </label>
+      <button type="button" class="btn-w" id="c20-play">▶ 播放时间线</button>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c20-legend">
+        <span><i class="c20-sw" style="background:#0f6b61"></i>F (前向)</span>
+        <span><i class="c20-sw" style="background:#a64624"></i>B / B<sub>x</sub> (输入梯度)</span>
+        <span><i class="c20-sw" style="background:#235789"></i>B<sub>w</sub> (权重梯度)</span>
+        <span><i class="c20-sw c20-sw-fb"></i>F&amp;B (重叠块)</span>
+        <span><i class="c20-sw c20-sw-bub"></i>Bubble (空闲气泡)</span>
+        <span id="c20-leg-comm" hidden><i class="c20-sw c20-sw-comm"></i>暴露的 All-to-All</span>
+      </div>
+      <div class="c20-gantt-wrap" id="c20-stage"></div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card"><small>单步总耗时 (Makespan)</small><strong id="c20-st-ms">—</strong></div>
+      <div class="stat-card" id="c20-st-bub-card"><small>实际空闲气泡占比</small><strong id="c20-st-bub">—</strong></div>
+      <div class="stat-card"><small>峰值激活份数</small><strong id="c20-st-act">—</strong></div>
+      <div class="stat-card"><small>权重副本 / 重叠块</small><strong id="c20-st-mem">—</strong></div>
+    </div>
+    <p class="widget-note" id="c20-note"></p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">20.4</span>系统与算子协同：SM 划分、Warp Specialization 与 2026 演进</h2>
+  <p>计算和通信可以放在不同的执行流上，但驱动通信也需要 GPU 资源。为通信分配过多 SM，会减少可用于矩阵计算的资源。分配过少，又可能无法充分利用 IB 和 NVLink 带宽。</p>
+
+  <p>DeepSeek-V3 在 H800（共 <strong>132 个 SM</strong>）上采用固定的 SM 分工：固定划出 <strong>20 个 SM</strong>（约占 15.2%）专门做跨节点 <code>All-to-All</code> 通信，其余 112 个 SM 全力跑矩阵乘法。这 20 个 SM 被分成 <strong>10 条通信通道（Channel）</strong>，并采用 <strong>Warp Specialization（线程束特化）</strong>：</p>
+  <ul>
+    <li><strong>Dispatch 阶段</strong>：同一通道内不同 Warp 分别专职 (1) IB 发送、(2) IB→NVLink 即时转发、(3) NVLink 接收；</li>
+    <li><strong>Combine 阶段</strong>：不同 Warp 分别专职 (1) NVLink 发送、(2) NVLink→IB 转发与累加、(3) IB 接收与累加；各角色的 Warp 数量还会根据实时负载动态调配。</li>
+    <li><strong>减少缓存干扰。</strong>通信内核使用定制 PTX 指令和自动调优的分块大小，控制 L2 Cache 的占用，减少对另外 112 个 SM 执行 GEMM 的影响。</li>
+  </ul>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · B = B_x + B_w 延迟权重梯度队列（概念实现）</span><button type="button" class="code-copy">复制</button></div>
+<pre>from collections import deque
+bw_queue = deque()   # 存放等待执行的 B_w 闭包
+
+def linear_backward_split(dy, saved_x, weight):
+    # 1. 关键路径：立刻算输入梯度 dx 并 P2P 发往上一级流水线
+    dx = dy @ weight                         # [B, S, H_in]
+    # 2. 非关键路径：把 dW 计算打包进队列，留到气泡槽位再跑
+    bw_queue.append((saved_x, dy, weight))
+    return dx
+
+def run_one_bw_in_bubble():
+    if bw_queue:
+        x, dy, weight = bw_queue.popleft()
+        weight.grad += dy.transpose(-1, -2) @ x   # 累加到主梯度，释放 x/dy</pre>
+  </div>
+
+  <p>RL Rollout 或小批量任务可能缺少足够的微批次来维持双向流水。DeepSeek-V4（2026）的 Wave-based Mega-Kernel 将重叠安排在单个 MoE 层内，把专家分成多个波次。第 i 波到达后开始线性层计算，同时执行第 i+1 波的 Dispatch 和第 i−1 波的 Combine。UltraEP 等工作还利用动态负载均衡减小慢设备对同步时间的影响。</p>
+
+  <div class="callout paper">
+    <div class="callout-title">通信硬件如何减少 SM 占用？</div>
+    <p>DeepSeek-V3 为通信分配了 132 个 SM 中的 20 个。报告建议为 IBGDA、RDMA 转发和 FP32 累加提供专用硬件支持，以减少通信对通用计算资源的占用。</p>
+  </div>
+
+  <p>前两章分别分析了 DeepSeek-V3 在 2,048 张 H800 上如何分配显存并重叠计算与通信。下一章将考察其 2.788M H800 GPU 小时训练开销中的另一项设计，即哪些计算适合采用 FP8，哪些操作仍需保留较高精度。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>节点受限路由</strong>利用 H800 机内 NVLink（160 GB/s）与跨机 IB（50 GB/s）的带宽差。将每个 Token 的目标限制在 4 个节点以内，先通过 IB 发送一次，再通过 NVLink 分发。</li>
+      <li><strong>Zero Bubble 的本质：</strong>将反向传播拆为关键路径 <code>B<sub>x</sub></code>（∇<var>X</var>）与无下游依赖的 <code>B<sub>w</sub></code>（∇<var>W</var>），把 <code>B<sub>w</sub></code> 拖入气泡槽位，在不增加峰值激活（<var>P</var> 份）下将气泡降至 <span class="mono">(<var>P</var>−1)(<var>F</var>+<var>B</var>−2<var>W</var>)</span>。</li>
+      <li><strong>DualPipe</strong>从两端送入微批次，将独立的前向与反向任务配对，减少未被计算覆盖的通信时间。气泡时长为 <span class="mono">(<var>P</var>/2−1)(<var>F&amp;B</var>+<var>B</var>−3<var>W</var>)</span>，代价是两份权重副本与 P+1 份峰值激活。</li>
+      <li><strong>算子协同与演进：</strong>DeepSeek-V3 用 20/132 个 SM（10 通道 + Warp Specialization + 定制 PTX）驱动通信；DeepSeek-V4 进一步将重叠细化到单层 MoE 内的 Wave-based Mega-Kernel，以适配 RL 等小 Batch 场景。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 如果一个 4 级流水线（P=4）跑 M=8 个 Micro-batch，GPipe 与 1F1B 的气泡占比都是 27.3%，两者的峰值激活有何差异？</summary>
+      <div class="q-ans">
+        差异在于<strong>峰值激活显存</strong>。GPipe 在反向开始前需要保留 M = 8 个微批次的激活。1F1B 在第一张卡上最多同时保留 P = 4 份，后续阶段需要的份数更少。当 M 增至 64–256 时，这种差异更加明显。较低的显存需求也允许继续增加 M，减小空闲时间占比。
+      </div>
+    </details>
+    <details>
+      <summary>2. 为什么 Zero Bubble 把 B_w 延后执行，不会破坏梯度更新的数学等价性？</summary>
+      <div class="q-ans">
+        因为在整个小批次梯度累加（Gradient Accumulation）期间，<strong>权重 <var>W</var> 是冻结不变的</strong>。只要保留该 Micro-batch 对应的输入激活 <var>X</var> 与上游梯度 ∇<var>Y</var>，无论你在什么时候计算 ∇<var>W</var> = <var>X</var><sup>⊤</sup>∇<var>Y</var> 并加进 <code>W.grad</code>，最终在 <code>optimizer.step()</code> 前得到的都是同一个梯度和（忽略浮点加法极微小的舍入顺序差异）。
+      </div>
+    </details>
+    <details>
+      <summary>3. 在 DeepSeek-V3 集群中，如果把节点受限路由的上限从 M=4 改成 M=6，最坏情况下跨机 IB 通信量会怎么变化？为什么没有这么做？</summary>
+      <div class="q-ans">
+        IB 通信量会增加 <strong>50%</strong>（从最多发往 4 个节点变成 6 个节点）。与此同时，由于 NVLink/IB = 3.2×，<var>M</var> = 4 时每个 Token 已经可以在不增加 NVLink 瓶颈的前提下覆盖最多 4 × 3.2 ≈ 13 个专家，而 DeepSeek-V3 只激活 8 个专家——放宽到 <var>M</var> = 6 只会徒增 IB 拥堵、拉大通信-计算比，破坏 DualPipe 在 <code>F&amp;B</code> 内藏住通信的平衡，而对模型精度增益微乎其微。
+      </div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 Technical Report (2024)</a>
+      <a href="../LLM/DeepSeek/2026-04-26.%20DeepSeek-V4/README.md" target="_blank" rel="noopener">DeepSeek-V4 Technical Report (2026)</a>
+      <a href="../LLM/Qwen/2025-01-26.%20Qwen2.5-1M/README.md" target="_blank" rel="noopener">Qwen2.5-1M Technical Report (2025)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/1811.06965" target="_blank" rel="noopener">GPipe (Huang et al., 2018)</a>
+      <a href="https://arxiv.org/abs/2401.10241" target="_blank" rel="noopener">Zero Bubble Pipeline Parallelism (Qi et al., 2024)</a>
+      <a href="https://arxiv.org/abs/2606.04101" target="_blank" rel="noopener">UltraEP (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const P = 4;
+  let mode = 'gpipe';
+  let animId = null;
+  let cursorT = null;
+
+  function durs(withComm) {
+    return withComm
+      ? { F: 1.5, Bx: 1.5, Bw: 1.0, B: 2.5, FB: 3.0, cF: 0.5, cBx: 0.5 }
+      : { F: 1.0, Bx: 1.0, Bw: 1.0, B: 2.0, FB: 3.0, cF: 0.0, cBx: 0.0 };
+  }
+
+  function schedGpipe(M, d) {
+    const tasks = [];
+    for (let dev = 0; dev < P; dev++) {
+      for (let m = 0; m < M; m++) {
+        tasks.push({ dev, s: (dev + m) * d.F, dur: d.F, comm: d.cF, kind: 'F', lbl: `${m}`, tip: `F${m} (GPU ${dev})` });
+      }
+      const b0 = (P - 1 + M) * d.F + (P - 1 - dev) * d.B;
+      for (let m = 0; m < M; m++) {
+        const mb = M - 1 - m;
+        tasks.push({ dev, s: b0 + m * d.B, dur: d.B, comm: d.cBx, kind: 'B', lbl: `${mb}`, tip: `B${mb} (GPU ${dev})` });
+      }
+    }
+    return { tasks, peakAct: `${M} 份 (= M)`, copies: '1×' };
+  }
+
+  function sched1f1b(M, d) {
+    const tasks = [];
+    const df = Array(P).fill(0), nf = Array(P).fill(0), nb = Array(P).fill(0);
+    const fDone = {}, bDone = {};
+    let rem = 2 * P * M;
+    while (rem-- > 0) {
+      let best = null;
+      for (let dev = 0; dev < P; dev++) {
+        let bR = null, fR = null;
+        if (nb[dev] < M) {
+          const mb = nb[dev];
+          if (`${dev},${mb}` in fDone && (dev === P - 1 || `${dev + 1},${mb}` in bDone)) {
+            bR = [Math.max(df[dev], fDone[`${dev},${mb}`], dev === P - 1 ? 0 : bDone[`${dev + 1},${mb}`]), mb];
+          }
+        }
+        if (nf[dev] < M) {
+          const mb = nf[dev];
+          if (dev === 0 || `${dev - 1},${mb}` in fDone) {
+            fR = [Math.max(df[dev], dev === 0 ? 0 : fDone[`${dev - 1},${mb}`]), mb];
+          }
+        }
+        const inf = nf[dev] - nb[dev];
+        let ch = null;
+        if (inf < P - dev && fR) {
+          ch = (bR && bR[0] < fR[0] && inf > 0) ? ['B', bR[0], bR[1]] : ['F', fR[0], fR[1]];
+        } else if (bR) ch = ['B', bR[0], bR[1]];
+        else if (fR) ch = ['F', fR[0], fR[1]];
+        if (ch) {
+          const prio = ch[0] === 'B' ? 0 : 1;
+          if (!best || ch[1] < best[0] - 1e-9 || (Math.abs(ch[1] - best[0]) < 1e-9 && (prio < best[1] || (prio === best[1] && dev < best[2])))) {
+            best = [ch[1], prio, dev, ch[0], ch[2]];
+          }
+        }
+      }
+      const [t, , dev, kind, mb] = best;
+      if (kind === 'F') {
+        tasks.push({ dev, s: t, dur: d.F, comm: d.cF, kind: 'F', lbl: `${mb}`, tip: `F${mb} (GPU ${dev})` });
+        df[dev] = fDone[`${dev},${mb}`] = t + d.F;
+        nf[dev]++;
+      } else {
+        tasks.push({ dev, s: t, dur: d.B, comm: d.cBx, kind: 'B', lbl: `${mb}`, tip: `B${mb} (GPU ${dev})` });
+        df[dev] = bDone[`${dev},${mb}`] = t + d.B;
+        nb[dev]++;
+      }
+    }
+    return { tasks, peakAct: `${P} 份 (= P)`, copies: '1×' };
+  }
+
+  function schedZbh1(M, d) {
+    const tasks = [];
+    const df = Array(P).fill(0), nf = Array(P).fill(0), nbx = Array(P).fill(0), nbw = Array(P).fill(0);
+    const fDone = {}, bxDone = {};
+    let rem = 3 * P * M;
+    while (rem-- > 0) {
+      let best = null;
+      for (let dev = 0; dev < P; dev++) {
+        const inf = nf[dev] - nbw[dev];
+        const cands = [];
+        const needWarm = (nf[dev] - nbx[dev]) < (P - dev);
+        if (nf[dev] < M && inf < P && (dev === 0 || `${dev - 1},${nf[dev]}` in fDone)) {
+          const et = Math.max(df[dev], dev === 0 ? 0 : fDone[`${dev - 1},${nf[dev]}`]);
+          cands.push([et, needWarm ? 0 : 1, 'F', nf[dev]]);
+        }
+        if (nbx[dev] < M && `${dev},${nbx[dev]}` in fDone && (dev === P - 1 || `${dev + 1},${nbx[dev]}` in bxDone)) {
+          const et = Math.max(df[dev], fDone[`${dev},${nbx[dev]}`], dev === P - 1 ? 0 : bxDone[`${dev + 1},${nbx[dev]}`]);
+          cands.push([et, needWarm ? 1 : 0, 'Bx', nbx[dev]]);
+        }
+        if (nbw[dev] < nbx[dev]) {
+          const et = Math.max(df[dev], bxDone[`${dev},${nbw[dev]}`]);
+          cands.push([et, 2, 'Bw', nbw[dev]]);
+        }
+        if (cands.length) {
+          cands.sort((a, b) => (Math.abs(a[0] - b[0]) > 1e-9 ? a[0] - b[0] : a[1] - b[1]));
+          const c = cands[0];
+          if (!best || c[0] < best[0] - 1e-9 || (Math.abs(c[0] - best[0]) < 1e-9 && (c[1] < best[1] || (c[1] === best[1] && dev < best[2])))) {
+            best = [c[0], c[1], dev, c[2], c[3]];
+          }
+        }
+      }
+      const [t, , dev, kind, mb] = best;
+      const dur = kind === 'F' ? d.F : (kind === 'Bx' ? d.Bx : d.Bw);
+      const comm = kind === 'F' ? d.cF : (kind === 'Bx' ? d.cBx : 0);
+      tasks.push({ dev, s: t, dur, comm, kind, lbl: kind === 'Bw' ? `w${mb}` : `${mb}`, tip: `${kind}${mb} (GPU ${dev})` });
+      df[dev] = t + dur;
+      if (kind === 'F') { fDone[`${dev},${mb}`] = t + dur; nf[dev]++; }
+      else if (kind === 'Bx') { bxDone[`${dev},${mb}`] = t + dur; nbx[dev]++; }
+      else nbw[dev]++;
+    }
+    return { tasks, peakAct: `${P} 份 (= P)`, copies: '1×' };
+  }
+
+  function schedDualpipe(M, d) {
+    const hp = P / 2, hm = M / 2;
+    const ops = Array.from({ length: P }, (_, dev) => {
+      const top = dev < hp, r = top ? dev : P - 1 - dev;
+      const p0 = top ? 0 : 1, p1 = top ? 1 : 0;
+      const q = [];
+      if (r === 0) {
+        q.push(['F',p0],['F',p0],['F',p0],['F',p1],['Bx',p1],['Bw',p1],['F',p1],['FB',[p0,p1]]);
+        for (let i = 0; i < hm - 4; i++) q.push(['FB',[p1,p0]],['FB',[p0,p1]]);
+        q.push(['FB',[p1,p0]],['Bx',p1],['Bw',p1],['FB',[p1,p0]],['Bx',p1],['Bw',p1],['Bx',p0],['Bw',p0],['Bx',p0],['Bw',p0]);
+      } else {
+        q.push(['F',p0],['F',p1],['F',p0],['F',p1],['F',p0],['Bx',p1],['FB',[p1,p0]],['FB',[p0,p1]]);
+        for (let i = 0; i < hm - 4; i++) q.push(['FB',[p1,p0]],['FB',[p0,p1]]);
+        q.push(['FB',[p1,p0]],['Bx',p1],['Bx',p0],['Bx',p1],['Bw',p1],['Bw',p0],['Bw',p1],['Bx',p0],['Bw',p1],['Bw',p0]);
+      }
+      return q;
+    });
+    const idx = Array(P).fill(0), df = Array(P).fill(0), cnt = {}, end = {}, tasks = [];
+    const pk = (dev, ph, dr) => cnt[`${dev},${ph},${dr}`] || 0;
+    const nx = (dev, ph, dr) => { const k = `${dev},${ph},${dr}`; cnt[k] = (cnt[k] || 0) + 1; return cnt[k] - 1; };
+    const total = ops.reduce((a, b) => a + b.length, 0);
+    for (let done = 0; done < total; done++) {
+      let best = null;
+      for (let dev = 0; dev < P; dev++) {
+        if (idx[dev] >= ops[dev].length) continue;
+        const [op, arg] = ops[dev][idx[dev]];
+        let et = df[dev], ok = true;
+        const need = k => { if (!(k in end)) ok = false; else et = Math.max(et, end[k]); };
+        if (op === 'F') {
+          const mb = pk(dev, 'F', arg), pr = arg === 0 ? dev - 1 : dev + 1;
+          if (pr >= 0 && pr < P) need(`${arg},${mb},${pr},F`);
+        } else if (op === 'Bx') {
+          const mb = pk(dev, 'Bx', arg), nd = arg === 0 ? dev + 1 : dev - 1;
+          need(`${arg},${mb},${dev},F`);
+          if (nd >= 0 && nd < P) need(`${arg},${mb},${nd},Bx`);
+        } else if (op === 'Bw') {
+          need(`${arg},${pk(dev, 'Bw', arg)},${dev},Bx`);
+        } else if (op === 'FB') {
+          const [fd, bd] = arg, fmb = pk(dev, 'F', fd), bmb = pk(dev, 'Bx', bd);
+          const pr = fd === 0 ? dev - 1 : dev + 1, nd = bd === 0 ? dev + 1 : dev - 1;
+          if (pr >= 0 && pr < P) need(`${fd},${fmb},${pr},F`);
+          need(`${bd},${bmb},${dev},F`);
+          if (nd >= 0 && nd < P) need(`${bd},${bmb},${nd},Bx`);
+        }
+        if (ok && (!best || et < best[0] - 1e-9 || (Math.abs(et - best[0]) < 1e-9 && dev < best[1]))) {
+          best = [et, dev, op, arg];
+        }
+      }
+      const [et, dev, op, arg] = best;
+      idx[dev]++;
+      const arrow = dr => dr === 0 ? '↓' : '↑';
+      if (op === 'F' || op === 'Bx' || op === 'Bw') {
+        const mb = nx(dev, op, arg), dur = d[op];
+        const comm = op === 'F' ? d.cF : (op === 'Bx' ? d.cBx : 0);
+        df[dev] = end[`${arg},${mb},${dev},${op}`] = et + dur;
+        tasks.push({ dev, s: et, dur, comm, kind: op, dir: arg, lbl: `${mb}`, tip: `${arrow(arg)} ${op}${mb} (GPU ${dev})` });
+      } else {
+        const [fd, bd] = arg, fmb = nx(dev, 'F', fd), bmb = nx(dev, 'Bx', bd);
+        nx(dev, 'Bw', bd);
+        df[dev] = et + d.FB;
+        end[`${fd},${fmb},${dev},F`] = et + d.FB;
+        end[`${bd},${bmb},${dev},Bx`] = et + d.FB;
+        end[`${bd},${bmb},${dev},Bw`] = et + d.FB;
+        tasks.push({ dev, s: et, dur: d.FB, comm: 0, kind: 'FB', fdir: fd, bdir: bd, lbl: `${fmb}&${bmb}`, tip: `重叠块：${arrow(fd)}F${fmb} & ${arrow(bd)}B${bmb}（通信隐藏）` });
+      }
+    }
+    return { tasks, peakAct: `${P + 1} 份 (= P+1)`, copies: '2×' };
+  }
+
+  function render() {
+    const M = Number($('c20-m').value);
+    const withComm = $('c20-comm').checked;
+    $('c20-m-val').textContent = M;
+    $('c20-leg-comm').hidden = !withComm;
+    const d = durs(withComm);
+
+    const res = mode === 'gpipe' ? schedGpipe(M, d)
+      : mode === '1f1b' ? sched1f1b(M, d)
+      : mode === 'zbh1' ? schedZbh1(M, d)
+      : schedDualpipe(M, d);
+
+    const { tasks, peakAct, copies } = res;
+    const makespan = Math.max(...tasks.map(t => t.s + t.dur));
+    const totalBusy = tasks.reduce((a, t) => a + t.dur, 0);
+    const totalComm = tasks.reduce((a, t) => a + t.comm, 0);
+    const totalSlots = P * makespan;
+    const bubblePct = ((totalSlots - totalBusy) / totalSlots) * 100;
+    const fbCount = tasks.filter(t => t.kind === 'FB').length;
+
+    const padL = 62, padR = 16, padT = 20, padB = 26, rowH = 34, rowGap = 8;
+    const innerW = Math.max(660, makespan * 15);
+    const W = padL + innerW + padR;
+    const H = padT + P * (rowH + rowGap) - rowGap + padB;
+    const sx = innerW / makespan;
+
+    let svg = `<svg id="c20-svg" viewBox="0 0 ${W.toFixed(0)} ${H}" width="${W.toFixed(0)}" height="${H}" xmlns="http://www.w3.org/2000/svg">`;
+    svg += `<defs>
+      <pattern id="c20-pat-bub" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="6" height="6" fill="#f4f5f2"/>
+        <line x1="0" y1="0" x2="0" y2="6" stroke="#dde1dc" stroke-width="2"/>
+      </pattern>
+      <pattern id="c20-pat-comm" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+        <rect width="6" height="6" fill="#f8ede6"/>
+        <line x1="0" y1="0" x2="0" y2="6" stroke="#d87a56" stroke-width="2"/>
+      </pattern>
+    </defs>`;
+
+    for (let dev = 0; dev < P; dev++) {
+      const y = padT + dev * (rowH + rowGap);
+      svg += `<text x="${padL - 10}" y="${y + rowH / 2 + 4}" font-size="11.5" font-weight="700" fill="#162425" text-anchor="end">GPU ${dev}</text>`;
+      svg += `<rect x="${padL}" y="${y}" width="${innerW.toFixed(1)}" height="${rowH}" rx="3" fill="url(#c20-pat-bub)" stroke="#dde1dc"/>`;
+    }
+
+    // Time ticks
+    const step = makespan <= 36 ? 4 : makespan <= 60 ? 6 : 8;
+    for (let t = 0; t <= makespan + 0.01; t += step) {
+      const x = padL + t * sx;
+      svg += `<line x1="${x.toFixed(1)}" y1="${padT - 4}" x2="${x.toFixed(1)}" y2="${H - padB + 4}" stroke="#c2cac4" stroke-width="0.7" stroke-dasharray="2 2"/>`;
+      svg += `<text x="${x.toFixed(1)}" y="${H - 8}" font-size="9.5" fill="#526365" text-anchor="middle">${t}</text>`;
+    }
+
+    // Task blocks
+    for (const t of tasks) {
+      const x = padL + t.s * sx;
+      const y = padT + t.dev * (rowH + rowGap);
+      const w = t.dur * sx;
+      if (t.kind === 'FB') {
+        const fw = w * (1 / 3);
+        const bw = w - fw;
+        svg += `<g><title>${t.tip}</title>`;
+        svg += `<rect x="${(x + 0.5).toFixed(1)}" y="${y + 1}" width="${fw.toFixed(1)}" height="${rowH - 2}" fill="#0f6b61"/>`;
+        svg += `<rect x="${(x + 0.5 + fw).toFixed(1)}" y="${y + 1}" width="${(bw - 1).toFixed(1)}" height="${rowH - 2}" fill="#a64624"/>`;
+        svg += `<rect x="${(x + 0.5).toFixed(1)}" y="${y + 1}" width="${(w - 1).toFixed(1)}" height="${rowH - 2}" rx="2" fill="none" stroke="#162425" stroke-width="1.4"/>`;
+        if (w >= 28) svg += `<text x="${(x + w / 2).toFixed(1)}" y="${y + rowH / 2 + 3.5}" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">${t.lbl}</text>`;
+        svg += `</g>`;
+      } else {
+        const fill = t.kind === 'F' ? (t.dir === 1 ? '#1a8579' : '#0f6b61')
+          : t.kind === 'Bw' ? '#235789'
+          : (t.dir === 1 ? '#bd5a36' : '#a64624');
+        svg += `<g><title>${t.tip}</title>`;
+        svg += `<rect x="${(x + 0.5).toFixed(1)}" y="${y + 1}" width="${(w - 1).toFixed(1)}" height="${rowH - 2}" rx="2" fill="${fill}" stroke="#ffffff" stroke-width="0.7"/>`;
+        if (t.comm > 0) {
+          const cw = t.comm * sx;
+          svg += `<rect x="${(x + w - cw - 0.5).toFixed(1)}" y="${y + 2}" width="${Math.max(1, cw).toFixed(1)}" height="${rowH - 4}" fill="url(#c20-pat-comm)" opacity="0.9"/>`;
+        }
+        if (w >= 13) svg += `<text x="${(x + (w - t.comm * sx) / 2).toFixed(1)}" y="${y + rowH / 2 + 3.5}" font-size="9" font-weight="700" fill="#fff" text-anchor="middle">${t.lbl}</text>`;
+        svg += `</g>`;
+      }
+    }
+
+    const cx = cursorT === null ? -20 : padL + Math.min(cursorT, makespan) * sx;
+    svg += `<line id="c20-cursor" x1="${cx.toFixed(1)}" y1="${padT - 8}" x2="${cx.toFixed(1)}" y2="${H - padB + 6}" stroke="#162425" stroke-width="2" ${cursorT === null ? 'hidden' : ''}/>`;
+    svg += `</svg>`;
+    $('c20-stage').innerHTML = svg;
+    $('c20-stage').dataset.makespan = makespan;
+    $('c20-stage').dataset.sx = sx;
+    $('c20-stage').dataset.padL = padL;
+
+    $('c20-st-ms').textContent = makespan.toFixed(withComm ? 1 : 0) + ' t';
+    $('c20-st-bub').textContent = bubblePct.toFixed(1) + '%';
+    $('c20-st-bub-card').classList.toggle('warn', bubblePct >= 20);
+    $('c20-st-act').textContent = peakAct;
+    $('c20-st-mem').textContent = mode === 'dualpipe' ? `${copies} / ${fbCount} 个 F&B` : `${copies} / 0 个 F&B`;
+
+    const theo = mode === 'gpipe' || mode === '1f1b'
+      ? `理论气泡公式：(P−1)/(M+P−1) = ${P - 1}/${M + P - 1} = ${(((P - 1) / (M + P - 1)) * 100).toFixed(1)}%（纯计算下）。${mode === '1f1b' ? '1F1B 气泡与 GPipe 相同，但峰值激活从 M 降为 P。' : 'GPipe 必须全部前向结束才开始反向，激活显存随 M 线性膨胀。'}`
+      : mode === 'zbh1'
+      ? `理论气泡：(P−1)(F+B−2W) = ${(P - 1) * (1 + 2 - 2)} 槽（纯计算基准下总耗时 ${3 * M + P - 1} t，与左图完全一致）。蓝色 B_w 表示延后到收尾阶段的权重梯度计算。`
+      : `DualPipe 双向注入（${M / 2} 个 ↓ 与 ${M / 2} 个 ↑）。DeepSeek-V3 表 1 理论公式给出气泡 (P/2−1)(F&B+B−3W) = 2 槽（本图按原子 F&B 块结束统一释放依赖模拟，为 3 槽）。`;
+    const commNote = withComm
+      ? ` 已开启通信开销：全群暴露的 All-to-All 总耗时 ${totalComm.toFixed(1)} t（${mode === 'dualpipe' ? '本例稳态 F&B 中的通信已由计算覆盖' : '无 F&B 重叠，斜线区域表示 F/B_x 的通信等待。'}）。`
+      : '';
+    $('c20-note').textContent = theo + commNote;
+  }
+
+  function stopAnim() {
+    if (animId) { cancelAnimationFrame(animId); animId = null; }
+    $('c20-play').textContent = '▶ 播放时间线';
+  }
+
+  $('c20-play').addEventListener('click', () => {
+    if (animId) { stopAnim(); cursorT = null; render(); return; }
+    const ms = Number($('c20-stage').dataset.makespan) || 30;
+    const sx = Number($('c20-stage').dataset.sx) || 15;
+    const padL = Number($('c20-stage').dataset.padL) || 62;
+    const line = $('c20-cursor');
+    if (line) line.removeAttribute('hidden');
+    $('c20-play').textContent = '■ 停止';
+    const start = performance.now();
+    const durMs = 3400;
+    const tick = now => {
+      const frac = Math.min(1, (now - start) / durMs);
+      cursorT = frac * ms;
+      const cur = $('c20-cursor');
+      if (cur) {
+        const x = (padL + cursorT * sx).toFixed(1);
+        cur.setAttribute('x1', x);
+        cur.setAttribute('x2', x);
+      }
+      if (frac < 1) animId = requestAnimationFrame(tick);
+      else { animId = null; $('c20-play').textContent = '▶ 重新播放'; }
+    };
+    animId = requestAnimationFrame(tick);
+  });
+
+  document.querySelectorAll('#c20-demo1 [data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      stopAnim(); cursorT = null;
+      mode = btn.dataset.mode;
+      document.querySelectorAll('#c20-demo1 [data-mode]').forEach(b => b.classList.toggle('is-active', b === btn));
+      render();
+    });
+  });
+
+  $('c20-m').addEventListener('input', () => { stopAnim(); cursorT = null; render(); });
+  $('c20-comm').addEventListener('change', () => { stopAnim(); cursorT = null; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

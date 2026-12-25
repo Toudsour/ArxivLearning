@@ -1,0 +1,776 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 18 章　MoE 的负载均衡与路由塌缩 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  /* Chapter 18 scoped styles */
+  .c18-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+    margin-bottom: 0.75rem;
+  }
+  .c18-ctrl-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 0.65rem 1.1rem;
+    margin-bottom: 0.85rem;
+  }
+  .c18-ctrl-grid label {
+    display: grid;
+    gap: 0.22rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .c18-ctrl-grid input[type="range"] { accent-color: var(--accent); width: 100%; }
+  .c18-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem;
+    font-size: 0.77rem;
+    color: var(--muted);
+    margin: 0 0 0.45rem;
+    align-items: center;
+  }
+  .c18-swatch {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    margin-right: 0.3rem;
+    vertical-align: -1px;
+  }
+  .c18-swatch.ok { background: #0f6b61; }
+  .c18-swatch.drop { background: #a64624; }
+  .c18-swatch.cap { border-top: 2px dashed #a64624; height: 0; width: 16px; vertical-align: 3px; }
+  .c18-swatch.avg { border-top: 2px dotted #235789; height: 0; width: 16px; vertical-align: 3px; }
+  .c18-bias-grid {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 0.32rem;
+    margin-top: 0.55rem;
+  }
+  @media (max-width: 600px) {
+    .c18-bias-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .c18-bias-cell {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.24rem 0.2rem;
+    text-align: center;
+    font: 600 0.72rem/1.3 var(--mono);
+    color: var(--ink-soft);
+  }
+  .c18-bias-cell span { display: block; font-size: 0.67rem; color: var(--muted); font-weight: 500; }
+  .c18-bias-cell.is-neg { background: var(--warm-bg); border-color: var(--warm-border); color: var(--warm); }
+  .c18-bias-cell.is-pos { background: var(--tint); border-color: var(--tint-border); color: var(--accent-dark); }
+  .c18-mode-note {
+    margin: 0.55rem 0 0;
+    padding: 0.45rem 0.65rem;
+    border-left: 3px solid var(--accent);
+    background: var(--surface-soft);
+    border-radius: 0 5px 5px 0;
+    font-size: 0.79rem;
+    color: var(--ink-soft);
+    line-height: 1.55;
+  }
+  .c18-mode-note.is-warm { border-left-color: var(--warm); background: var(--warm-bg); }
+</style>
+</head>
+<body data-chapter="18">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 04 篇 · 第 18 章</div>
+    <h1>MoE 的负载均衡与路由塌缩</h1>
+    <p class="lead-q"><strong>核心问题：</strong>当大部分 Token 被分配给少数专家时，如何平衡负载并保留专家分工？</p>
+    <p class="ch-intro">如果少数专家在训练初期获得更多 Token，它们就有更多机会更新，Router 随后可能更频繁地选择这些专家。这种反馈可能导致路由塌缩（Routing Collapse）。本章分析如何平衡各专家的负载，同时保留 Router 根据输入选择专家的能力。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 17 章</b></span>
+      <span>代表模型：<b>Switch · ST-MoE · MegaBlocks · DeepSeek-V3 · Hunyuan-Large · Kimi K3</b></span>
+      <span><a href="#c18-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <!-- 18.1 -->
+  <h2 id="s1"><span class="sec-tag">18.1</span>Capacity Factor 与 Token Dropping</h2>
+  <p>在专家并行（Expert Parallelism，EP）中，专家分布在不同的 GPU 上。每层要通过 All-to-All 将 Token 发送给对应的专家，再汇总输出。规则的矩阵形状便于 GPU 执行计算，但专家接收的 Token 数量并不固定。若一张卡处理的 Token 明显更多，其他卡就可能等待它完成，形成同步延迟。</p>
+
+  <p>为了在显存和计算图里预留固定大小的缓冲区，传统 MoE（如 GShard 与 Switch Transformer）给每个专家设了一个硬性容量上限，称为 <strong>Expert Capacity</strong>，由超参数 <strong>Capacity Factor (CF)</strong> 控制（通常取 1.0–1.5）：</p>
+  <div class="eq">
+    Capacity = ⌈ <span class="frac"><span><var>T</var> · <var>K</var></span><span><var>N</var></span></span> × CF ⌉
+    <span class="eq-note">（<var>T</var> 为批内 Token 总数，<var>K</var> 为 Top-<var>k</var>，<var>N</var> 为路由专家数）</span>
+  </div>
+  <p>假设一个微批次有 T = 64 个 Token、N = 8 个专家，采用 Top-1 路由（K = 1）。平均每个专家处理 8 个 Token。取 CF = 1.25，静态容量为 ⌈8 × 1.25⌉ = 10。现在假设专家 E₀ 收到 18 个 Token，E₅ 至 E₇ 各收到 2 个。</p>
+  <ul>
+    <li><strong>超过容量的部分。</strong>E₀ 只能处理前 10 个 Token，剩余 8 个（占整批 12.5%）跳过专家 FFN，沿残差连接传到下一层。这称为 Token Dropping。</li>
+    <li><strong>未使用的容量。</strong>E₅ 至 E₇ 各有 8 个空位。若按固定形状补零计算（Zero Padding），就会产生相当于 3 × 8 = 24 个空位的计算和访存开销。</li>
+  </ul>
+  <p>增大 CF 能减少丢弃，但也会增加缓冲区的显存需求和补零开销。若按序列顺序分配空位，靠后位置还更容易遇到已经达到容量上限的专家，形成位置偏差。</p>
+
+  <p>下面比较两种处理容量溢出的方法。</p>
+  <ul>
+    <li><strong>Dropless / MegaBlocks（2022）</strong>通过块稀疏矩阵乘法（Block-Sparse GEMM）处理不同长度的专家输入。各专家根据实际负载分配计算块，无需设置固定 CF 或丢弃溢出的 Token。补零主要用于满足块边界（如 128 行）的对齐要求。</li>
+    <li><strong>Recycle Routing（Hunyuan-Large，2024）</strong>保留固定容量，便于使用静态计算图。若目标专家已满，则将溢出的 Token 随机分配给还有空位的专家，使这些 Token 仍能参与专家计算和参数更新。</li>
+  </ul>
+  <p>DeepSeek-V2 与 DeepSeek-V3 还采用了<strong>受限路由（Device-Limited Routing）</strong>。例如，DeepSeek-V3 将每个 Token 对应的 8 个专家限制在最多 <strong><var>M</var> = 4 个节点</strong>上，从而减少跨节点通信涉及的目标节点数。第 19 章将讨论它与专家并行（EP）的配合。</p>
+
+  <div class="callout warn">
+    <div class="callout-title">推理时为什么要避免跨请求的路由干扰？</div>
+    <p>假设用户 A 与用户 B 的请求在同一批次中，且都需要访问同一专家。如果容量限制导致 A 的部分 Token 被丢弃，A 的输出就可能随 B 的输入变化。在线连续批处理通常采用 Dropless，或为负载较高的专家部署冗余副本。</p>
+  </div>
+
+  <!-- 18.2 -->
+  <h2 id="s2"><span class="sec-tag">18.2</span>Auxiliary Loss 的代价</h2>
+  <p>限制容量只能处理已经发生的过载。要让 Router 在训练中改善分配，还需要能传递梯度的目标。每个专家接收的 Token 数由示性函数 𝟙(i ∈ Top-k) 统计，其梯度几乎处处为零，不能直接用于优化路由分数。</p>
+
+  <p>Switch Transformer 与 GShard 采用了可微的代理目标，即<strong>辅助负载均衡损失（Auxiliary Load Balancing Loss）</strong>，加到 Language Modeling (LM) 主损失上一起优化（<var>ℒ</var><sub>total</sub> = <var>ℒ</var><sub>LM</sub> + <var>ℒ</var><sub>aux</sub>）：</p>
+  <div class="eq">
+    <var>ℒ</var><sub>aux</sub> = <var>α</var> · <var>N</var> · ∑<sub><var>i</var>=1</sub><sup><var>N</var></sup> <span class="hl-w"><var>f</var><sub><var>i</var></sub></span> · <span class="hl-a"><var>P</var><sub><var>i</var></sub></span> , &nbsp;&nbsp;
+    <var>f</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var><var>K</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> 𝟙(<var>i</var> ∈ Top-<var>k</var>(<var>t</var>)) , &nbsp;&nbsp;
+    <var>P</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <var>p</var><sub><var>i,t</var></sub>
+  </div>
+  <p>其中 fᵢ 表示实际分配给专家 i 的 Token 比例，在求导时视为常量。Pᵢ 是 Router 分配给该专家的平均概率，可以传递梯度。以 N = 8 为例，若 fᵢ = Pᵢ = 1/8，辅助损失为 α。若所有分配和概率都集中到 E₀（f₀ = P₀ = 1），损失为 8α。</p>
+
+  <p>ST-MoE（2022）还引入了 Router Z-Loss，即 ℒ<sub>z</sub> = (c<sub>z</sub> / T) ∑ₜ (log ∑ᵢ exp(zᵢ,ₜ))²。它约束归一化常数的对数，帮助控制 Router Logits 的整体尺度，减小低精度计算中的数值风险。</p>
+
+  <p>辅助损失的梯度与语言建模目标的梯度可能指向不同方向（Gradient Interference）。如果某个专家负载过高，均衡项会降低 Router 对它的偏好，也可能影响与该专家高度匹配的 Token。系数 α 太小时，难以改善负载。过大时，又可能削弱专家分工，影响模型质量。</p>
+
+  <!-- 18.3 -->
+  <h2 id="s3"><span class="sec-tag">18.3</span>DeepSeek-V3 的 Auxiliary-Loss-Free 策略</h2>
+  <p>DeepSeek-V3（671B 总参数、37B 激活参数，每次从 256 个专家中选 8 个）采用 Auxiliary-Loss-Free Balancing。关键是<strong>把专家选择与输出加权分开</strong>。均衡偏置用于调整 Top-k 的排序，选中专家的输出权重仍由原始亲和度决定。</p>
+
+  <p>具体做法分为四步。首先，DeepSeek-V3 不再使用 Softmax，而是用 <strong>Sigmoid</strong> 计算每个 Token <var>u</var><sub><var>t</var></sub> 对第 <var>i</var> 个路由专家质心 <var>e</var><sub><var>i</var></sub> 的原始亲和度；接着，只在进行 Top-<var>k</var> 筛选时加上一个专家专属的动态偏置 <var>b</var><sub><var>i</var></sub>，而<strong>真正乘到专家输出上的权重 <var>g</var><sub><var>i,t</var></sub> 依然只用原始亲和度 <var>s</var><sub><var>i,t</var></sub></strong>：</p>
+  <div class="eq">
+    <var>s</var><sub><var>i,t</var></sub> = Sigmoid(<var>u</var><sub><var>t</var></sub><sup>⊤</sup> <var>e</var><sub><var>i</var></sub>)
+  </div>
+  <div class="eq">
+    <var>g</var>′<sub><var>i,t</var></sub> = { <span class="hl-a"><var>s</var><sub><var>i,t</var></sub></span> , 若 <var>s</var><sub><var>i,t</var></sub> + <span class="hl-w"><var>b</var><sub><var>i</var></sub></span> ∈ Top-<var>k</var>({<var>s</var><sub><var>j,t</var></sub> + <var>b</var><sub><var>j</var></sub>}, <var>K</var><sub><var>r</var></sub>) ；否则 0 } , &nbsp;&nbsp;
+    <var>g</var><sub><var>i,t</var></sub> = <span class="frac"><span><var>g</var>′<sub><var>i,t</var></sub></span><span>∑<sub><var>j</var>=1</sub><sup><var>N</var><sub><var>r</var></sub></sup> <var>g</var>′<sub><var>j,t</var></sub></span></span>
+  </div>
+  <p>偏置 <var>b</var><sub><var>i</var></sub> <strong>完全不参与反向传播</strong>。训练过程中，系统在每一步结束时统计整个全局 Batch 上每个专家的实际负载：过载就减去一点，空闲就加上一点：</p>
+  <div class="eq">
+    <var>b</var><sub><var>i</var></sub> ← <var>b</var><sub><var>i</var></sub> − <var>γ</var> · sign(load<sub><var>i</var></sub> − avg_load)
+  </div>
+  <p>DeepSeek-V3 在 14.8T Token 的预训练中，前 14.3T Token 使用 γ = 0.001，最后 500B Token 将 γ 设为 0，冻结偏置。偏置不直接进入加权系数 gᵢ,ₜ，也不会作为均衡损失向 Router 增加梯度。原始分数差距较大时，较小的偏置一般不会改变选择。处于 Top-k 边界附近的 Token 更可能改变路由。</p>
+
+  <p>不过，动态偏置 <var>b</var><sub><var>i</var></sub> 监控的是<strong>全局批次级（Batch-wise）</strong>负载。为防止<em>某一条单独序列</em>内部出现极端塌缩（比如一整篇纯代码文档全部撞进同一个专家），DeepSeek-V3 保留了一项极弱的<strong>互补序列级均衡损失（Complementary Sequence-Wise Balance Loss）</strong>：</p>
+  <div class="eq">
+    <var>ℒ</var><sub>Bal</sub> = <var>α</var> ∑<sub><var>i</var>=1</sub><sup><var>N</var><sub><var>r</var></sub></sup> <var>f</var><sub><var>i</var></sub> <var>P</var><sub><var>i</var></sub> , &nbsp;&nbsp;
+    <var>f</var><sub><var>i</var></sub> = <span class="frac"><span><var>N</var><sub><var>r</var></sub></span><span><var>K</var><sub><var>r</var></sub><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> 𝟙(<var>i</var> ∈ Top-<var>k</var>) , &nbsp;&nbsp;
+    <var>P</var><sub><var>i</var></sub> = <span class="frac"><span>1</span><span><var>T</var></span></span> ∑<sub><var>t</var>=1</sub><sup><var>T</var></sup> <span class="frac"><span><var>s</var><sub><var>i,t</var></sub></span><span>∑<sub><var>j</var></sub> <var>s</var><sub><var>j,t</var></sub></span></span>
+  </div>
+  <p>序列级均衡项的系数 α 为 0.0001，用来限制单条序列中的负载集中程度。</p>
+
+  <!-- Inline SVG: Aux Loss vs Aux-Loss-Free -->
+  <figure class="svg-fig">
+    <svg viewBox="0 0 840 302" role="img" aria-label="传统 Auxiliary Loss 与 DeepSeek-V3 Aux-Loss-Free 路由机制对比图">
+      <defs>
+        <marker id="c18-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#162425"/>
+        </marker>
+        <marker id="c18-arr-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c18-arr-w" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,1 L7,4 L0,7 Z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Left Panel: Aux Loss -->
+      <rect x="10" y="10" width="400" height="282" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.3"/>
+      <text x="210" y="33" text-anchor="middle" font-size="13.5" font-weight="700" fill="#162425">A. 传统 Auxiliary Loss（梯度冲突）</text>
+      <text x="210" y="49" text-anchor="middle" font-size="10.5" fill="#526365">均衡惩罚直接回传到 Router，拉偏权重与打分</text>
+
+      <!-- Aux Loss nodes -->
+      <rect x="28" y="210" width="66" height="28" rx="4" fill="#f2f4f1" stroke="#162425" stroke-width="1"/>
+      <text x="61" y="228" text-anchor="middle" font-size="11" fill="#162425">输入 x</text>
+      <line x1="94" y1="224" x2="132" y2="224" stroke="#162425" stroke-width="1.3" marker-end="url(#c18-arr)"/>
+
+      <rect x="135" y="208" width="98" height="32" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.4"/>
+      <text x="184" y="228" text-anchor="middle" font-size="11" font-weight="700" fill="#a64624">Router W_g</text>
+      <line x1="233" y1="224" x2="274" y2="224" stroke="#162425" stroke-width="1.3" marker-end="url(#c18-arr)"/>
+
+      <rect x="277" y="210" width="110" height="28" rx="4" fill="#ffffff" stroke="#162425" stroke-width="1"/>
+      <text x="332" y="228" text-anchor="middle" font-size="10.5" fill="#162425">pᵢ = Softmax(zᵢ)</text>
+
+      <line x1="312" y1="210" x2="294" y2="162" stroke="#162425" stroke-width="1.2" marker-end="url(#c18-arr)"/>
+      <line x1="354" y1="210" x2="362" y2="162" stroke="#162425" stroke-width="1.2" marker-end="url(#c18-arr)"/>
+
+      <rect x="252" y="134" width="76" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1"/>
+      <text x="290" y="151" text-anchor="middle" font-size="10.5" fill="#0a4f47">Top-k(pᵢ)</text>
+
+      <rect x="336" y="134" width="58" height="26" rx="4" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1"/>
+      <text x="365" y="151" text-anchor="middle" font-size="10.5" fill="#0a4f47">权重 pᵢ</text>
+
+      <rect x="242" y="72" width="152" height="30" rx="5" fill="#0f6b61"/>
+      <text x="318" y="91" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">∑ pᵢ · FFNᵢ → ℒ_LM</text>
+      <line x1="290" y1="134" x2="298" y2="104" stroke="#0f6b61" stroke-width="1.2" marker-end="url(#c18-arr-a)"/>
+      <line x1="365" y1="134" x2="352" y2="104" stroke="#0f6b61" stroke-width="1.2" marker-end="url(#c18-arr-a)"/>
+
+      <rect x="28" y="72" width="170" height="32" rx="5" fill="#a64624"/>
+      <text x="113" y="92" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">ℒ_aux = α·N·∑ fᵢ Pᵢ</text>
+
+      <!-- Conflicting backward gradient arrows -->
+      <path d="M113,104 L164,205" fill="none" stroke="#a64624" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#c18-arr-w)"/>
+      <text x="86" y="154" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624">∇ℒ_aux</text>
+      <text x="86" y="167" text-anchor="middle" font-size="9.5" fill="#a64624">(强迫均匀)</text>
+
+      <path d="M262,102 L196,205" fill="none" stroke="#0f6b61" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#c18-arr-a)"/>
+      <text x="206" y="138" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f6b61">∇ℒ_LM</text>
+
+      <rect x="148" y="176" width="66" height="19" rx="9" fill="#f8ede6" stroke="#a64624" stroke-width="1"/>
+      <text x="181" y="189" text-anchor="middle" font-size="9.5" font-weight="700" fill="#a64624">梯度可能冲突</text>
+
+      <rect x="28" y="256" width="364" height="24" rx="4" fill="#f8ede6"/>
+      <text x="210" y="272" text-anchor="middle" font-size="10" fill="#a64624">α 较小时均衡作用弱，较大时可能影响路由选择</text>
+
+      <!-- Right Panel: Aux-Loss-Free -->
+      <rect x="430" y="10" width="400" height="282" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.5"/>
+      <text x="630" y="33" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f6b61">B. DeepSeek-V3 Aux-Loss-Free（解耦）</text>
+      <text x="630" y="49" text-anchor="middle" font-size="10.5" fill="#0a4f47">偏置 bᵢ 仅参与 Top-k 选择，不进权重、不回传梯度</text>
+
+      <rect x="448" y="210" width="60" height="28" rx="4" fill="#ffffff" stroke="#162425" stroke-width="1"/>
+      <text x="478" y="228" text-anchor="middle" font-size="11" fill="#162425">输入 u</text>
+      <line x1="508" y1="224" x2="536" y2="224" stroke="#162425" stroke-width="1.3" marker-end="url(#c18-arr)"/>
+
+      <rect x="539" y="208" width="90" height="32" rx="5" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="584" y="228" text-anchor="middle" font-size="11" font-weight="700" fill="#0f6b61">Router eᵢ</text>
+      <line x1="629" y1="224" x2="660" y2="224" stroke="#162425" stroke-width="1.3" marker-end="url(#c18-arr)"/>
+
+      <rect x="663" y="210" width="146" height="28" rx="4" fill="#ffffff" stroke="#162425" stroke-width="1"/>
+      <text x="736" y="228" text-anchor="middle" font-size="10.5" fill="#162425">原始 sᵢ = Sigmoid(uᵀeᵢ)</text>
+
+      <!-- Bias controller left -->
+      <rect x="448" y="128" width="128" height="44" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.3"/>
+      <text x="512" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#a64624">动态偏置 bᵢ (无梯度)</text>
+      <text x="512" y="162" text-anchor="middle" font-size="9" fill="#a64624">bᵢ ← bᵢ − γ·sign(Δload)</text>
+      <line x1="576" y1="150" x2="606" y2="150" stroke="#a64624" stroke-width="1.5" marker-end="url(#c18-arr-w)"/>
+
+      <!-- Routing branch (with b_i) -->
+      <rect x="609" y="136" width="90" height="28" rx="4" fill="#ffffff" stroke="#a64624" stroke-width="1.2"/>
+      <text x="654" y="154" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">Top-k(sᵢ+bᵢ)</text>
+      <line x1="704" y1="210" x2="664" y2="166" stroke="#162425" stroke-width="1.2" marker-end="url(#c18-arr)"/>
+
+      <!-- Weight branch (raw s_i only) -->
+      <rect x="716" y="136" width="96" height="28" rx="4" fill="#ffffff" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="764" y="154" text-anchor="middle" font-size="10" font-weight="700" fill="#0f6b61">Norm(原始 sᵢ)</text>
+      <line x1="756" y1="210" x2="764" y2="166" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c18-arr-a)"/>
+      <text x="787" y="191" text-anchor="middle" font-size="9" font-weight="700" fill="#0f6b61">不含 bᵢ</text>
+
+      <!-- Output sum -->
+      <rect x="608" y="72" width="204" height="30" rx="5" fill="#0f6b61"/>
+      <text x="710" y="91" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">∑ gᵢ · FFNᵢ → ℒ_LM</text>
+      <line x1="654" y1="136" x2="674" y2="104" stroke="#a64624" stroke-width="1.2" marker-end="url(#c18-arr-w)"/>
+      <line x1="764" y1="136" x2="746" y2="104" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c18-arr-a)"/>
+
+      <!-- Clean backward arrow label -->
+      <path d="M512,172 L552,205" fill="none" stroke="#a64624" stroke-width="1" stroke-dasharray="2,3"/>
+      <text x="488" y="194" text-anchor="middle" font-size="8.8" fill="#a64624">不进反向传播</text>
+
+      <rect x="448" y="256" width="364" height="24" rx="4" fill="#ffffff" stroke="#c5dbd1"/>
+      <text x="630" y="272" text-anchor="middle" font-size="10" fill="#0a4f47">仅翻转边缘 Token；Router 梯度纯净（辅以 α=0.0001 序列级保险丝）</text>
+    </svg>
+    <figcaption><strong>图 18.1　辅助损失与动态偏置的作用位置。</strong>左图中的均衡损失直接参与 Router 的梯度计算。右图中的偏置只用于 Top-k 筛选，在每步结束后按负载更新，输出加权仍使用原始分数。<a class="fig-src" href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/source/figures/relative_expert_load_multi.pdf" target="_blank" rel="noopener">查看 DeepSeek-V3 论文原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <div class="callout paper">
+    <div class="callout-title">批次级均衡与专家分工</div>
+    <p>DeepSeek-V3 在 Pile 的三个领域上比较了两种均衡方法。在全局负载相近时，使用动态偏置的模型在不同领域表现出更明显的专家选择差异。批次级均衡允许数学和代码文档分别使用不同的专家组合。推理时若请求类型突然集中，还可以增加高负载专家的副本。</p>
+  </div>
+
+  <p>下面用 PyTorch 实现动态偏置路由。注意 <code>torch.no_grad()</code> 限定了偏置更新的范围，输出权重则通过 <code>gather</code> 从原始亲和度中取出。</p>
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · PYTORCH</span><button type="button" class="code-copy">复制</button></div>
+<pre>import torch
+import torch.nn as nn
+
+class AuxLossFreeRouter(nn.Module):
+    def __init__(self, d_model: int, n_experts: int, top_k: int, gamma: float = 1e-3):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(n_experts, d_model))  # e_i
+        self.register_buffer("bias", torch.zeros(n_experts))         # b_i: 不参与梯度更新!
+        self.n_experts, self.top_k, self.gamma = n_experts, top_k, gamma
+
+    def forward(self, x: torch.Tensor):
+        # x: [T, d_model]
+        scores = torch.sigmoid(x @ self.weight.t())                  # [T, N] 原始亲和度 s_{i,t}
+        biased = scores.detach() + self.bias                         # 仅用于 Top-k 筛选
+        topk_idx = torch.topk(biased, self.top_k, dim=-1).indices    # [T, K]
+
+        # 关键解耦：用原始 scores（不含 bias）计算加权系数并回传梯度
+        raw_topk = torch.gather(scores, dim=-1, index=topk_idx)      # [T, K]
+        gates = raw_topk / (raw_topk.sum(dim=-1, keepdim=True) + 1e-9)
+
+        if self.training and self.gamma &gt; 0.0:
+            self._last_counts = torch.bincount(
+                topk_idx.reshape(-1), minlength=self.n_experts
+            ).to(self.bias.dtype)
+        return topk_idx, gates
+
+    @torch.no_grad()
+    def update_bias(self):
+        # 分布式训练下需先对 _last_counts 做 All-Reduce 汇总全局 Batch 负载
+        avg = self._last_counts.mean()
+        self.bias -= self.gamma * torch.sign(self._last_counts - avg)</pre>
+  </div>
+
+  <!-- Interactive Widget: #c18-demo1 -->
+  <section class="widget" id="c18-demo1">
+    <span class="widget-kicker">Interactive Demo · 18.1</span>
+    <h3>比较动态偏置与辅助损失的路由效果</h3>
+    <p class="widget-desc">将 64 个 Token 分给 8 个专家（Top-1），平均负载为 8。调整流量偏斜度，让 E₀ 的输入增多、E₅–E₇ 的输入减少。查看溢出比例，再点击“单步更新”或“运行 20 步”，比较两种策略下的负载与亲和度。</p>
+
+    <div class="c18-btn-row">
+      <button type="button" class="btn-w is-active" id="c18-mode-v3">V3 动态偏置 (Aux-Loss-Free)</button>
+      <button type="button" class="btn-w" id="c18-mode-aux">传统 Aux Loss (梯度惩罚)</button>
+      <span style="flex:1 1 auto;"></span>
+      <button type="button" class="btn-w" id="c18-step1">单步更新 bᵢ</button>
+      <button type="button" class="btn-w is-warm" id="c18-step20">运行 20 步</button>
+      <button type="button" class="btn-w" id="c18-reset">重置</button>
+    </div>
+
+    <div class="c18-ctrl-grid">
+      <label>
+        流量偏斜度 Skew：<strong class="mono" id="c18-skew-val">0.75</strong>
+        <input type="range" id="c18-skew" min="0.00" max="1.00" step="0.05" value="0.75">
+      </label>
+      <label>
+        Capacity Factor (CF)：<strong class="mono" id="c18-cf-val">1.25</strong>
+        <input type="range" id="c18-cf" min="1.00" max="1.50" step="0.05" value="1.25">
+      </label>
+      <label id="c18-gamma-wrap">
+        V3 步长 <var>γ</var>：<strong class="mono" id="c18-gamma-val">0.020</strong>
+        <input type="range" id="c18-gamma" min="0.005" max="0.080" step="0.005" value="0.020">
+      </label>
+      <label id="c18-alpha-wrap" hidden>
+        Aux 惩罚系数 <var>α</var>：<strong class="mono" id="c18-alpha-val">0.20</strong>
+        <input type="range" id="c18-alpha" min="0.02" max="0.50" step="0.02" value="0.20">
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <div class="c18-legend">
+        <span><i class="c18-swatch ok"></i>已接收 Token</span>
+        <span><i class="c18-swatch drop"></i>超出 Capacity 被丢弃</span>
+        <span><i class="c18-swatch cap"></i>Capacity 上限</span>
+        <span><i class="c18-swatch avg"></i>理想均值 (8)</span>
+      </div>
+      <svg id="c18-chart" viewBox="0 0 680 218" role="img" aria-label="8 个专家的 Token 负载与丢弃柱状图"></svg>
+      <div class="c18-bias-grid" id="c18-bias-grid"></div>
+      <p class="c18-mode-note" id="c18-mode-note"></p>
+    </div>
+
+    <div class="widget-stats" id="c18-stats"></div>
+    <p class="widget-note">演示将 γ 设为 0.02，以便在 20 步内观察变化。DeepSeek-V3 训练时使用 0.001。将 γ 调到 0.080，观察负载在均值附近的振荡。下一节介绍另一种确定更新量的方法。</p>
+  </section>
+
+  <!-- 18.4 -->
+  <h2 id="s4"><span class="sec-tag">18.4</span>Kimi K3 的 Quantile Balancing 与专家学习率</h2>
+  <p>DeepSeek-V3 按 <code>b_j ← b_j − γ · sign(load_j − avg)</code> 更新偏置。一个专家只比目标多收到 1 个 Token，另一个多收到 200 个，两者的偏置都减少 γ。Kimi K3 采用 896 个路由专家和 Top-16。此时若 γ 太小，负载恢复较慢，若 γ 太大，负载又可能在目标值附近振荡。</p>
+
+  <p>Kimi K3 采用<strong>Quantile Balancing（QB，分位数均衡）</strong>，根据当前批次的路由分数分布估算下一步的目标偏置。若 m 个 Token 分配到 n 个专家，每个 Token 选择 k 个专家，则每个专家的目标负载为 q = mk/n。</p>
+  <ol>
+    <li><strong>确定入选阈值。</strong>对带偏置的分数 sᵢ + b⁽ᵗ⁾ 取 Top-(k+1)。前 k 项用于分发，第 k+1 项 αᵢ⁽ᵗ⁾ 作为 Token i 的参考阈值（Cutoff）。</li>
+    <li><strong>用分位数直接定偏置：</strong>固定门槛 <var>α</var><sub><var>i</var></sub><sup>(<var>t</var>)</sup> 后，我们希望专家 <var>j</var> 在新偏置下刚好跨过 <var>q</var> 个 Token 的门槛，即 ∑<sub><var>i</var></sub> 𝟙[<var>s</var><sub><var>i,j</var></sub> + <var>b</var>̂<sub><var>j</var></sub><sup>(<var>t</var>+1)</sup> &gt; <var>α</var><sub><var>i</var></sub><sup>(<var>t</var>)</sup>] = <var>q</var>。因为 <var>q</var>/<var>m</var> = <var>k</var>/<var>n</var>，这等价于取余量（Margin）<var>s</var><sub>:,<var>j</var></sub> − <var>α</var><sup>(<var>t</var>)</sup> 的 <strong>(1 − <var>k</var>/<var>n</var>)-分位数</strong>，再做零均值居中（不改变 Top-<var>k</var> 排序）：
+      <div class="eq">
+        <var>b</var>̂<sub><var>j</var></sub><sup>(<var>t</var>+1)</sup> ← −quantile<sub>1 − <var>k</var>/<var>n</var></sub>(<var>s</var><sub>:,<var>j</var></sub> − <var>α</var><sup>(<var>t</var>)</sup>) , &nbsp;&nbsp;
+        <var>b</var><sup>(<var>t</var>+1)</sup> ← <var>b</var>̂<sup>(<var>t</var>+1)</sup> − mean(<var>b</var>̂<sup>(<var>t</var>+1)</sup>) · <strong>1</strong>
+      </div>
+    </li>
+    <li><strong>直方图近似与因果性。</strong>新偏置从下一步起生效，避免用当前批次的统计量决定本批次的路由。推理时偏置保持不变。在千卡集群中，一个全局 Batch 可能产生数百万个余量。为降低计算全局分位数的通信开销，Kimi K3 在每张卡上用<strong>直方图（Histogram）</strong>统计余量分布，再通过一次 <strong>All-Reduce</strong> 汇总各桶计数，据此估算全局分位数。每个专家只需传输几百个桶的计数。</li>
+  </ol>
+
+  <p><strong>专家学习率与有效批大小。</strong>即使路由专家负载均衡，共享专家与路由专家接收的数据量仍有差异。以 Hunyuan-Large（389B/52B，1 个共享专家、16 个路由专家，Top-1）为例，共享专家处理整个批次的 B 个 Token，每个路由专家平均只处理 B/16 个。两者的有效批大小相差 16 倍。</p>
+
+  <p>根据 AdamW 的最优学习率-批大小关系 <var>ε</var><sub>opt</sub>(<var>B</var>) = 2<var>ε</var><sub>max</sub> / (√(<var>ℬ</var><sub>noise</sub>/<var>B</var>) + √(<var>B</var>/<var>ℬ</var><sub>noise</sub>))，不同有效批大小应当匹配不同的学习率。Hunyuan-Large 给共享专家分配满额最优学习率 <var>ε</var><sub>opt</sub>(<var>B</var>)，而将专精专家的学习率按该比例<strong>下调至共享专家的约 <code>0.31</code> 倍</strong>，避免数据稀疏的专精专家因步子迈得太大而过拟合或震荡。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>策略 / 代表模型</th>
+          <th>核心机制</th>
+          <th>是否丢弃 Token</th>
+          <th>干扰 Router 梯度？</th>
+          <th>适用规模与特点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Auxiliary Loss<br><small>Switch / GShard</small></td>
+          <td><var>α N</var> ∑ <var>f</var><sub><var>i</var></sub><var>P</var><sub><var>i</var></sub> 联合优化</td>
+          <td>视 CF 而定</td>
+          <td>是（正面拔河）</td>
+          <td>经典通用，需反复权衡 <var>α</var></td>
+        </tr>
+        <tr>
+          <td>Router Z-Loss<br><small>ST-MoE (2022)</small></td>
+          <td>惩罚 (log ∑ exp <var>z</var><sub><var>i</var></sub>)²</td>
+          <td>不改变路由</td>
+          <td>极弱（只压幅值）</td>
+          <td>防 BF16 Logits 溢出，常作搭配</td>
+        </tr>
+        <tr>
+          <td>Block-Sparse dMoE<br><small>MegaBlocks (2022)</small></td>
+          <td>块稀疏 GEMM 容纳变长负载</td>
+          <td>否（Dropless）</td>
+          <td>否（纯算子层）</td>
+          <td>消除 CF 调参，现代推理/训练主流</td>
+        </tr>
+        <tr>
+          <td>Recycle + 专属 LR<br><small>Hunyuan-Large (2024)</small></td>
+          <td>溢出随机重分配；专精 LR ≈ 0.31×</td>
+          <td>否（回收重派）</td>
+          <td>否</td>
+          <td>保静态图且修正共享/专精批大小差</td>
+        </tr>
+        <tr>
+          <td>Aux-Loss-Free<br><small>DeepSeek-V3 (2024)</small></td>
+          <td><var>b</var><sub><var>i</var></sub> 仅进 Top-<var>k</var>，定步长 <var>γ</var> 更新</td>
+          <td>否（Dropless）</td>
+          <td>几乎否（<var>α</var>=10<sup>−4</sup>）</td>
+          <td>256 专家级标杆，特化与精度兼得</td>
+        </tr>
+        <tr>
+          <td>Quantile Balancing<br><small>Kimi K3 (2026)</small></td>
+          <td>Top-(<var>k</var>+1) 门槛 + 直方图分位数定 <var>b</var><sub><var>j</var></sub></td>
+          <td>否（Dropless）</td>
+          <td>否（无梯度）</td>
+          <td>896 专家级极端稀疏，告别 <var>γ</var> 震荡</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>负载均衡决定每个专家要处理多少 Token。要训练总参数约 2.78T 的 Kimi K3，还需要在设备之间分配专家、共享权重和优化器状态。下一章介绍五种并行维度，并分析专家并行（EP）产生的通信。</p>
+
+  <!-- Summary -->
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>Capacity Factor 与丢弃：</strong>静态缓冲 Capacity = ⌈(<var>TK</var>/<var>N</var>) × CF⌉ 会同时带来过载端的 Token Dropping 与空闲端的补零浪费；MegaBlocks 用块稀疏 GEMM 实现 Dropless，Hunyuan-Large 则用 Recycle Routing 回收溢出 Token。</li>
+      <li><strong>辅助均衡损失</strong>用平均路由概率提供梯度。系数 α 决定均衡目标与语言模型目标的相对权重。</li>
+      <li><strong>DeepSeek-V3 Aux-Loss-Free：</strong>采用 Sigmoid 亲和度，仅在 Top-<var>k</var> 筛选时加上动态偏置 <var>b</var><sub><var>i</var></sub>，加权系数仍用原始 <var>s</var><sub><var>i,t</var></sub>；步末用 <code>b_i ← b_i − γ·sign(load_i − avg)</code> 更新（<var>γ</var> = 0.001 → 0），辅以 <var>α</var> = 0.0001 的序列级损失防极端塌缩，实现零梯度干扰与更强专家特化。</li>
+      <li><strong>分位数与学习率。</strong>Kimi K3 利用 Top-(k+1) 阈值和分布式直方图估算各专家偏置。Hunyuan-Large 根据有效批大小差异，将路由专家的学习率设为共享专家的约 0.31 倍。</li>
+    </ul>
+  </section>
+
+  <!-- Quiz -->
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 在一个 T = 1024、N = 64、Top-k = 4 的 MoE 层中，若 Capacity Factor 设为 1.25，每个专家的容量是多少？若不开启 Dropless，当某位热门专家收到 100 个 Token 时，该专家丢弃了多少个 Token？</summary>
+      <div class="q-ans">理想均摊负载为 <var>TK</var>/<var>N</var> = (1024 × 4) / 64 = <strong>64</strong> 个 Token/专家。乘以 CF = 1.25 得 Capacity = ⌈64 × 1.25⌉ = <strong>80</strong> 个槽位。当热门专家涌入 100 个 Token 时，超出的 100 − 80 = <strong>20 个 Token</strong> 会被丢弃（直接走 Residual 跳过该专家 FFN）。</div>
+    </details>
+    <details>
+      <summary>2. DeepSeek-V3 中，为什么动态偏置 b_i 必须只加在 Top-k 筛选里，而不能同时加进最终的归一化权重 g_{i,t} 中？</summary>
+      <div class="q-ans">将 bᵢ 同时用于输出加权，会使专家的贡献受到负载影响。例如，即使某个 Token 与一个高负载专家高度匹配，该专家的负偏置仍会降低输出权重，并改变回传到 Router 的梯度。只在 Top-k 筛选中加入偏置，可以调节专家选择，同时保留入选专家原有的相对亲和度。</div>
+    </details>
+    <details>
+      <summary>3. Kimi K3 的 Quantile Balancing 为什么要求“本批算出的新偏置 b^(t+1) 只能在下一步生效”，而不能立刻拿来重新路由当前这批 Token？</summary>
+      <div class="q-ans">因为当前 Batch 内不同序列/不同位置的 Token 在因果语言建模与推理中必须彼此独立。如果用当前 Batch 自身统计出的 <var>b</var><sup>(<var>t</var>+1)</sup> 去重路由当前 Batch，未来 Token（或同批其他样本）的信息就会通过分位数门槛泄露给当前 Token 的路由决策，破坏自回归因果性与训练-推理一致性（推理时无法预知整批分布，偏置是冻结的）。延迟一步更新并冻结于推理，才能守住因果边界。</div>
+    </details>
+  </div>
+
+  <!-- Refs -->
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Hunyuan/2024-11-04.%20Hunyuan-Large/README.md" target="_blank" rel="noopener">Hunyuan-Large (2024.11)</a>
+      <a href="../LLM/DeepSeek/2024-12-27.%20DeepSeek-V3/README.md" target="_blank" rel="noopener">DeepSeek-V3 (2024.12)</a>
+      <a href="../LLM/Kimi/2026-07-27.%20Kimi%20K3/README.md" target="_blank" rel="noopener">Kimi K3 (2026.07)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2202.08906" target="_blank" rel="noopener">ST-MoE (Zoph et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2211.15841" target="_blank" rel="noopener">MegaBlocks (Gale et al., 2022)</a>
+      <a href="https://arxiv.org/abs/2408.15664" target="_blank" rel="noopener">Auxiliary-Loss-Free Load Balancing (Wang et al., 2024)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { softmax } = window.BookUI;
+  const N = 8;
+  const T = 64;
+  const AVG = T / N; // 8
+
+  // Deterministic PRNG (mulberry32)
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function sigmoid(x) { return 1 / (1 + Math.exp(-x)); }
+
+  // Generate 64 realistic base logits (each token prefers 1-2 natural experts)
+  const rng = mulberry32(20241227);
+  const BASE = Array.from({ length: T }, () => {
+    const row = Array.from({ length: N }, () => (rng() - 0.5) * 1.9);
+    const pref = Math.floor(rng() * N);
+    const pref2 = (pref + 1 + Math.floor(rng() * (N - 1))) % N;
+    row[pref] += 1.25;
+    row[pref2] += 0.55;
+    return row;
+  });
+
+  // 1 hot (E0), 4 medium (E1-E4), 3 cold (E5-E7)
+  const SKEW_PROFILE = [1.45, 0.25, 0.15, 0.05, 0.00, -1.05, -1.15, -1.25];
+
+  let mode = "v3"; // "v3" | "aux"
+  let stepCount = 0;
+  let bias = new Array(N).fill(0);
+  let auxShift = new Array(N).fill(0); // cumulative logit shift in Aux Loss mode
+
+  const btnV3 = document.getElementById("c18-mode-v3");
+  const btnAux = document.getElementById("c18-mode-aux");
+  const btnStep1 = document.getElementById("c18-step1");
+  const btnStep20 = document.getElementById("c18-step20");
+  const btnReset = document.getElementById("c18-reset");
+  const skewSlider = document.getElementById("c18-skew");
+  const cfSlider = document.getElementById("c18-cf");
+  const gammaSlider = document.getElementById("c18-gamma");
+  const alphaSlider = document.getElementById("c18-alpha");
+  const skewVal = document.getElementById("c18-skew-val");
+  const cfVal = document.getElementById("c18-cf-val");
+  const gammaVal = document.getElementById("c18-gamma-val");
+  const alphaVal = document.getElementById("c18-alpha-val");
+  const gammaWrap = document.getElementById("c18-gamma-wrap");
+  const alphaWrap = document.getElementById("c18-alpha-wrap");
+  const chartSvg = document.getElementById("c18-chart");
+  const biasGrid = document.getElementById("c18-bias-grid");
+  const modeNote = document.getElementById("c18-mode-note");
+  const statsEl = document.getElementById("c18-stats");
+
+  function getTrueLogits(t, i, skew) {
+    return BASE[t][i] + SKEW_PROFILE[i] * skew;
+  }
+
+  function evaluate() {
+    const skew = Number(skewSlider.value);
+    const cf = Number(cfSlider.value);
+    const cap = Math.ceil(AVG * cf);
+
+    const loads = new Array(N).fill(0);
+    const meanP = new Array(N).fill(0);
+    let sumOracle = 0;
+    let sumPickedTrue = 0;
+    let sumWeightDistort = 0;
+    let flipped = 0;
+
+    for (let t = 0; t < T; t++) {
+      const zTrue = new Array(N);
+      const sTrue = new Array(N);
+      for (let i = 0; i < N; i++) {
+        zTrue[i] = getTrueLogits(t, i, skew);
+        sTrue[i] = sigmoid(zTrue[i]);
+      }
+      let oracleIdx = 0;
+      for (let i = 1; i < N; i++) if (sTrue[i] > sTrue[oracleIdx]) oracleIdx = i;
+      sumOracle += sTrue[oracleIdx];
+
+      let pick = 0;
+      if (mode === "v3") {
+        let best = -Infinity;
+        for (let i = 0; i < N; i++) {
+          const score = sTrue[i] + bias[i];
+          if (score > best) { best = score; pick = i; }
+        }
+        // Gating weight stays sTrue[pick] -> zero distortion
+      } else {
+        const zCur = zTrue.map((v, i) => v + auxShift[i]);
+        const pCur = softmax(zCur);
+        const sCur = zCur.map(sigmoid);
+        let best = -Infinity;
+        for (let i = 0; i < N; i++) {
+          meanP[i] += pCur[i] / T;
+          if (pCur[i] > best) { best = pCur[i]; pick = i; }
+        }
+        sumWeightDistort += Math.abs(sCur[pick] - sTrue[pick]) / sTrue[pick];
+      }
+
+      loads[pick] += 1;
+      sumPickedTrue += sTrue[pick];
+      if (pick !== oracleIdx) flipped += 1;
+    }
+
+    const drops = loads.map(c => Math.max(0, c - cap));
+    const totalDrop = drops.reduce((a, b) => a + b, 0);
+    const maxLoad = Math.max(...loads);
+    const minLoad = Math.min(...loads);
+    const qualityPct = (sumPickedTrue / sumOracle) * 100;
+    const distortPct = mode === "v3" ? 0 : (sumWeightDistort / T) * 100;
+
+    return { loads, drops, totalDrop, maxLoad, minLoad, cap, qualityPct, distortPct, flipped, meanP };
+  }
+
+  function stepOnce() {
+    const res = evaluate();
+    if (mode === "v3") {
+      const gamma = Number(gammaSlider.value);
+      for (let i = 0; i < N; i++) {
+        if (res.loads[i] > AVG) bias[i] -= gamma;
+        else if (res.loads[i] < AVG) bias[i] += gamma;
+      }
+      // Keep zero-mean for clean readout (does not change Top-k)
+      const meanB = bias.reduce((a, b) => a + b, 0) / N;
+      for (let i = 0; i < N; i++) bias[i] -= meanB;
+    } else {
+      // Simulate joint descent on L_LM (restoring toward zTrue) + L_aux = alpha * N * sum(f_i * P_i)
+      const alpha = Number(alphaSlider.value);
+      const skew = Number(skewSlider.value);
+      const f = res.loads.map(c => c / T);
+      const gradAux = new Array(N).fill(0);
+      for (let t = 0; t < T; t++) {
+        const zCur = Array.from({ length: N }, (_, i) => getTrueLogits(t, i, skew) + auxShift[i]);
+        const p = softmax(zCur);
+        let dot = 0;
+        for (let i = 0; i < N; i++) dot += f[i] * p[i];
+        for (let i = 0; i < N; i++) gradAux[i] += (alpha * N / T) * p[i] * (f[i] - dot);
+      }
+      const lr = 1.9;
+      const lmPull = 0.015;
+      for (let i = 0; i < N; i++) {
+        // Aux gradient pushes down overloaded experts directly in logit space;
+        // LM gradient gently pulls shifted logits back toward true logits
+        auxShift[i] -= lr * (gradAux[i] + lmPull * auxShift[i]);
+      }
+      const meanS = auxShift.reduce((a, b) => a + b, 0) / N;
+      for (let i = 0; i < N; i++) auxShift[i] -= meanS;
+    }
+    stepCount += 1;
+  }
+
+  function render() {
+    skewVal.textContent = Number(skewSlider.value).toFixed(2);
+    cfVal.textContent = Number(cfSlider.value).toFixed(2);
+    gammaVal.textContent = Number(gammaSlider.value).toFixed(3);
+    alphaVal.textContent = Number(alphaSlider.value).toFixed(2);
+
+    gammaWrap.hidden = mode !== "v3";
+    alphaWrap.hidden = mode !== "aux";
+    btnV3.classList.toggle("is-active", mode === "v3");
+    btnAux.classList.toggle("is-active", mode === "aux");
+    btnStep1.textContent = mode === "v3" ? "单步更新 bᵢ" : "单步梯度下降";
+
+    const r = evaluate();
+
+    // SVG dimensions
+    const W = 680, H = 218;
+    const padL = 40, padR = 16, padT = 18, padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const yMax = Math.max(24, Math.ceil((Math.max(r.maxLoad, r.cap) + 3) / 4) * 4);
+    const yOf = v => padT + plotH * (1 - v / yMax);
+
+    let svg = "";
+    // Horizontal grid lines
+    for (let yv = 0; yv <= yMax; yv += 8) {
+      const yy = yOf(yv);
+      svg += `<line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="#e4e8e4" stroke-width="1"/>`;
+      svg += `<text x="${padL - 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="#526365">${yv}</text>`;
+    }
+
+    // Bars
+    const slotW = plotW / N;
+    const barW = slotW * 0.56;
+    for (let i = 0; i < N; i++) {
+      const cnt = r.loads[i];
+      const ok = Math.min(cnt, r.cap);
+      const drop = r.drops[i];
+      const cx = padL + slotW * (i + 0.5);
+      const bx = cx - barW / 2;
+
+      if (ok > 0) {
+        const yOk = yOf(ok);
+        const hOk = yOf(0) - yOk;
+        svg += `<rect x="${bx.toFixed(1)}" y="${yOk.toFixed(1)}" width="${barW.toFixed(1)}" height="${hOk.toFixed(1)}" rx="3" fill="#0f6b61"/>`;
+      }
+      if (drop > 0) {
+        const yTop = yOf(cnt);
+        const hDrop = yOf(r.cap) - yTop;
+        svg += `<rect x="${bx.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hDrop.toFixed(1)}" rx="2" fill="#a64624"/>`;
+      }
+      const label = drop > 0 ? `${cnt} (-${drop})` : `${cnt}`;
+      const labelColor = drop > 0 ? "#a64624" : "#162425";
+      svg += `<text x="${cx.toFixed(1)}" y="${(yOf(cnt) - 5).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${labelColor}">${label}</text>`;
+
+      const role = i === 0 ? "E0 热点" : (i >= 5 ? `E${i} 冷` : `E${i}`);
+      svg += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10.5" fill="${i === 0 ? "#a64624" : "#2b3c3e"}">${role}</text>`;
+    }
+
+    // Avg reference line
+    const yAvg = yOf(AVG);
+    svg += `<line x1="${padL}" y1="${yAvg.toFixed(1)}" x2="${W - padR}" y2="${yAvg.toFixed(1)}" stroke="#235789" stroke-width="1.6" stroke-dasharray="3,3"/>`;
+    // Capacity reference line
+    const yCap = yOf(r.cap);
+    svg += `<line x1="${padL}" y1="${yCap.toFixed(1)}" x2="${W - padR}" y2="${yCap.toFixed(1)}" stroke="#a64624" stroke-width="1.8" stroke-dasharray="6,4"/>`;
+    svg += `<text x="${W - padR - 4}" y="${(yCap - 5).toFixed(1)}" text-anchor="end" font-size="9.8" font-weight="700" fill="#a64624">Cap = ${r.cap}</text>`;
+
+    chartSvg.innerHTML = svg;
+
+    // Bias / shift pills
+    const arr = mode === "v3" ? bias : auxShift;
+    const prefix = mode === "v3" ? "b" : "Δz";
+    biasGrid.innerHTML = arr.map((v, i) => {
+      const cls = v < -0.005 ? " is-neg" : (v > 0.005 ? " is-pos" : "");
+      const sign = v >= 0 ? "+" : "";
+      return `<div class="c18-bias-cell${cls}"><span>E${i} ${prefix}</span>${sign}${v.toFixed(3)}</div>`;
+    }).join("");
+
+    // Mode note
+    if (mode === "v3") {
+      modeNote.className = "c18-mode-note";
+      modeNote.textContent = `V3 模式（第 ${stepCount} 步）：已翻转 ${r.flipped}/${T} 个边缘 Token。原始亲和度 s_{i,t} 未受任何修改，门控权重畸变始终为 0.0%。`;
+    } else {
+      modeNote.className = "c18-mode-note is-warm";
+      modeNote.textContent = `Aux Loss 模式（第 ${stepCount} 步）：惩罚梯度直接改写 Router Logits（Δz），与 L_LM 拉锯；即使尚未完全拉平，门控权重平均畸变已达 ${r.distortPct.toFixed(1)}%。调大 α 可进一步压低热点，但畸变会同步放大。`;
+    }
+
+    // Stats strip
+    const dropPct = (r.totalDrop / T * 100).toFixed(1);
+    statsEl.innerHTML = `
+      <div class="stat-card${r.maxLoad > r.cap ? " warn" : ""}"><small>最大 / 最小负载</small><strong>${r.maxLoad} / ${r.minLoad}</strong></div>
+      <div class="stat-card"><small>Capacity 上限</small><strong>${r.cap} / 专家</strong></div>
+      <div class="stat-card${r.totalDrop > 0 ? " warn" : ""}"><small>丢弃 Token</small><strong>${r.totalDrop} (${dropPct}%)</strong></div>
+      <div class="stat-card"><small>亲和度保留率</small><strong>${r.qualityPct.toFixed(1)}%</strong></div>
+      <div class="stat-card${r.distortPct > 8 ? " warn" : ""}"><small>门控权重畸变</small><strong>${r.distortPct.toFixed(1)}%</strong></div>
+    `;
+  }
+
+  function resetState() {
+    stepCount = 0;
+    bias = new Array(N).fill(0);
+    auxShift = new Array(N).fill(0);
+    render();
+  }
+
+  btnV3.addEventListener("click", () => { mode = "v3"; resetState(); });
+  btnAux.addEventListener("click", () => { mode = "aux"; resetState(); });
+  btnStep1.addEventListener("click", () => { stepOnce(); render(); });
+  btnStep20.addEventListener("click", () => { for (let k = 0; k < 20; k++) stepOnce(); render(); });
+  btnReset.addEventListener("click", resetState);
+  skewSlider.addEventListener("input", render);
+  cfSlider.addEventListener("input", render);
+  gammaSlider.addEventListener("input", render);
+  alphaSlider.addEventListener("input", render);
+
+  render();
+})();
+</script>
+</body>
+</html>

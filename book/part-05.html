@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 05 篇导读 · 长序列建模：线性、稀疏与混合 Attention · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="5">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 05 篇 · 篇导读（第 22–26 章）</div>
+    <h1>长序列建模：线性、稀疏与混合 Attention</h1>
+    <p class="essay-sub">处理百万 Token 的上下文时，模型要保留哪些历史信息？每一步又需要访问其中多少？本篇从状态压缩和按需检索两个角度，比较长序列建模方案。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 5 章</span>
+      <span><a href="chapter-22.html">直接去第 22 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">FlashAttention 和 MLA 之后还有哪些开销？</h2>
+
+  <p>第 10 章的 GQA 和 MLA 减少了每个 Token 的缓存量，第 11 章的 FlashAttention 避免在显存中保存完整的注意力矩阵。但只要每个位置仍需与此前的所有位置计算相关性，处理整条序列的计算量就随长度平方增长，KV Cache 也随长度线性增长。</p>
+
+  <p>代码仓库、财报和 Agent 的多轮工具调用记录都可能使输入达到 128K、256K 甚至 1M Token。长文问答可能只需要一段原文，汇总多个文件的修改记录则需要整合分散的信息。任务需求不同，适合的缓存与计算方式也会不同。</p>
+
+  <h2 id="compress">限制访问范围与压缩历史状态</h2>
+
+  <p><a href="chapter-22.html">第 22 章</a>介绍滑动窗口注意力（Sliding Window Attention，SWA）。例如，每层只关注最近的 4096 个 Token，通过多层堆叠间接接收更早的信息，缓存可以用环形缓冲区实现。直接丢弃窗口外的所有内容有时会影响生成质量。因为 Softmax 的权重之和为 1，即使开头几个 Token 与当前内容无关，也可能持续获得较高权重，形成 Attention Sink。保留这些位置有助于稳定生成。Gemma 3 和 MiMo-V2-Flash 等模型还在局部窗口层之间穿插全局注意力层。</p>
+
+  <p>另一种做法是用大小固定的状态汇总历史信息。传统 RNN 需要按顺序递推，训练时较难并行。<a href="chapter-23.html">第 23 章</a>比较状态空间模型（SSM，以 Mamba 为例）和 Linear Attention（以 MiniMax-01 的 Lightning Attention 为例）。线性 Attention 改写 Softmax 注意力的计算形式，利用矩阵乘法的结合律更新状态。分块实现则将块内并行和块间递推结合起来。</p>
+
+  <p>如果会议室从 201 改为 302，只做加法更新的状态可能同时保留两个房间号。<a href="chapter-24.html">第 24 章</a>介绍 Gated DeltaNet（GDN）和 Kimi Delta Attention（KDA）使用的 Delta Rule。模型先读出当前状态中的旧值，再根据新旧值之差更新，并通过遗忘门控制旧信息的保留程度。固定大小的状态难以精确保存大量独立细节，因此 Qwen3-Next、Qwen3.8-Flash-Next 和 Kimi Linear / K3 等模型还会混合使用其他注意力层，例如每 3 层线性注意力配 1 层全局注意力。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 232" role="img" aria-label="长序列建模中的两类方法，限制或压缩状态，以及按需检索历史信息">
+      <rect x="0" y="0" width="760" height="232" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">长序列建模中的状态管理与检索</text>
+
+      <!-- Left: Compression -->
+      <rect x="34" y="52" width="332" height="150" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="54" y="77" font-size="12" font-weight="700" fill="#0f6b61">限制或压缩历史状态</text>
+      <text x="54" y="95" font-size="10.5" fill="#5e6b6c">控制每一步保留的数据量</text>
+      <text x="54" y="124" font-size="11.5" fill="#162425">22　SWA 与 Attention Sink</text>
+      <text x="54" y="150" font-size="11.5" fill="#162425">23　SSM 与 Linear Attention</text>
+      <text x="54" y="176" font-size="11.5" fill="#162425">24　GDN、KDA 与混合架构</text>
+
+      <!-- Right: Retrieval -->
+      <rect x="394" y="52" width="332" height="150" rx="8" fill="#fbf3ee" stroke="#e8cbb9"/>
+      <text x="414" y="77" font-size="12" font-weight="700" fill="#a64624">检索历史位置与复用缓存</text>
+      <text x="414" y="95" font-size="10.5" fill="#5e6b6c">减少参与计算的位置和重复存储</text>
+      <text x="414" y="128" font-size="11.5" fill="#162425">25　Sparse Attention 与候选筛选</text>
+      <text x="414" y="154" font-size="11" fill="#5e6b6c">NSA、MoBA、DSA、MSA、QSA</text>
+      <text x="414" y="180" font-size="11.5" fill="#162425">26　CSA、HCA、CSA2 与 FP4</text>
+    </svg>
+    <figcaption>两类方法可以组合使用。例如，Qwen3.8-Flash-Next 同时采用 GDN 线性层和 QSA 稀疏层。</figcaption>
+  </figure>
+
+  <h2 id="retrieve">按需检索与跨层复用</h2>
+
+  <p>需要精确引用原文时，可以保留各位置的表示，再根据当前 Query 决定访问哪些位置。<a href="chapter-25.html">第 25 章</a>先介绍 Indexer 如何选出候选块或 Token，再讨论主 Attention 如何只对这些候选计算权重。例如，若选取 5% 的位置，主 Attention 直接处理的历史数据就相应减少。NSA、MoBA、DeepSeek-V3.2 的 DSA、MiniMax-M3 的 MSA 和 Qwen3.8-Flash-Next 的 QSA，在筛选粒度、索引器训练和梯度传递方式上各有差异。</p>
+
+  <p>即使每次只选择两千个位置，其他位置的 KV 仍可能在后续查询中用到。<a href="chapter-26.html">第 26 章</a>以 DeepSeek-V4 和 V4.1-Flash 为例，分析如何通过 CSA 与 HCA 压缩相邻 Token，再由 CSA2 的 Full、Reindex 和 Reuse 层复用缓存或索引结果。配合 FP4 量化，V4.1-Flash 的常驻全局缓存约为每 Token 890 字节，百万 Token 对应的这部分缓存不足 1 GB。</p>
+
+  <h2 id="end">从预训练到任务适配</h2>
+
+  <p>第 26 章末尾的对照表从计算量、状态大小和检索能力等方面比较长序列方案。至此，前五篇已经覆盖基础模型的结构和预训练。一个能处理长文的 Base Model，面对用户的问题时仍可能继续补写原文。<a href="part-06.html">第 06 篇</a>将介绍如何让模型按照指令回答问题，并根据人类偏好调整回答。</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">22</span><a href="chapter-22.html">Sliding Window 与 Attention Sink</a></li>
+      <li><span class="ei-num">23</span><a href="chapter-23.html">SSM 与 Linear Attention 的状态表示</a></li>
+      <li><span class="ei-num">24</span><a href="chapter-24.html">Gated DeltaNet 与 KDA 的状态更新</a></li>
+      <li><span class="ei-num">25</span><a href="chapter-25.html">Sparse Attention 的候选检索与计算</a></li>
+      <li><span class="ei-num">26</span><a href="chapter-26.html">KV Cache 压缩与跨层复用：CSA 和 HCA</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-22.html">开始阅读第 22 章 →</a>
+    <a class="cta-secondary" href="chapter-21.html">← 回看第 21 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

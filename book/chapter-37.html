@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 37 章　Omni 与端侧模型的实时音视频处理 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c37-grp { display: flex; flex-wrap: wrap; gap: 0.38rem; align-items: center; }
+  .c37-lbl { font-size: 0.78rem; color: var(--muted); margin-right: 0.15rem; }
+  .c37-out { font-family: var(--mono); font-weight: 700; color: var(--ink); }
+  .c37-bars { margin-top: 0.8rem; }
+  .c37-bars .bar-row { grid-template-columns: 9.6rem minmax(0, 1fr) 5.2rem; }
+  .c37-stack { position: relative; height: 22px; background: #e3ebe7; border-radius: 5px; overflow: visible; display: flex; margin: 0.5rem 0 1.25rem; }
+  .c37-seg { height: 100%; transition: width 0.2s; }
+  .c37-seg:first-child { border-radius: 5px 0 0 5px; }
+  .c37-seg:last-child { border-radius: 0 5px 5px 0; }
+  .c37-human { position: absolute; top: -4px; bottom: -4px; border-left: 1.5px dashed #0f6b61; border-right: 1.5px dashed #0f6b61; background: rgba(15, 107, 97, 0.14); pointer-events: none; }
+  .c37-human span { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 700 0.7rem/1 var(--mono); color: #0f6b61; }
+  @media (max-width: 600px) {
+    .c37-bars .bar-row { grid-template-columns: 7.4rem minmax(0, 1fr) 4.4rem; font-size: 0.74rem; }
+  }
+</style>
+</head>
+<body data-chapter="37">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 08 篇 · 第 37 章</div>
+    <h1>Omni 与端侧模型的实时音视频处理</h1>
+    <p class="lead-q"><strong>核心问题：</strong>怎样在处理实时视频和语音的同时生成语音回复，并在用户插话时及时响应？</p>
+    <p class="ch-intro">静态图像需要保留空间关系，实时音视频还需要对齐时间。例如，用户一边展示画面一边提问，可能在回答中途插话。本章分析全模态模型如何对齐输入、流式生成语音和处理打断，再讨论手机与笔记本上的内存和带宽约束。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>20 min</b></span>
+      <span>前置：<b>第 24、25、36 章</b></span>
+      <span>代表模型：<b>Gemini 1.5 · GPT-4o · Qwen3.8-Omni · Gemma 4</b></span>
+      <span><a href="#c37-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">37.1</span>音频与视频的时间建模</h2>
+
+  <p>传统语音助手依次执行自动语音识别（ASR）、语言模型生成和语音合成（TTS）。各阶段的等待时间会累积，转为纯文本时也可能丢失语气、停顿、背景音和多人重叠等信息。全模态模型直接处理音频与视频表示，使这些线索也能参与推理。</p>
+
+  <ul>
+    <li><strong>连续音频特征与离散声学 Token。</strong>理解端常将输入重采样至 16 kHz，分帧计算 Mel 频谱，再通过下采样和编码器得到连续表示。例如，Gemma 4 E2B/E4B 每 40 ms 输出一帧。生成端则可通过残差向量量化（RVQ）将波形编码为多层码本，便于自回归预测。第一层表示主要的语义和音调，后续层逐级补充音色与高频细节。</li>
+    <li><strong>压缩音频帧率与保留空间方位：</strong>以 <strong>Qwen3.8-Omni-Flash (2026-09)</strong> 为例，其通用音频编码器 <strong>AuT</strong> 将 16 kHz 音频转成 128 通道 Mel-spectrogram（25 ms 窗长、10 ms 步长），经过 4 个 Conv2D 模块做 <strong>16×</strong> 下采样与时序 Self-Attention 后，最终以 <strong>6.25 Hz</strong> 的帧率输出 Token（约每 <strong>160 ms</strong> 输出 1 个 Token），并采用动态注意力窗口训练以兼顾流式缓存与离线长音频理解。针对多声道场景，它还并行接入了 <strong>Spatial AuT</strong>：先把多声道转为 First-Order Ambisonics (FOA) 格式，输入保留实部与虚部的复数 Short-Time Fourier Transform (STFT) 以留住声道间的幅度与相位差（对应声源方向、距离与运动）。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/3.8aut.pdf" target="_blank" rel="noopener">查看 AuT 原图 PDF ↗</a></li>
+  </ul>
+
+  <p>假设视频每秒采样一帧，音频编码器每秒输出 6.25 帧。要判断第 37 秒的声音与哪一帧画面对应，模型需要统一的时间参照。Qwen3.8-Omni 按时间交错排列视觉、音频和空间音频向量，并保留文本时间戳。同一时间片的空间音频向量共享时间索引，另有不同的空间位置索引。</p>
+
+  <p><strong>手算 1 小时音视频 Token 预算：</strong>设一段 1 小时（3,600 秒）的视频以 1 FPS 采样，每帧经池化后占 256 个视觉 Token：</p>
+  <div class="eq">
+    <var>T</var><sub>video</sub> = 3600 × 1 × 256 = <span class="hl-w">921,600</span>, &emsp;
+    <var>T</var><sub>audio</sub> = 3600 × <var>r</var><sub>a</sub> =
+    { <strong>22,500</strong> (<var>r</var><sub>a</sub>=6.25 Hz) &nbsp;/&nbsp; <strong>90,000</strong> (<var>r</var><sub>a</sub>=25 Hz) }
+    <span class="eq-note">按上述配置，1 小时音视频约需 94.4 万至 101 万个 Token，其中视觉帧占 90% 以上。</span>
+  </div>
+
+  <p>长视频与长音频可能需要 <strong>百万级 Context Window</strong> 与高效混合架构。<strong>Gemini 1.5 (2024-03)</strong> 在稀疏 MoE Transformer 的实验中将多模态上下文扩展到 10M Token（全模态检索召回率 &gt;99%）：实测 <strong>107 小时</strong>多说话人音频约 9.7M–9.9M Token（即约 11 小时音频/1M Token），Gemini 1.5 Pro 在 Audio Haystack 检索准确率达 <strong>100%</strong>、Flash 达 <strong>98.7%</strong>（对比 Whisper 30 秒分段转写 + GPT-4 Turbo 仅 94.5%）；<strong>10.5 小时</strong> 1 FPS 视频共 37,994 帧约 9.9M Token（即约 1 小时/1M Token）。而 <strong>Qwen3.8-Omni-Flash</strong> 在 Thinker 主干中把固定状态的 Gated DeltaNet (GDN) 与选择性检索的 Qwen Sparse Attention (QSA) 混合，配合稀疏 MoE 在 256K 上下文预训练、后训练扩展至 <strong>1M Token</strong>。</p>
+
+  <figure class="paper-fig">
+    <img src="../LLM/Gemini/2024-03-08.%20Gemini%201.5/source/figs/1hvideoqa.png" alt="Gemini 1.5 Pro 在 1H-VideoQA 与 EgoSchema 上随采样帧数变化的准确率" loading="lazy">
+    <figcaption><strong>图 37.1　为什么长视频不能只抽几帧？</strong>在 40–105 分钟的 1H-VideoQA（5 选 1，随机基线 0.2）上，Gemini 1.5 Pro 随均匀采样帧数从 1 → 16 → 150 → 3,600 帧（1 FPS 全覆盖）递增，准确率持续从 <code>0.325</code> 攀升至 <code>0.619</code>；而在不超过 3 分钟的短视频基准 EgoSchema 上，16 帧（<code>0.645</code>）便已饱和。来源：Gemini 1.5 Technical Report (2024)。</figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">37.2</span>Thinker-Talker 解耦架构（Qwen3.8-Omni）</h2>
+
+  <p>语音回复既要表达正确的语义，又要生成音高、停顿和节奏。一个 100 字的回答可能对应 400–800 个声学帧。若每一帧都调用完整的语言模型，计算和权重读取成本会较高，语音生成也会与语言推理争用资源。</p>
+
+  <p>Qwen3.8-Omni 使用<strong>Thinker-Talker</strong>架构，将理解与语音生成分配给两个模块。两者通过隐藏表示和文本前缀交换信息，保留了纯文本接口难以传递的语音特征。</p>
+
+  <ul>
+    <li><strong>Thinker</strong>采用结合 GDN 与 QSA 的稀疏 MoE 主干，词表约为 250K。它负责多模态理解、推理、对话策略与工具调用，并向 Talker 流式发送隐藏表示和文本前缀。</li>
+    <li><strong>Talker</strong>用 ARIA 机制交错对齐文本和语音 Token，收到部分文本后即可开始语音合成。每个解码步通过 MTP 并行预测当前帧的残差 RVQ 码本，再用因果 Code2Wav 解码器增量生成波形，内置上采样通路将采样率从 24 kHz 提高到 48 kHz。</li>
+  </ul>
+
+  <div class="callout detail">
+    <div class="callout-title">Talker 的多语言与音色训练</div>
+    <p>Qwen3.8-Omni 的 Talker 训练分五个阶段。先预训练，再通过继续预训练（CPT）引入复杂对话。随后训练不同语种的专家，使用第 35 章的多教师在线蒸馏（MOPD）融合各语种能力，减少单一语料对口音的影响。最后进行说话人微调，并利用对齐后的 Thinker 提供奖励信号，通过 GSPO（第 33 章）优化语音生成。</p>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 328" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Thinker-Talker 解耦架构与全双工打断状态机">
+      <defs>
+        <marker id="c37-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#162425"/>
+        </marker>
+        <marker id="c37-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c37-arr-w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Top zone: Thinker-Talker Pipeline -->
+      <rect x="12" y="12" width="796" height="162" rx="10" fill="#ffffff" stroke="#dde1dc" stroke-width="1.4"/>
+      <text x="28" y="34" font-size="12" font-weight="700" fill="#162425">A. Thinker-Talker 解耦流式推理管线（以 Qwen3.8-Omni 为例）</text>
+
+      <!-- Encoders -->
+      <rect x="28" y="50" width="112" height="30" rx="5" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="84" y="69" text-anchor="middle" font-size="10.2" fill="#162425">Vision Enc (帧)</text>
+
+      <rect x="28" y="88" width="112" height="30" rx="5" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.2"/>
+      <text x="84" y="107" text-anchor="middle" font-size="10.2" fill="#162425">AuT Enc (6.25 Hz)</text>
+
+      <rect x="28" y="126" width="112" height="30" rx="5" fill="#f4f6f4" stroke="#162425" stroke-width="1.2"/>
+      <text x="84" y="145" text-anchor="middle" font-size="10.2" fill="#162425">Spatial AuT (FOA)</text>
+
+      <line x1="140" y1="65" x2="174" y2="96" stroke="#a64624" stroke-width="1.3" marker-end="url(#c37-arr-w)"/>
+      <line x1="140" y1="103" x2="174" y2="103" stroke="#0f6b61" stroke-width="1.3" marker-end="url(#c37-arr-a)"/>
+      <line x1="140" y1="141" x2="174" y2="110" stroke="#162425" stroke-width="1.3" marker-end="url(#c37-arr)"/>
+
+      <!-- Thinker -->
+      <rect x="178" y="56" width="166" height="94" rx="8" fill="#162425"/>
+      <text x="261" y="82" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Thinker（推理）</text>
+      <text x="261" y="100" text-anchor="middle" font-size="9.8" fill="#eaf2ee">GDN + QSA 混合 MoE</text>
+      <text x="261" y="116" text-anchor="middle" font-size="9.5" fill="#b8cac6">时间戳对齐 · 1M 上下文</text>
+      <text x="261" y="132" text-anchor="middle" font-size="9.5" fill="#b8cac6">推理 / 文本 / 异步 Tool Use</text>
+
+      <!-- Streaming hidden + text arrow -->
+      <line x1="344" y1="103" x2="394" y2="103" stroke="#0f6b61" stroke-width="1.8" marker-end="url(#c37-arr-a)"/>
+      <text x="369" y="87" text-anchor="middle" font-size="8.8" font-weight="700" fill="#0f6b61">流式前缀</text>
+      <text x="369" y="98" text-anchor="middle" font-size="8.5" fill="#526060">隐藏表示</text>
+
+      <!-- Text output branch -->
+      <path d="M 300 56 L 300 42 L 430 42" fill="none" stroke="#162425" stroke-width="1.1" stroke-dasharray="3 2" marker-end="url(#c37-arr)"/>
+      <text x="480" y="46" text-anchor="middle" font-size="9.5" fill="#162425">流式字幕 / 工具调用</text>
+
+      <!-- Talker -->
+      <rect x="398" y="60" width="166" height="86" rx="8" fill="#0f6b61"/>
+      <text x="481" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">Talker（语音生成）</text>
+      <text x="481" y="102" text-anchor="middle" font-size="9.6" fill="#eaf2ee">ARIA 图文声流式对齐</text>
+      <text x="481" y="118" text-anchor="middle" font-size="9.6" fill="#eaf2ee">RVQ + MTP 残差码本</text>
+      <text x="481" y="134" text-anchor="middle" font-size="9.2" fill="#d3e8e2">仅轻量计算 · 逐帧输出</text>
+
+      <!-- Code2Wav -->
+      <line x1="564" y1="103" x2="598" y2="103" stroke="#0f6b61" stroke-width="1.6" marker-end="url(#c37-arr-a)"/>
+      <rect x="602" y="68" width="112" height="70" rx="7" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="658" y="95" text-anchor="middle" font-size="11.2" font-weight="700" fill="#162425">Code2Wav</text>
+      <text x="658" y="111" text-anchor="middle" font-size="9.3" fill="#0f6b61">因果流式声码器</text>
+      <text x="658" y="125" text-anchor="middle" font-size="9" fill="#526060">48 kHz 波形</text>
+
+      <line x1="714" y1="103" x2="740" y2="103" stroke="#162425" stroke-width="1.6" marker-end="url(#c37-arr)"/>
+      <rect x="744" y="79" width="50" height="48" rx="6" fill="#f8ede6" stroke="#a64624" stroke-width="1.2"/>
+      <text x="769" y="100" text-anchor="middle" font-size="9.8" font-weight="700" fill="#a64624">扬声器</text>
+      <text x="769" y="115" text-anchor="middle" font-size="8.6" fill="#526060">PCM 流</text>
+
+      <!-- Bottom zone: Full-Duplex Barge-in State Machine -->
+      <rect x="12" y="190" width="796" height="126" rx="10" fill="#f7faf8" stroke="#dde1dc" stroke-width="1.4"/>
+      <text x="28" y="212" font-size="12" font-weight="700" fill="#162425">B. 全双工 Barge-in（打断）状态机与双流控制</text>
+
+      <rect x="34" y="232" width="144" height="50" rx="25" fill="#ffffff" stroke="#0f6b61" stroke-width="1.6"/>
+      <text x="106" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#162425">1. Listening</text>
+      <text x="106" y="269" text-anchor="middle" font-size="9" fill="#526060">持续采集 + 增量 Prefill</text>
+
+      <line x1="178" y1="257" x2="220" y2="257" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c37-arr-a)"/>
+      <text x="199" y="249" text-anchor="middle" font-size="8.6" fill="#0f6b61">VAD 判停</text>
+
+      <rect x="224" y="232" width="148" height="50" rx="25" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.6"/>
+      <text x="298" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#162425">2. Thinking</text>
+      <text x="298" y="269" text-anchor="middle" font-size="9" fill="#526060">Thinker 首包 (TTFT)</text>
+
+      <line x1="372" y1="257" x2="414" y2="257" stroke="#0f6b61" stroke-width="1.5" marker-end="url(#c37-arr-a)"/>
+      <text x="393" y="249" text-anchor="middle" font-size="8.6" fill="#0f6b61">缓冲就绪</text>
+
+      <rect x="418" y="232" width="154" height="50" rx="25" fill="#0f6b61"/>
+      <text x="495" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#ffffff">3. Speaking</text>
+      <text x="495" y="269" text-anchor="middle" font-size="9" fill="#eaf2ee">Talker 播报 + AEC 监听</text>
+
+      <line x1="572" y1="257" x2="614" y2="257" stroke="#a64624" stroke-width="1.6" marker-end="url(#c37-arr-w)"/>
+      <text x="593" y="249" text-anchor="middle" font-size="8.6" font-weight="700" fill="#a64624">用户插话</text>
+
+      <rect x="618" y="232" width="170" height="50" rx="8" fill="#a64624"/>
+      <text x="703" y="253" text-anchor="middle" font-size="10.8" font-weight="700" fill="#ffffff">4. Flush / Barge-in</text>
+      <text x="703" y="268" text-anchor="middle" font-size="8.7" fill="#f8ede6">清空播放队列 · 截断未播文本</text>
+
+      <!-- Return path from Flush back to Listening -->
+      <path d="M 703 282 L 703 307 L 106 307 L 106 286" fill="none" stroke="#a64624" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#c37-arr-w)"/>
+      <rect x="242" y="299" width="324" height="15" rx="3" fill="#f7faf8"/>
+      <text x="404" y="310" text-anchor="middle" font-size="9" font-weight="700" fill="#a64624">仅将“已实际播出”的前缀写入历史（异步后台工具任务不被取消）</text>
+    </svg>
+    <figcaption><strong>图 37.2　Thinker-Talker 解耦流式管线与全双工打断状态机。</strong>Thinker 将隐藏表示以流式方式传给 Talker，使推理与语音生成可以重叠执行。下图展示用户插话时系统如何重置状态。<a class="fig-src" href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/source/figures/realtime.pdf" target="_blank" rel="noopener">查看 Qwen3.8-Omni 实时架构原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s3"><span class="sec-tag">37.3</span>全双工（Full-Duplex）与打断机制</h2>
+
+  <p>评估实时语音交互时，需要区分响应延迟与持续生成速度。<strong>感知与判停延迟</strong>是语音活动检测（Voice Activity Detection，VAD）确认用户发言结束所需的时间。<strong>Time-to-First-Text（TTFT）</strong>衡量等待 Thinker 输出首个文本 Token 的时间。<strong>Time-to-First-Audio（TTFA）</strong>也称 Time-to-First-Audio-Chunk（TTFC），衡量客户端收到首块可播放音频前的总等待时间。<strong>Real-Time Factor（RTF）</strong>为音频生成耗时与音频时长之比。<code>RTF &lt; 1</code> 表明平均生成速度快于播放速度。</p>
+
+  <p>比较以下两组延迟时，要先区分模型响应时间和包含网络传输的线上 API 耗时。</p>
+  <ul>
+    <li><strong>GPT-4o (2024-10)：</strong>端到端在单一神经网络内训练文本、视觉与音频，音频响应最低 <strong>232 ms</strong>、平均 <strong>320 ms</strong>，逼近人类日常对话的停顿间隔。</li>
+    <li><strong>Qwen3.8-Omni-Flash-Realtime (2026-09)：</strong>论文实测了包含客户端网络传输与服务端处理（关闭 VAD、显式提交轮次）的线上 API 延迟：纯音频（6 / 12 / 20 秒）的 TTFT 为 <code>591 / 605 / 618 ms</code>，TTFC 为 <code>978 / 983 / 1026 ms</code>；加入 1280×720 @ 1 FPS 视频后，TTFT 升至 <code>838 / 912 / 981 ms</code>，TTFC 升至 <code>1215 / 1268 / 1350 ms</code>。开始输出语音后，持续生成 RTF 稳定在 <strong>0.153</strong> 左右（约 <strong>6.5× 实时速度</strong>），文本吞吐维持 <code>81–85 tok/s</code>。注意 <code>TTFC − TTFT ≈ 356–408 ms</code>，其中包括 Talker 对齐缓冲、首帧 RVQ 和 Code2Wav 合成的耗时。</li>
+  </ul>
+
+  <p>在半双工模式下，用户输入和语音播报轮流进行。全双工（Full-Duplex）系统则在播放语音时继续接收麦克风和摄像头的输入。用户插话（Barge-in）时，需要协调三个环节。</p>
+  <ol>
+    <li><strong>声学回声消除（AEC）。</strong>从麦克风输入中抑制扬声器播放的信号，减少误触发打断的情况。</li>
+    <li><strong>截断输出与对齐历史。</strong>用户在听到第 1.5 秒时插话，服务端可能已经生成了 6 秒的内容。系统需要清除尚未播放的音频和相应的 Talker 缓存，再按客户端确认的播放位置调整 Thinker 的历史记录。下一轮只能把用户已经听到的内容作为双方共有的上下文。</li>
+    <li><strong>区分语音播放和后台任务。</strong>Qwen-Live-Harness 将前台交互与检索、代码执行等较长的任务异步解耦。用户可以打断当前播报，已经提交的后台任务仍可继续，完成后再通知用户。</li>
+  </ol>
+
+  <section class="widget" id="c37-demo1">
+    <span class="widget-kicker">交互演示 · 37.1</span>
+    <h3>音视频时间轴对齐与延迟拆解</h3>
+    <p class="widget-desc">模拟一段 10 秒的实时音视频对话（用户 0.8–3.0 s 提问），调节视频帧率、单帧 Token、音频帧率与 Thinker/Talker 缓冲块，观察五轨时间轴对齐、TTFA 延迟拆解（对比人类对话停顿 ~200–300 ms）以及第 4.5 s 打断时的 Flush 过程。</p>
+
+    <div class="widget-controls">
+      <div class="c37-grp">
+        <span class="c37-lbl">视频 FPS：</span>
+        <button type="button" class="btn-w" data-fps="0.5">0.5</button>
+        <button type="button" class="btn-w is-active" data-fps="1">1</button>
+        <button type="button" class="btn-w" data-fps="2">2</button>
+        <button type="button" class="btn-w" data-fps="5">5</button>
+      </div>
+      <div class="c37-grp">
+        <span class="c37-lbl">音频帧率：</span>
+        <button type="button" class="btn-w" data-ar="6.25">6.25 (AuT)</button>
+        <button type="button" class="btn-w" data-ar="12.5">12.5 tok/s</button>
+        <button type="button" class="btn-w is-active" data-ar="25">25 tok/s</button>
+        <button type="button" class="btn-w" data-ar="50">50 tok/s</button>
+      </div>
+      <button type="button" class="btn-w" id="c37-barge">用户第 4.5s 打断 (Barge-in)：关</button>
+    </div>
+
+    <div class="widget-controls">
+      <label>单帧视觉 Token：<span class="c37-out" id="c37-ft-val">256</span>
+        <input type="range" id="c37-ft" min="64" max="512" step="16" value="256">
+      </label>
+      <label>Talker 流式缓冲块：<span class="c37-out" id="c37-buf-val">240 ms</span>
+        <input type="range" id="c37-buf" min="100" max="800" step="20" value="240">
+      </label>
+    </div>
+
+    <div class="widget-stage">
+      <svg id="c37-svg" viewBox="0 0 780 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="10秒音视频五轨时间轴"></svg>
+
+      <div style="font-size:0.8rem;font-weight:700;color:var(--ink);margin-top:0.75rem;">TTFA 首包语音延迟构成（标尺 0–1600 ms）</div>
+      <div class="c37-stack" id="c37-stack"></div>
+
+      <div class="c37-bars">
+        <div class="bar-row"><span>1. Audio capture</span><span class="bar-track"><i id="c37-b-cap" style="width:0%"></i></span><output id="c37-o-cap">0 ms</output></div>
+        <div class="bar-row"><span>2. Encode (A+V)</span><span class="bar-track"><i id="c37-b-enc" style="width:0%"></i></span><output id="c37-o-enc">0 ms</output></div>
+        <div class="bar-row"><span>3. Thinker TTFT</span><span class="bar-track"><i id="c37-b-ttft" style="width:0%"></i></span><output id="c37-o-ttft">0 ms</output></div>
+        <div class="bar-row"><span>4. Talker buffer</span><span class="bar-track"><i id="c37-b-buf" style="width:0%" class="warm"></i></span><output id="c37-o-buf">0 ms</output></div>
+        <div class="bar-row"><span>5. Vocoder</span><span class="bar-track"><i id="c37-b-voc" style="width:0%"></i></span><output id="c37-o-voc">0 ms</output></div>
+      </div>
+    </div>
+
+    <div class="widget-stats">
+      <div class="stat-card" id="c37-card-ttfa"><small>总 TTFA（首包语音）</small><strong id="c37-s-ttfa">—</strong></div>
+      <div class="stat-card"><small>Thinker TTFT</small><strong id="c37-s-ttft">—</strong></div>
+      <div class="stat-card"><small>10 秒输入总 Token</small><strong id="c37-s-tok10">—</strong></div>
+      <div class="stat-card" id="c37-card-1h"><small>折合 1 小时 Token</small><strong id="c37-s-tok1h">—</strong></div>
+    </div>
+    <p class="widget-note" id="c37-note">注：此处为教学用延迟拆解模型（不含公网 RTT），用于演示帧率、视觉 Token 与流式缓冲的权衡；绿色虚线带标注人类自然对话停顿（200–300 ms）。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">37.4</span>端侧轻量多模态设计（Gemma 4）</h2>
+
+  <p>手机、平板与笔记本的可用内存可能只有 4–32 GB，且自回归 Decode 常受限于内存带宽（第 6、40 章）。早期端侧探索如 <strong>Llama 3.2 (2024-09)</strong> 通过剪枝与知识蒸馏压缩出 1B（1.23B）与 3B 纯文本模型（128K 上下文、Grouped-Query Attention (GQA)、共享 Embedding，配合 QLoRA / SpinQuant 量化）；<strong>Gemma 3n (2025-06)</strong> 则推出面向端侧的 E2B / E4B 多模态模型，让模型以低于总参数量的“有效 2B / 4B”规模运行。</p>
+
+  <p>到了 <strong>Gemma 4 (2026-07)</strong>，整个家族系统展示了 2.3B 到 31B（全系共享 262K 词表 SentencePiece Tokenizer，Apache 2.0 开源）的端侧设计全貌。其中 <strong>E2B / E4B</strong> 沿用了 Gemma 3n 的 <strong>Per-Layer Embeddings (PLE)</strong>，分别在 5B / 8B 总参数中仅保持 <strong>2.3B / 4.5B 有效活跃计算参数</strong>：</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>型号（类型）</th>
+          <th class="num">Audio Enc</th>
+          <th class="num">Vision Enc</th>
+          <th class="num">Embedder (含 PLE)</th>
+          <th class="num">Einsums</th>
+          <th class="num">Drafter</th>
+          <th class="num">BF16 / 量化* (GB)</th>
+          <th class="num">+KV@32k</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>E2B</strong> (Dense, 2.3B eff)</td>
+          <td class="num">305M</td>
+          <td class="num">150M</td>
+          <td class="num">400M + 2,340M</td>
+          <td class="num">1,870M</td>
+          <td class="num">76M</td>
+          <td class="num">4.6 / <strong>0.8</strong><sup>†</sup></td>
+          <td class="num">+0.05</td>
+        </tr>
+        <tr>
+          <td><strong>E4B</strong> (Dense, 4.5B eff)</td>
+          <td class="num">305M</td>
+          <td class="num">150M</td>
+          <td class="num">670M + 2,820M</td>
+          <td class="num">3,940M</td>
+          <td class="num">77M</td>
+          <td class="num">9.0 / <strong>2.3</strong><sup>†</sup></td>
+          <td class="num">+0.14</td>
+        </tr>
+        <tr>
+          <td><strong>12B</strong> (Encoder-Free)</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">1,000M</td>
+          <td class="num">10,890M</td>
+          <td class="num">400M</td>
+          <td class="num">24.0 / <strong>7.65</strong><sup>‡</sup></td>
+          <td class="num">+0.28</td>
+        </tr>
+        <tr>
+          <td><strong>26B-A4B</strong> (MoE, 3.8B act)</td>
+          <td class="num">—</td>
+          <td class="num">550M</td>
+          <td class="num">740M</td>
+          <td class="num">24.5B / 2.8B act</td>
+          <td class="num">430M</td>
+          <td class="num">52.0 / <strong>16.2</strong><sup>‡</sup></td>
+          <td class="num">+0.28</td>
+        </tr>
+        <tr>
+          <td><strong>31B</strong> (Dense)</td>
+          <td class="num">—</td>
+          <td class="num">550M</td>
+          <td class="num">1,410M</td>
+          <td class="num">29,290M</td>
+          <td class="num">500M</td>
+          <td class="num">64.0 / <strong>19.2</strong><sup>‡</sup></td>
+          <td class="num">+1.10</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:0.8rem;color:var(--muted);margin-top:-0.7rem;">* 纯文本权重与 int8 KV Cache 占用（32K 上下文）：<sup>†</sup> 移动端混合 int2/int4 量化；<sup>‡</sup> Q4_0 块量化（26B-A4B 激活权重约 7.6 GB BF16 / 2.8 GB Q4_0，但全部 16.2 GB 仍需常驻内存）。数据源自 Gemma 4 Technical Report (2026)。</p>
+
+  <p>评估端侧部署时，可以分别考虑计算量、缓存、编码器和解码速度。</p>
+  <ol>
+    <li><strong>参数量与读取带宽。</strong>26B-A4B 每次 Decode 约激活 3.8B 参数，Q4_0 下约需读取 2.8 GB 权重。生成速度接近 E4B。与 31B 对照，MMLU Pro 为 82.6 对 85.2，AIME 2026 为 88.3 对 89.2，Arena Text Elo 为 1438 对 1451。若要避免频繁换页，仍需为全部 16.2 GB 权重预留内存，因此更适合内存容量较大、带宽有限的设备。</li>
+    <li><strong>长上下文的 KV Cache 管理：</strong>全系保持 <code>5:1</code> 的局部滑动窗口与全局 Attention 比例（E2B 为 <code>4:1</code>）；全局层启用 <code>p</code>-RoPE（<var>p</var> = 0.25）且除 E2B/E4B 外复用 <code>values = keys</code>，将全局 KV Cache 缩减 <strong>37.5%</strong>；E2B 与 E4B 还以 <code>20/35</code> 和 <code>18/42</code> 的比例跨层共享 KV Cache，使 E2B 在 32K 上下文下的 int8 KV Cache 仅占 <strong>0.05 GB（约 50 MB）</strong>。</li>
+    <li><strong>编码器量化。</strong>Gemma 4 E2B/E4B 将音频编码器从 680M 减至 305M，包含两层下采样卷积和 12 层 Conformer。通过量化感知训练（QAT），激活使用 int8，权重按层组采用 2、4 或 8 位。与 Gemma 3n 相比，磁盘占用从 390 MB 降至 87 MB。报告中的 FLEURS 平均词错误率也有所下降，E2B 从 0.108 降至 0.090，E4B 从 0.085 降至 0.075。150M 视觉编码器使用 W8A8 QAT 后，前向内存由 400 MB 降至 200 MB，端侧延迟降低 44%。</li>
+    <li><strong>自带轻量 MTP Drafter：</strong>每个型号都随附一个 4 层 Transformer（3 局部 + 1 全局；E2B/E4B 维度 256，26B/31B 维度 1024）的 MTP 草稿头用于 Speculative Decoding，通过 Cross-Attention 直接复用主模型的 KV Cache（省去 MTP 自己的 Prefill）。为了不让 262K 大词表拖慢端侧草稿头，E2B/E4B 用词簇 Top-k 投影把末层矩阵乘从 <code>d × 262,000</code> 压至 <code>d × 4,096</code>（缩小约 <strong>64×</strong>）而保持相近接受率。<a class="fig-src" href="../LLM/Gemma/2026-07-02.%20Gemma%204/source/assets/mtp_gemma_4.pdf" target="_blank" rel="noopener">查看 MTP Drafter 原图 PDF ↗</a></li>
+  </ol>
+
+  <div class="callout warn">
+    <div class="callout-title">端侧 FP16 稳定性细节</div>
+    <p>部分手机 NPU 和消费级 GPU 缺少原生 BF16 支持，部署时需要使用动态范围较小的 FP16。Gemma 4 在各个 Transformer Block 中引入标量缩放因子，控制激活幅度并降低 FP16 溢出风险。</p>
+  </div>
+
+  <p>音视频模型可以理解实时输入并生成语音，但查阅最新文档、查询数据库或执行代码还需要外部系统。下一章介绍 RAG 与 Tool Use 如何将检索和执行结果加入上下文。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>时间轴与预算：</strong>音视频通过低帧率音频编码（如 Qwen3.8-Omni AuT 的 6.25 Hz / 160 ms）与按 FPS 采样的视频帧交错拼装，并辅以显式时间戳对齐。1 小时 1 FPS 视频加音频约占 1M Token，直接催生了 1M–10M 级多模态上下文与混合线性/稀疏 Attention。</li>
+      <li><strong>Thinker-Talker 解耦。</strong>Thinker 负责推理与工具调用，Talker 负责流式语音生成（RVQ + MTP + 48 kHz 因果 Code2Wav）。两者通过隐藏表示连接，可以分别优化推理质量与语音生成延迟。</li>
+      <li><strong>全双工与延迟拆解：</strong>区分 TTFT、TTFA 与 RTF（Qwen3.8-Omni-Flash-Realtime 约 0.153，即 6.5× 实时）；做好 Barge-in 打断必须配合 AEC 回声消除、播放队列 Flush、仅提交“已播出前缀”的历史回滚，以及不取消后台异步任务的解耦控制。</li>
+      <li><strong>端侧部署：</strong>Gemma 4 展示了 PLE 降有效参、小 MoE（26B-A4B）换取带宽效率、局部/全局混合 + <code>p</code>-RoPE + KV 共享压缩缓存、主干与编码器联合 QAT（E2B 压至 0.8 GB、音频编码器 87 MB），以及带词簇 Top-k 投影的轻量 MTP Drafter。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 既然 Qwen3.8-Omni-Flash-Realtime 的语音生成 RTF 只有 0.153（约 6.5× 实时），为什么用户在第 4.5 秒打断时不能直接把 Thinker 已生成的全部文本留作对话历史？</summary>
+      <div class="q-ans">服务端生成速度可能高于客户端实际播放速度，缓冲区中还有尚未播出的内容。如果保留全部生成历史，模型下一轮可能假设用户已听到这部分信息。应按客户端确认的播放时间戳截断历史，只保留已播放的前缀。</div>
+    </details>
+    <details>
+      <summary>2. 在一台 8 GB 统一内存的笔记本上，为什么无法流畅运行 Q4_0 量化后的 Gemma 4 26B-A4B（尽管它每次只激活 2.8 GB 权重），而 12B Q4_0（7.65 GB）也很吃紧？</summary>
+      <div class="q-ans">26B-A4B 每步只访问部分专家，但不同 Token 的选择会变化。若 16.2 GB 的权重无法常驻内存，频繁换页会增大延迟。12B Q4_0 的纯文本权重也已占 7.65 GB，还需为系统、KV Cache 和推理框架留出空间。8 GB 设备上可以先评估 E4B（量化权重约 2.3 GB），再核算编解码器和缓存的需求。</div>
+    </details>
+    <details>
+      <summary>3. 为什么降低音频编码器帧率（如从 50 Hz 降到 6.25 Hz）能大幅省 Token，却可能轻微拉高首包采集等待（Audio capture latency）？</summary>
+      <div class="q-ans">因为编码器每输出 1 个 Token 需要攒够对应时间窗口的原始音频采样：50 Hz 对应每 20 ms 出一帧，而 6.25 Hz 对应每 160 ms 出一帧（多出 140 ms 的最小成帧等待，这还未计入卷积感受野前瞻）。因此帧率选择本质上是“长音频 Token 预算 / 成本”与“超低延迟实时响应”之间的经典权衡。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Gemini/2024-03-08.%20Gemini%201.5/README.md" target="_blank" rel="noopener">Gemini 1.5 (2024)</a>
+      <a href="../LLM/Llama/2024-09-25.%20Llama%203.2/README.md" target="_blank" rel="noopener">Llama 3.2 (2024)</a>
+      <a href="../LLM/GPT/2024-10-25.%20GPT-4o/README.md" target="_blank" rel="noopener">GPT-4o System Card (2024)</a>
+      <a href="../LLM/Gemma/2025-06-26.%20Gemma%203n/README.md" target="_blank" rel="noopener">Gemma 3n (2025)</a>
+      <a href="../LLM/Gemma/2026-07-02.%20Gemma%204/README.md" target="_blank" rel="noopener">Gemma 4 Technical Report (2026)</a>
+      <a href="../LLM/Qwen/2026-09-18.%20Qwen3.8-Omni/README.md" target="_blank" rel="noopener">Qwen3.8-Omni (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2403.05530v5" target="_blank" rel="noopener">arXiv:2403.05530v5 (Gemini 1.5)</a>
+      <a href="https://arxiv.org/abs/2410.21276v1" target="_blank" rel="noopener">arXiv:2410.21276v1 (GPT-4o)</a>
+      <a href="https://arxiv.org/abs/2607.02770v2" target="_blank" rel="noopener">arXiv:2607.02770v2 (Gemma 4)</a>
+      <a href="https://arxiv.org/abs/2609.25611v1" target="_blank" rel="noopener">arXiv:2609.25611v1 (Qwen3.8-Omni)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  const { clamp } = window.BookUI;
+  const fpsBtns = [...document.querySelectorAll('#c37-demo1 [data-fps]')];
+  const arBtns = [...document.querySelectorAll('#c37-demo1 [data-ar]')];
+  const bargeBtn = document.getElementById('c37-barge');
+  const ftEl = document.getElementById('c37-ft');
+  const bufEl = document.getElementById('c37-buf');
+  const ftVal = document.getElementById('c37-ft-val');
+  const bufVal = document.getElementById('c37-buf-val');
+  const svg = document.getElementById('c37-svg');
+  const stackEl = document.getElementById('c37-stack');
+
+  const bCap = document.getElementById('c37-b-cap');
+  const bEnc = document.getElementById('c37-b-enc');
+  const bTtft = document.getElementById('c37-b-ttft');
+  const bBuf = document.getElementById('c37-b-buf');
+  const bVoc = document.getElementById('c37-b-voc');
+  const oCap = document.getElementById('c37-o-cap');
+  const oEnc = document.getElementById('c37-o-enc');
+  const oTtft = document.getElementById('c37-o-ttft');
+  const oBuf = document.getElementById('c37-o-buf');
+  const oVoc = document.getElementById('c37-o-voc');
+
+  const sTtfa = document.getElementById('c37-s-ttfa');
+  const sTtft = document.getElementById('c37-s-ttft');
+  const sTok10 = document.getElementById('c37-s-tok10');
+  const sTok1h = document.getElementById('c37-s-tok1h');
+  const cardTtfa = document.getElementById('c37-card-ttfa');
+  const card1h = document.getElementById('c37-card-1h');
+  const noteEl = document.getElementById('c37-note');
+
+  let fps = 1;
+  let audioRate = 25;
+  let bargeIn = false;
+
+  const fmt = n => Math.round(n).toLocaleString('en-US');
+
+  function render() {
+    const frameTok = Number(ftEl.value);
+    const chunkBuf = Number(bufEl.value);
+    ftVal.textContent = `${frameTok} tok/帧`;
+    bufVal.textContent = `${chunkBuf} ms`;
+
+    // Latency breakdown (pedagogical model, excluding network RTT)
+    const capMs = Math.max(20, Math.round(1000 / audioRate));
+    const encMs = Math.round(25 + fps * (frameTok / 256) * 28);
+    const turnTok3s = fps * 3 * frameTok + audioRate * 3;
+    const ttftCore = Math.round(75 + turnTok3s * 0.042);
+    const vocMs = 35;
+    const totalTtft = capMs + encMs + ttftCore;
+    const ttfa = totalTtft + chunkBuf + vocMs;
+
+    // 10s & 1h token budgets
+    const vid10 = fps * 10 * frameTok;
+    const aud10 = audioRate * 10;
+    const ts10 = 20; // ~2 tokens/s explicit timestamps
+    const tok10 = vid10 + aud10 + ts10;
+    const tok1h = tok10 * 360;
+
+    // Stacked latency bar (scale 0..1600 ms)
+    const scaleMax = Math.max(1600, ttfa + 80);
+    const segs = [
+      [capMs, '#3b7f76', 'Capture'],
+      [encMs, '#0f6b61', 'Encode'],
+      [ttftCore, '#162425', 'TTFT'],
+      [chunkBuf, '#a64624', 'Buffer'],
+      [vocMs, '#c98842', 'Vocoder'],
+    ];
+    const hLeft = (200 / scaleMax) * 100;
+    const hWidth = (100 / scaleMax) * 100;
+    stackEl.innerHTML = segs.map(([v, c, t]) =>
+      `<div class="c37-seg" style="width:${(v / scaleMax * 100).toFixed(2)}%;background:${c}" title="${t}: ${v} ms"></div>`
+    ).join('') + `<div class="c37-human" style="left:${hLeft.toFixed(2)}%;width:${hWidth.toFixed(2)}%"><span>人类 200–300 ms</span></div>`;
+
+    const setBar = (el, out, v) => {
+      el.style.width = `${clamp((v / scaleMax) * 100, 1, 100).toFixed(1)}%`;
+      out.textContent = `${v} ms`;
+    };
+    setBar(bCap, oCap, capMs);
+    setBar(bEnc, oEnc, encMs);
+    setBar(bTtft, oTtft, ttftCore);
+    setBar(bBuf, oBuf, chunkBuf);
+    setBar(bVoc, oVoc, vocMs);
+
+    sTtfa.textContent = `${ttfa} ms`;
+    sTtft.textContent = `${totalTtft} ms`;
+    sTok10.textContent = `${fmt(tok10)} tok`;
+    sTok1h.textContent = tok1h >= 1e6 ? `${(tok1h / 1e6).toFixed(2)} M` : `${fmt(tok1h)}`;
+    cardTtfa.classList.toggle('warn', ttfa > 700);
+    card1h.classList.toggle('warn', tok1h > 1000000);
+
+    // Draw 10-second 5-track SVG timeline
+    const x0 = 104, x1 = 758, span = x1 - x0;
+    const tx = s => x0 + (clamp(s, 0, 10) / 10) * span;
+    const tracks = [
+      { y: 40, h: 28, label: 'Video Frames' },
+      { y: 76, h: 28, label: 'Audio Chunks' },
+      { y: 112, h: 22, label: 'Timestamps' },
+      { y: 142, h: 28, label: 'Thinker Text' },
+      { y: 178, h: 32, label: 'Talker Audio' },
+    ];
+
+    let out = `<rect x="4" y="4" width="772" height="228" rx="8" fill="#ffffff" stroke="#dde1dc"/>`;
+    // Second grid & axis
+    for (let s = 0; s <= 10; s++) {
+      const x = tx(s);
+      out += `<line x1="${x.toFixed(1)}" y1="28" x2="${x.toFixed(1)}" y2="214" stroke="#e4e8e5" stroke-width="1"/>`;
+      out += `<text x="${x.toFixed(1)}" y="20" text-anchor="middle" font-size="9.8" fill="#526060">${s}s</text>`;
+    }
+    tracks.forEach(tr => {
+      out += `<rect x="${x0}" y="${tr.y}" width="${span}" height="${tr.h}" rx="4" fill="#f7faf8" stroke="#e0e6e2"/>`;
+      out += `<text x="96" y="${tr.y + tr.h / 2 + 3.5}" text-anchor="end" font-size="10.2" font-weight="700" fill="#162425">${tr.label}</text>`;
+    });
+
+    // Track 0: Video frames
+    const vCount = Math.floor(10 * fps);
+    const stepV = fps === 5 ? 1 : 1;
+    const fw = clamp((span / Math.max(vCount, 1)) * 0.55, 2.6, 18);
+    for (let i = 0; i <= vCount; i += stepV) {
+      const t = i / fps;
+      if (t > 10) break;
+      const x = tx(t);
+      out += `<rect x="${(x - fw / 2).toFixed(1)}" y="45" width="${fw.toFixed(1)}" height="18" rx="1.5" fill="#0f6b61" opacity="${fps === 5 ? 0.62 : 0.78}"/>`;
+    }
+
+    // Track 1: Audio chunks (user speaks 0.8-3.0s; barge-in 4.5-6.2s)
+    const drawSpeech = (tA, tB, color, text) => {
+      const ax = tx(tA), aw = tx(tB) - ax;
+      out += `<rect x="${ax.toFixed(1)}" y="81" width="${aw.toFixed(1)}" height="18" rx="3" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="1.2"/>`;
+      // Tiny chunk ticks scaled visually
+      const nTicks = clamp(Math.round((tB - tA) * Math.min(audioRate, 12)), 4, 24);
+      for (let i = 1; i < nTicks; i++) {
+        const lx = ax + (i / nTicks) * aw;
+        out += `<line x1="${lx.toFixed(1)}" y1="84" x2="${lx.toFixed(1)}" y2="96" stroke="${color}" stroke-width="0.9" opacity="0.5"/>`;
+      }
+      out += `<text x="${(ax + aw / 2).toFixed(1)}" y="93" text-anchor="middle" font-size="8.8" font-weight="700" fill="#162425">${text}</text>`;
+    };
+    drawSpeech(0.8, 3.0, '#0f6b61', '用户提问 1');
+    if (bargeIn) drawSpeech(4.5, 6.2, '#a64624', '用户插话');
+
+    // Track 2: Interleaved timestamps
+    for (let s = 0; s <= 10; s++) {
+      const x = tx(s);
+      if (s < 10) {
+        out += `<rect x="${(x + 2).toFixed(1)}" y="117" width="32" height="12" rx="3" fill="#eaf2ee" stroke="#9ec4b8" stroke-width="0.8"/>`;
+        out += `<text x="${(x + 18).toFixed(1)}" y="126" text-anchor="middle" font-size="7.8" fill="#0f6b61">&lt;t=${s}s&gt;</text>`;
+      }
+    }
+
+    // Helper for Thinker + Talker response
+    const ttftS = totalTtft / 1000;
+    const ttfaS = ttfa / 1000;
+
+    function drawResponse(endUser, durThink, durSpeak, cutAt, tag) {
+      const tStart = endUser + ttftS;
+      const tEnd = Math.min(9.9, tStart + durThink);
+      const aStart = endUser + ttfaS;
+      const aEnd = Math.min(9.95, aStart + durSpeak);
+
+      // Wait bracket on Thinker track
+      out += `<rect x="${tx(endUser).toFixed(1)}" y="150" width="${Math.max(2, tx(tStart) - tx(endUser)).toFixed(1)}" height="12" fill="#dde1dc"/>`;
+
+      if (cutAt !== null && tEnd > cutAt) {
+        if (tStart < cutAt) {
+          const kw = Math.max(2, tx(cutAt) - tx(tStart));
+          out += `<rect x="${tx(tStart).toFixed(1)}" y="147" width="${kw.toFixed(1)}" height="18" rx="3" fill="#162425"/>`;
+          if (kw > 44) out += `<text x="${((tx(tStart) + tx(cutAt)) / 2).toFixed(1)}" y="159" text-anchor="middle" font-size="8.2" fill="#ffffff">已播前缀</text>`;
+        }
+        const dStart = Math.max(tStart, cutAt);
+        out += `<rect x="${tx(dStart).toFixed(1)}" y="147" width="${Math.max(2, tx(tEnd) - tx(dStart)).toFixed(1)}" height="18" rx="3" fill="#f8ede6" stroke="#a64624" stroke-width="1" stroke-dasharray="3 2"/>`;
+        if (tx(tEnd) - tx(dStart) > 48) {
+          out += `<text x="${((tx(dStart) + tx(tEnd)) / 2).toFixed(1)}" y="159" text-anchor="middle" font-size="8" fill="#a64624">回滚丢弃</text>`;
+        }
+      } else if (tStart < 9.9) {
+        out += `<rect x="${tx(tStart).toFixed(1)}" y="147" width="${Math.max(3, tx(tEnd) - tx(tStart)).toFixed(1)}" height="18" rx="3" fill="#162425"/>`;
+        out += `<text x="${((tx(tStart) + tx(tEnd)) / 2).toFixed(1)}" y="159" text-anchor="middle" font-size="8.5" fill="#ffffff">${tag}</text>`;
+      }
+
+      // Talker buffer + waveform
+      if (aStart < 9.9) {
+        const playEnd = cutAt !== null ? Math.min(aEnd, cutAt) : aEnd;
+        const bufW = Math.max(2, tx(Math.min(aStart, cutAt ?? 10)) - tx(tStart));
+        if (tStart < (cutAt ?? 10)) {
+          out += `<rect x="${tx(tStart).toFixed(1)}" y="188" width="${bufW.toFixed(1)}" height="12" rx="2" fill="#a64624" opacity="0.45"/>`;
+        }
+        if (playEnd > aStart) {
+          const ax = tx(aStart), aw = tx(playEnd) - ax;
+          out += `<rect x="${ax.toFixed(1)}" y="183" width="${aw.toFixed(1)}" height="22" rx="3" fill="#0f6b61" fill-opacity="0.16" stroke="#0f6b61" stroke-width="1.2"/>`;
+          const bars = Math.max(3, Math.floor(aw / 4.2));
+          for (let i = 0; i < bars; i++) {
+            const bx = ax + 2 + i * (aw - 4) / bars;
+            const amp = 4 + Math.abs(Math.sin(i * 1.15 + endUser)) * 12;
+            out += `<line x1="${bx.toFixed(1)}" y1="${(194 - amp / 2).toFixed(1)}" x2="${bx.toFixed(1)}" y2="${(194 + amp / 2).toFixed(1)}" stroke="#0f6b61" stroke-width="1.8"/>`;
+          }
+        }
+        if (cutAt !== null && aEnd > cutAt) {
+          const fx = tx(Math.max(aStart, cutAt)), fw2 = tx(aEnd) - fx;
+          out += `<rect x="${fx.toFixed(1)}" y="183" width="${Math.max(2, fw2).toFixed(1)}" height="22" rx="3" fill="#f8ede6" stroke="#a64624" stroke-dasharray="3 2"/>`;
+          if (fw2 > 54) out += `<text x="${(fx + fw2 / 2).toFixed(1)}" y="197" text-anchor="middle" font-size="8" fill="#a64624">队列 Flush</text>`;
+        }
+      }
+    }
+
+    drawResponse(3.0, 2.2, 4.2, bargeIn ? 4.5 : null, 'Thinker 回复 1');
+    if (bargeIn) {
+      drawResponse(6.2, 1.5, 2.8, null, 'Thinker 回复 2');
+      const bx = tx(4.5);
+      out += `<line x1="${bx.toFixed(1)}" y1="28" x2="${bx.toFixed(1)}" y2="218" stroke="#a64624" stroke-width="2" stroke-dasharray="4 2"/>`;
+      out += `<rect x="${(bx - 38).toFixed(1)}" y="213" width="76" height="15" rx="3" fill="#a64624"/>`;
+      out += `<text x="${bx.toFixed(1)}" y="223.5" text-anchor="middle" font-size="8.2" font-weight="700" fill="#ffffff">4.5s FLUSH</text>`;
+    } else {
+      out += `<text x="${x0}" y="224" font-size="8.6" fill="#526060">灰条 = TTFT 等待 · 浅橙条 = Talker 缓冲块 (${chunkBuf} ms) · 绿波形 = 流式语音输出</text>`;
+    }
+
+    svg.innerHTML = out;
+
+    const vidPct = ((vid10 / tok10) * 100).toFixed(1);
+    const verdict = ttfa <= 350 ? '接近人类自然对话节奏' : (ttfa <= 700 ? '可接受的实时互动延迟' : '停顿感明显，建议降低帧率或缩小缓冲块');
+    const ctxNote = tok1h > 1000000 ? '（1 小时超过 1M Token）' : '（1 小时在 1M Token 以内）';
+    noteEl.textContent = `当前 10 秒流中视觉占 ${fmt(vid10)} Token（${vidPct}%），音频占 ${fmt(aud10)} Token，时间戳约 ${ts10} Token。TTFA = ${ttfa} ms：${verdict}${ctxNote}。`;
+
+    fpsBtns.forEach(b => b.classList.toggle('is-active', Number(b.dataset.fps) === fps));
+    arBtns.forEach(b => b.classList.toggle('is-active', Number(b.dataset.ar) === audioRate));
+    bargeBtn.classList.toggle('is-warm', bargeIn);
+    bargeBtn.textContent = `用户第 4.5s 打断 (Barge-in)：${bargeIn ? '开' : '关'}`;
+  }
+
+  fpsBtns.forEach(b => b.addEventListener('click', () => { fps = Number(b.dataset.fps); render(); }));
+  arBtns.forEach(b => b.addEventListener('click', () => { audioRate = Number(b.dataset.ar); render(); }));
+  bargeBtn.addEventListener('click', () => { bargeIn = !bargeIn; render(); });
+  [ftEl, bufEl].forEach(el => el.addEventListener('input', render));
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 10 篇导读 · 2026 前沿架构与科学评测 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body data-part="10">
+<article class="chapter-article essay-article">
+  <div class="ch-hero essay-hero">
+    <div class="ch-eyebrow">第 10 篇 · 篇导读（第 43–46 章）</div>
+    <h1>2026 前沿架构与科学评测</h1>
+    <p class="essay-sub">前九篇讨论了模型从预训练到部署的主要环节。本篇再考察两个问题。深层网络怎样利用较早的特征？反复出现的固定模式是否都需要通过矩阵计算来表示？</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>6 min</b></span>
+      <span>本篇共 4 章</span>
+      <span><a href="chapter-43.html">直接去第 43 章 →</a></span>
+    </div>
+  </div>
+
+  <h2 id="recap">阅读新架构时，先确定哪些计算发生了变化</h2>
+
+  <p>比较两份模型报告时，可以把设计分为几个层次。MLA、线性状态和稀疏检索改变了 Attention 对历史信息的访问方式。细粒度 MoE 和 LatentMoE 改变了 FFN 的参数组织。Muon、DualPipe 和 FP8 则分别涉及参数更新、分布式调度和数值精度。后训练与部署还会进一步影响用户看到的结果。</p>
+
+  <p>这些方法之下，还有两项基础设计值得单独分析。一项决定各层如何交换信息，另一项决定模型如何访问反复出现的知识。</p>
+
+  <h2 id="two">层间信息传递与条件记忆</h2>
+
+  <p>第 04 章的残差连接 <code>x + f(x)</code> 将当前层的输出加回同一条残差流。随着网络加深，如何保留较早层的特征，同时控制信号与梯度的尺度？<a href="chapter-43.html">第 43 章</a>比较三种做法。DeepSeek-V4 的 mHC 使用 4 条并行残差流，通过 20 步 Sinkhorn-Knopp 迭代使混合矩阵的行和与列和接近 1。Kimi K3 的 Block AttnRes 沿深度方向选择较早层的信息。Qwen3.8-Flash-Next 使用 4 路 Gated Residual。多路残差还会增加读写量，因此本章也分析 V4.1-Flash 的 Single-Pass mHC 如何减少访存。</p>
+
+  <p>“亚历山大大帝”这样的固定短语会反复出现。能否将部分模式编码为向量，按需查表？<a href="chapter-44.html">第 44 章</a>讨论条件记忆（Conditional Memory）。Engram 和 Qwen3.8-Flash-Next 的 N-gram 模块根据 Token 编号计算哈希，取出向量后结合上下文进行门控。例如，“压力亚历山大”中的同一片段就有不同含义。查表索引在输入确定时已经可用，系统可以把 51B 等规模的表放在主机内存中，通过 PCIe 异步预取，并与前几层的 GPU 计算重叠。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 222" role="img" aria-label="第 43 至 46 章介绍层间连接、条件记忆、模型架构对比与评测方法">
+      <rect x="0" y="0" width="760" height="222" rx="10" fill="#ffffff" stroke="#dde1dc"/>
+      <text x="380" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5e6b6c">从单个模块到完整模型的比较</text>
+
+      <!-- Left two: 43 & 44 -->
+      <rect x="30" y="54" width="210" height="60" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="46" y="78" font-size="12" font-weight="700" fill="#162425">层间连接　第 43 章</text>
+      <text x="46" y="97" font-size="10" fill="#5e6b6c">mHC · Block AttnRes · GR</text>
+
+      <rect x="30" y="128" width="210" height="60" rx="8" fill="#f2f7f4" stroke="#c8dfd3"/>
+      <text x="46" y="152" font-size="12" font-weight="700" fill="#162425">条件记忆　第 44 章</text>
+      <text x="46" y="171" font-size="10" fill="#5e6b6c">Engram 与 N-gram 预取</text>
+
+      <line x1="244" y1="84" x2="278" y2="112" stroke="#0f6b61" stroke-width="1.4"/>
+      <line x1="244" y1="158" x2="278" y2="130" stroke="#0f6b61" stroke-width="1.4"/>
+
+      <!-- Middle: 45 -->
+      <rect x="282" y="66" width="206" height="110" rx="8" fill="#eaf2ee" stroke="#0f6b61" stroke-width="1.4"/>
+      <text x="385" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f6b61">架构对比 · 第 45 章</text>
+      <text x="385" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">三种模型的设计取舍</text>
+      <text x="385" y="136" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Kimi K3</text>
+      <text x="385" y="151" text-anchor="middle" font-size="10.5" fill="#5e6b6c">Qwen3.8-Flash-Next</text>
+      <text x="385" y="166" text-anchor="middle" font-size="10.5" fill="#5e6b6c">DeepSeek-V4.1-Flash</text>
+
+      <line x1="492" y1="121" x2="520" y2="121" stroke="#a64624" stroke-width="1.5"/>
+      <text x="506" y="113" text-anchor="middle" font-size="12" fill="#a64624">→</text>
+
+      <!-- Right: 46 -->
+      <rect x="524" y="66" width="206" height="110" rx="8" fill="#fbf3ee" stroke="#e4c2ae"/>
+      <text x="627" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="#a64624">评测方法 · 第 46 章</text>
+      <text x="627" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#162425">技术报告分析</text>
+      <text x="627" y="138" text-anchor="middle" font-size="10.5" fill="#5e6b6c">核对分数与实验条件</text>
+      <text x="627" y="155" text-anchor="middle" font-size="10.5" fill="#5e6b6c">事实 / 推论 / 未知项</text>
+    </svg>
+    <figcaption>第 45 章结合前文分析三种模型的完整架构。第 46 章讨论如何判断报告中的证据能支持哪些结论。</figcaption>
+  </figure>
+
+  <h2 id="finish">怎样比较模型和评测结果？</h2>
+
+  <p><a href="chapter-45.html">第 45 章</a>对照三份技术报告。Kimi K3 约有 2.78T 总参数、104B 激活参数，组合了 KDA、Gated MLA、Block AttnRes、896 选 16 的 Stable LatentMoE 与 Per-Head Muon。Qwen3.8-Flash-Next 使用 125B 主干，每个 Token 激活约 6B 参数，另配 51B 的 N-gram 表，按 3∶1 组合 GDN 和 QSA，并使用 4 路 Gated Residual。DeepSeek-V4.1-Flash 的 552B 主干采用 20+20 层因果编解码结构（CED），输入阶段激活约 8B 参数，生成阶段约 16B，同时使用 CSA2、FP4 KV 和 Engram。比较时要分别核算模型总量、单步计算和长上下文缓存。</p>
+
+  <p><a href="chapter-46.html">第 46 章</a>讨论如何解读基准分数。先核对推理预算、工具开关、pass&#64;k 的采样设置与数据污染风险，再比较实验结果。面对 Qwen4-Max、GPT-6.2、Gemini 4 Neon、Claude Opus 5.5、GLM-5.4 和 Mistral Large 4 等披露程度不同的材料，应把原文记载的事实、可以复算的推论和未披露的信息分开记录。</p>
+
+  <p>从 GPT-2 的 124M 参数版本到万亿参数的多模态模型，具体结构和训练方法仍在变化。阅读一篇新论文时，可以从三个问题开始。它要解决什么限制？为此改变了哪些计算？哪些实验能说明收益和代价？</p>
+
+  <div class="essay-index">
+    <h3>本篇章节</h3>
+    <ul>
+      <li><span class="ei-num">43</span><a href="chapter-43.html">层间信息传递：mHC、AttnRes 与 Gated Residual</a></li>
+      <li><span class="ei-num">44</span><a href="chapter-44.html">Engram 与 Conditional Memory 的条件检索</a></li>
+      <li><span class="ei-num">45</span><a href="chapter-45.html">2026 年模型架构对比：Kimi K3、Qwen3.8-Flash-Next 与 DeepSeek-V4.1</a></li>
+      <li><span class="ei-num">46</span><a href="chapter-46.html">模型评测与技术报告分析</a></li>
+    </ul>
+  </div>
+
+  <div class="part-cta-bar">
+    <a class="cta-primary" href="chapter-43.html">开始阅读第 43 章 →</a>
+    <a class="cta-secondary" href="chapter-42.html">← 回看第 42 章</a>
+  </div>
+</article>
+
+<script src="assets/book.js"></script>
+</body>
+</html>

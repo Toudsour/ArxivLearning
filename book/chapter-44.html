@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 44 章　Engram 与 Conditional Memory 的条件检索 · 从 GPT-2 到前沿 LLM</title>
+<link rel="stylesheet" href="assets/book.css">
+<style>
+  .c44-tok-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .c44-tok {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0.38rem 0.78rem;
+    border-radius: 6px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 0.92rem;
+    font-weight: 600;
+  }
+  .c44-tok small {
+    font: 500 0.7rem/1.2 var(--mono);
+    color: var(--muted);
+  }
+  .c44-tok.is-active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .c44-tok.is-active small { color: #d7efe9; }
+  .c44-badge {
+    display: inline-block;
+    padding: 0.14rem 0.5rem;
+    border-radius: 4px;
+    font: 700 0.74rem/1.4 var(--mono);
+    background: var(--tint);
+    border: 1px solid var(--tint-border);
+    color: var(--accent-dark);
+    margin-bottom: 0.6rem;
+  }
+  .c44-hash-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 0.7rem;
+  }
+  .c44-hcard {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.8rem;
+  }
+  .c44-hcard code { font-size: 0.78rem; }
+  .c44-hcard .c44-htitle {
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 0.25rem;
+  }
+  .c44-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    width: 100%;
+    margin-bottom: 0.2rem;
+  }
+  #c44-demo1 .widget-controls label {
+    min-width: 155px;
+  }
+</style>
+</head>
+<body data-chapter="44">
+<article class="chapter-article">
+  <div class="ch-hero">
+    <div class="ch-eyebrow">第 10 篇 · 第 44 章</div>
+    <h1>Engram 与 Conditional Memory 的条件检索</h1>
+    <p class="lead-q"><strong>核心问题：</strong>对于人名和固定短语这类重复出现的模式，能否通过查表减少重复计算？</p>
+    <p class="ch-intro">专有名词、固定短语和 API 名称常以相同的局部模式出现。除了增加 Dense 层或 MoE 专家，还可以为这些模式训练一张查询表。本章以 Engram 和 Qwen3.8-Flash-Next 为例，分析表项如何选择、上下文怎样参与消歧，以及什么时候可以用前几层的计算覆盖主机内存预取。</p>
+    <div class="meta-strip">
+      <span>阅读约 <b>22 min</b></span>
+      <span>前置：<b>第 16 章（MoE）、第 34 章（Inference / Roofline）</b></span>
+      <span>代表模型：<b>DeepSeek-V4.1-Flash · Qwen3.8-Flash-Next</b></span>
+      <span><a href="#c44-demo1">跳到交互演示 ↓</a></span>
+    </div>
+  </div>
+
+  <h2 id="s1"><span class="sec-tag">44.1</span>MoE 的计算稀疏与查表的记忆稀疏</h2>
+  <p>“亚历山大大帝”是一个常见的固定组合。在标准 MoE Transformer 中，模型通过多层注意力和专家计算逐渐形成实体表示。如果直接利用这几个 Token 的编号查找一个已学习的向量，就可以将它作为当前层的额外输入。</p>
+  <p><strong>条件记忆（Conditional Memory）</strong>与 MoE 的区别在于寻址依据。MoE 根据当前隐藏状态选择参与计算的专家，N-gram 查表根据局部 Token ID 选择要读取的向量。这会影响何时能确定地址、参数存放在哪里以及需要多少带宽。</p>
+
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>维度</th>
+          <th>计算稀疏（MoE）</th>
+          <th>记忆稀疏（Engram / N-gram Lookup）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>路由依据</td><td>动态隐藏态 <var>h</var><sub><var>l</var></sub>（依赖前 <var>l</var>−1 层计算）</td><td>原始输入 Token ID 序列（<var>t</var> = 0 即已知）</td></tr>
+        <tr><td>寻址方式</td><td>Top-k Router（不可预先预测）</td><td>多头确定性哈希，<code>O(1)</code> 直接索引</td></tr>
+        <tr><td>单 Token 算力</td><td>多次专家矩阵乘法</td><td>查表与 <var>W</var><sub>K</sub>/<var>W</var><sub>V</sub> 门控</td></tr>
+        <tr><td>参数驻留位置</td><td>常驻 GPU HBM</td><td>可存入主机 RAM（Host RAM）</td></tr>
+        <tr><td>擅长任务</td><td>动态推理、数学推导、跨句语义组合</td><td>实体记忆、成语典故、固定搭配、语言词汇</td></tr>
+        <tr><td>预取重叠能力</td><td>无法在层前预取</td><td>可借 PCIe / RDMA 与前层计算异步重叠</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>两种稀疏机制可以同时使用。查表为重复出现的短语提供局部特征，主干和 MoE 专家继续根据完整上下文计算动态表示。</p>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 820 282" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="计算稀疏 MoE 与记忆稀疏 Engram 对比及 Engram 内部数据流">
+      <defs>
+        <marker id="c44-a" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#162425"/>
+        </marker>
+        <marker id="c44-at" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#0f6b61"/>
+        </marker>
+        <marker id="c44-aw" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1,1 L7,4 L1,7 Z" fill="#a64624"/>
+        </marker>
+      </defs>
+
+      <!-- Top Left: MoE -->
+      <rect x="12" y="10" width="388" height="114" rx="8" fill="#f8ede6" stroke="#e1b8a6" stroke-width="1.2"/>
+      <text x="26" y="30" font-size="11.5" font-weight="700" fill="#a64624">计算稀疏：MoE（动态路由，必须等前层算完）</text>
+      <rect x="26" y="44" width="76" height="36" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="64" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">隐藏态 h_l</text>
+      <text x="64" y="72" text-anchor="middle" font-size="8" fill="#526365">依赖 0..l−1 层</text>
+      <line x1="102" y1="62" x2="128" y2="62" stroke="#a64624" stroke-width="1.4" marker-end="url(#c44-aw)"/>
+      <rect x="130" y="44" width="76" height="36" rx="5" fill="#ffffff" stroke="#a64624"/>
+      <text x="168" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">Router</text>
+      <text x="168" y="72" text-anchor="middle" font-size="8" fill="#526365">动态 Top-k</text>
+      <line x1="206" y1="62" x2="232" y2="62" stroke="#a64624" stroke-width="1.4" marker-end="url(#c44-aw)"/>
+      <rect x="234" y="44" width="150" height="36" rx="5" fill="#a64624"/>
+      <text x="309" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">k 个专家 GEMM (HBM)</text>
+      <text x="309" y="72" text-anchor="middle" font-size="8" fill="#fbe8df">高 FLOPs · 无法提前预取</text>
+      <text x="26" y="106" font-size="9" fill="#7a3e28">✗ 直到 Layer l−1 完成，才知道该读哪几个专家的权重</text>
+
+      <!-- Top Right: Engram -->
+      <rect x="420" y="10" width="388" height="114" rx="8" fill="#eaf2ee" stroke="#c5dbd1" stroke-width="1.2"/>
+      <text x="434" y="30" font-size="11.5" font-weight="700" fill="#0a4f47">记忆稀疏 · Engram / N-gram（静态寻址与异步预取）</text>
+      <rect x="434" y="44" width="80" height="36" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="474" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">Token IDs</text>
+      <text x="474" y="72" text-anchor="middle" font-size="8" fill="#0f6b61">t = 0 即已知</text>
+      <line x1="514" y1="62" x2="540" y2="62" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c44-at)"/>
+      <rect x="542" y="44" width="84" height="36" rx="5" fill="#ffffff" stroke="#0f6b61"/>
+      <text x="584" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">多头哈希</text>
+      <text x="584" y="72" text-anchor="middle" font-size="8" fill="#526365">确定性 O(1)</text>
+      <line x1="626" y1="62" x2="652" y2="62" stroke="#0f6b61" stroke-width="1.4" marker-end="url(#c44-at)"/>
+      <rect x="654" y="44" width="140" height="36" rx="5" fill="#0f6b61"/>
+      <text x="724" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">Host RAM 查表</text>
+      <text x="724" y="72" text-anchor="middle" font-size="8" fill="#d7efe9">几乎 0 FLOPs · 异步预取</text>
+      <text x="434" y="106" font-size="9" fill="#0a4f47">✓ GPU 刚进 Layer 0，PCIe / RDMA 就能同步把向量搬上卡</text>
+
+      <!-- Bottom: Detailed Engram Flow -->
+      <rect x="12" y="142" width="796" height="128" rx="8" fill="#ffffff" stroke="#dde1dc" stroke-width="1.2"/>
+      <text x="26" y="162" font-size="11" font-weight="700" fill="#162425">Engram / N-gram 模块内部数据流（以注入 Layer l 为例）</text>
+
+      <rect x="24" y="182" width="102" height="48" rx="5" fill="#f2f4f1" stroke="#c2cac4"/>
+      <text x="75" y="201" text-anchor="middle" font-size="9.5" font-weight="700" fill="#162425">输入 Token ID</text>
+      <text x="75" y="216" text-anchor="middle" font-size="8" fill="#526365">2 / 3 (/ 4)-gram 后缀</text>
+
+      <line x1="126" y1="206" x2="148" y2="206" stroke="#162425" stroke-width="1.3" marker-end="url(#c44-a)"/>
+
+      <rect x="150" y="182" width="114" height="48" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="207" y="201" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0a4f47">多头哈希取模</text>
+      <text x="207" y="216" text-anchor="middle" font-size="8" fill="#526365">mod 互异质数 P_h</text>
+
+      <line x1="264" y1="206" x2="286" y2="206" stroke="#162425" stroke-width="1.3" marker-end="url(#c44-a)"/>
+
+      <rect x="288" y="182" width="118" height="48" rx="5" fill="#eaf2ee" stroke="#0f6b61"/>
+      <text x="347" y="201" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0a4f47">Host RAM 查表</text>
+      <text x="347" y="216" text-anchor="middle" font-size="8" fill="#526365">拼接向量 e_t (O(1))</text>
+
+      <line x1="406" y1="206" x2="428" y2="206" stroke="#162425" stroke-width="1.3" marker-end="url(#c44-a)"/>
+
+      <rect x="430" y="182" width="106" height="48" rx="5" fill="#edf3f9" stroke="#235789"/>
+      <text x="483" y="201" text-anchor="middle" font-size="9.5" font-weight="700" fill="#235789">K / V 投影</text>
+      <text x="483" y="216" text-anchor="middle" font-size="8" fill="#235789">k_t=W_K e_t, v_t=W_V e_t</text>
+
+      <line x1="536" y1="206" x2="558" y2="206" stroke="#162425" stroke-width="1.3" marker-end="url(#c44-a)"/>
+
+      <rect x="560" y="176" width="130" height="60" rx="5" fill="#0f6b61"/>
+      <text x="625" y="196" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">Context Gating</text>
+      <text x="625" y="211" text-anchor="middle" font-size="8.2" fill="#d7efe9">α_t = σ(h̃_t · k̃_t / √d)</text>
+      <text x="625" y="224" text-anchor="middle" font-size="8.2" fill="#d7efe9">输出 α_t · v_t</text>
+
+      <!-- h_t coming from top into Context Gating -->
+      <line x1="625" y1="158" x2="625" y2="174" stroke="#a64624" stroke-width="1.3" marker-end="url(#c44-aw)"/>
+      <text x="633" y="167" font-size="8.5" font-weight="700" fill="#a64624">当前隐藏态 h_t</text>
+
+      <line x1="690" y1="206" x2="712" y2="206" stroke="#162425" stroke-width="1.3" marker-end="url(#c44-a)"/>
+
+      <rect x="714" y="182" width="80" height="48" rx="5" fill="#f8ede6" stroke="#a64624"/>
+      <text x="754" y="201" text-anchor="middle" font-size="9.2" font-weight="700" fill="#a64624">注入 Layer l</text>
+      <text x="754" y="216" text-anchor="middle" font-size="8" fill="#526365">汇入残差流</text>
+
+      <text x="26" y="254" font-size="8.8" fill="#526365">注：左半段（ID → 哈希 → 查表）完全独立于主干前向计算；右半段（Context Gating）结合当前语境 h_t 过滤掉哈希冲突与一词多义噪声。</text>
+    </svg>
+    <figcaption><strong>图 44-1　MoE 路由与 Engram 查表。</strong>Engram 先根据 Token ID 确定行号，再根据当前隐藏状态决定读出向量对残差流的贡献。<a class="fig-src" href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/source/figs/qwen3.8_next_arch.pdf" target="_blank" rel="noopener">查看 Qwen3.8-Flash-Next 架构原图 PDF ↗</a> <a class="fig-src" href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/source/figures/arch_full.pdf" target="_blank" rel="noopener">查看 DeepSeek-V4.1-Flash 原图 PDF ↗</a></figcaption>
+  </figure>
+
+  <h2 id="s2"><span class="sec-tag">44.2</span>Engram 与 N-gram Embedding 的机制</h2>
+  <p>若词表包含 250,000 个 Token，可能的 3-gram 组合就有 (2.5 × 10⁵)³ ≈ 1.56 × 10¹⁶ 种。为每种组合单独分配向量，存储成本过高。Engram 与 Qwen3.8-Flash-Next 采用多头确定性哈希（Multi-Head Hashing），再用上下文门控（Context Gating）调节查表结果。</p>
+  <ol>
+    <li><strong>多头哈希查表</strong>：对每个位置 <var>t</var>，取以 <var>t</var> 结尾的短 <var>n</var>-gram（如 2-gram、3-gram、4-gram）Token ID 元组，经 <var>H</var> 个独立哈希函数分别对<strong>互异质数</strong> <var>P</var><sub><var>h</var></sub> 取模，从对应的 Embedding 表里取出向量并拼接成 <var>e</var><sub><var>t</var></sub>。即便某个头发生哈希碰撞，其他头仍可能返回不同向量，从而保留区分短语的信息。</li>
+    <li><strong>语境门控（Context Gating）。</strong>相同的词可以有不同的含义，例如“亚历山大大帝”和“今天压力亚历山大”。不同短语也可能映射到同一行。将查表向量 eₜ 投影为键 kₜ = W<sub>K</sub>eₜ 和值 vₜ = W<sub>V</sub>eₜ 后，使用当前隐藏状态 hₜ 计算门控系数，调整读出信息的权重。</li>
+  </ol>
+  <div class="eq">
+    <var>α</var><sub><var>t</var></sub> = <var>σ</var><span class="frac"><span>RMSNorm(<var>h</var><sub><var>t</var></sub>)<sup>⊤</sup> RMSNorm(<var>k</var><sub><var>t</var></sub>)</span><span>√<var>d</var></span></span>,
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    <var>ṽ</var><sub><var>t</var></sub> = <var>α</var><sub><var>t</var></sub> · <var>v</var><sub><var>t</var></sub>
+    <span class="eq-note">直觉形式即 <code>σ(h · k / √d) · v</code>：语境吻合时 <var>α</var><sub><var>t</var></sub> → 1 放行记忆，碰撞或歧义时 <var>α</var><sub><var>t</var></sub> → 0 直接静音。</span>
+  </div>
+  <ol start="3">
+    <li><strong>残差注入</strong>：把门控后的 <var>ṽ</var><sub><var>t</var></sub> 加回主干残差流（在 mHC 架构中会分别注入多条残差分支）。注：早期 Engram 原型在门控后还接了一层短因果卷积，<strong>DeepSeek-V4.1-Flash 选择将其删除</strong>，因为收益不足以抵消推理栈的额外复杂度。</li>
+  </ol>
+
+  <h3 id="s2-1">计算 DeepSeek-V4.1-Flash 的 Engram 参数量</h3>
+  <p>在 <strong>DeepSeek-V4.1-Flash</strong>（552B 主干参数 + <strong>196B Engram 参数</strong>，Prefill 激活 8B / Decode 激活 16B）中，196B 查表参数被均匀拆成 <strong>2 个模块</strong>（每个约 98B），分别放在 <strong>Layer 1 与 Layer 14（从 0 编号）</strong>，以平衡训练流水线不同阶段的显存占用。让我们用论文公布的精确超参反推总参数量：</p>
+  <div class="eq">
+    2 模块 × 3 阶 (<var>n</var> ∈ {2, 3, 4}) × 8 哈希头 × 16M 行/头 × 256 维/头 ≈ <span class="hl-a">196.6B</span>
+    <span class="eq-note">每阶 8 头合计维度 <code>8 × 256 = 2048</code>；每模块 3 阶合计查表维度 <code>3 × 2048 = 6144</code>。各头表长为互异质数（约 16M）。</span>
+  </div>
+  <p>DeepSeek-V4.1-Flash 将 Engram 表与 K/V 投影存为 FP8。196B 个表参数按每个 1 字节估算，约占 196 GB，BF16 则为 392 GB。查表返回量化值与缩放因子，供后续矩阵乘法直接使用。为降低 Adam 两份矩估计的存储开销，团队采用带 Sinkhorn 平衡的 Nesterov 动量更新，不使用权重衰减，只保存一份动量。报告中该配置的表现优于对应的 Adam 基线。Qwen3.8-Flash-Next 则将 51B 个离卡参数集中在一层中。下面的 PyTorch 示例展示查表与门控的张量变化。</p>
+
+  <div class="code-wrap">
+    <div class="code-bar"><span>PYTHON · ENGRAM / N-GRAM 查表与 CONTEXT GATING</span><button type="button" class="code-copy">复制</button></div>
+    <pre>def engram_inject(h, e_prefetched, W_k, W_v):
+    """
+    h:            当前层隐藏态，形状 [B, T, d]
+    e_prefetched: 已提前从 Host RAM 异步取回的多阶拼接向量，形状 [B, T, d_emb]
+    """
+    k = e_prefetched @ W_k                         # [B, T, d]
+    v = e_prefetched @ W_v                         # [B, T, d]
+    score = (rms_norm(h) * rms_norm(k)).sum(-1, keepdim=True) / (h.size(-1) ** 0.5)
+    alpha = torch.sigmoid(score)                   # [B, T, 1]，按语境决定信任度
+    return alpha * v                               # 注入主干残差流</pre>
+  </div>
+
+  <section class="widget" id="c44-demo2">
+    <span class="widget-kicker">交互实验 · 44.1</span>
+    <h3>2-gram / 3-gram 确定性哈希查表与语境门控</h3>
+    <p class="widget-desc">切换语境，点击一个 Token 查看 2-gram 和 3-gram 的行号。索引只需要输入编号。比较两个语境下的门控系数，观察隐藏状态如何影响实际读出的特征。</p>
+    <div class="widget-controls">
+      <div class="c44-presets">
+        <button type="button" class="btn-w is-active" id="c44-p-hist">语境 A：“亚历山大 大帝 东征”（历史实体）</button>
+        <button type="button" class="btn-w" id="c44-p-slang">语境 B：“今天 压力 亚历山大”（谐音双关）</button>
+      </div>
+    </div>
+    <div class="widget-stage">
+      <div class="c44-tok-row" id="c44-tok-row"></div>
+      <div class="c44-badge">✓ 仅依赖原始 Token ID（与 Layer 0 隐藏态无关）</div>
+      <div class="c44-hash-grid" id="c44-hash-grid"></div>
+      <div class="bar-row">
+        <span>Context Gate α</span>
+        <span class="bar-track"><i id="c44-gate-bar" style="width:88%"></i></span>
+        <output id="c44-gate-out">0.88</output>
+      </div>
+      <p class="widget-note" id="c44-hash-note" style="margin-top:0.35rem"></p>
+    </div>
+  </section>
+
+  <h2 id="s3"><span class="sec-tag">44.3</span>主机内存预取与 GPU 计算重叠</h2>
+  <p>51B 个 BF16 参数约占 102 GB，196B 个 FP8 参数约占 196 GB。单个请求通常只访问少量行，因此可以考虑将表存放在主机内存（Host RAM）中，减少对 GPU HBM 的占用。</p>
+  <p>经 PCIe 或跨机 RDMA 读取主机内存，带宽通常低于直接读取 HBM。能否降低等待时间，取决于查表地址确定得有多早，以及传输能否与前面的计算重叠。</p>
+  <ul>
+    <li>只要收到输入 Token ID，在 GPU <strong>刚开始计算 Layer 0</strong> 的那一刻，系统就能把 Layer 1（或 Layer 2）要用的所有 N-gram 行号一次性算完，发给后台 Direct Memory Access (DMA) / Remote Direct Memory Access (RDMA) 引擎去 Host RAM 搬运。</li>
+    <li>若传输时间 T<sub>DMA</sub> 不超过注入前各层的计算时间 T<sub>compute</sub>，向量就可以在使用前就绪。在这种条件下，预取不增加关键路径上的等待时间。</li>
+  </ul>
+  <p>以 V4.1-Flash 的第一个 Engram 模块为例。每个 Token 查询 6,144 维向量，按 FP8 计算为 6 KiB。假设 PCIe Gen5 ×16 的有效带宽为 50 GB/s，分别估算 Decode 和 Prefill 的传输时间。</p>
+  <ul>
+    <li><strong>Decode（B = 64）。</strong>单步传输量为 64 × 6,144 B ≈ 393.2 KB。按上述带宽估计，传输时间约为 0.0079 ms。与示例中 Layer 0 的 0.3–1.0 ms 计算时间相比，仍有一定的调度余量。</li>
+    <li><strong>Prefill（32,768 Token）。</strong>传输量为 32,768 × 6 KiB = 192 MiB，传输时间约为 4.03 ms。若 Layer 0 约激活 8B / 40 = 0.2B 参数，则计算量约为 2 × 32,768 × 0.2B ≈ 13.1 TFLOPs。按 500 TFLOP/s 的有效算力估算约需 26 ms，长于估算的传输时间。</li>
+  </ul>
+  <p>同一批输入可能多次出现 of the、in a、中文短语或代码缩进。在发起 PCIe 或 RDMA 传输前，可以对行号去重，每行只传一次。数据到达 GPU 后，再用 gather 将向量映射到各个位置。实际收益取决于重复率与聚合开销。</p>
+
+  <div class="callout intuition">
+    <div class="callout-title">N-gram 模块放在哪一层？</div>
+    Qwen 在固定 N-gram 参数预算下比较了单层（第 1、2、3、4、10、15、25 层）和双层（第 2+15、2+25 层）配置。无 N-gram 时，Loss 为 1.585，平均分为 45.44。只在第 2 层加入模块后，Loss 为 1.541，平均分为 47.94（MMLU 64.71，BBH 57.56）。第 2+25 层的 Loss 略低，为 1.540，但平均分为 47.75。单独放在第 2 层还允许系统利用前一层的计算时间预取向量。
+  </div>
+
+  <div class="callout detail">
+    <div class="callout-title">训练和推理时的存储位置如何选择？</div>
+    DeepSeek-V4.1-Flash 在线推理时将 Engram 存入主机内存，通过后台 RDMA 预取。预训练时按行分片，在流水线阶段处理每个微批次前批量预取，多模态任务还可与视觉编码器重叠。RL Rollout 中，大量并发环境和长上下文会增加主机内存压力，因此团队在这一阶段让 Engram 常驻 GPU。
+  </div>
+
+  <section class="widget" id="c44-demo1">
+    <span class="widget-kicker">交互实验 · 44.2</span>
+    <h3>主机预取重叠时序图（Host RAM PCIe Prefetch Overlap）</h3>
+    <p class="widget-desc">上方轨道表示 GPU 前向计算，下方表示 PCIe DMA 传输。调整并发量 B、查表维度、带宽、精度与注入层，比较传输时间和可用于重叠的计算时间。</p>
+    <div class="widget-controls">
+      <div class="c44-presets">
+        <button type="button" class="btn-w is-active" id="c44-pre-dec">Decode 典型 (B=64)</button>
+        <button type="button" class="btn-w" id="c44-pre-v41">V4.1 单模块 (d=6144, FP8)</button>
+        <button type="button" class="btn-w" id="c44-pre-stall">Gen4 阻塞压力 (B=256, L1)</button>
+      </div>
+      <label>
+        <span>Batch Size <var>B</var> = <b id="c44-v-bsz" class="mono">64</b></span>
+        <input type="range" id="c44-bsz" min="1" max="256" step="1" value="64">
+      </label>
+      <label>
+        <span>查表总维度 <var>d</var><sub>emb</sub> = <b id="c44-v-dim" class="mono">4096</b></span>
+        <input type="range" id="c44-dim" min="512" max="8192" step="256" value="4096">
+      </label>
+      <label>
+        <span>Layer 0+1 耗时 = <b id="c44-v-t01" class="mono">0.60</b> ms</span>
+        <input type="range" id="c44-t01" min="0.2" max="3.0" step="0.05" value="0.60">
+      </label>
+      <label>
+        <span>PCIe 有效带宽</span>
+        <select id="c44-bw">
+          <option value="16">16 GB/s (PCIe Gen4)</option>
+          <option value="32">32 GB/s (Gen4×16 / Gen5×8)</option>
+          <option value="50" selected>50 GB/s (PCIe Gen5 有效)</option>
+          <option value="64">64 GB/s (PCIe Gen5 峰值)</option>
+        </select>
+      </label>
+      <label>
+        <span>查表精度 (dtype)</span>
+        <select id="c44-dtype">
+          <option value="2" selected>BF16 (2 B)</option>
+          <option value="1">INT8 / FP8 (1 B)</option>
+          <option value="0.5">FP4 (0.5 B)</option>
+        </select>
+      </label>
+      <label>
+        <span>注入层位置</span>
+        <select id="c44-layer">
+          <option value="1">Layer 1（1 层重叠）</option>
+          <option value="2" selected>Layer 2（2 层重叠）</option>
+          <option value="4">Layer 4（4 层重叠）</option>
+        </select>
+      </label>
+    </div>
+    <div class="widget-stage">
+      <svg id="c44-gantt-svg" viewBox="0 0 780 184" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div class="widget-stats">
+      <div class="stat-card"><small>单步传输字节 (B×d×bytes)</small><strong id="c44-st-bytes">—</strong></div>
+      <div class="stat-card"><small>PCIe 预取耗时</small><strong id="c44-st-pcie">—</strong></div>
+      <div class="stat-card"><small>可用重叠窗口</small><strong id="c44-st-win">—</strong></div>
+      <div class="stat-card" id="c44-card-status"><small>延迟隐藏结果</small><strong id="c44-st-status">—</strong></div>
+      <div class="stat-card"><small>51B 表省下 HBM</small><strong id="c44-st-hbm">102.0 GB</strong></div>
+    </div>
+    <p class="widget-note">计算口径：单层耗时 <var>T</var><sub>layer</sub> = (Layer 0+1 耗时) / 2，注入 Layer <var>k</var> 提供 <var>k</var> × <var>T</var><sub>layer</sub> 的重叠窗口；预取耗时 <code><var>T</var><sub>DMA</sub> = (B × d<sub>emb</sub> × bytes) / BW</code>（纯带宽下界，实际系统还需加上几微秒到十几微秒的 DMA 启动与 CPU 随机聚合延迟）。</p>
+  </section>
+
+  <h2 id="s4"><span class="sec-tag">44.4</span>参数预算如何分配给条件记忆与专家？</h2>
+  <p>若有额外的存储预算，应该减少专家来增加查表容量，还是保留专家数量并单独增加表项？Qwen3.8-Flash-Next（125B 主干、6B 激活、51B 离卡 N-gram 表）报告了两组消融实验。实验采用 250K 基础词表和每参数 300 个训练 Token。报告还比较了 397B-A17B，前者用约三分之一的激活参数和九分之一的训练 FLOPs，在 14 项预训练基准中的 8 项得分较高。</p>
+
+  <h3 id="s4-1">实验一：固定总参数量，改变专家与查表的比例</h3>
+  <p>总参数量固定。每次增加 N-gram 词表容量时，相应减少 MoE 专家数。</p>
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>N-gram 词表规模（参数占比）</th>
+          <th class="num">Loss ↓</th>
+          <th class="num">Uncheatable PPL ↓</th>
+          <th class="num">MMLU</th>
+          <th class="num">MMLU-Pro</th>
+          <th class="num">MATH</th>
+          <th class="num">GSM8K</th>
+          <th class="num">C-Eval</th>
+          <th class="num">CMMLU</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>None (0%)</td><td class="num">1.202</td><td class="num">5.55</td><td class="num"><b>68.25</b></td><td class="num">44.38</td><td class="num">46.02</td><td class="num"><b>74.79</b></td><td class="num">70.78</td><td class="num">73.01</td></tr>
+        <tr><td>5× (10%)</td><td class="num">1.200</td><td class="num"><b>5.54</b></td><td class="num">68.15</td><td class="num">44.49</td><td class="num">45.64</td><td class="num">72.86</td><td class="num">70.93</td><td class="num"><b>73.44</b></td></tr>
+        <tr><td>10× (25%)</td><td class="num"><b>1.197</b></td><td class="num">5.55</td><td class="num">67.71</td><td class="num"><b>44.66</b></td><td class="num"><b>46.56</b></td><td class="num">73.65</td><td class="num">70.71</td><td class="num">73.31</td></tr>
+        <tr><td>30× (50%)</td><td class="num">1.201</td><td class="num">5.59</td><td class="num">67.75</td><td class="num">42.61</td><td class="num">44.62</td><td class="num">74.45</td><td class="num"><b>72.49</b></td><td class="num">73.28</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>当查表容量为 10×、参数占比为 25% 时，训练损失由 1.202 降到 1.197。四种配置下，域外 Perplexity 分别为 5.55、5.54、5.55 和 5.59。若把一半的参数预算用于查表（30×），MMLU-Pro 和 MATH 分别降至 42.61 和 44.62，C-Eval 则为 72.49。这组实验说明，减少专家以扩大查表容量，对不同任务的影响并不一致。</p>
+
+  <h3 id="s4-2">实验二：固定 MoE 主干，增加 N-gram 容量</h3>
+  <p>第二组实验保持 MoE 专家数量不变，额外增加查表参数，将词表从 20× 逐步扩展到 200×。两组实验的基础模型规模不同，分析时应分别对照各自的基线。</p>
+  <div class="tbl-wrap">
+    <table class="book-tbl">
+      <thead>
+        <tr>
+          <th>N-gram 词表规模（相对 250K）</th>
+          <th class="num">Loss ↓</th>
+          <th class="num">MMLU</th>
+          <th class="num">MMLU-Pro</th>
+          <th class="num">MATH</th>
+          <th class="num">GSM8K</th>
+          <th class="num">BBH</th>
+          <th class="num">C-Eval</th>
+          <th class="num">CMMLU</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>None</td><td class="num">1.585</td><td class="num">62.78</td><td class="num">33.43</td><td class="num">32.52</td><td class="num">59.21</td><td class="num">53.40</td><td class="num">66.91</td><td class="num">68.10</td></tr>
+        <tr><td>20×</td><td class="num">1.553</td><td class="num">64.14</td><td class="num">34.46</td><td class="num"><b>37.38</b></td><td class="num"><b>65.09</b></td><td class="num">57.13</td><td class="num">71.75</td><td class="num">72.29</td></tr>
+        <tr><td>50×</td><td class="num">1.541</td><td class="num">64.71</td><td class="num">35.80</td><td class="num">37.32</td><td class="num">64.00</td><td class="num"><b>57.56</b></td><td class="num">72.12</td><td class="num">72.48</td></tr>
+        <tr><td>100×</td><td class="num">1.534</td><td class="num">64.70</td><td class="num"><b>35.87</b></td><td class="num">36.98</td><td class="num">63.08</td><td class="num">56.03</td><td class="num">73.75</td><td class="num">72.73</td></tr>
+        <tr><td>200×</td><td class="num"><b>1.526</b></td><td class="num"><b>64.85</b></td><td class="num">35.21</td><td class="num">35.34</td><td class="num">62.96</td><td class="num">56.23</td><td class="num"><b>74.94</b></td><td class="num"><b>73.24</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="svg-fig">
+    <svg viewBox="0 0 760 206" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Qwen3.8-Flash-Next 额外扩容 N-gram 词表的 Loss 与下游趋势分化">
+      <!-- Left panel: Loss -->
+      <rect x="12" y="10" width="320" height="184" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+      <text x="172" y="29" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">训练 Loss ↓（单调下降 −0.059）</text>
+      <!-- y grid: 1.52 to 1.59, py=46..160 -->
+      <line x1="56" y1="46" x2="312" y2="46" stroke="#e4e8e4"/>
+      <text x="50" y="49" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1.59</text>
+      <line x1="56" y1="78.6" x2="312" y2="78.6" stroke="#e4e8e4"/>
+      <text x="50" y="81.6" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1.57</text>
+      <line x1="56" y1="111.1" x2="312" y2="111.1" stroke="#e4e8e4"/>
+      <text x="50" y="114.1" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1.55</text>
+      <line x1="56" y1="143.7" x2="312" y2="143.7" stroke="#e4e8e4"/>
+      <text x="50" y="146.7" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1.53</text>
+      <line x1="56" y1="160" x2="312" y2="160" stroke="#e4e8e4"/>
+      <text x="50" y="163" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">1.52</text>
+      <!-- x ticks: 64, 124, 184, 244, 304 -->
+      <text x="64" y="177" text-anchor="middle" font-size="8.5" fill="#526365">None</text>
+      <text x="124" y="177" text-anchor="middle" font-size="8.5" fill="#526365">20×</text>
+      <text x="184" y="177" text-anchor="middle" font-size="8.5" fill="#526365">50×</text>
+      <text x="244" y="177" text-anchor="middle" font-size="8.5" fill="#526365">100×</text>
+      <text x="304" y="177" text-anchor="middle" font-size="8.5" fill="#526365">200×</text>
+      <!-- Loss pts: y = 46 + (1.59-v)/0.07 * 114 -->
+      <polyline points="64,54.1 124,106.3 184,125.8 244,137.2 304,150.2" fill="none" stroke="#162425" stroke-width="2.4"/>
+      <circle cx="64" cy="54.1" r="3.5" fill="#162425"/>
+      <circle cx="124" cy="106.3" r="3.5" fill="#162425"/>
+      <circle cx="184" cy="125.8" r="3.5" fill="#162425"/>
+      <circle cx="244" cy="137.2" r="3.5" fill="#162425"/>
+      <circle cx="304" cy="150.2" r="4" fill="#0f6b61"/>
+      <text x="72" y="52" font-size="8" fill="#162425" font-family="ui-monospace,monospace">1.585</text>
+      <text x="296" y="142" text-anchor="end" font-size="8.5" font-weight="700" fill="#0a4f47" font-family="ui-monospace,monospace">1.526</text>
+
+      <!-- Right panel: Delta Benchmark -->
+      <rect x="348" y="10" width="400" height="184" rx="6" fill="#faf9f6" stroke="#dde1dc"/>
+      <text x="548" y="29" text-anchor="middle" font-size="10.5" font-weight="700" fill="#162425">相对 None 的下游增益 Δ（百分点 ↑）：中文单调涨 vs 数学见顶</text>
+      <!-- y grid: 0 to +9, py=46..160 -->
+      <line x1="386" y1="46" x2="676" y2="46" stroke="#e4e8e4"/>
+      <text x="380" y="49" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">+9</text>
+      <line x1="386" y1="84" x2="676" y2="84" stroke="#e4e8e4"/>
+      <text x="380" y="87" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">+6</text>
+      <line x1="386" y1="122" x2="676" y2="122" stroke="#e4e8e4"/>
+      <text x="380" y="125" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">+3</text>
+      <line x1="386" y1="160" x2="676" y2="160" stroke="#c2cac4"/>
+      <text x="380" y="163" text-anchor="end" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">0</text>
+      <!-- x ticks: 398, 466, 534, 602, 670 -->
+      <text x="398" y="177" text-anchor="middle" font-size="8.5" fill="#526365">None</text>
+      <text x="466" y="177" text-anchor="middle" font-size="8.5" fill="#526365">20×</text>
+      <text x="534" y="177" text-anchor="middle" font-size="8.5" fill="#526365">50×</text>
+      <text x="602" y="177" text-anchor="middle" font-size="8.5" fill="#526365">100×</text>
+      <text x="670" y="177" text-anchor="middle" font-size="8.5" fill="#526365">200×</text>
+      <!-- y = 160 - v/9 * 114 -->
+      <!-- C-Eval: 0, 4.84, 5.21, 6.84, 8.03 -->
+      <polyline points="398,160 466,98.7 534,94.0 602,73.4 670,58.3" fill="none" stroke="#0f6b61" stroke-width="2.5"/>
+      <circle cx="670" cy="58.3" r="3.5" fill="#0f6b61"/>
+      <text x="677" y="61" font-size="8.2" font-weight="700" fill="#0a4f47">C-Eval +8.0</text>
+      <!-- CMMLU: 0, 4.19, 4.38, 4.63, 5.14 -->
+      <polyline points="398,160 466,106.9 534,104.5 602,101.4 670,94.9" fill="none" stroke="#235789" stroke-width="1.9"/>
+      <circle cx="670" cy="94.9" r="3" fill="#235789"/>
+      <text x="677" y="98" font-size="8" font-weight="700" fill="#235789">CMMLU +5.1</text>
+      <!-- GSM8K: 0, 5.88, 4.79, 3.87, 3.75 -->
+      <polyline points="398,160 466,85.5 534,99.3 602,111.0 670,112.5" fill="none" stroke="#a64624" stroke-width="2" stroke-dasharray="4,2"/>
+      <circle cx="466" cy="85.5" r="3" fill="#a64624"/>
+      <text x="466" y="79" text-anchor="middle" font-size="7.8" fill="#a64624">GSM8K +5.9</text>
+      <!-- MATH: 0, 4.86, 4.80, 4.46, 2.82 -->
+      <polyline points="398,160 466,98.4 534,99.2 602,103.5 670,124.3" fill="none" stroke="#d98a5f" stroke-width="1.9" stroke-dasharray="2,2"/>
+      <text x="677" y="126" font-size="8" fill="#a64624">MATH +2.8</text>
+      <!-- MMLU: 0, 1.36, 1.93, 1.92, 2.07 -->
+      <polyline points="398,160 466,142.8 534,135.6 602,135.7 670,133.8" fill="none" stroke="#526365" stroke-width="1.6"/>
+      <text x="677" y="139" font-size="7.8" fill="#526365">MMLU +2.1</text>
+    </svg>
+    <figcaption><strong>图 44-2　固定主干时增加 N-gram 词表容量的影响。</strong>Qwen3.8-Flash-Next 报告中，扩展到 200× 时训练损失仍在下降，C-Eval、CMMLU 继续提高，而 MATH 与 GSM8K 在 20× 后未继续提高。</figcaption>
+  </figure>
+
+  <p>从基线扩展到 20× 时，MATH、GSM8K 和 C-Eval 分别提高 4.86、5.88 和 4.84 分。继续扩展到 200× 后，训练损失相对基线从 1.585 降至 1.526，C-Eval 与 CMMLU 分别比基线高 8.03 和 5.14 分。但 MATH 从 20× 时的 37.38 降至 35.34。仅凭训练损失无法确定查表容量是否适合目标任务。</p>
+  <p>Qwen 团队也比较了 Token 规范化、按 N-gram 阶数分配不同预算和词频分桶，结果未显示稳定收益。最终的 125B 主干配置使用 51B 的离卡表。DeepSeek-V4.1-Flash 则在 552B 主干、45T Token 的训练配置下使用两个 Engram 模块，合计 196B 参数。下一章将结合这些差异，对照 Kimi K3、Qwen3.8-Flash-Next 和 DeepSeek-V4.1-Flash 的完整架构。</p>
+
+  <section class="summary-box" id="summary">
+    <h2>本章小结</h2>
+    <ul>
+      <li><strong>两条互补的稀疏轴</strong>：MoE 是计算稀疏（动态推理，依赖隐藏态），Engram / N-gram Embedding 是记忆稀疏（静态实体与短语，依赖原始 Token ID）。</li>
+      <li><strong>核心机制</strong>：多头确定性哈希（取模互异质数）解决组合爆炸，<code>Context Gating</code> 依据当前隐藏态与查出键的相似度过滤哈希碰撞与一词多义噪声。DeepSeek-V4.1-Flash 的 196B Engram 采用 2 模块（Layer 1 &amp; 14）、{2,3,4}-gram、8 头、<code>FP8</code> 存储。</li>
+      <li><strong>异步预取</strong>利用输入 Token ID 提前计算地址。Qwen 的单层消融中，Layer 2 的平均分为 47.94，同时为主机内存传输保留了计算重叠时间。</li>
+      <li><strong>容量分配</strong>要同时考虑专家数量和查表规模。在 Qwen 固定主干的实验中，推理任务的收益较早趋于饱和，部分中文知识任务的得分仍随表容量增加而提高。</li>
+    </ul>
+  </section>
+
+  <h2 id="quiz">自测思考题</h2>
+  <div class="quiz">
+    <details>
+      <summary>1. 为什么 MoE 专家无法像 Engram 一样，在 GPU 开始计算 Layer 0 时就提前从 Host RAM 异步预取？</summary>
+      <div class="q-ans">MoE 的路由结果取决于该层动态隐藏状态 hₗ。前面各层尚未完成计算时，无法准确确定 Top-k 选择。Engram 的行号由已有输入 Token 的编号确定，因此可以在计算前面各层的同时预取。</div>
+    </details>
+    <details>
+      <summary>2. 如果把 51B 的 N-gram 查表去掉 Context Gating，直接把查出的向量加到残差流上，会发生什么问题？</summary>
+      <div class="q-ans">不同的短语可能发生哈希碰撞，相同的词也可能因上下文而有不同含义。若直接将查表向量加入残差流，模型无法在注入前调节其贡献。当隐藏状态 hₜ 与记忆键 kₜ 不匹配时，Context Gating 可以将门控值 αₜ 调低，减小无关特征的影响。</div>
+    </details>
+    <details>
+      <summary>3. 在 Qwen 的扩容实验中，词表从 20× 扩到 200× 时，为什么 C-Eval 涨了 +3.19 分，MATH 反而从 37.38 降到 35.34？</summary>
+      <div class="q-ans">N-gram 表可以为实体和固定搭配提供更多可检索特征，数学推理还依赖多步符号运算。扩大查表容量并未相应增加主干的推理计算量。这组实验表明两类任务对新增表项的收益不同，具体原因仍需进一步的消融实验。</div>
+    </details>
+  </div>
+
+  <section class="refs-box" id="refs">
+    <h3>参考资料</h3>
+    <div class="refs-row">
+      <span class="ref-tag local">本地底本</span>
+      <a href="../LLM/Qwen/2026-08-26.%20Qwen3.8-Flash-Next/README.md" target="_blank" rel="noopener">Qwen3.8-Flash-Next (2026)</a>
+      <a href="../LLM/DeepSeek/2026-09-17.%20DeepSeek-V4.1-Flash/README.md" target="_blank" rel="noopener">DeepSeek-V4.1-Flash (2026)</a>
+    </div>
+    <div class="refs-row">
+      <span class="ref-tag ext">外部补充</span>
+      <a href="https://arxiv.org/abs/2601.07372" target="_blank" rel="noopener">Engram: Conditional Memory via Scalable Lookup (2026)</a>
+      <a href="https://arxiv.org/abs/2601.21204" target="_blank" rel="noopener">Scaling Embeddings vs Experts (2026)</a>
+    </div>
+  </section>
+</article>
+
+<script src="assets/book.js"></script>
+<script>
+(() => {
+  /* ===== Widget 1 (demo2): 2-gram / 3-gram Hash & Context Gating ===== */
+  const PRIMES = [15999997, 16000003];
+  const BOS = 1;
+  const SCENES = {
+    hist: {
+      tokens: [
+        { text: "亚历山大", id: 104821, gate: 0.74, note: "句首专名，2-gram 含 <BOS>；门控保持中高权重，等待后续消歧。" },
+        { text: "大帝", id: 58312, gate: 0.92, note: "2-gram (亚历山大, 大帝) 查到历史实体相关的表项，当前语境 h_t 与 k_t 高度一致，门控值 α = 0.92。" },
+        { text: "东征", id: 91204, gate: 0.89, note: "3-gram (亚历山大, 大帝, 东征) 与 2-gram (大帝, 东征) 同时命中经典历史事件，直接省去多层拼接。" }
+      ]
+    },
+    slang: {
+      tokens: [
+        { text: "今天", id: 18204, gate: 0.31, note: "高频通用时间词，静态实体信息量低，门控仅小幅放行。" },
+        { text: "压力", id: 43910, gate: 0.48, note: "2-gram (今天, 压力) 属日常搭配，门控温和调制。" },
+        { text: "亚历山大", id: 104821, gate: 0.14, note: "虽然仍是同一个 Token ID 104821，但 2-gram 为 (压力, 亚历山大) 且语境偏向情绪/谐音；若查表命中历史人物或发生碰撞，Context Gating 将 α 调至 0.14，减小查表结果的影响。" }
+      ]
+    }
+  };
+
+  let curScene = "hist";
+  let curIdx = 1;
+  const btnHist = document.getElementById("c44-p-hist");
+  const btnSlang = document.getElementById("c44-p-slang");
+  const tokRow = document.getElementById("c44-tok-row");
+  const hashGrid = document.getElementById("c44-hash-grid");
+  const gateBar = document.getElementById("c44-gate-bar");
+  const gateOut = document.getElementById("c44-gate-out");
+  const hashNote = document.getElementById("c44-hash-note");
+
+  function hashTuple(ids, head, prime) {
+    let h = (2166136261 ^ Math.imul(head + 1, 2654435761)) >>> 0;
+    for (let i = 0; i < ids.length; i++) {
+      h ^= Math.imul(ids[i] + 17, 16777619);
+      h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+    }
+    return h % prime;
+  }
+
+  function renderHash() {
+    const sc = SCENES[curScene];
+    const toks = sc.tokens;
+    tokRow.innerHTML = toks.map((tk, i) =>
+      `<button type="button" class="c44-tok ${i === curIdx ? "is-active" : ""}" data-i="${i}">` +
+      `<span>${tk.text}</span><small>t=${i} · ID=${tk.id}</small></button>`
+    ).join("");
+    tokRow.querySelectorAll("button").forEach(b => {
+      b.addEventListener("click", () => { curIdx = +b.dataset.i; renderHash(); });
+    });
+
+    const idAt = i => i < 0 ? BOS : toks[i].id;
+    const txtAt = i => i < 0 ? "&lt;BOS&gt;" : toks[i].text;
+    const g2 = [idAt(curIdx - 1), idAt(curIdx)];
+    const g3 = [idAt(curIdx - 2), idAt(curIdx - 1), idAt(curIdx)];
+    const t2 = `(${txtAt(curIdx - 1)}, ${txtAt(curIdx)})`;
+    const t3 = `(${txtAt(curIdx - 2)}, ${txtAt(curIdx - 1)}, ${txtAt(curIdx)})`;
+
+    const cards = [
+      { label: "2-gram 后缀", txt: t2, ids: g2 },
+      { label: "3-gram 后缀", txt: t3, ids: g3 }
+    ].map(item => {
+      const rows = PRIMES.map((p, h) => {
+        const idx = hashTuple(item.ids, h, p);
+        return `<div>Head ${h} (<code>mod ${p.toLocaleString("en-US")}</code>) → 行 <b>#${idx.toLocaleString("en-US")}</b></div>`;
+      }).join("");
+      return `<div class="c44-hcard"><div class="c44-htitle">${item.label}：${item.txt}</div>` +
+        `<div style="color:var(--muted);margin-bottom:0.2rem">IDs = <code>[${item.ids.join(", ")}]</code></div>${rows}</div>`;
+    }).join("");
+    hashGrid.innerHTML = cards;
+
+    const tk = toks[curIdx];
+    gateBar.style.width = `${Math.round(tk.gate * 100)}%`;
+    gateBar.classList.toggle("warm", tk.gate < 0.3);
+    gateOut.textContent = tk.gate.toFixed(2);
+    hashNote.textContent = `示意门控解释（Token ID 为教学示意）：${tk.note}`;
+  }
+
+  btnHist.addEventListener("click", () => {
+    curScene = "hist"; curIdx = 1;
+    btnHist.classList.add("is-active"); btnSlang.classList.remove("is-active");
+    renderHash();
+  });
+  btnSlang.addEventListener("click", () => {
+    curScene = "slang"; curIdx = 2;
+    btnSlang.classList.add("is-active"); btnHist.classList.remove("is-active");
+    renderHash();
+  });
+  renderHash();
+
+  /* ===== Widget 2 (demo1): Host RAM PCIe Prefetch Overlap Gantt ===== */
+  const inBsz = document.getElementById("c44-bsz");
+  const inDim = document.getElementById("c44-dim");
+  const inT01 = document.getElementById("c44-t01");
+  const inBw = document.getElementById("c44-bw");
+  const inDtype = document.getElementById("c44-dtype");
+  const inLayer = document.getElementById("c44-layer");
+  const vBsz = document.getElementById("c44-v-bsz");
+  const vDim = document.getElementById("c44-v-dim");
+  const vT01 = document.getElementById("c44-v-t01");
+  const ganttSvg = document.getElementById("c44-gantt-svg");
+  const stBytes = document.getElementById("c44-st-bytes");
+  const stPcie = document.getElementById("c44-st-pcie");
+  const stWin = document.getElementById("c44-st-win");
+  const stStatus = document.getElementById("c44-st-status");
+  const stHbm = document.getElementById("c44-st-hbm");
+  const cardStatus = document.getElementById("c44-card-status");
+
+  const preDec = document.getElementById("c44-pre-dec");
+  const preV41 = document.getElementById("c44-pre-v41");
+  const preStall = document.getElementById("c44-pre-stall");
+  const preBtns = [preDec, preV41, preStall];
+
+  function fmtSize(b) {
+    if (b >= 1048576) return (b / 1048576).toFixed(2) + " MiB";
+    if (b >= 1024) return (b / 1024).toFixed(1) + " KiB";
+    return Math.round(b) + " B";
+  }
+
+  function fmtMs(ms) {
+    if (ms < 0.01) return `${(ms * 1000).toFixed(1)} μs`;
+    if (ms < 1) return `${ms.toFixed(3)} ms`;
+    return `${ms.toFixed(2)} ms`;
+  }
+
+  function renderGantt() {
+    const B = +inBsz.value;
+    const d = +inDim.value;
+    const t01 = +inT01.value;
+    const bw = +inBw.value;
+    const dtype = +inDtype.value;
+    const injLayer = +inLayer.value;
+
+    vBsz.textContent = String(B);
+    vDim.textContent = String(d);
+    vT01.textContent = t01.toFixed(2);
+
+    const bytes = B * d * dtype;
+    const tLayer = t01 / 2;
+    const tAvail = injLayer * tLayer;
+    const tPcie = (bytes / (bw * 1e9)) * 1000;
+    const stall = Math.max(0, tPcie - tAvail);
+    const slack = Math.max(0, tAvail - tPcie);
+    const injStart = tAvail + stall;
+    const injEnd = injStart + tLayer;
+
+    stBytes.textContent = fmtSize(bytes);
+    stPcie.textContent = fmtMs(tPcie);
+    stWin.textContent = fmtMs(tAvail);
+    stHbm.textContent = `${(51 * dtype).toFixed(1)} GB`;
+    if (stall > 1e-6) {
+      stStatus.textContent = `⚠ 额外等待 +${fmtMs(stall)}`;
+      cardStatus.classList.add("warn");
+    } else {
+      stStatus.textContent = `✓ 预取与计算完全重叠`;
+      cardStatus.classList.remove("warn");
+    }
+
+    const W = 780, H = 184;
+    const padL = 142, padR = 22, embW = 48;
+    const x0 = padL + embW;
+    const pw = W - x0 - padR;
+    const maxT = Math.max(injEnd * 1.12, 0.25);
+    const sx = t => x0 + (t / maxT) * pw;
+
+    let s = `<defs><pattern id="c44-hatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">` +
+      `<line x1="0" y1="0" x2="0" y2="6" stroke="#a64624" stroke-width="2.2"/></pattern></defs>`;
+
+    // Header
+    s += `<text x="${padL}" y="22" font-size="10.5" font-weight="700" fill="${stall > 0 ? "#a64624" : "#0a4f47"}">` +
+      (stall > 0
+        ? `⚠ GPU 在注入 Layer ${injLayer} 前需等待 +${fmtMs(stall)}（可增大注入层、升级 PCIe Gen5 或量化至 FP8/FP4）`
+        : `✓ PCIe 预取提前 ${fmtMs(slack)} 就绪，Layer ${injLayer} 无需额外等待。`) +
+      `</text>`;
+
+    // Track labels
+    s += `<rect x="12" y="42" width="${W - 24}" height="44" rx="5" fill="#f2f4f1"/>`;
+    s += `<text x="22" y="68" font-size="10.5" font-weight="700" fill="#162425">GPU 计算流</text>`;
+    s += `<rect x="12" y="102" width="${W - 24}" height="44" rx="5" fill="#f2f4f1"/>`;
+    s += `<text x="22" y="128" font-size="10.5" font-weight="700" fill="#162425">PCIe DMA 预取</text>`;
+
+    // Embed block (IDs ready before t=0)
+    s += `<rect x="${padL}" y="48" width="${embW - 3}" height="32" rx="4" fill="#c2cac4"/>`;
+    s += `<text x="${padL + (embW - 3) / 2}" y="67" text-anchor="middle" font-size="9" font-weight="700" fill="#162425">Embed</text>`;
+    s += `<text x="${padL + (embW - 3) / 2}" y="128" text-anchor="middle" font-size="8.2" fill="#526365">ID 就绪→</text>`;
+
+    // Pre-injection layers
+    for (let i = 0; i < injLayer; i++) {
+      const lx = sx(i * tLayer);
+      const lw = Math.max(2, sx((i + 1) * tLayer) - lx - 2);
+      s += `<rect x="${lx.toFixed(1)}" y="48" width="${lw.toFixed(1)}" height="32" rx="4" fill="#235789"/>`;
+      if (lw > 34) {
+        s += `<text x="${(lx + lw / 2).toFixed(1)}" y="68" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">L${i}</text>`;
+      }
+    }
+
+    // Optional stall block
+    if (stall > 1e-6) {
+      const sx1 = sx(tAvail);
+      const sw = Math.max(4, sx(injStart) - sx1 - 2);
+      s += `<rect x="${sx1.toFixed(1)}" y="48" width="${sw.toFixed(1)}" height="32" rx="4" fill="#f8ede6" stroke="#a64624" stroke-width="1.5"/>`;
+      s += `<rect x="${sx1.toFixed(1)}" y="48" width="${sw.toFixed(1)}" height="32" rx="4" fill="url(#c44-hatch)" opacity="0.32"/>`;
+      if (sw > 46) {
+        s += `<text x="${(sx1 + sw / 2).toFixed(1)}" y="68" text-anchor="middle" font-size="8.8" font-weight="700" fill="#a64624">STALL</text>`;
+      }
+    }
+
+    // Injection layer
+    const ix = sx(injStart);
+    const iw = Math.max(6, sx(injEnd) - ix);
+    s += `<rect x="${ix.toFixed(1)}" y="48" width="${iw.toFixed(1)}" height="32" rx="4" fill="#0f6b61"/>`;
+    if (iw > 44) {
+      s += `<text x="${(ix + iw / 2).toFixed(1)}" y="68" text-anchor="middle" font-size="9.2" font-weight="700" fill="#ffffff">L${injLayer} 注入</text>`;
+    }
+
+    // PCIe DMA bar
+    const dw = Math.max(4, sx(tPcie) - x0);
+    s += `<rect x="${x0}" y="108" width="${dw.toFixed(1)}" height="32" rx="4" fill="${stall > 0 ? "#a64624" : "#0f6b61"}"/>`;
+    if (dw > 72) {
+      s += `<text x="${(x0 + dw / 2).toFixed(1)}" y="128" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">DMA ${fmtMs(tPcie)}</text>`;
+    } else {
+      s += `<text x="${(x0 + dw + 6).toFixed(1)}" y="128" font-size="8.8" font-weight="700" fill="${stall > 0 ? "#a64624" : "#0a4f47"}">${fmtMs(tPcie)}</text>`;
+    }
+
+    // Target injection deadline line
+    const xDead = sx(tAvail);
+    s += `<line x1="${xDead.toFixed(1)}" y1="36" x2="${xDead.toFixed(1)}" y2="152" stroke="${stall > 0 ? "#a64624" : "#0f6b61"}" stroke-width="1.3" stroke-dasharray="4,3"/>`;
+    s += `<text x="${xDead.toFixed(1)}" y="97" text-anchor="middle" font-size="8" font-weight="700" fill="${stall > 0 ? "#a64624" : "#0a4f47"}">注入时刻 ${fmtMs(tAvail)}</text>`;
+
+    // Time axis
+    s += `<line x1="${x0}" y1="158" x2="${W - padR}" y2="158" stroke="#c2cac4"/>`;
+    const ticks = 5;
+    for (let i = 0; i <= ticks; i++) {
+      const tv = (maxT * i) / ticks;
+      const tx = sx(tv);
+      s += `<line x1="${tx.toFixed(1)}" y1="158" x2="${tx.toFixed(1)}" y2="163" stroke="#526365"/>`;
+      s += `<text x="${tx.toFixed(1)}" y="175" text-anchor="middle" font-size="8.5" fill="#526365" font-family="ui-monospace,monospace">${tv.toFixed(2)} ms</text>`;
+    }
+    ganttSvg.innerHTML = s;
+  }
+
+  function applyPreset(btn, cfg) {
+    preBtns.forEach(b => b.classList.remove("is-active"));
+    btn.classList.add("is-active");
+    inBsz.value = cfg.B;
+    inDim.value = cfg.d;
+    inT01.value = cfg.t01;
+    inBw.value = cfg.bw;
+    inDtype.value = cfg.dtype;
+    inLayer.value = cfg.layer;
+    renderGantt();
+  }
+
+  preDec.addEventListener("click", () => applyPreset(preDec, { B: 64, d: 4096, t01: 0.60, bw: 50, dtype: 2, layer: 2 }));
+  preV41.addEventListener("click", () => applyPreset(preV41, { B: 128, d: 6144, t01: 0.80, bw: 50, dtype: 1, layer: 1 }));
+  preStall.addEventListener("click", () => applyPreset(preStall, { B: 256, d: 8192, t01: 0.25, bw: 16, dtype: 2, layer: 1 }));
+
+  [inBsz, inDim, inT01, inBw, inDtype, inLayer].forEach(el => {
+    el.addEventListener("input", () => {
+      preBtns.forEach(b => b.classList.remove("is-active"));
+      renderGantt();
+    });
+  });
+
+  renderGantt();
+})();
+</script>
+</body>
+</html>
